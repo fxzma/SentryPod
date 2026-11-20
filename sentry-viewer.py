@@ -132,7 +132,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.21"
+VIEWER_BUILD = APP_VERSION + "-replay.22"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -2850,14 +2850,15 @@ function makeVideo() {
 
 async function prepareNext() {
   const next = curClips[curClipIx + 1];
-  if (!next || prefetch) return;
+  if (!next || prefetch || editingSeek) return;
   const files = next.vids.filter(v => camSel === 'all' || v.cam === camSel);
   if (!files.length) return;
   if (files.some(usesPreviewParts)) {
-    if (!liveMode || followLatest) await prepareNextParts(files);
+    await prepareNextParts(next, files.filter(usesPreviewParts));
     return;
   }
-  if (camSel === 'all') return;
+  const remaining = currentClip().length - clipOffset;
+  if (camSel === 'all' || remaining >= Math.max(curQ === 'orig' ? 4 : 20, baseRate * 2)) return;
   const file = files[0];
   const slot = {file, video: null, quality: curQ};
   prefetch = slot;
@@ -2875,41 +2876,68 @@ async function prepareNext() {
   } catch (e) { /* 正式切段时重试。 */ }
 }
 
-async function prepareNextParts(files) {
-  const hdPreview = curQ === '720p' && supportsPreviewMse(curQ);
-  const videos = activeVideos(), end = currentClip().length;
-  // 当前各路已经缓存到片尾时才占用转码队列预热下一段。
-  const lead = hdPreview ? PREVIEW_HD_READ_AHEAD_SECONDS : 6;
-  if (!videos.length || end - clipOffset > lead * baseRate || videos.some(v => {
-    const duration = videoDuration(v);
-    return !v.ended && (!duration || !hasBufferedTime(v, v.currentTime, Math.min(end, duration) - 0.08));
-  })) return;
-  const quality = curQ, transport = supportsPreviewMse(quality) ? 'mp4' : 'ts';
-  const controller = new AbortController(), {signal} = controller;
-  const slot = {controller, quality};
+async function prepareNextParts(next, files) {
+  const videos = activeVideos();
+  if (!videos.some(v => !v.paused && v.readyState >= 3)) return;
+  const currentFiles = curVids().filter(v => (camSel === 'all' || v.cam === camSel) && usesPreviewParts(v));
+  const quality = curQ, controller = new AbortController();
+  const slot = {controller, quality, nextKey: next.key, nextPaths: files.map(v => v.url).join(), done: false};
   prefetch = slot;
-  for (const file of files.filter(usesPreviewParts)) {
+  try {
+    // 补齐当前播放位置到片尾的设备端缓存。镜头落后时，保留它还需要的片段。
+    const offset = Math.min(clipOffset, ...videos.filter(v => !v.ended).map(v => v.currentTime));
+    await cachePreviewFiles(currentFiles, slot, offset, false);
+    await cachePreviewFiles(files, slot, 0, true);
+  } catch (e) { /* 播放请求可以独立取片。 */ }
+  finally {
+    slot.done = true;
+    if (prefetch === slot && currentClip()?.key === slot.nextKey) dropPrefetch();
+  }
+}
+
+async function cachePreviewFiles(files, slot, offset, nextClip) {
+  const {quality, controller: {signal}} = slot;
+  const transport = supportsPreviewMse(quality) ? 'mp4' : 'ts';
+  const jobs = [];
+  for (const file of files) {
     if (signal.aborted) return;
-    try {
-      const parts = await readySource(file, quality, signal, seconds => seconds);
-      if (signal.aborted) return;
-      if (typeof parts === 'string' && camSel !== 'all') {
-        slot.file = file; slot.video = makeVideo(); slot.video.src = parts;
+    const source = await readySource(file, quality, signal, seconds => seconds).catch(() => null);
+    if (signal.aborted) return;
+    if (typeof source === 'string') {
+      if (nextClip && camSel !== 'all' && currentClip()?.key !== slot.nextKey) {
+        slot.file = file; slot.video = makeVideo(); slot.video.src = source;
         slot.video.load();
-        return;
       }
-      if (typeof parts !== 'number' || parts <= 0) continue;
-      const count = hdPreview ? Math.min(Math.max(1, Math.ceil((file.duration - .08) / parts)),
-        Math.floor(PREVIEW_HD_START_SECONDS * baseRate / parts) + 1) : 1;
-      const query = new URLSearchParams({file: file.url, q: quality, ahead: '1', cache_only: '1'});
-      for (let index = 0; index < count && !signal.aborted; index++) {
-        query.set('part', String(index));
-        if (index + 1 === count) query.set('warm', '1');
-        const response = await fetch('/api/playback-preview/part.' + transport + '?' + query, {signal});
-        if (!response.ok) break;
-        await response.arrayBuffer();
+      continue;
+    }
+    if (!(source > 0)) continue;
+    const end = Math.max(1, Math.ceil((file.duration - .08) / source));
+    const start = Math.min(end, Math.max(1, Math.ceil(previewLeadForQuality() * baseRate / source)));
+    const index = Math.floor(offset / source);
+    jobs.push({file, end, start, index});
+  }
+  // 先给下一段的每路攒够起播缓存，再轮流补到片尾。
+  for (const limit of (nextClip ? ['start', 'end'] : ['end'])) {
+    while (!signal.aborted && jobs.some(job => job.index < job[limit])) {
+      for (const job of jobs) {
+        if (signal.aborted) return;
+        if (job.index >= job[limit]) continue;
+        const query = new URLSearchParams({file: job.file.url, q: quality, part: job.index, ahead: '1', cache_only: '1'});
+        if (limit === 'start') query.set('warm', '1');
+        const response = await fetch('/api/playback-preview/part.' + transport + '?' + query, {signal}).catch(() => null);
+        if (signal.aborted) return;
+        if (!response || response.status === 503) {
+          await new Promise(resolve => setTimeout(resolve, 750));
+          continue;
+        }
+        const nextIndex = Number(response.headers.get('X-Preview-Next-Part'));
+        if (response.status !== 204 || nextIndex <= job.index || !Number.isInteger(nextIndex)) {
+          job.index = job.end;
+          continue;
+        }
+        job.index = nextIndex;
       }
-    } catch (e) { /* 正式播放时再请求。 */ }
+    }
   }
 }
 
@@ -3067,7 +3095,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false) {
     }
     return cell;
   });
-  dropPrefetch();
+  if (!continuous || prefetch?.nextKey !== group.key || prefetch.done) dropPrefetch();
   old.forEach(v => { v.onerror = v.onended = null; releaseVideo(v); });
   grid.replaceChildren(...cells);
   grid.classList.remove('loading');
@@ -3475,12 +3503,19 @@ async function liveTick(force = true) {
     } else { curClips = groups; curClipIx = index; }
     const addedCamera = allCameras.join(',');
     updateCameras(); drawTimeline(); cameraBar(); updateControls();
+    if (prefetch?.nextKey && prefetch.nextKey !== current.key) {
+      const following = curClips[curClipIx + 1];
+      const nextPaths = following?.vids.filter(v => (camSel === 'all' || v.cam === camSel) &&
+        usesPreviewParts(v)).map(v => v.url).join();
+      if (following?.key !== prefetch.nextKey || nextPaths !== prefetch.nextPaths) dropPrefetch();
+    }
     if (byId('ic-rows').classList.contains('open')) renderSegmentButtons();
     if (atEnd && followLatest && curClips[curClipIx + 1]) {
       wantedPlay = true; advanceClip();
     } else {
       const visibleFiles = clip => clip.vids.filter(v => camSel === 'all' || v.cam === camSel).map(v => v.url).join();
       if ((camSel === 'all' && addedCamera !== allCameras.join(',')) || visibleFiles(current) !== visibleFiles(currentClip())) {
+        dropPrefetch();
         if (!addLiveCameras(current)) showClip(curClipIx, playbackOffset());
       }
     }
@@ -3955,7 +3990,7 @@ function tick() {
     if (!editingSeek) advanceClip();
     return;
   }
-  if (wantedPlay && remaining < Math.max(curQ === 'orig' ? 4 : 20, baseRate * 2)) prepareNext();
+  if (wantedPlay) prepareNext();
   updateControls(); updateHud(clipOffset);
 }
 
@@ -4034,7 +4069,7 @@ byId('startmask').onclick = playAll;
 byId('skip-back').onclick = () => { if (cur) seekWall(currentClip().start + playbackOffset() - 10, -1); };
 byId('skip-next').onclick = () => { if (cur) seekWall(currentClip().start + playbackOffset() + 10); };
 byId('trigger-marker').onclick = () => { if (triggerTime !== null) seekWall(triggerTime); };
-byId('seek').onpointerdown = () => { editingSeek = true; };
+byId('seek').onpointerdown = () => { editingSeek = true; dropPrefetch(); };
 window.addEventListener('pointerup', () => { editingSeek = false; });
 window.addEventListener('pointercancel', () => { editingSeek = false; });
 byId('seek').oninput = function() {
@@ -8169,7 +8204,7 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
                 pass
 
 
-def preview_part(fp, quality, index, duration, transport, ahead, connected, warm=False, prime=False):
+def preview_part(fp, quality, index, duration, transport, ahead, connected, warm=False, prime=False, cache_only=False):
     """Encode the requested time window in the same thermal and CPU slot as full previews."""
     global _part_cleanup_at
     key = os.path.basename(_variant_path(fp, quality))
@@ -8177,7 +8212,19 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
         return None
     prefix = os.path.join(RES_DIR, "sentry-3-%s-" % key[:-4])
     target = "%s%d.%s" % (prefix, index, transport)
+
     def cached():
+        if cache_only:
+            total = max(1, math.ceil((duration - .08) / PREVIEW_PART_SECONDS))
+            missing = index
+            while missing < total:
+                try:
+                    if not os.path.getsize("%s%d.%s" % (prefix, missing, transport)):
+                        break
+                except FileNotFoundError:
+                    break
+                missing += 1
+            return missing if missing > index else None
         try:
             with open(target, "rb") as f:
                 return f.read()
@@ -8187,12 +8234,21 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
     if data:
         return data
     deadline = time.monotonic() + 24
-    prefetch = ahead and not prime
-    ticket = (prefetch, object())
+    priority = 2 if cache_only else int(ahead and not prime)
+    ticket = (priority, object())
     with _part_queue_changed:
-        # Keep FIFO order for visible camera frames. Read-ahead can use the slot after them.
-        place = next((i for i, (queued_prefetch, _) in enumerate(_part_waiters) if queued_prefetch and not prefetch), len(_part_waiters))
+        # Visible frames and player read-ahead outrank cache-only work.
+        place = next((i for i, (queued_priority, _) in enumerate(_part_waiters) if queued_priority > priority), len(_part_waiters))
         _part_waiters.insert(place, ticket)
+        _part_queue_changed.notify_all()
+
+    def first_in_queue():
+        with _part_queue_changed:
+            return _part_waiters[0] == ticket
+
+    def still_needed():
+        return connected() and (not cache_only or first_in_queue())
+
     USER_TRANS[0] += 1
     try:
         while time.monotonic() < deadline and connected():
@@ -8206,18 +8262,20 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
             if not Q_SEM.acquire(timeout=.25):
                 continue
             try:
+                if not first_in_queue():
+                    continue
                 data = cached()
                 if data:
                     return data
-                _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead or prime,
-                                      connected, warm, startup_boost=prime and not ahead)
+                _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead or prime or cache_only,
+                                      still_needed, warm, startup_boost=prime and not ahead)
                 data = cached()
                 if data:
                     if time.monotonic() >= _part_cleanup_at:
                         _part_cleanup_at = time.monotonic() + 30
                         res_cleanup()
                     return data
-                if preview_cores() and connected():
+                if preview_cores() and still_needed():
                     raise ValueError("preview encoding failed")
             finally:
                 Q_SEM.release()
@@ -9444,19 +9502,22 @@ class Handler(BaseHTTPRequestHandler):
         transport = "ts" if path.endswith(".ts") else "mp4"
         ahead = query.get("ahead") == ["1"]
         prime = transport == "mp4" and query.get("prime") == ["1"]
+        cache_only = query.get("cache_only") == ["1"]
         try:
             data = preview_part(fp, quality, int(index), duration, transport, ahead, connected,
-                                warm=ahead and not prime and query.get("warm") == ["1"], prime=prime)
+                                warm=ahead and not prime and query.get("warm") == ["1"], prime=prime,
+                                cache_only=cache_only)
         except (OSError, ValueError):
             return self._send(422, b"preview encoding failed", "text/plain")
         if not connected():
             return
         if data is None:
             return self._send(503, b"preview unavailable", "text/plain")
-        if query.get("cache_only") == ["1"]:
+        if cache_only:
             # The next clip will request these bytes when its decoder is attached.
             self.send_response(204)
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Preview-Next-Part", str(data))
             self.end_headers()
             return
         self._send(200, data, "video/mp2t" if transport == "ts" else "video/mp4")

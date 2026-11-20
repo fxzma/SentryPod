@@ -117,9 +117,9 @@ def check_seek_startup_buffer(browser, base, quality):
         page.close()
 
 
-def open_live_overview(browser, base, camera_count, quality='orig', init_script=None):
+def open_live_overview(browser, base, camera_count, quality='orig', init_script=None, camera='all'):
     page = browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 800})
-    page.add_init_script(f"localStorage.setItem('tsfliveq','{quality}');localStorage.setItem('tsflivecam','all')")
+    page.add_init_script(f"localStorage.setItem('tsfliveq','{quality}');localStorage.setItem('tsflivecam','{camera}')")
     if init_script:
         page.add_init_script(init_script)
     page.goto(base)
@@ -220,32 +220,33 @@ def check_live_regressions(browser, base, latest_cameras):
     print('Live regressions PASS: playback clock advances and late cameras join without interrupting existing streams')
 
 
-def check_live_prefetch(browser, base, root, recent, cameras, short_sample, sample):
-    short_stamp, next_stamp = '2026-11-19_10-04-00', '2026-11-19_10-04-08'
+def check_live_prefetch(browser, base, root, recent, cameras, short_sample, camera='all'):
+    minute = '04' if camera == 'all' else '05'
+    short_stamp, next_stamp = f'2026-11-19_10-{minute}-00', f'2026-11-19_10-{minute}-08'
+    visible_cameras = cameras if camera == 'all' else (camera,)
     short_group, next_group = recent / short_stamp, recent / next_stamp
     pending_group = root / 'pending-prefetch-fixture'
-    for folder, stamp, source in ((short_group, short_stamp, short_sample), (pending_group, next_stamp, sample)):
+    for folder, stamp in ((short_group, short_stamp), (pending_group, next_stamp)):
         folder.mkdir()
-        for camera in cameras:
-            shutil.copyfile(source, folder / f'{stamp}-{camera}.mp4')
+        for file_camera in cameras:
+            shutil.copyfile(short_sample, folder / f'{stamp}-{file_camera}.mp4')
     trace = """(() => {
         const fetchPart = window.fetch;
         window.warmHistory = [];
         window.fetch = (request, ...args) => {
             const url = new URL(request instanceof Request ? request.url : request, location.href);
-            if (url.searchParams.get('warm') === '1') {
-                const clip = currentClip();
-                const covered = activeVideos().every(v => v.ended ||
-                    Array.from({length: v.buffered.length}, (_, i) => i).some(i =>
-                        v.buffered.start(i) <= v.currentTime + .06 &&
-                        v.buffered.end(i) >= Math.min(clip.length, v.duration) - .12));
-                window.warmHistory.push({url: url.href, clip: clip.key, following: followLatest,
-                    remaining: clip.length - clipOffset, covered});
-            }
-            return fetchPart(request, ...args);
+            const response = fetchPart(request, ...args);
+            if (url.searchParams.get('cache_only') !== '1') return response;
+            const record = {file: url.searchParams.get('file'), requestedIn: currentClip().key};
+            window.warmHistory.push(record);
+            return response.then(result => {
+                Object.assign(record, {completedIn: currentClip()?.key, status: result.status,
+                    next: Number(result.headers.get('X-Preview-Next-Part'))});
+                return result;
+            });
         };
     })()"""
-    page = open_live_overview(browser, base, 4, quality='360p', init_script=trace)
+    page = open_live_overview(browser, base, len(visible_cameras), quality='360p', init_script=trace, camera=camera)
     try:
         page.wait_for_function("""activeVideos().every(v => v.currentTime > 3 && v.buffered.length &&
             v.buffered.end(v.buffered.length - 1) >= v.duration - .12)""")
@@ -260,25 +261,39 @@ def check_live_prefetch(browser, base, root, recent, cameras, short_sample, samp
         if next_group.is_dir():
             next_group.rename(pending_group)
 
-    page = open_live_overview(browser, base, 4, quality='360p', init_script=trace)
+    page = open_live_overview(browser, base, len(visible_cameras), quality='360p', init_script=trace, camera=camera)
     try:
+        deferred = []
+        if camera != 'all':
+            def defer_last_batch(route):
+                query = parse_qs(urlsplit(route.request.url).query)
+                if (next_stamp in query.get('file', [''])[0] and query.get('cache_only') == ['1']
+                        and query.get('part') == ['6'] and not deferred):
+                    deferred.append(route)
+                else:
+                    route.continue_()
+
+            page.route('**/api/playback-preview/part.mp4?*', defer_last_batch)
         pending_group.rename(next_group)
         page.locator('#livep').get_by_text('检查更新', exact=True).click()
-        page.wait_for_function("""key => currentClip().key === key && activeVideos().length === 4 &&
-            activeVideos().every(v => v.videoHeight === 360 && v.currentTime > .2)""", arg=next_stamp)
-        warmed_before_switch = set()
+        page.wait_for_function("""({key, count}) => currentClip().key === key && activeVideos().length === count &&
+            activeVideos().every(v => v.videoHeight === 360 && v.currentTime > .2)""",
+                               arg=dict(key=next_stamp, count=len(visible_cameras)))
+        if camera != 'all':
+            assert deferred, 'the last batch was not requested before the switch'
+            deferred[0].continue_()
+            page.wait_for_function("""({before, after}) => warmHistory.some(item =>
+                item.requestedIn === before && item.completedIn === after &&
+                item.status === 204 && item.next === 8)""", arg=dict(before=short_stamp, after=next_stamp))
+            print('Live prefetch PASS: single camera finished the pending batch after transition')
+            return
         history = page.evaluate('window.warmHistory')
-        for request in history:
-            url = urlsplit(request['url'])
-            query = parse_qs(url.query)
-            assert url.path == '/api/playback-preview/part.mp4', request
-            assert query['q'] == ['360p'] and query['part'] == ['0'] and query['ahead'] == ['1'], request
-            if request['clip'] == short_stamp and request['following']:
-                assert request['covered'] and 0 < request['remaining'] <= 6.2, request
-                warmed_before_switch.update(query['file'])
-        expected = {f'/media/RecentClips/{next_stamp}/{next_stamp}-{camera}.mp4' for camera in cameras}
-        assert warmed_before_switch == expected, {'expected': sorted(expected), 'requests': history}
-        print('Live prefetch PASS: four next-clip 360p first parts requested before transition, none during pause')
+        expected = {f'/media/RecentClips/{next_stamp}/{next_stamp}-{cam}.mp4' for cam in visible_cameras}
+        complete_before_switch = {request['file'] for request in history if f'/{next_stamp}/' in request['file'] and
+                                  request.get('status') == 204 and
+                                  request['requestedIn'] == request['completedIn'] == short_stamp and request['next'] == 8}
+        assert complete_before_switch == expected, {'expected': sorted(expected), 'requests': history}
+        print(f'Live prefetch PASS: all parts of {len(visible_cameras)} next-clip 360p cameras encoded before transition')
     finally:
         page.close()
 
@@ -408,7 +423,8 @@ def check(root, sample, ffmpeg, chrome, mbps, native_hls, entry, quality, viewer
             page.locator('.pback').click()
             page.close()
             if entry == 'live' and quality == '360p' and not native_hls and not mbps:
-                check_live_prefetch(browser, base, root, archive / category, cams, uneven, sample)
+                check_live_prefetch(browser, base, root, archive / category, cams, uneven)
+                check_live_prefetch(browser, base, root, archive / category, cams, uneven, camera='front')
             browser.close()
         playlist = base + '/api/playback-preview/index.m3u8?' + urlencode(dict(file=uri, q=quality, at=12))
         with urlopen(playlist, timeout=4) as response:

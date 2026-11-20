@@ -1,13 +1,24 @@
-"""Check that switching camera preserves the encoder and its unpublished output."""
+"""Check that preview work gives way to the current playback and resumes."""
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest.mock import Mock, patch
+
+
+def load_viewer(folder):
+    with patch.dict(os.environ, TSF_CACHE=folder, TSF_FFMPEG=sys.executable):
+        spec = importlib.util.spec_from_file_location("viewer", Path(__file__).resolve().parents[1] / "sentry-viewer.py")
+        viewer = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"fcntl": types.ModuleType("fcntl")} if os.name == "nt" else {}):
+            spec.loader.exec_module(viewer)
+    return viewer
 
 
 class CameraSwitchTest(unittest.TestCase):
@@ -23,11 +34,7 @@ class CameraSwitchTest(unittest.TestCase):
     def check_resume(self, cooling, next_minute=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            with patch.dict(os.environ, TSF_CACHE=folder, TSF_FFMPEG=sys.executable):
-                spec = importlib.util.spec_from_file_location("viewer", Path(__file__).resolve().parents[1] / "sentry-viewer.py")
-                viewer = importlib.util.module_from_spec(spec)
-                with patch.dict(sys.modules, {"fcntl": types.ModuleType("fcntl")} if os.name == "nt" else {}):
-                    spec.loader.exec_module(viewer)
+            viewer = load_viewer(folder)
             group = root / "SentryClips" / "event"
             group.mkdir(parents=True)
             a = str(group / "2026-11-19_14-00-00-front.mp4"), "360p"
@@ -88,6 +95,39 @@ class CameraSwitchTest(unittest.TestCase):
                 procs[1].kill.assert_called_once()
                 self.assertFalse(jobs.stopped)
                 self.assertFalse(list(Path(viewer.RES_DIR).glob("*.tmp")))
+
+
+class PreviewQueueTest(unittest.TestCase):
+    def test_background_batch_yields_to_a_playback_request_then_resumes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            viewer = load_viewer(folder)
+            source = Path(folder) / "2026-11-19_14-00-00-front.mp4"
+            source.write_bytes(b"source")
+            background_started = threading.Event()
+            attempts = []
+
+            def encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+                attempts.append(index)
+                if attempts == [0]:
+                    background_started.set()
+                    with viewer._part_queue_changed:
+                        queued = viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 2, timeout=3)
+                    self.assertTrue(queued)
+                    self.assertFalse(connected())
+                    return
+                Path(f"{prefix}{index}.{transport}").write_bytes(f"part-{index}".encode())
+
+            with (patch.object(viewer, "preview_cores", return_value=2),
+                  patch.object(viewer, "_encode_preview_parts", side_effect=encode),
+                  ThreadPoolExecutor(max_workers=2) as pool):
+                background = pool.submit(viewer.preview_part, str(source), "360p", 0, 2,
+                                         "mp4", True, lambda: True, cache_only=True)
+                self.assertTrue(background_started.wait(timeout=3))
+                playback = pool.submit(viewer.preview_part, str(source), "360p", 1, 2,
+                                       "mp4", True, lambda: True)
+                self.assertEqual(playback.result(timeout=3), b"part-1")
+                self.assertEqual(background.result(timeout=3), 2)
+            self.assertEqual(attempts, [0, 1, 0])
 
 
 if __name__ == "__main__":
