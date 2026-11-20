@@ -132,7 +132,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.24"
+VIEWER_BUILD = APP_VERSION + "-replay.25"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -1498,7 +1498,8 @@ body.watching { overflow:hidden; }
 .shuttle,.viewtools { display:flex; align-items:center; gap:4px; }
 .viewtools { justify-self:end; }
 .viewtools svg { width:17px; height:17px; }
-.shuttle #ppbtn { border-radius:50%; width:43px; height:43px; background:var(--text); color:var(--bg); font-size:16px; }
+.shuttle #ppbtn { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; padding:0; border-radius:50%; width:44px; height:44px; background:var(--text); color:var(--bg); }
+.shuttle #ppbtn .ic { width:20px; height:20px; fill:currentColor; stroke:none; }
 .watch-live { margin-top:12px; flex-wrap:wrap; font-size:13px; color:var(--muted); }
 .watch-live #lv-status { margin-right:auto; }
 .watch-live :disabled { opacity:.5; cursor:default; }
@@ -1560,6 +1561,8 @@ body.watching { overflow:hidden; }
 <!-- 内联 SVG 图标: 单文件自包含, 不引外链/字体; 线宽与颜色跟 currentColor 走,
      4 套界面风格 + 深浅色自动适配 (emoji 会随系统渲染成彩色卡通, 跟 UI 不搭) -->
 <svg id="isprite" aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden"><defs>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></symbol>
 <symbol id="i-car" viewBox="0 0 24 24"><path d="M4.2 16.2h1.7m5.4 0h5.4m3.4 0h1.7"/><path d="M4.2 16.2v-2.6l4-1.7 2.6-2.9h4.4l2.6 2.9 4 1.7v2.6"/><circle cx="7.6" cy="16.3" r="1.7"/><circle cx="16.4" cy="16.3" r="1.7"/></symbol>
 <symbol id="i-usb" viewBox="0 0 24 24"><rect x="3.4" y="7.4" width="17.2" height="9.2" rx="2"/><circle cx="16.4" cy="12" r="1.35"/><path d="M6.8 10.4h4.8"/></symbol>
 <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M12 3.4a8.6 8.6 0 0 1 0 17.2z" fill="currentColor" stroke="none"/></symbol>
@@ -1644,7 +1647,7 @@ body.watching { overflow:hidden; }
       <div class="timeline"><div id="track-bands" aria-hidden="true"></div><input type="range" id="seek" min="0" max="1" step="0.05" value="0" aria-label="录像时间"></div>
       <div class="playtools">
         <div class="qsel" id="qsel"></div>
-        <div class="shuttle"><button id="skip-back" aria-label="回退十秒">−10s</button><button id="ppbtn" aria-label="播放">▶</button><button id="skip-next" aria-label="前进十秒">+10s</button></div>
+        <div class="shuttle"><button id="skip-back" aria-label="回退十秒">−10s</button><button id="ppbtn" aria-label="播放"><svg class="ic" aria-hidden="true" focusable="false"><use id="ppicon" href="#i-play"/></svg></button><button id="skip-next" aria-label="前进十秒">+10s</button></div>
         <div class="viewtools"><button id="spdbtn" onclick="cycleSpeed()">1×</button><button id="screenbtn" aria-label="全屏" title="全屏"><svg class="ic" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button></div>
       </div>
       <div id="livep" class="watch-live" hidden>
@@ -3904,8 +3907,9 @@ function updateControls() {
     byId('ptime').textContent = wallLabel(wall);
     byId('seek').setAttribute('aria-valuetext', wallLabel(wall));
   }
-  byId('ppbtn').textContent = wantedPlay && !atEnd ? 'Ⅱ' : '▶';
-  byId('ppbtn').setAttribute('aria-label', wantedPlay && !atEnd ? '暂停' : '播放');
+  const playing = wantedPlay && !atEnd;
+  byId('ppicon').setAttribute('href', playing ? '#i-pause' : '#i-play');
+  byId('ppbtn').setAttribute('aria-label', playing ? '暂停' : '播放');
   byId('spdbtn').textContent = baseRate + '×';
   if (liveMode) {
     byId('lv-status').textContent = followLatest ? (atEnd ? '等待新录像' : '跟随最新') : '回看中';
