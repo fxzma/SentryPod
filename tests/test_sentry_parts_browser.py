@@ -32,7 +32,7 @@ def drag_timeline(page, target):
 
 
 def check_seek_startup_buffer(browser, base, quality):
-    page = browser.new_page(viewport={'width': 1280, 'height': 800})
+    page = browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 800})
     height = int(quality[:-1])
     held_parts = []
     first_part_requests = []
@@ -56,6 +56,12 @@ def check_seek_startup_buffer(browser, base, quality):
         page.wait_for_function('height => activeVideos()[0]?.videoHeight === height && !activeVideos()[0].paused', arg=height)
         page.evaluate("""() => {
             window.seekPlaybackEvents = [];
+            // Observe the new cell before first paint, even on a fast development host.
+            new MutationObserver(() => {
+                if (curClipIx !== 1 || window.seekInitialStatus !== undefined) return;
+                const label = document.querySelector('#vgrid .cload');
+                if (label) window.seekInitialStatus = getComputedStyle(label).visibility;
+            }).observe(document.querySelector('#vgrid'), {childList:true});
             for (const type of ['playing', 'waiting']) {
                 document.addEventListener(type, event => {
                     if (curClipIx === 1 && event.target.matches('#vgrid video')) {
@@ -72,13 +78,14 @@ def check_seek_startup_buffer(browser, base, quality):
                 video.buffered.start(0) <= 12.9 && Math.abs(video.buffered.end(0) - 13) < .05;
         }""", arg=height)
         page.wait_for_timeout(900)
+        assert page.evaluate('seekInitialStatus') == 'hidden', 'transient buffering flashed over the frame'
         assert held_parts, 'the next second was not held'
         result = page.evaluate("""() => {
             const video = activeVideos()[0], label = document.querySelector('.cload');
             return {wantedPlay, paused: video.paused, time: video.currentTime,
-                    label: label.hidden ? '' : label.textContent, events: seekPlaybackEvents};
+                    label: label.checkVisibility({visibilityProperty:true}) ? label.textContent : '', events: seekPlaybackEvents};
         }""")
-        assert result['wantedPlay'] and result['paused'] and result['label'] == f'{quality} 准备中…', result
+        assert result['wantedPlay'] and result['paused'] and result['label'] == '缓冲中…', result
         assert not any(name == 'playing' for name, _ in result['events']), result
         assert any(q.get('prime') == ['1'] and q.get('ahead') == ['0'] for q in first_part_requests), first_part_requests
 
@@ -111,7 +118,7 @@ def check_seek_startup_buffer(browser, base, quality):
 
 
 def open_live_overview(browser, base, camera_count, quality='orig', init_script=None):
-    page = browser.new_page(viewport={'width': 1280, 'height': 800})
+    page = browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 800})
     page.add_init_script(f"localStorage.setItem('tsfliveq','{quality}');localStorage.setItem('tsflivecam','all')")
     if init_script:
         page.add_init_script(init_script)
@@ -328,7 +335,7 @@ def check(root, sample, ffmpeg, chrome, mbps, native_hls, entry, quality, viewer
                 stamp = '2026-11-19_10-02-00'
                 latest_cameras = [archive / category / stamp / f'{stamp}-{cam}.mp4' for cam in cams]
                 check_live_regressions(browser, base, latest_cameras)
-            page = browser.new_page(viewport={'width':1280, 'height':800})
+            page = browser.new_page(locale='zh-CN', viewport={'width':1280, 'height':800})
             if mbps:
                 network = page.context.new_cdp_session(page)
                 network.send('Network.enable')
@@ -409,6 +416,11 @@ def check(root, sample, ffmpeg, chrome, mbps, native_hls, entry, quality, viewer
             assert text.count('#EXTINF:') == 60 and '#EXT-X-ENDLIST' in text
         with urlopen(playlist.replace('/playback-preview/', '/sentry-preview/'), timeout=4) as legacy:
             assert legacy.read().decode() == text
+        part = base + '/api/playback-preview/part.mp4?' + urlencode(dict(file=uri, q=quality, part=0, ahead=1))
+        with urlopen(part + '&cache_only=1', timeout=30) as warmed:
+            assert warmed.status == 204 and not warmed.read()
+        with urlopen(part, timeout=4) as media:
+            assert media.status == 200 and len(media.read()) > 0
         frames = subprocess.run([ffmpeg, '-v', 'error', '-ss', '12', '-i', playlist, '-t', '4.2',
                                  '-f', 'framehash', '-'], capture_output=True, check=True, timeout=30)
         assert sum(line.startswith(b'0,') for line in frames.stdout.splitlines()) >= 96

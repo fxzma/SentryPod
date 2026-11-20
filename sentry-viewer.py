@@ -132,7 +132,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.20"
+VIEWER_BUILD = APP_VERSION + "-replay.21"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -1462,6 +1462,10 @@ body.watching { overflow:hidden; }
 .player .vcell video { object-fit:contain; }
 .player .vgrid.one .vcell { cursor:default; }
 .player .clabel { z-index:2; left:10px; top:10px; right:auto; bottom:auto; letter-spacing:.05em; }
+/* Keep the last frame visible during brief decoder and network waits. */
+.player .cload.buffering { inset:auto 8px 8px auto; border-radius:4px; padding:3px 7px;
+  animation:show-buffering 0s .65s backwards; }
+@keyframes show-buffering { from { visibility:hidden; } to { visibility:visible; } }
 .player .cload button { pointer-events:auto; padding:6px; }
 .player .vcell canvas.hold { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none; }
 .player .tpanel.plain #tp-date { display:none; }
@@ -2562,7 +2566,8 @@ function resetPlaybackClock() {
 
 function hasBufferedTime(video, time, through = time) {
   for (let i = 0; i < video.buffered.length; ++i) {
-    if (video.buffered.start(i) <= time && through < video.buffered.end(i)) return true;
+    const end = video.buffered.end(i);
+    if (video.buffered.start(i) <= time && time < end && through <= end + .001) return true;
   }
   return false;
 }
@@ -2707,12 +2712,11 @@ function setCam(cam) {
 
 const hlsPreview = document.createElement('video').canPlayType('application/vnd.apple.mpegurl');
 const PREVIEW_START_SECONDS = 1.5;
-const PREVIEW_SEEK_SECONDS = 3;
-const PREVIEW_HD_START_SECONDS = 6;
+const PREVIEW_HD_START_SECONDS = 2;
 const PREVIEW_HD_RECOVERY_SECONDS = 4;
 const PREVIEW_HD_READ_AHEAD_SECONDS = 12;
-const PREVIEW_SEEK_WAIT_MS = 5500;
-const PREVIEW_HD_WAIT_MS = 8500;
+// After this grace period each ready camera may start independently.
+const OVERVIEW_START_GRACE_MS = 1800;
 function previewMime(quality) {
   return quality === '720p' ? 'video/mp4; codecs="avc1.42C01F"' : 'video/mp4; codecs="avc1.42C01E"';
 }
@@ -2733,12 +2737,7 @@ function hasPreviewLead(video, at = video.currentTime) {
 }
 
 function previewLeadForQuality() {
-  return curQ === '720p' ? PREVIEW_HD_START_SECONDS : PREVIEW_SEEK_SECONDS;
-}
-
-function previewOverviewWait(bufferedStart) {
-  if (!bufferedStart) return 1800;
-  return curQ === '720p' ? PREVIEW_HD_WAIT_MS : PREVIEW_SEEK_WAIT_MS;
+  return curQ === '720p' ? PREVIEW_HD_START_SECONDS : PREVIEW_START_SECONDS;
 }
 
 function previewReadyToPlay(video) {
@@ -2768,7 +2767,7 @@ function previewStream(video, file, seconds, quality, signal, failed) {
   }
   video.dataset.mse = '1';
   video.dataset.startBuffer = '1';
-  if (quality === '720p') video.dataset.previewLead = String(PREVIEW_HD_START_SECONDS);
+  video.dataset.previewLead = String(quality === '720p' ? PREVIEW_HD_START_SECONDS : PREVIEW_START_SECONDS);
   const readAhead = quality === '720p' ? PREVIEW_HD_READ_AHEAD_SECONDS : 5;
   const source = new MediaSource(), url = URL.createObjectURL(source);
   let buffer, timer, fetching = null, fetchingIndex = -1, stopped = false;
@@ -2852,13 +2851,14 @@ function makeVideo() {
 async function prepareNext() {
   const next = curClips[curClipIx + 1];
   if (!next || prefetch) return;
-  if (camSel === 'all') {
-    const hdSentry = !liveMode && libraryCat === 'SentryClips' && curQ === '720p' && supportsPreviewMse(curQ);
-    if (hdSentry || (liveMode && followLatest && curQ !== 'orig')) await prepareNextOverview(next, hdSentry);
+  const files = next.vids.filter(v => camSel === 'all' || v.cam === camSel);
+  if (!files.length) return;
+  if (files.some(usesPreviewParts)) {
+    if (!liveMode || followLatest) await prepareNextParts(files);
     return;
   }
-  const file = next.vids.find(v => v.cam === camSel);
-  if (!file) return;
+  if (camSel === 'all') return;
+  const file = files[0];
   const slot = {file, video: null, quality: curQ};
   prefetch = slot;
   updateDemand(file);
@@ -2867,7 +2867,6 @@ async function prepareNext() {
     while (slot === prefetch && wantedPlay) {
       url = await readySource(file, slot.quality, clipRequest.signal);
       if (url || slot !== prefetch) break;
-      if (usesPreviewParts(file)) return;
       await new Promise(resolve => setTimeout(resolve, 1500));
     }
     if (slot !== prefetch || !url) return;
@@ -2876,25 +2875,33 @@ async function prepareNext() {
   } catch (e) { /* 正式切段时重试。 */ }
 }
 
-async function prepareNextOverview(next, hdSentry) {
+async function prepareNextParts(files) {
+  const hdPreview = curQ === '720p' && supportsPreviewMse(curQ);
   const videos = activeVideos(), end = currentClip().length;
   // 当前各路已经缓存到片尾时才占用转码队列预热下一段。
-  const lead = hdSentry ? PREVIEW_HD_READ_AHEAD_SECONDS : 6;
+  const lead = hdPreview ? PREVIEW_HD_READ_AHEAD_SECONDS : 6;
   if (!videos.length || end - clipOffset > lead * baseRate || videos.some(v => {
     const duration = videoDuration(v);
     return !v.ended && (!duration || !hasBufferedTime(v, v.currentTime, Math.min(end, duration) - 0.08));
   })) return;
   const quality = curQ, transport = supportsPreviewMse(quality) ? 'mp4' : 'ts';
   const controller = new AbortController(), {signal} = controller;
-  prefetch = {controller};
-  for (const file of next.vids.filter(usesPreviewParts)) {
+  const slot = {controller, quality};
+  prefetch = slot;
+  for (const file of files.filter(usesPreviewParts)) {
     if (signal.aborted) return;
     try {
       const parts = await readySource(file, quality, signal, seconds => seconds);
+      if (signal.aborted) return;
+      if (typeof parts === 'string' && camSel !== 'all') {
+        slot.file = file; slot.video = makeVideo(); slot.video.src = parts;
+        slot.video.load();
+        return;
+      }
       if (typeof parts !== 'number' || parts <= 0) continue;
-      const count = hdSentry ? Math.min(Math.max(1, Math.ceil((file.duration - .08) / parts)),
+      const count = hdPreview ? Math.min(Math.max(1, Math.ceil((file.duration - .08) / parts)),
         Math.floor(PREVIEW_HD_START_SECONDS * baseRate / parts) + 1) : 1;
-      const query = new URLSearchParams({file: file.url, q: quality, ahead: '1'});
+      const query = new URLSearchParams({file: file.url, q: quality, ahead: '1', cache_only: '1'});
       for (let index = 0; index < count && !signal.aborted; index++) {
         query.set('part', String(index));
         if (index + 1 === count) query.set('warm', '1');
@@ -2944,7 +2951,8 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false)
   v.dataset.seekTarget = String(offset);
   v.dataset.positioning = '1';
   cell.prepend(v);
-  status.textContent = curQ === 'orig' ? '缓冲中…' : curQ + ' 准备中…';
+  status.classList.add('buffering');
+  status.textContent = '缓冲中…';
   const signal = clipRequest.signal;
   const position = () => {
     if (generation !== renderId) return;
@@ -2981,6 +2989,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false)
   v.onended = () => {
     if (generation !== renderId) return;
     if (v.duration + 0.08 < currentClip().length) {
+      status.classList.remove('buffering');
       status.textContent = '此时段无画面'; status.hidden = false;
     }
     tick();
@@ -2988,6 +2997,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false)
   const failed = () => {
     if (generation !== renderId) return;
     v.dataset.loadFailed = '1';
+    status.classList.remove('buffering');
     status.hidden = false;
     status.textContent = curQ === 'orig' ? '画面加载失败' : curQ + ' 暂不可用';
     const retry = document.createElement('button'); retry.textContent = '重试';
@@ -3031,7 +3041,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false) {
   curClipIx = ix; cur = group.event; clipOffset = offset; atEnd = false;
   resetPlaybackClock();
   overviewStartUntil = camSel === 'all' && group.vids.some(usesPreviewParts)
-    ? performance.now() + previewOverviewWait((seekStartup || curQ === '720p') && supportsPreviewMse(curQ)) : 0;
+    ? performance.now() + OVERVIEW_START_GRACE_MS : 0;
   updateDemand();
   lastTick = performance.now();
   const grid = byId('vgrid');
@@ -3859,7 +3869,7 @@ function seekWall(target, direction = 1) {
     const needsParts = videos.some(v => v.dataset.mse ? !hasPreviewLead(v, offset)
       : v.dataset.parts && !hasBufferedTime(v, offset));
     if (wantedPlay && camSel === 'all' && needsParts) {
-      overviewStartUntil = performance.now() + previewOverviewWait(videos.some(v => v.dataset.mse));
+      overviewStartUntil = performance.now() + OVERVIEW_START_GRACE_MS;
       videos.forEach(v => v.pause());
     }
     videos.forEach(v => {
@@ -3869,7 +3879,8 @@ function seekWall(target, direction = 1) {
       if (v.dataset.mse && !hasPreviewLead(v, offset)) {
         v.dataset.startBuffer = '1';
         v.pause();
-        status.textContent = curQ + ' 准备中…';
+        status.classList.add('buffering');
+        status.textContent = '缓冲中…';
       } else delete v.dataset.startBuffer;
       v.currentTime = Math.min(offset, v.duration);
       status.hidden = !v.dataset.startBuffer;
@@ -8100,7 +8111,9 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
     seconds = PREVIEW_PART_SECONDS
     end = max(1, math.ceil((duration - .08) / seconds))
     fast_hd = quality == '720p'
-    batch_size = (8 if startup_boost else 6) if fast_hd else 4
+    # The HTTP response is released when the batch finishes. A short first batch
+    # supplies the seek target and runway without delaying other visible cameras.
+    batch_size = 3 if startup_boost else (6 if fast_hd else 4)
     count = min(batch_size if ahead and not warm else 1, end - index)
     for step in range(1, count):
         if os.path.isfile("%s%d.%s" % (prefix, index + step, transport)):
@@ -9440,6 +9453,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if data is None:
             return self._send(503, b"preview unavailable", "text/plain")
+        if query.get("cache_only") == ["1"]:
+            # The next clip will request these bytes when its decoder is attached.
+            self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
         self._send(200, data, "video/mp2t" if transport == "ts" else "video/mp4")
 
     # ---- 认证 ----
