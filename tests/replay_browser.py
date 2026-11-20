@@ -75,9 +75,11 @@ def check_overview_scrubbing(browser, base, viewer, archive, event, key, ffmpeg)
         Math.abs(v.currentTime-.35)<.1).length===2""")
     page.get_by_role('button', name='播放', exact=True).click()
     drag(1.5)
+    page.wait_for_timeout(2200)
+    assert page.evaluate("curClipIx===0 && wantedPlay && activeVideos().every(v=>v.paused)"), 'overview advanced past pending cameras'
+    ready.update(('back','right_repeater'))
     page.wait_for_function("curClipIx===1 && wantedPlay", timeout=4000)
     page.get_by_role('button', name='暂停', exact=True).click()
-    ready.update(('back','right_repeater'))
     drag(4.6)
     drag(.7)
     page.wait_for_function("""curClipIx===0 && activeVideos().length===4 && activeVideos().every(

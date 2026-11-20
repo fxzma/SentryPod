@@ -137,12 +137,8 @@ def check_stalled_live_camera(browser, base):
             const [stalled, ...healthy] = activeVideos();
             stalled.pause();
             const stoppedAt = stalled.currentTime;
-            // A paused decoder can still look ready to the application while it stops advancing.
-            Object.defineProperties(stalled, {
-                paused: {get: () => false},
-                readyState: {get: () => HTMLMediaElement.HAVE_ENOUGH_DATA},
-                currentTime: {get: () => stoppedAt, set: () => {}}
-            });
+            Object.defineProperty(stalled, 'readyState', {configurable:true, get: () => 2});
+            stalled.dispatchEvent(new Event('waiting'));
             const timeline = () => Number(document.getElementById('seek').value);
             const start = timeline(), startTimes = healthy.map(v => v.currentTime);
             let previous = start, regressed = false;
@@ -156,8 +152,17 @@ def check_stalled_live_camera(browser, base):
             return {timelineDelta: timeline() - start, regressed, stoppedAt,
                 advancing: healthy.map((v, i) => v.currentTime - startTimes[i])};
         }""")
-        assert not result['regressed'] and result['timelineDelta'] > 1.2, result
-        assert min(result['advancing']) > 1.2, result
+        assert abs(result['timelineDelta']) < .2, result
+        assert max(result['advancing']) < .2, result
+        page.get_by_role('button', name='暂停', exact=True).click()
+        page.evaluate("delete activeVideos()[0].readyState")
+        page.wait_for_timeout(400)
+        assert page.evaluate("!wantedPlay && activeVideos().every(v=>v.paused)")
+        page.get_by_role('button', name='播放', exact=True).click()
+        page.wait_for_function("activeVideos().every(v => !v.paused && !v.seeking)")
+        page.wait_for_timeout(900)
+        times = page.evaluate("activeVideos().map(v=>v.currentTime)")
+        assert min(times) > result['stoppedAt'] + .5 and max(times) - min(times) < .15, times
     finally:
         page.close()
 
@@ -217,7 +222,7 @@ def check_live_regressions(browser, base, latest_cameras):
         except AssertionError as error:
             failures.append(f'{name}: {error}')
     assert not failures, '\n'.join(failures)
-    print('Live regressions PASS: playback clock advances and late cameras join without interrupting existing streams')
+    print('Live regressions PASS: all cameras wait for a stalled camera and resume together')
 
 
 def check_live_prefetch(browser, base, root, recent, cameras, short_sample, camera='all'):

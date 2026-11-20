@@ -132,7 +132,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.22"
+VIEWER_BUILD = APP_VERSION + "-replay.23"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -2510,7 +2510,7 @@ let camSel = 'front', baseRate = 1, wantedPlay = false, clipOffset = 0;
 let sessionId = 0, renderId = 0, lastTick = 0, editingSeek = false;
 let prefetch = null, triggerTime = null, libraryCat = '', listScroll = 0;
 let liveMode = false, followLatest = false, atEnd = false;
-let overviewStartUntil = 0;
+let overviewPosition = null;
 let clockVideo = null, videoTimes = new WeakMap();
 let indexRequest = null, clipRequest = null;
 let allCameras = [];
@@ -2715,8 +2715,6 @@ const PREVIEW_START_SECONDS = 1.5;
 const PREVIEW_HD_START_SECONDS = 2;
 const PREVIEW_HD_RECOVERY_SECONDS = 4;
 const PREVIEW_HD_READ_AHEAD_SECONDS = 12;
-// After this grace period each ready camera may start independently.
-const OVERVIEW_START_GRACE_MS = 1800;
 function previewMime(quality) {
   return quality === '720p' ? 'video/mp4; codecs="avc1.42C01F"' : 'video/mp4; codecs="avc1.42C01E"';
 }
@@ -2941,8 +2939,44 @@ async function cachePreviewFiles(files, slot, offset, nextClip) {
   }
 }
 
-function tryPlay(v) {
-  if (!wantedPlay || overviewStartUntil || v.ended || v.error || v.dataset.loadFailed ||
+function holdOverview() {
+  if (camSel !== 'all' || !wantedPlay) return;
+  const videos = activeVideos();
+  if (overviewPosition === null) {
+    const times = videos.filter(v => !v.ended && !v.dataset.positioning && v.readyState >= 1).map(v => v.currentTime);
+    overviewPosition = times.length ? Math.min(...times) : clipOffset;
+    clipOffset = overviewPosition;
+    resetPlaybackClock();
+  }
+  videos.forEach(v => v.pause());
+}
+
+function syncOverview(videos) {
+  const playing = videos.filter(v => !v.ended && !v.dataset.outside);
+  if (!playing.length) return true;
+  const times = playing.map(v => v.currentTime);
+  if (playing.some(v => v.paused || v.seeking || v.dataset.positioning || v.dataset.startBuffer ||
+      v.error || v.dataset.loadFailed || (v.readyState < 3 && v.duration - v.currentTime > .08)) ||
+      Math.max(...times) - Math.min(...times) > .15) holdOverview();
+  if (overviewPosition === null) return true;
+  for (const v of playing) {
+    if (v.readyState >= 1 && !v.dataset.positioning && !v.seeking &&
+        Math.abs(v.currentTime - overviewPosition) > .04) {
+      v.dataset.seekTarget = String(overviewPosition);
+      v.currentTime = overviewPosition;
+    }
+  }
+  if (playing.some(v => v.error || v.dataset.loadFailed || v.seeking || v.dataset.positioning ||
+      v.readyState < 2 || (v.dataset.mse ? !hasPreviewLead(v) :
+        v.readyState < 3 && v.duration - v.currentTime > .08))) return false;
+  overviewPosition = null;
+  resetPlaybackClock();
+  playing.forEach(v => tryPlay(v, true));
+  return true;
+}
+
+function tryPlay(v, synchronized = false) {
+  if (!wantedPlay || (camSel === 'all' && synchronized !== true) || v.ended || v.error || v.dataset.loadFailed ||
       v.dataset.outside || !v.getAttribute('src')) return;
   if (v.dataset.startBuffer) {
     if (!previewReadyToPlay(v)) {
@@ -3007,9 +3041,11 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false)
     if (!v.dataset.outside && (!v.dataset.startBuffer || !wantedPlay)) status.hidden = true;
   };
   v.onwaiting = () => {
-    if (v.dataset.startBuffer || (v.dataset.mse && v.seeking) || !wantedPlay) return;
+    if (!wantedPlay) return;
+    if (camSel === 'all') holdOverview();
+    if (v.dataset.startBuffer || (v.dataset.mse && v.seeking)) return;
     status.textContent = '缓冲中…'; status.hidden = false;
-    if (v.dataset.mse && !v.paused) {
+    if (v.dataset.mse) {
       v.dataset.startBuffer = '1';
       v.pause();
     }
@@ -3068,8 +3104,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false) {
   }
   curClipIx = ix; cur = group.event; clipOffset = offset; atEnd = false;
   resetPlaybackClock();
-  overviewStartUntil = camSel === 'all' && group.vids.some(usesPreviewParts)
-    ? performance.now() + OVERVIEW_START_GRACE_MS : 0;
+  overviewPosition = camSel === 'all' ? offset : null;
   updateDemand();
   lastTick = performance.now();
   const grid = byId('vgrid');
@@ -3904,9 +3939,10 @@ function seekWall(target, direction = 1) {
     const needsParts = videos.some(v => v.dataset.mse ? !hasPreviewLead(v, offset)
       : v.dataset.parts && !hasBufferedTime(v, offset));
     if (wantedPlay && camSel === 'all' && needsParts) {
-      overviewStartUntil = performance.now() + OVERVIEW_START_GRACE_MS;
+      overviewPosition = offset;
       videos.forEach(v => v.pause());
     }
+    if (camSel === 'all' && overviewPosition !== null) overviewPosition = offset;
     videos.forEach(v => {
       v.dataset.seekTarget = String(offset);
       if (v.readyState < 1 || v.dataset.positioning) return;
@@ -3943,11 +3979,9 @@ function tick() {
   const now = performance.now(), elapsed = (now - lastTick) / 1000;
   lastTick = now;
   const videos = activeVideos();
-  if (overviewStartUntil && (now >= overviewStartUntil || videos.every(v =>
-      v.dataset.loadFailed || v.error || (v.readyState >= 2 && !v.seeking && !v.dataset.positioning &&
-        (!v.dataset.startBuffer || previewReadyToPlay(v)))))) {
-    overviewStartUntil = 0;
-    videos.forEach(tryPlay);
+  if (wantedPlay && camSel === 'all' && !syncOverview(videos)) {
+    updateControls(); updateHud(clipOffset);
+    return;
   }
   const advancing = [];
   for (const v of videos) {
@@ -4034,7 +4068,7 @@ function closePlayback() {
   if (indexRequest) indexRequest.abort();
   if (clipRequest) clipRequest.abort();
   clearInterval(syncTimer); clearInterval(liveTimer);
-  liveReading = false; atEnd = false; wantedPlay = false; editingSeek = false; overviewStartUntil = 0;
+  liveReading = false; atEnd = false; wantedPlay = false; editingSeek = false; overviewPosition = null;
   resetPlaybackClock();
   activeVideos().forEach(v => { v.onended = v.onerror = null; releaseVideo(v); });
   dropPrefetch();
