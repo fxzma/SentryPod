@@ -13,6 +13,7 @@ import tempfile
 import threading
 import types
 import zipfile
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from playwright.sync_api import TimeoutError as BrowserTimeout, expect, sync_playwright
@@ -193,6 +194,40 @@ def check_review_fixes(browser, base, key):
         page.close()
 
 
+def check_drive_trips(browser, base, key):
+    page = browser.new_page(viewport={"width": 1280, "height": 800}, locale="zh-CN")
+    try:
+        # A date-filtered library must not reopen other days or unrelated trips.
+        page.goto(base + "/?" + urlencode(dict(cat="DriveClips", date=key(0)[:10])))
+        expect(page.locator("#grid .card")).to_have_count(2)
+        expect(page.locator("#grid .card .tm").last).to_contain_text("–")
+        page.locator("#grid .card").last.click()
+        page.wait_for_function("libraryCat==='DriveClips' && curClips.length===2 && curClipIx===1")
+        assert page.evaluate("Number(document.getElementById('seek').max)") == 5
+        assert page.locator("#track-bands .gap").count() == 0
+        expect(page.locator("#watch-items button")).to_have_count(2)
+        expect(page.locator("#watch-items button.selected")).to_have_count(1)
+        page.wait_for_function("atEnd&&!wantedPlay", timeout=6000)
+        assert page.evaluate("cur.name") == key(3)
+        # Export must continue using the active minute's physical folder.
+        page.locator(".pdl").click()
+        with page.expect_download() as downloaded:
+            page.locator("#expp").get_by_role("button", name="打包zip").click()
+        with zipfile.ZipFile(downloaded.value.path()) as archive:
+            assert archive.namelist() == [f"{key(3)}/{key(3)}-front.mp4"]
+        # Previously shared minute links still land on that minute in its trip.
+        page.goto(base + "/?" + urlencode(dict(ev=f"DriveClips/{key(3)}")))
+        page.wait_for_function("curClips.length===2 && curClipIx===1")
+        assert page.evaluate("currentClip().key") == key(3)
+        # Other trips are available as separate selections.
+        page.locator("#watch-items button").first.click()
+        page.wait_for_function("curClips.length===1")
+        assert page.evaluate("currentClip().key") == key(86400)
+        print("Drive trips PASS: date filter, short seams, natural end, clip export and old links")
+    finally:
+        page.close()
+
+
 def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
     archive = root / "archive"
     os.environ.update(TSF_ARCHIVE=str(archive), TSF_CACHE=str(root / "cache"),
@@ -244,7 +279,7 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
     record("SavedClips", key(6), 0, "front")
     record("SavedClips", key(6), 1, "front")
     if "DriveClips" in viewer.CATS:
-        for second in (0, 2):
+        for second in (0, 3, 40, 86400):
             record("DriveClips", key(second), second, "front")
     for cam in ("back", "left_repeater", "right_repeater", "left_pillar", "right_pillar"):
         record("SavedClips", key(6), 1, cam)
@@ -431,6 +466,7 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
                 print("10 x 60 s, 1280x960 H.264, original playback at 4x: PASS")
             assert not errors, errors
             check_overview_scrubbing(browser, base, viewer, archive, event, key, ffmpeg)
+            check_drive_trips(browser, base, key)
             browser.close()
     finally:
         server.shutdown()

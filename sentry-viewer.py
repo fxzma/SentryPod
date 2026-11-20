@@ -132,7 +132,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.25"
+VIEWER_BUILD = APP_VERSION + "-replay.26"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -2102,6 +2102,7 @@ function fmtFull(n) {
 /* 事件展示时间: 有 event.json 就用触发时刻, 否则退回目录名
    (目录名是录制收尾时间, 常在触发之后几十秒, 直接显示会让人以为定位错了) */
 function evTime(ev) {
+  if (ev && ev.end) return fmtFull(ev.name) + '–' + ev.end.slice(11, 19).replace(/-/g, ':');
   const m = String((ev && ev.meta && ev.meta.timestamp) || '')
     .match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/);
   if (m) return `${m[1]}/${m[2]}/${m[3]} ${m[4]}:${m[5]}:${m[6]}`;
@@ -2201,14 +2202,15 @@ function openDeepLink() {
   if (!m) return;
   const keys = Object.keys(data);
   for (const c of keys) {
-    const ev = (data[c] || []).find(e => e.name === m || (c + '/' + e.name) === m);
+    const name = m.startsWith(c + '/') ? m.slice(c.length + 1) : m;
+    const ev = (data[c] || []).find(e => e.name === name || e.clips?.includes(name));
     if (!ev) continue;
     const tabs = document.getElementById('tabs');
     [...tabs.children].forEach(b => b.classList.remove('active'));
     const idx = keys.indexOf(c);
     if (tabs.children[idx]) tabs.children[idx].classList.add('active');
     currentCat = c; reasonFilter = 'all'; render(c);
-    openPlayer(ev, false, q.get('cam')).then(ok => { if (ok && q.get('exp') === '1') openExport(); });
+    openPlayer(ev, false, q.get('cam'), name).then(ok => { if (ok && q.get('exp') === '1') openExport(); });
     return;
   }
 }
@@ -2495,7 +2497,7 @@ function render(cat) {
     const tsM = String(mm.timestamp || '').match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
     const tm = tsM ? tsM[4] + ':' + tsM[5]
                    : (ev.name.match(/_(\d{2}-\d{2})/) || [,''])[1].replace('-', ':');
-    const tmTxt = tm ? tm : fmtName(ev.name);
+    const tmTxt = (tm ? tm : fmtName(ev.name)) + (ev.end ? '–' + ev.end.slice(11, 16).replace('-', ':') : '');
     const locationText = [mm.city, mm.street].filter(Boolean).join(' · ');
     const secondary = locationText || fmtSize(ev.size || 0);
     card.innerHTML = th + '<div class="meta"><div class="l1"><span class="rt">' +
@@ -2615,7 +2617,7 @@ function showLibrary(ev) {
   byId('watch-list-title').textContent = t(CATS_NAME[libraryCat] || libraryCat);
   for (const item of items) {
     const button = document.createElement('button');
-    button.classList.toggle('selected', !!ev && item.name === ev.name);
+    button.classList.toggle('selected', !!ev && item.name === (ev.trip || ev.name));
     const label = document.createElement('strong'), time = document.createElement('small');
     button.dataset.event = item.name;
     label.textContent = reasonLabel((item.meta || {}).reason) || t(CATS_NAME[libraryCat]);
@@ -2638,7 +2640,7 @@ async function fetchTimeline(category, name, signal) {
   return timelineOf(await response.json());
 }
 
-async function openPlayer(ev, live = false, camera = '') {
+async function openPlayer(ev, live = false, camera = '', clipName = '') {
   const firstOpen = !byId('player').classList.contains('open');
   if (firstOpen) listScroll = window.scrollY;
   closePlayback();
@@ -2660,7 +2662,7 @@ async function openPlayer(ev, live = false, camera = '') {
   showLibrary(ev);
   indexRequest = new AbortController();
   try {
-    const groups = await fetchTimeline(libraryCat, ev && ev.name, indexRequest.signal);
+    const groups = await fetchTimeline(libraryCat, clipName || (ev && ev.name), indexRequest.signal);
     if (ticket !== sessionId) return false;
     curClips = groups;
     if (live) liveRestart();
@@ -2669,7 +2671,7 @@ async function openPlayer(ev, live = false, camera = '') {
       return false;
     }
     updateCameras();
-    const initial = live ? curClips[curClips.length - 1] : curClips.find(c => c.event.name === ev.name) || curClips[0];
+    const initial = live ? curClips[curClips.length - 1] : curClips.find(c => c.event.name === (clipName || ev.name)) || curClips[0];
     const stamp = live ? '' : (ev.meta || {}).timestamp;
     const seconds = stamp && clipEpoch(String(stamp).replace('T', '_').slice(0, 19).replace(/:(\d\d)/g, '-$1')) / 1000;
     triggerTime = seconds && curClips.some(c => seconds >= c.start && seconds < c.start + c.length) ? seconds : null;
@@ -3103,8 +3105,9 @@ function showClip(ix, offset, continuous = false, seekStartup = false) {
   clipRequest = new AbortController();
   const generation = ++renderId;
   const group = curClips[ix];
-  if (!cur || cur.name !== group.event.name) {
-    byId('watch-items').querySelectorAll('button').forEach(b => b.classList.toggle('selected', b.dataset.event === group.event.name));
+  const eventName = group.event.trip || group.event.name;
+  if (!cur || (cur.trip || cur.name) !== eventName) {
+    byId('watch-items').querySelectorAll('button').forEach(b => b.classList.toggle('selected', b.dataset.event === eventName));
   }
   curClipIx = ix; cur = group.event; clipOffset = offset; atEnd = false;
   resetPlaybackClock();
@@ -3189,7 +3192,8 @@ function drawTimeline() {
   };
   curClips.forEach((c, i) => {
     const next = curClips[i + 1];
-    if (next && next.start > c.start + c.length + 0.05) mark(c.start + c.length, next.start - c.start - c.length, 'gap');
+    const gapTolerance = libraryCat === 'DriveClips' ? 2 : 0.05;
+    if (next && next.start > c.start + c.length + gapTolerance) mark(c.start + c.length, next.start - c.start - c.length, 'gap');
   });
   const trigger = byId('trigger-marker');
   trigger.hidden = triggerTime === null;
@@ -3924,7 +3928,7 @@ function seekWall(target, direction = 1) {
   if (ix > 0 && curClips[ix].start > target) {
     const previous = curClips[ix - 1];
     const gap = curClips[ix].start - previous.start - previous.length;
-    if (gap > 0.5) toast('跳过缺录 ' + Math.round(gap) + ' 秒');
+    if (gap > (libraryCat === 'DriveClips' ? 2 : 0.5)) toast('跳过缺录 ' + Math.round(gap) + ' 秒');
     if (direction < 0) {
       ix -= 1;
       offset = Math.max(0, previous.length - 0.1);
@@ -3975,7 +3979,7 @@ function advanceClip() {
     updateControls(); return;
   }
   const gap = next.start - old.start - old.length;
-  if (gap > 0.5) toast('跳过缺录 ' + Math.round(gap) + ' 秒');
+  if (gap > (libraryCat === 'DriveClips' ? 2 : 0.5)) toast('跳过缺录 ' + Math.round(gap) + ' 秒');
   showClip(curClipIx + 1, 0, true);
 }
 
@@ -4990,7 +4994,25 @@ def movie_duration(path, size, mtime_ns):
     return None
 
 
-def list_events(category=None, event=None, durations=False):
+def drive_groups(events):
+    """Group existing drive clips by recording continuity and starting date."""
+    groups = []
+    for event in sorted(events, key=lambda item: item["name"]):
+        start = _ev_dt(event["name"])
+        duration = max((video.get("duration") or 0 for video in event["videos"]), default=0) or 60
+        end = start + datetime.timedelta(seconds=duration) if start else None
+        previous = groups[-1] if groups else None
+        if (previous is None or start is None or previous["end"] is None
+                or event["name"][:10] != previous["events"][0]["name"][:10]
+                or start > previous["end"] + datetime.timedelta(seconds=DRIVE_MAX_GAP)):
+            groups.append({"events": [event], "end": end})
+        else:
+            previous["events"].append(event)
+            previous["end"] = max(previous["end"], end)
+    return list(reversed(groups))
+
+
+def list_events(category=None, event=None, durations=False, trips=False):
     out = {}
     for cat in ([category] if category in CATS else CATS):
         base = os.path.join(ARCHIVE, cat)
@@ -5014,7 +5036,7 @@ def list_events(category=None, event=None, durations=False):
                             path = os.path.join(d, f)
                             stat = os.stat(path)
                             total += stat.st_size
-                            if durations:
+                            if durations or cat == "DriveClips":
                                 vids[-1]["duration"] = movie_duration(path, stat.st_size, stat.st_mtime_ns)
                         except OSError:
                             pass
@@ -5027,6 +5049,16 @@ def list_events(category=None, event=None, durations=False):
                     except Exception:
                         meta = {}
                 events.append({"name": name, "videos": vids, "size": total, "meta": meta})
+        if cat == "DriveClips" and trips:
+            summaries = []
+            for group in drive_groups(events):
+                members = group["events"]
+                summaries.append({"name": members[0]["name"], "meta": members[0]["meta"],
+                                  "videos": [video for member in members for video in member["videos"]],
+                                  "size": sum(member["size"] for member in members),
+                                  "clips": [member["name"] for member in members],
+                                  "end": group["end"].strftime("%Y-%m-%d_%H-%M-%S") if group["end"] else ""})
+            events = summaries
         out[cat] = events
     return out
 
@@ -9983,10 +10015,16 @@ class Handler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             cat = query.get("cat", [""])[0]
             event = query.get("event", [""])[0]
-            if cat not in CATS or (cat not in ("RecentClips", "DriveClips") and not event):
+            if cat not in CATS or (cat != "RecentClips" and not event):
                 self._json({"error": "invalid category or event"}, 400)
                 return
-            self._json(list_events(cat, None if cat in ("RecentClips", "DriveClips") else event, True)[cat])
+            events = list_events(cat, None if cat in ("RecentClips", "DriveClips") else event, True)[cat]
+            if cat == "DriveClips":
+                selected = next((group for group in drive_groups(events)
+                                 if any(member["name"] == event for member in group["events"])), None)
+                events = ([dict(member, trip=selected["events"][0]["name"]) for member in selected["events"]]
+                          if selected else [])
+            self._json(events)
         elif re.fullmatch(r"/api/(?:playback-preview|sentry-preview)/(?:part\.mp4|part\.ts|index\.m3u8)", path):
             try:
                 self._playback_preview(path)
@@ -10009,7 +10047,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json({"state": state})
         elif path == "/api/events":
-            self._json(list_events())
+            self._json(list_events(trips=True))
         elif path == "/api/live/ready":
             self._serve_live_ready()
         elif path == "/api/live/status":
