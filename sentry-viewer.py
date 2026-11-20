@@ -16,6 +16,7 @@ import math
 import shutil
 import signal
 import struct
+import statistics
 import subprocess
 import threading
 import time
@@ -132,7 +133,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.29"
+VIEWER_BUILD = APP_VERSION + "-replay.30"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -1483,7 +1484,7 @@ body.watching { overflow:hidden; }
 .timeline { position:relative; height:36px; display:flex; align-items:center; }
 #track-bands { position:absolute; left:8px; right:8px; height:6px; border-radius:3px; background:linear-gradient(to right,var(--play-accent) var(--played,0%),var(--muted2) var(--played,0%)); pointer-events:none; }
 #track-bands i { position:absolute; inset-block:0; }
-#track-bands .gap { min-width:2px; max-width:8px; background:#fff; }
+#track-bands .gap { min-width:1px; max-width:8px; background:#fff; }
 #track-bands .trigger { height:13px; top:-4px; width:3px; border-radius:1px; background:#e65050; }
 #seek { position:relative; width:100%; height:36px; margin:0; cursor:pointer; appearance:none; -webkit-appearance:none; background:transparent; }
 #seek::-webkit-slider-runnable-track { background:transparent; height:6px; }
@@ -3179,22 +3180,34 @@ function renderSegmentButtons() {
   }
 }
 
+function timelineGapSummary(group) {
+  const files = group.vids.filter(v => (camSel === 'all' || v.cam === camSel) &&
+    v.gap_before?.minimum > 0.5 && v.gap_before.seconds > 0.5);
+  if (!files.length) return null;
+  const label = files.map(file => {
+    const gap = file.gap_before;
+    const seconds = gap.basis === 'sequence' ? Number(gap.seconds.toFixed(2)) : Math.round(gap.seconds);
+    return (camSel === 'all' ? camLabel(file.cam) + ' ' : '') + '缺录约 ' + seconds + ' 秒';
+  }).join(' · ');
+  return {seconds: Math.max(...files.map(file => file.gap_before.seconds)), label};
+}
+
 function drawTimeline() {
   if (!curClips.length) return;
   const start = curClips[0].start, last = curClips[curClips.length - 1];
   const span = last.start + last.length - start;
   const range = byId('seek'); range.disabled = false; range.max = span; range.removeAttribute('title');
   const bands = byId('track-bands'); bands.replaceChildren();
-  const mark = (left, width, cls) => {
+  const mark = (left, width, cls, label = '') => {
     const band = document.createElement('i'); band.className = cls;
     band.style.left = (left - start) / span * 100 + '%';
     if (width) band.style.width = width / span * 100 + '%';
-    if (cls === 'gap') band.title = '缺录 ' + Number(width.toFixed(2)) + ' 秒';
+    if (label) band.title = label;
     bands.append(band);
   };
-  curClips.forEach((c, i) => {
-    const next = curClips[i + 1];
-    if (next && next.start > c.start + c.length + 0.05) mark(c.start + c.length, next.start - c.start - c.length, 'gap');
+  curClips.forEach(c => {
+    const gap = timelineGapSummary(c);
+    if (gap) mark(Math.max(start, c.start - gap.seconds), gap.seconds, 'gap', gap.label);
   });
   const trigger = byId('trigger-marker');
   trigger.hidden = triggerTime === null;
@@ -3935,8 +3948,8 @@ function seekWall(target, direction = 1) {
   let {ix, offset} = locateWall(target);
   if (ix > 0 && curClips[ix].start > target) {
     const previous = curClips[ix - 1];
-    const gap = curClips[ix].start - previous.start - previous.length;
-    if (gap > (libraryCat === 'DriveClips' ? 2 : 0.5)) toast('跳过缺录 ' + Math.round(gap) + ' 秒');
+    const gap = timelineGapSummary(curClips[ix]);
+    if (gap) toast('跳过 ' + gap.label);
     if (direction < 0) {
       ix -= 1;
       offset = Math.max(0, previous.length - 0.1);
@@ -3986,8 +3999,8 @@ function advanceClip() {
     if (!(liveMode && followLatest)) wantedPlay = false;
     updateControls(); return;
   }
-  const gap = next.start - old.start - old.length;
-  if (gap > (libraryCat === 'DriveClips' ? 2 : 0.5)) toast('跳过缺录 ' + Math.round(gap) + ' 秒');
+  const gap = timelineGapSummary(next);
+  if (gap) toast('跳过 ' + gap.label);
   showClip(curClipIx + 1, 0, true);
 }
 
@@ -5085,6 +5098,51 @@ def list_events(category=None, event=None, durations=False, trips=False):
             events = summaries
         out[cat] = events
     return out
+
+
+def recording_gap(before, after, interval, duration):
+    """Use a stable camera sequence, otherwise a conservative whole-second clock bound."""
+    if not duration or not math.isfinite(duration) or interval <= 0:
+        return {"basis": "unknown"}
+    clock_gap = interval - duration
+    if before and after:
+        missing = after["first"] - before["last"] - 1
+        first_step, last_step = after["head_step"], before["tail_step"]
+        if missing >= 0 and max(first_step, last_step) <= min(first_step, last_step) * 1.2:
+            seconds = missing * (first_step + last_step) / 2
+            # Filenames have one-second resolution. Reject resets, pauses and unrelated recordings.
+            if abs(seconds - clock_gap) <= 1 + max(first_step, last_step) * 2:
+                return {"basis": "sequence", "seconds": seconds, "minimum": seconds,
+                        "missing_frames": missing}
+    minimum = clock_gap - 1
+    if minimum > .5:
+        return {"basis": "clock", "seconds": clock_gap, "minimum": minimum}
+    return {"basis": "unknown"}
+
+
+def annotate_timeline_gaps(events):
+    previous = {}
+    videos = sorted((video for event in events for video in event["videos"]), key=lambda video: video["f"])
+    for video in videos:
+        key = video["f"][:19]
+        start = _ev_dt(key)
+        if not start:
+            continue
+        info = None
+        name = playback_archive_name(video["url"])
+        path = safe_archive_path(name) if name else None
+        if path:
+            try:
+                stat = os.stat(path)
+                info = clip_continuity(path, stat.st_size, stat.st_mtime_ns)
+            except OSError:
+                pass
+        prior = previous.get(video["cam"])
+        if prior:
+            prior_video, prior_start, prior_info = prior
+            gap = recording_gap(prior_info, info, (start - prior_start).total_seconds(), prior_video.get("duration"))
+            video["gap_before"] = dict(gap, previous=prior_video["f"][:19])
+        previous[video["cam"]] = (video, start, info)
 
 
 def _map_archive(p):
@@ -9085,7 +9143,7 @@ def _strip_emulation(b):
     return bytes(out)
 
 
-def _mp4_video_samples(fp, max_samples=4000, with_duration=False):
+def _mp4_video_samples(fp, max_samples=4000, with_duration=False, with_timing=False):
     """解析 moov, 返回 [(offset, size), ...] 与 lenSize; 失败返回 None"""
     with open(fp, "rb") as f:
         d = f.read(4096)
@@ -9178,6 +9236,8 @@ def _mp4_video_samples(fp, max_samples=4000, with_duration=False):
             stbl = r3
             break
     if not stbl:
+        if with_timing:
+            return None
         return ([], 0, duration) if with_duration else None
     s, e = stbl
     stsd = find1(b"stsd", s, e)
@@ -9213,6 +9273,34 @@ def _mp4_video_samples(fp, max_samples=4000, with_duration=False):
             offs.append((o, sizes[si]))
             o += sizes[si]
             si += 1
+    if with_timing:
+        # A truncated sample index, reordered frames or trimmed media cannot establish an edge sequence.
+        mdhd, stts, ctts = find1(b"mdhd", r[0], r[1]), find1(b"stts", s, e), find1(b"ctts", s, e)
+        if len(offs) != n or not mdhd or not stts or ctts or moov[mdhd[0]] not in (0, 1):
+            return None
+        scale = struct.unpack_from(">I", moov, mdhd[0] + (20 if moov[mdhd[0]] else 12))[0]
+        if not scale:
+            return None
+        edts = find1(b"edts", ts, te)
+        elst = find1(b"elst", *edts) if edts else None
+        if elst:
+            version = moov[elst[0]]
+            entries = struct.unpack_from(">I", moov, elst[0] + 4)[0]
+            if version not in (0, 1) or entries != 1:
+                return None
+            media_time = struct.unpack_from(">q" if version else ">i", moov, elst[0] + (16 if version else 12))[0]
+            if media_time != 0:
+                return None
+        deltas = []
+        count = struct.unpack_from(">I", moov, stts[0] + 4)[0]
+        for index in range(count):
+            samples, ticks = struct.unpack_from(">II", moov, stts[0] + 8 + index * 8)
+            if samples > n - len(deltas):
+                return None
+            deltas.extend([ticks / scale] * samples)
+        if len(deltas) != n:
+            return None
+        return offs, len_size, deltas
     return (offs, len_size, duration) if with_duration else (offs, len_size)
 
 
@@ -9226,6 +9314,59 @@ def _tesla_sei(nal):
             return _pb_decode(_strip_emulation(nal[i + 1:-1]))
         break
     return None
+
+
+@lru_cache(maxsize=4096)
+def clip_continuity(path, size, mtime_ns):
+    """Read original edge SEI and sample timing, without decoding or transcoding."""
+    try:
+        indexed = _mp4_video_samples(path, with_timing=True)
+        if not indexed:
+            return None
+        offsets, prefix, deltas = indexed
+        if len(offsets) < 8:
+            return None
+        edges = []
+        with open(path, "rb") as stream:
+            for indexes in (range(min(32, len(offsets))), range(max(0, len(offsets) - 32), len(offsets))):
+                sequences = []
+                for index in indexes:
+                    pos, length = offsets[index]
+                    end = pos + length
+                    sequence = None
+                    while pos + prefix < end:
+                        stream.seek(pos)
+                        header = stream.read(prefix + 1)
+                        if len(header) != prefix + 1:
+                            return None
+                        length = int.from_bytes(header[:prefix], "big")
+                        payload = pos + prefix
+                        pos = payload + length
+                        if not length or pos > end:
+                            return None
+                        if header[-1] & 31 != 6 or length > 65536:
+                            continue
+                        stream.seek(payload)
+                        message = _tesla_sei(stream.read(length))
+                        if message and message.get(1) == 1:
+                            sequence = message.get(3, 0)
+                            break
+                    if not isinstance(sequence, int) or sequence < 0:
+                        return None
+                    sequences.append(sequence)
+                if any(b != a + 1 for a, b in zip(sequences, sequences[1:])):
+                    return None
+                steps = [deltas[i] for i in indexes if deltas[i] > 0]
+                if len(steps) < 7:
+                    return None
+                step = statistics.median(steps)
+                if not .005 <= step <= 1:
+                    return None
+                edges.append((sequences[0], sequences[-1], step))
+        return {"first": edges[0][0], "last": edges[1][1],
+                "head_step": edges[0][2], "tail_step": edges[1][2]}
+    except (OSError, IndexError, TypeError, ValueError, struct.error):
+        return None
 
 
 def drive_clip_gears(path):
@@ -10048,6 +10189,7 @@ class Handler(BaseHTTPRequestHandler):
                                  if any(member["name"] == event for member in group["events"])), None)
                 events = ([dict(member, trip=selected["events"][0]["name"]) for member in selected["events"]]
                           if selected else [])
+            annotate_timeline_gaps(events)
             self._json(events)
         elif re.fullmatch(r"/api/(?:playback-preview|sentry-preview)/(?:part\.mp4|part\.ts|index\.m3u8)", path):
             try:

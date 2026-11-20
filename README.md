@@ -12,9 +12,15 @@
 
 ## 行驶归档
 
-行驶归档按录像连续性分组：相邻片段间隔超过 10 秒，或片段起始日期改变时，另起一组。列表显示每组起止时间，播放、拖动和预加载均限定在所选组内，播完后停止。所有播放页面统一用与进度条等高的白色实心竖条标记超过 0.05 秒的缺录，宽度按缺失时长占时间轴的比例计算，限制在 2～8 像素；悬停或点击标记可查看缺失秒数，时间轴仍保留实际录像时间。
+行驶归档按录像连续性分组：相邻片段间隔超过 10 秒，或片段起始日期改变时，另起一组。列表显示每组起止时间，播放、拖动和预加载均限定在所选组内，播完后停止。
+
+缺录按各摄像头分别判断，优先读取原片首尾的 Tesla 帧序号和实际帧间隔。序号不连续时估算缺失时长；序号重置、异常或帧率变化明显时不强行匹配。无可靠帧序号时，用文件名和片长估算明显断档，并扣除一秒的时间精度不确定量后判断，无法确认的小接缝不标记。该方法无法保证识别无帧序号录像中的所有亚秒缺失。
+
+所有播放页面只标记超过 0.5 秒的缺录，使用与进度条等高的白色实心竖条，宽度按时长比例限制在 1～8 像素。单路只显示该摄像头的缺口，全览汇总各路缺口，悬停或轻点可查看估计时长及对应摄像头。元数据读取结果缓存在服务内存中，不转码或改写原片；播放时间轴仍保留原有时间定位。
 
 分组不移动或改写原视频。旧片段直达链接会定位到所属组中的原片段，下载和导出仍针对当前片段。`/api/events` 中的行驶归档条目增加 `clips`（原目录名列表）和 `end`（结束时间）；`/api/timeline?cat=DriveClips&event=...` 接受组内任一原目录名，只返回该组片段，必须提供 `event`。
+
+`/api/timeline` 的视频条目可带 `gap_before`：`previous` 为同摄像头的前一片段，`basis` 为 `sequence`（帧序号）、`clock`（粗略时间）或 `unknown`（证据不足）。可用时返回估计秒数 `seconds` 和用于显示阈值的 `minimum`；帧序号结果还包含 `missing_frames`。`unknown` 不代表已经确认录像连续。
 
 ## 在云端继续开发
 
@@ -32,6 +38,7 @@ python3 -B sentry-viewer.py --ota-check
 python3 -B -m unittest discover -s tests -p test_export_regressions.py -v
 python3 -B -m unittest discover -s tests -p test_sentry_resume.py -v
 python3 -B -m unittest discover -s tests -p test_drive_trips.py -v
+python3 -B -m unittest discover -s tests -p test_clip_continuity.py -v
 ```
 
 如需验证页面、时间轴和连续播放，另准备 Python 包 `playwright`、带 H.264 编码器的 FFmpeg，以及支持 H.264 播放的 Chrome。下方命令会生成测试视频，在本机回环地址启动临时查看器并打开浏览器执行回归。

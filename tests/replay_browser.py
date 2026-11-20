@@ -194,6 +194,41 @@ def check_review_fixes(browser, base, key):
         page.close()
 
 
+def check_gap_threshold(browser, base, key):
+    page = browser.new_page(viewport={"width": 1280, "height": 800}, locale="zh-CN", has_touch=True)
+    def timeline(route):
+        response = route.fetch()
+        events = response.json()
+        for event in events:
+            for video in event['videos']:
+                stamp = video['f'][:19]
+                seconds = {key(2): .49, key(4): .5, key(6): .51, key(21): 120}.get(stamp, 0)
+                video['gap_before'] = dict(basis='sequence',seconds=seconds if video['cam']=='front' else 0,
+                                           minimum=seconds if video['cam']=='front' else 0)
+                if stamp == key(21):
+                    # A sparse one-hour timeline also exercises the 1 px minimum and 8 px cap.
+                    video['f'] = key(3600) + video['f'][19:]
+        route.fulfill(response=response,json=events)
+    try:
+        page.route('**/api/timeline?*', timeline)
+        page.goto(base+'/?'+urlencode(dict(ev='SentryClips/'+key(25),cam='front')))
+        page.wait_for_function('curClips.length===10')
+        page.get_by_role('button', name='暂停', exact=True).click()
+        markers = page.locator('#track-bands .gap')
+        expect(markers).to_have_count(2)
+        assert markers.first.bounding_box()['width'] == 1
+        assert markers.last.bounding_box()['width'] == 8
+        assert markers.first.get_attribute('title') == '缺录约 0.51 秒'
+        page.locator('#cambar').get_by_text('后视',exact=True).click()
+        expect(markers).to_have_count(0)
+        page.locator('#cambar').get_by_text('全览',exact=True).click()
+        expect(markers).to_have_count(2)
+        assert markers.first.get_attribute('title') == '前视 缺录约 0.51 秒'
+        print('Gap threshold PASS: 0.49/0.5 excluded, 0.51 included, per-camera overview and 1-8 px bounds')
+    finally:
+        page.close()
+
+
 def check_drive_trips(browser, base, key):
     page = browser.new_page(viewport={"width": 1280, "height": 800}, locale="zh-CN", has_touch=True)
     try:
@@ -204,22 +239,12 @@ def check_drive_trips(browser, base, key):
         page.locator("#grid .card").last.click()
         page.wait_for_function("libraryCat==='DriveClips' && curClips.length===2 && curClipIx===1")
         assert page.evaluate("Number(document.getElementById('seek').max)") == 5
-        expect(page.locator("#track-bands .gap")).to_have_count(1)
-        gap = page.locator("#track-bands .gap").evaluate("""element => ({
-            width:element.getBoundingClientRect().width,
-            track:element.parentElement.getBoundingClientRect().width,
-            image:getComputedStyle(element).backgroundImage
-        })""")
-        assert abs(gap["width"] - min(8, max(2, gap["track"] / 5))) < .1, gap
-        assert gap["image"] == "none", gap
+        # A one-second filename seam without SEI is uncertain, not confirmed missing footage.
+        expect(page.locator("#track-bands .gap")).to_have_count(0)
         expect(page.locator("#watch-items button")).to_have_count(2)
         expect(page.locator("#watch-items button.selected")).to_have_count(1)
         page.wait_for_function("atEnd&&!wantedPlay", timeout=6000)
         assert page.evaluate("cur.name") == key(3)
-        marker = page.locator('#track-bands .gap').bounding_box()
-        page.touchscreen.tap(marker['x'] + marker['width'] / 2, marker['y'] + marker['height'] / 2)
-        expect(page.locator('#toast')).to_have_text('缺录 1 秒')
-        assert page.evaluate('curClipIx===1 && !wantedPlay')
         # Export must continue using the active minute's physical folder.
         page.locator(".pdl").click()
         with page.expect_download() as downloaded:
@@ -319,7 +344,7 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=chrome, headless=True)
             check_review_fixes(browser, base, key)
-            page = browser.new_page(viewport={"width": 1280, "height": 800}, locale="zh-CN")
+            page = browser.new_page(viewport={"width": 1280, "height": 800}, locale="zh-CN", has_touch=True)
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.set_default_timeout(8500)
@@ -338,10 +363,12 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
             assert gap['width'] == 8
             gap_x, gap_y = gap['x'] + gap['width'] / 2, gap['y'] + gap['height'] / 2
             page.mouse.move(gap_x, gap_y)
-            expect(page.locator('#seek')).to_have_attribute('title', '缺录 3 秒')
+            expect(page.locator('#seek')).to_have_attribute('title', '缺录约 3 秒')
             page.mouse.click(gap_x, gap_y)
-            expect(page.locator('#toast')).to_have_text('缺录 3 秒')
+            expect(page.locator('#toast')).to_have_text('缺录约 3 秒')
             page.wait_for_function('curClipIx===6 && clipOffset===0 && !wantedPlay')
+            page.touchscreen.tap(gap_x, gap_y)
+            expect(page.locator('#toast')).to_have_text('缺录约 3 秒')
 
             def seek(seconds):
                 page.locator("#seek").evaluate("""(e, value) => {
@@ -486,6 +513,7 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
             assert not errors, errors
             check_overview_scrubbing(browser, base, viewer, archive, event, key, ffmpeg)
             check_drive_trips(browser, base, key)
+            check_gap_threshold(browser, base, key)
             browser.close()
     finally:
         server.shutdown()
