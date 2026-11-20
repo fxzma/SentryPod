@@ -195,7 +195,7 @@ def check_review_fixes(browser, base, key):
 
 
 def check_drive_trips(browser, base, key):
-    page = browser.new_page(viewport={"width": 1280, "height": 800}, locale="zh-CN")
+    page = browser.new_page(viewport={"width": 1280, "height": 800}, locale="zh-CN", has_touch=True)
     try:
         # A date-filtered library must not reopen other days or unrelated trips.
         page.goto(base + "/?" + urlencode(dict(cat="DriveClips", date=key(0)[:10])))
@@ -210,12 +210,16 @@ def check_drive_trips(browser, base, key):
             track:element.parentElement.getBoundingClientRect().width,
             image:getComputedStyle(element).backgroundImage
         })""")
-        assert abs(gap["width"] - gap["track"] / 5) < .1, gap
+        assert abs(gap["width"] - min(8, max(2, gap["track"] / 5))) < .1, gap
         assert gap["image"] == "none", gap
         expect(page.locator("#watch-items button")).to_have_count(2)
         expect(page.locator("#watch-items button.selected")).to_have_count(1)
         page.wait_for_function("atEnd&&!wantedPlay", timeout=6000)
         assert page.evaluate("cur.name") == key(3)
+        marker = page.locator('#track-bands .gap').bounding_box()
+        page.touchscreen.tap(marker['x'] + marker['width'] / 2, marker['y'] + marker['height'] / 2)
+        expect(page.locator('#toast')).to_have_text('缺录 1 秒')
+        assert page.evaluate('curClipIx===1 && !wantedPlay')
         # Export must continue using the active minute's physical folder.
         page.locator(".pdl").click()
         with page.expect_download() as downloaded:
@@ -330,6 +334,14 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
             assert abs(page.evaluate("playbackOffset()") - position) < .15
             assert page.locator("#seek").get_attribute("max") == "23"
             assert page.locator("#track-bands .gap").count() == 1
+            gap = page.locator("#track-bands .gap").bounding_box()
+            assert gap['width'] == 8
+            gap_x, gap_y = gap['x'] + gap['width'] / 2, gap['y'] + gap['height'] / 2
+            page.mouse.move(gap_x, gap_y)
+            expect(page.locator('#seek')).to_have_attribute('title', '缺录 3 秒')
+            page.mouse.click(gap_x, gap_y)
+            expect(page.locator('#toast')).to_have_text('缺录 3 秒')
+            page.wait_for_function('curClipIx===6 && clipOffset===0 && !wantedPlay')
 
             def seek(seconds):
                 page.locator("#seek").evaluate("""(e, value) => {

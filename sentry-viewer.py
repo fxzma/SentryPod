@@ -132,7 +132,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.28"
+VIEWER_BUILD = APP_VERSION + "-replay.29"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -1483,7 +1483,7 @@ body.watching { overflow:hidden; }
 .timeline { position:relative; height:36px; display:flex; align-items:center; }
 #track-bands { position:absolute; left:8px; right:8px; height:6px; border-radius:3px; background:linear-gradient(to right,var(--play-accent) var(--played,0%),var(--muted2) var(--played,0%)); pointer-events:none; }
 #track-bands i { position:absolute; inset-block:0; }
-#track-bands .gap { min-width:2px; background:#fff; }
+#track-bands .gap { min-width:2px; max-width:8px; background:#fff; }
 #track-bands .trigger { height:13px; top:-4px; width:3px; border-radius:1px; background:#e65050; }
 #seek { position:relative; width:100%; height:36px; margin:0; cursor:pointer; appearance:none; -webkit-appearance:none; background:transparent; }
 #seek::-webkit-slider-runnable-track { background:transparent; height:6px; }
@@ -2514,6 +2514,7 @@ function render(cat) {
 const byId = id => document.getElementById(id);
 let camSel = 'front', baseRate = 1, wantedPlay = false, clipOffset = 0;
 let sessionId = 0, renderId = 0, lastTick = 0, editingSeek = false;
+let seekPointerStart = null;
 let prefetch = null, triggerTime = null, libraryCat = '', listScroll = 0;
 let liveMode = false, followLatest = false, atEnd = false;
 let overviewPosition = null;
@@ -3182,12 +3183,13 @@ function drawTimeline() {
   if (!curClips.length) return;
   const start = curClips[0].start, last = curClips[curClips.length - 1];
   const span = last.start + last.length - start;
-  const range = byId('seek'); range.disabled = false; range.max = span;
+  const range = byId('seek'); range.disabled = false; range.max = span; range.removeAttribute('title');
   const bands = byId('track-bands'); bands.replaceChildren();
   const mark = (left, width, cls) => {
     const band = document.createElement('i'); band.className = cls;
     band.style.left = (left - start) / span * 100 + '%';
     if (width) band.style.width = width / span * 100 + '%';
+    if (cls === 'gap') band.title = '缺录 ' + Number(width.toFixed(2)) + ' 秒';
     bands.append(band);
   };
   curClips.forEach((c, i) => {
@@ -3201,6 +3203,13 @@ function drawTimeline() {
     mark(triggerTime, 0, 'trigger');
   }
   byId('track-end').textContent = wallLabel(last.start + last.length);
+}
+
+function timelineGapAt(clientX) {
+  return [...byId('track-bands').querySelectorAll('.gap')].find(band => {
+    const rect = band.getBoundingClientRect();
+    return clientX >= rect.left - 2 && clientX <= rect.right + 2;
+  });
 }
 
 /* ---------- 行车遥测面板 (SEI, 视频上方) ---------- */
@@ -4081,6 +4090,7 @@ function closePlayback() {
   activeVideos().forEach(v => { v.onended = v.onerror = null; releaseVideo(v); });
   dropPrefetch();
   cur = null; curClips = []; triggerTime = null; TEL = null;
+  seekPointerStart = null; byId('seek').removeAttribute('title');
   byId('cambar').replaceChildren(); byId('track-bands').replaceChildren();
   byId('ic-rows').replaceChildren(); byId('ic-rows').classList.remove('open');
   byId('tpanel').classList.remove('show'); byId('clipbar').replaceChildren();
@@ -4111,9 +4121,24 @@ byId('startmask').onclick = playAll;
 byId('skip-back').onclick = () => { if (cur) seekWall(currentClip().start + playbackOffset() - 10, -1); };
 byId('skip-next').onclick = () => { if (cur) seekWall(currentClip().start + playbackOffset() + 10); };
 byId('trigger-marker').onclick = () => { if (triggerTime !== null) seekWall(triggerTime); };
-byId('seek').onpointerdown = () => { editingSeek = true; dropPrefetch(); };
+byId('seek').onpointerdown = event => { seekPointerStart = event.clientX; editingSeek = true; dropPrefetch(); };
+byId('seek').onpointermove = function(event) {
+  this.title = timelineGapAt(event.clientX)?.title || '';
+};
+byId('seek').onpointerleave = function() { this.removeAttribute('title'); };
+byId('seek').onpointerup = event => {
+  if (seekPointerStart !== null && Math.abs(event.clientX - seekPointerStart) < 4) {
+    const gap = timelineGapAt(event.clientX);
+    if (gap) {
+      const label = gap.title;
+      // Native range controls can omit click on touch; wait until their change event finishes.
+      setTimeout(() => toast(label), 0);
+    }
+  }
+  seekPointerStart = null;
+};
 window.addEventListener('pointerup', () => { editingSeek = false; });
-window.addEventListener('pointercancel', () => { editingSeek = false; });
+window.addEventListener('pointercancel', () => { editingSeek = false; seekPointerStart = null; });
 byId('seek').oninput = function() {
   if (!curClips.length) return;
   editingSeek = true;
