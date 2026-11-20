@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.venv/
+auth.conf
+settings.json
+.env
+*.mp4
+*.img

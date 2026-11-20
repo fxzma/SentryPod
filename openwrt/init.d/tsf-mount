@@ -1,0 +1,86 @@
+#!/bin/sh /etc/rc.common
+# Mount the F50 data card by filesystem UUID before starting the Tesla apps.
+# The card is a normal MBR/ext4 filesystem; the virtual Tesla disk remains
+# a separate exFAT image inside /mnt/mmc/tesla-sentry.
+
+START=08
+STOP=99
+
+UUID=${TSF_CARD_UUID:-8c7a44f6-6e6c-47dd-9ec8-3487aa3665bd}
+MNT=${TSF_CARD_MNT:-/mnt/mmc}
+TSF_DIR=${TSF_DIR:-/opt/tesla-sentry}
+
+start_apps() {
+    if [ -x "$TSF_DIR/tesla-gadget.sh" ]; then
+        sh "$TSF_DIR/tesla-gadget.sh" on >/dev/null 2>&1
+    else
+        /etc/init.d/tesla-gadget start 2>/dev/null
+    fi
+    /etc/init.d/tesla-live start 2>/dev/null
+    /etc/init.d/tesla-viewer start 2>/dev/null
+}
+
+stop_apps() {
+    /etc/init.d/tesla-live stop 2>/dev/null
+    /etc/init.d/tesla-viewer stop 2>/dev/null
+    if [ -x "$TSF_DIR/tesla-gadget.sh" ]; then
+        sh "$TSF_DIR/tesla-gadget.sh" off >/dev/null 2>&1
+    else
+        /etc/init.d/tesla-gadget stop 2>/dev/null
+    fi
+}
+
+mount_card() {
+    mkdir -p "$MNT"
+    grep -q " $MNT " /proc/mounts && return 0
+    DEV=$(blkid -U "$UUID" 2>/dev/null)
+    [ -n "$DEV" ] && [ -b "$DEV" ] || return 1
+    [ "$(blkid -o value -s TYPE "$DEV" 2>/dev/null)" = "ext4" ] || return 1
+    mount -t ext4 -o noatime "$DEV" "$MNT" 2>/dev/null || return 1
+    logger -t tsf-mount "mounted $DEV -> $MNT"
+    return 0
+}
+
+wait_and_start_services() {
+    i=0
+    while [ "$i" -lt 60 ]; do
+        if mount_card; then
+            logger -t tsf-mount "data card ready after ${i}s"
+            start_apps
+            return 0
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+    logger -t tsf-mount "FAILED: card UUID $UUID not mountable after 60s"
+    return 1
+}
+
+start() {
+    if grep -q " $MNT " /proc/mounts; then
+        logger -t tsf-mount "$MNT already mounted"
+        start_apps
+        return 0
+    fi
+    (wait_and_start_services) >/dev/null 2>&1 &
+}
+
+stop() {
+    stop_apps
+    i=0
+    while grep -q " $MNT " /proc/mounts && [ "$i" -lt 10 ]; do
+        umount "$MNT" 2>/dev/null
+        sleep 1
+        i=$((i + 1))
+    done
+    if grep -q " $MNT " /proc/mounts; then
+        logger -t tsf-mount "FAILED to unmount $MNT"
+        return 1
+    fi
+    logger -t tsf-mount "unmounted $MNT"
+    return 0
+}
+
+boot() { start; }
+shutdown() { stop; }
+restart() { stop; start; }

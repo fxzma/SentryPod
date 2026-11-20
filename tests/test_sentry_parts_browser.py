@@ -1,0 +1,431 @@
+"""Exercise cold playback through each viewer entry, with real HTTP and H.264 frames."""
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import types
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import urlopen
+
+from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
+
+
+def drag_timeline(page, target):
+    slider = page.locator('#seek')
+    box = slider.bounding_box()
+    maximum = float(slider.get_attribute('max'))
+
+    def x(seconds):
+        return box['x'] + 8 + (box['width'] - 16) * seconds / maximum
+
+    y = box['y'] + box['height'] / 2
+    page.mouse.move(x(float(slider.input_value())), y)
+    page.mouse.down()
+    page.mouse.move(x(target), y, steps=8)
+    page.mouse.up()
+
+
+def check_seek_startup_buffer(browser, base, quality):
+    page = browser.new_page(viewport={'width': 1280, 'height': 800})
+    height = int(quality[:-1])
+    held_parts = []
+    first_part_requests = []
+    delay_next_part = True
+
+    def route_part(route):
+        query = parse_qs(urlsplit(route.request.url).query)
+        if query.get('part') == ['12'] and '/2026-11-19_10-01-00-' in query.get('file', [''])[0]:
+            first_part_requests.append(query)
+        if (delay_next_part and query.get('part') == ['13'] and
+                '/2026-11-19_10-01-00-' in query.get('file', [''])[0]):
+            held_parts.append(route)
+        else:
+            route.continue_()
+
+    try:
+        page.add_init_script(f"localStorage.setItem('tsfq3','{quality}')")
+        page.route(lambda url: urlsplit(url).path == '/api/playback-preview/part.mp4', route_part)
+        page.goto(base)
+        page.locator('#grid .card').first.click()
+        page.wait_for_function('height => activeVideos()[0]?.videoHeight === height && !activeVideos()[0].paused', arg=height)
+        page.evaluate("""() => {
+            window.seekPlaybackEvents = [];
+            for (const type of ['playing', 'waiting']) {
+                document.addEventListener(type, event => {
+                    if (curClipIx === 1 && event.target.matches('#vgrid video')) {
+                        seekPlaybackEvents.push([type, event.target.currentTime]);
+                    }
+                }, true);
+            }
+        }""")
+        # Land near the end of one encoded second in a cold part of the next clip.
+        drag_timeline(page, 72.8)
+        page.wait_for_function("""height => {
+            const video = activeVideos()[0];
+            return curClipIx === 1 && video?.videoHeight === height && video.buffered.length &&
+                video.buffered.start(0) <= 12.9 && Math.abs(video.buffered.end(0) - 13) < .05;
+        }""", arg=height)
+        page.wait_for_timeout(900)
+        assert held_parts, 'the next second was not held'
+        result = page.evaluate("""() => {
+            const video = activeVideos()[0], label = document.querySelector('.cload');
+            return {wantedPlay, paused: video.paused, time: video.currentTime,
+                    label: label.hidden ? '' : label.textContent, events: seekPlaybackEvents};
+        }""")
+        assert result['wantedPlay'] and result['paused'] and result['label'] == f'{quality} 准备中…', result
+        assert not any(name == 'playing' for name, _ in result['events']), result
+        assert any(q.get('prime') == ['1'] and q.get('ahead') == ['0'] for q in first_part_requests), first_part_requests
+
+        delay_next_part = False
+        for route in held_parts:
+            route.continue_()
+        held_parts.clear()
+        page.wait_for_function("t => !activeVideos()[0].paused && activeVideos()[0].currentTime > t + 1.5",
+                               arg=result['time'])
+        events = page.evaluate('seekPlaybackEvents.map(([type]) => type)')
+        assert 'playing' in events and 'waiting' not in events[events.index('playing') + 1:], events
+
+        # Seeking while paused should show the target frame and preserve the pause state.
+        page.get_by_role('button', name='暂停', exact=True).click()
+        drag_timeline(page, 87.8)
+        page.wait_for_function("""activeVideos()[0].paused && !activeVideos()[0].seeking &&
+            activeVideos()[0].readyState >= 2 && Math.abs(activeVideos()[0].currentTime - 27.8) < .35""")
+
+        # The startup threshold cannot exceed the amount of video left in a clip.
+        page.get_by_role('button', name='播放', exact=True).click()
+        drag_timeline(page, 119.6)
+        page.wait_for_function("""height => curClipIx === 2 && activeVideos()[0]?.videoHeight === height &&
+            !activeVideos()[0].paused && activeVideos()[0].currentTime > .2""", arg=height)
+        print(f'{quality} cold seek startup PASS: delayed next part, paused seek, and short clip remainder')
+    finally:
+        delay_next_part = False
+        for route in held_parts:
+            route.abort()
+        page.close()
+
+
+def open_live_overview(browser, base, camera_count, quality='orig', init_script=None):
+    page = browser.new_page(viewport={'width': 1280, 'height': 800})
+    page.add_init_script(f"localStorage.setItem('tsfliveq','{quality}');localStorage.setItem('tsflivecam','all')")
+    if init_script:
+        page.add_init_script(init_script)
+    page.goto(base)
+    page.locator('#tab-live').click()
+    page.locator('#lv-iv').select_option('0')
+    page.wait_for_function("""count => followLatest && activeVideos().length === count &&
+        activeVideos().every(v => v.videoHeight && !v.paused && v.currentTime > .4)""", arg=camera_count)
+    return page
+
+
+def check_stalled_live_camera(browser, base):
+    page = open_live_overview(browser, base, 4)
+    try:
+        result = page.evaluate("""async () => {
+            const [stalled, ...healthy] = activeVideos();
+            stalled.pause();
+            const stoppedAt = stalled.currentTime;
+            // A paused decoder can still look ready to the application while it stops advancing.
+            Object.defineProperties(stalled, {
+                paused: {get: () => false},
+                readyState: {get: () => HTMLMediaElement.HAVE_ENOUGH_DATA},
+                currentTime: {get: () => stoppedAt, set: () => {}}
+            });
+            const timeline = () => Number(document.getElementById('seek').value);
+            const start = timeline(), startTimes = healthy.map(v => v.currentTime);
+            let previous = start, regressed = false;
+            const until = performance.now() + 2400;
+            while (performance.now() < until) {
+                await new Promise(requestAnimationFrame);
+                const value = timeline();
+                if (previous - value > .055) regressed = true;
+                previous = value;
+            }
+            return {timelineDelta: timeline() - start, regressed, stoppedAt,
+                advancing: healthy.map((v, i) => v.currentTime - startTimes[i])};
+        }""")
+        assert not result['regressed'] and result['timelineDelta'] > 1.2, result
+        assert min(result['advancing']) > 1.2, result
+    finally:
+        page.close()
+
+
+def check_late_live_camera(browser, base, missing_cameras, automatic=False):
+    pending_cameras = [(camera, camera.with_suffix('.pending')) for camera in missing_cameras]
+    existing_count = 4 - len(pending_cameras)
+    page = None
+    try:
+        for camera, pending in pending_cameras:
+            camera.rename(pending)
+        page = open_live_overview(browser, base, existing_count)
+        page.evaluate("""() => {
+            window.existingLiveVideos = activeVideos().map(video => ({video, time: video.currentTime}));
+        }""")
+        if automatic:
+            with page.expect_response(lambda response: urlsplit(response.url).path == '/api/live/status'):
+                page.locator('#lv-iv').select_option('3')
+            # Let the initial poll cache the partial group's state before the next camera arrives.
+            page.wait_for_function('liveSignature && !liveReading')
+        camera, pending = pending_cameras[0]
+        pending.rename(camera)
+        if not automatic:
+            page.locator('#livep').get_by_text('检查更新', exact=True).click()
+        try:
+            page.wait_for_function("""count => activeVideos().length === count &&
+                activeVideos().every(v => v.videoHeight && !v.paused)""", arg=existing_count + 1, timeout=6500)
+        except PlaywrightTimeout:
+            visible_cameras = page.evaluate('activeVideos().map(v => v.dataset.cam)')
+            raise AssertionError(f'expected {existing_count + 1} playing cameras, got {visible_cameras}') from None
+        result = page.evaluate("""() => {
+            const videos = activeVideos();
+            const times = videos.map(v => v.currentTime);
+            return {sameVideos: existingLiveVideos.every(({video}) => videos.includes(video)),
+                keptPlaying: existingLiveVideos.every(({video, time}) => video.currentTime >= time),
+                skew: Math.max(...times) - Math.min(...times), following: followLatest};
+        }""")
+        assert result['sameVideos'] and result['keptPlaying'], result
+        assert result['skew'] < .45 and result['following'], result
+    finally:
+        if page is not None:
+            page.close()
+        for camera, pending in pending_cameras:
+            if pending.exists():
+                pending.rename(camera)
+
+
+def check_live_regressions(browser, base, latest_cameras):
+    failures = []
+    tests = [('one camera stops advancing', lambda: check_stalled_live_camera(browser, base)),
+             ('fourth camera arrives late', lambda: check_late_live_camera(browser, base, latest_cameras[-1:])),
+             ('poll notices another camera in a partial group',
+              lambda: check_late_live_camera(browser, base, latest_cameras[1:], automatic=True))]
+    for name, test in tests:
+        try:
+            test()
+        except AssertionError as error:
+            failures.append(f'{name}: {error}')
+    assert not failures, '\n'.join(failures)
+    print('Live regressions PASS: playback clock advances and late cameras join without interrupting existing streams')
+
+
+def check_live_prefetch(browser, base, root, recent, cameras, short_sample, sample):
+    short_stamp, next_stamp = '2026-11-19_10-04-00', '2026-11-19_10-04-08'
+    short_group, next_group = recent / short_stamp, recent / next_stamp
+    pending_group = root / 'pending-prefetch-fixture'
+    for folder, stamp, source in ((short_group, short_stamp, short_sample), (pending_group, next_stamp, sample)):
+        folder.mkdir()
+        for camera in cameras:
+            shutil.copyfile(source, folder / f'{stamp}-{camera}.mp4')
+    trace = """(() => {
+        const fetchPart = window.fetch;
+        window.warmHistory = [];
+        window.fetch = (request, ...args) => {
+            const url = new URL(request instanceof Request ? request.url : request, location.href);
+            if (url.searchParams.get('warm') === '1') {
+                const clip = currentClip();
+                const covered = activeVideos().every(v => v.ended ||
+                    Array.from({length: v.buffered.length}, (_, i) => i).some(i =>
+                        v.buffered.start(i) <= v.currentTime + .06 &&
+                        v.buffered.end(i) >= Math.min(clip.length, v.duration) - .12));
+                window.warmHistory.push({url: url.href, clip: clip.key, following: followLatest,
+                    remaining: clip.length - clipOffset, covered});
+            }
+            return fetchPart(request, ...args);
+        };
+    })()"""
+    page = open_live_overview(browser, base, 4, quality='360p', init_script=trace)
+    try:
+        page.wait_for_function("""activeVideos().every(v => v.currentTime > 3 && v.buffered.length &&
+            v.buffered.end(v.buffered.length - 1) >= v.duration - .12)""")
+        page.get_by_role('button', name='暂停', exact=True).click()
+        pending_group.rename(next_group)
+        page.locator('#livep').get_by_text('检查更新', exact=True).click()
+        page.wait_for_function("key => curClips.some(clip => clip.key === key) && !wantedPlay && !followLatest", arg=next_stamp)
+        page.wait_for_timeout(400)
+        assert not page.evaluate('window.warmHistory'), 'paused live review requested speculative parts'
+    finally:
+        page.close()
+        if next_group.is_dir():
+            next_group.rename(pending_group)
+
+    page = open_live_overview(browser, base, 4, quality='360p', init_script=trace)
+    try:
+        pending_group.rename(next_group)
+        page.locator('#livep').get_by_text('检查更新', exact=True).click()
+        page.wait_for_function("""key => currentClip().key === key && activeVideos().length === 4 &&
+            activeVideos().every(v => v.videoHeight === 360 && v.currentTime > .2)""", arg=next_stamp)
+        warmed_before_switch = set()
+        history = page.evaluate('window.warmHistory')
+        for request in history:
+            url = urlsplit(request['url'])
+            query = parse_qs(url.query)
+            assert url.path == '/api/playback-preview/part.mp4', request
+            assert query['q'] == ['360p'] and query['part'] == ['0'] and query['ahead'] == ['1'], request
+            if request['clip'] == short_stamp and request['following']:
+                assert request['covered'] and 0 < request['remaining'] <= 6.2, request
+                warmed_before_switch.update(query['file'])
+        expected = {f'/media/RecentClips/{next_stamp}/{next_stamp}-{camera}.mp4' for camera in cameras}
+        assert warmed_before_switch == expected, {'expected': sorted(expected), 'requests': history}
+        print('Live prefetch PASS: four next-clip 360p first parts requested before transition, none during pause')
+    finally:
+        page.close()
+
+
+def check(root, sample, ffmpeg, chrome, mbps, native_hls, entry, quality, viewer_path=None):
+    archive = root / 'archive'
+    name = '2026-11-19_10-02-08'
+    category = 'RecentClips' if entry == 'live' else entry
+    height = int(quality[:-1])
+    cams = ('front', 'back', 'left_repeater', 'right_repeater')
+    for minute in range(3):
+        stamp = f'2026-11-19_10-0{minute}-00'
+        folder = archive / category / (stamp if category in ('RecentClips', 'DriveClips') else name)
+        folder.mkdir(parents=True, exist_ok=True)
+        for cam in cams:
+            shutil.copyfile(sample, folder / f'{stamp}-{cam}.mp4')
+    if category == 'SentryClips':
+        (folder / 'event.json').write_text(json.dumps(dict(timestamp='2026-11-19T10:00:15',
+            reason='sentry_aware_object_detection', camera='7')), encoding='utf-8')
+    os.environ.update(TSF_ARCHIVE=str(archive), TSF_CACHE=str(root/'cache'), TSF_SETTINGS=str(root/'settings'), TSF_FFMPEG=ffmpeg)
+    if os.name == 'nt':
+        sys.modules['fcntl'] = types.ModuleType('fcntl')
+    spec = importlib.util.spec_from_file_location('viewer', viewer_path or Path(__file__).resolve().parents[1] / 'sentry-viewer.py')
+    viewer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(viewer)
+    viewer.ensure_dirs()
+    viewer.live_status = lambda: {'running': True}
+    if os.name == 'nt':
+        viewer.preview_cores = lambda: 2
+        viewer.run_variant = lambda cmd, wanted, **options: wanted() and subprocess.run(cmd[3:], capture_output=True).returncode == 0
+    # Fractional source timestamps must not shift a keyframe into the next numbered part.
+    uneven = root / 'offset-front.mp4'
+    subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=36',
+                    '-t', '8', '-output_ts_offset', '0.028', '-c:v', 'libx264', '-threads', '1', str(uneven)], check=True)
+    prefix = str(root / 'checked-')
+    viewer._encode_preview_parts(str(uneven), quality, prefix, 2, 8, 'mp4', True, lambda: True)
+    for i in range(2, 8 if quality == '720p' else 6):
+        frames = subprocess.run([ffmpeg, '-v', 'error', '-i', prefix + str(i) + '.mp4', '-f', 'framehash', '-'],
+                                capture_output=True, check=True)
+        assert sum(line.startswith(b'0,') for line in frames.stdout.splitlines()) == 24
+    server = viewer.BoundedServer(('127.0.0.1', 0), viewer.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = 'http://127.0.0.1:' + str(server.server_port)
+    try:
+        uri = '/media/' + next((archive / category).rglob('*10-01-00-front.mp4')).relative_to(archive).as_posix()
+        with urlopen(base + '/api/playback-source?' + urlencode(dict(file=uri, q=quality, parts=1))) as response:
+            state = json.load(response)
+            assert state['state'] == 'parts', (entry, quality, state)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=chrome)
+            if entry == 'SentryClips' and quality in ('360p', '720p') and not native_hls and not mbps:
+                check_seek_startup_buffer(browser, base, quality)
+            if entry == 'live' and quality == '360p' and not native_hls and not mbps:
+                stamp = '2026-11-19_10-02-00'
+                latest_cameras = [archive / category / stamp / f'{stamp}-{cam}.mp4' for cam in cams]
+                check_live_regressions(browser, base, latest_cameras)
+            page = browser.new_page(viewport={'width':1280, 'height':800})
+            if mbps:
+                network = page.context.new_cdp_session(page)
+                network.send('Network.enable')
+                network.send('Network.emulateNetworkConditions', {'offline': False, 'latency': 80,
+                    'downloadThroughput': mbps * 1_000_000 / 8, 'uploadThroughput': 250000})
+            page.add_init_script(f"localStorage.setItem('tsfq3','{quality}');localStorage.setItem('tsfliveq','{quality}')")
+            if native_hls:
+                page.add_init_script("Object.defineProperty(window,'MediaSource',{value:undefined})")
+            requests, errors = [], []
+            page.on('request', lambda r: requests.append(r.url))
+            page.on('pageerror', lambda e: errors.append(str(e)))
+            page.goto(base)
+            if entry == 'live':
+                page.locator('#tab-live').click()
+            else:
+                page.locator('#tabs').get_by_text(viewer.CAT_NAMES[category], exact=True).click()
+                page.locator('#grid .card').first.click()
+            page.wait_for_function(f"activeVideos()[0]?.videoHeight==={height} && activeVideos()[0].currentTime>.2")
+            page.get_by_role('button', name='全览', exact=True).click()
+            page.wait_for_function(f"activeVideos().length===4 && activeVideos().every(v=>v.videoHeight==={height}&&!v.paused)")
+            drag_timeline(page, 78)
+            page.wait_for_function(f"curClipIx===1 && activeVideos().every(v=>v.videoHeight==={height}&&!v.paused&&v.currentTime>20)")
+            page.wait_for_function("curClipIx===1 && activeVideos().every(v=>v.currentTime>28)")
+            page.get_by_role('button', name='暂停', exact=True).click()
+            drag_timeline(page, 105)
+            drag_timeline(page, 68)
+            page.wait_for_function("activeVideos().every(v=>v.paused&&!v.seeking&&Math.abs(v.currentTime-8)<.35)")
+            page.get_by_role('button', name='播放', exact=True).click()
+            test_hd_prefetch = entry == 'SentryClips' and quality == '720p' and not native_hls and not mbps
+            request_start = len(requests)
+            drag_timeline(page, 110 if test_hd_prefetch else 118)
+            page.wait_for_function(f"curClipIx===2 && activeVideos().every(v=>v.videoHeight==={height}&&v.currentTime>.3)")
+            if test_hd_prefetch:
+                prefetched = [parse_qs(urlsplit(url).query) for url in requests[request_start:]
+                              if urlsplit(url).path == '/api/playback-preview/part.mp4']
+                assert len({q['file'][0] for q in prefetched if q.get('part') == ['0'] and
+                            q.get('ahead') == ['1'] and '10-02-00-' in q['file'][0]}) == 4, prefetched
+            assert not errors, errors
+            assert not any('/media/' in url for url in requests), requests
+            expected = 'index.m3u8' if native_hls else 'part.mp4'
+            selected = [parse_qs(urlsplit(url).query) for url in requests
+                        if urlsplit(url).path == '/api/playback-preview/' + expected]
+            assert selected and all(q['q'] == [quality] and q['file'][0].startswith(f'/media/{category}/') for q in selected)
+            # Switch quality with a paused four-camera timeline; each pane must stay at the seek target.
+            page.get_by_role('button', name='暂停', exact=True).click()
+            drag_timeline(page, 132)
+            page.wait_for_function("activeVideos().every(v=>v.paused&&!v.seeking&&Math.abs(v.currentTime-12)<.35)")
+            other = '480p' if quality == '720p' else '720p'
+            page.locator('#qsel .qbtn').click()
+            page.locator('#qsel .qmenu').get_by_text(other, exact=True).click()
+            page.wait_for_function(f"activeVideos().length===4 && activeVideos().every(v=>v.paused&&!v.seeking&&v.videoHeight==={int(other[:-1])}&&Math.abs(v.currentTime-12)<.35)")
+            if entry == 'live' and quality == '360p':
+                stamp = '2026-11-19_10-03-00'
+                latest = archive / category / stamp
+                latest.mkdir()
+                for cam in cams:
+                    shutil.copyfile(sample, latest / f'{stamp}-{cam}.mp4')
+                page.locator('#livep').get_by_text('检查更新', exact=True).click()
+                page.wait_for_function("curClips.length===4 && curClipIx===2 && !wantedPlay && !followLatest")
+                page.locator('#lv-back').click()
+                page.wait_for_function(f"followLatest && curClipIx===3 && activeVideos().length===4 && activeVideos().every(v=>v.videoHeight==={int(other[:-1])}&&!v.paused&&v.currentTime>.25)")
+            if entry == 'DriveClips' and quality == '360p':
+                page.locator('#watch-items button').last.click()
+                page.wait_for_function(f"curClipIx===0 && activeVideos()[0]?.videoHeight==={int(other[:-1])}")
+                link = urlencode(dict(ev=f'{category}/2026-11-19_10-01-00', cam='all'))
+                page.goto(base + '/?' + link)
+                page.wait_for_function(f"curClipIx===1 && activeVideos().length===4 && activeVideos().every(v=>v.videoHeight==={height}&&!v.paused&&v.currentTime>.25)")
+            assert not any(urlsplit(u).path.startswith('/media/') for u in requests)
+            assert not errors, errors
+            page.locator('.pback').click()
+            page.close()
+            if entry == 'live' and quality == '360p' and not native_hls and not mbps:
+                check_live_prefetch(browser, base, root, archive / category, cams, uneven, sample)
+            browser.close()
+        playlist = base + '/api/playback-preview/index.m3u8?' + urlencode(dict(file=uri, q=quality, at=12))
+        with urlopen(playlist, timeout=4) as response:
+            text = response.read().decode()
+            assert text.count('#EXTINF:') == 60 and '#EXT-X-ENDLIST' in text
+        with urlopen(playlist.replace('/playback-preview/', '/sentry-preview/'), timeout=4) as legacy:
+            assert legacy.read().decode() == text
+        frames = subprocess.run([ffmpeg, '-v', 'error', '-ss', '12', '-i', playlist, '-t', '4.2',
+                                 '-f', 'framehash', '-'], capture_output=True, check=True, timeout=30)
+        assert sum(line.startswith(b'0,') for line in frames.stdout.splitlines()) >= 96
+        print(f'{entry} {quality} native_hls={native_hls}: four cold views, seek, pause, cross-file playback and HLS decoding PASS')
+    finally:
+        server.shutdown(); server.server_close()
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser()
+    for key in ('sample', 'ffmpeg', 'chrome'):
+        p.add_argument('--'+key, required=True)
+    p.add_argument('--mbps', type=float)
+    p.add_argument('--native-hls', action='store_true')
+    p.add_argument('--entry', choices=['SentryClips','SavedClips','DriveClips','RecentClips','live'], default='SentryClips')
+    p.add_argument('--quality', choices=['360p','480p','720p'], default='360p')
+    p.add_argument('--viewer', type=Path, help='Viewer source file to test')
+    args = p.parse_args()
+    with tempfile.TemporaryDirectory() as temp:
+        check(Path(temp), args.sample, args.ffmpeg, args.chrome, args.mbps, args.native_hls, args.entry, args.quality, args.viewer)

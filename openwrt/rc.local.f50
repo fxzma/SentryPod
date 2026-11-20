@@ -1,0 +1,29 @@
+# ---- Tesla Sentry F50: 等 TF 卡就绪后挂载, 再拉起服务 ----
+# rc.local 由 /etc/init.d/done (S95) 调用, 已在全部 S0x 服务之后;
+# 这里同步等待把卡挂上, 挂上后再启动 tesla 三个服务(它们依赖卡上的镜像)。
+(
+    i=0
+    while [ $i -lt 60 ]; do
+        if ! grep -q ' /mnt/mmc ' /proc/mounts; then
+            if [ -b /dev/mmcblk1 ]; then
+                T=$(blkid -o value -s TYPE /dev/mmcblk1 2>/dev/null)
+                if [ "$T" = "ext4" ]; then
+                    mkdir -p /mnt/mmc
+                    mount -t ext4 /dev/mmcblk1 /mnt/mmc 2>/dev/null && \
+                        logger -t tsf-boot "mounted TF card after ${i}s"
+                fi
+            fi
+        fi
+        if grep -q ' /mnt/mmc ' /proc/mounts; then
+            logger -t tsf-boot "card ready, starting tesla services"
+            /etc/init.d/tesla-gadget start 2>/dev/null
+            /etc/init.d/tesla-live   start 2>/dev/null
+            /etc/init.d/tesla-viewer start 2>/dev/null
+            exit 0
+        fi
+        sleep 1
+        i=$((i+1))
+    done
+    logger -t tsf-boot "FAILED: TF card not mountable after 60s"
+) >/dev/null 2>&1 &
+

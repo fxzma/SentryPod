@@ -1,0 +1,2 @@
+*/10 * * * * /bin/sh /opt/tesla-sentry/tesla-sync.sh >/dev/null 2>&1
+*/2 * * * * /bin/sh /opt/tesla-sentry/usb-selfheal.sh >/dev/null 2>&1
