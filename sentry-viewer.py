@@ -132,7 +132,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.23"
+VIEWER_BUILD = APP_VERSION + "-replay.24"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -2069,6 +2069,7 @@ const REASON_LABEL = {
   sentry_trigger: '哨兵模式触发',
   user_interaction_dashcam_saved: '手动保存',
   user_interaction_dashcam_menu: '行车记录仪菜单保存',
+  user_interaction_dashcam_icon_tapped: '点击行车记录仪图标',
   user_interaction_dashcam_launcher_action_tapped: '点击行车记录仪图标',
   user_interaction_honk: '按喇叭保存'
 };
@@ -6693,6 +6694,7 @@ REASON_DETAIL = {
     "user_interaction_honk": "按喇叭保存",
     "user_interaction_dashcam_saved": "手动保存",
     "user_interaction_dashcam_menu": "行车记录仪菜单保存",
+    "user_interaction_dashcam_icon_tapped": "点击行车记录仪图标",
 }
 
 
