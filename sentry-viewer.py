@@ -132,7 +132,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.26"
+VIEWER_BUILD = APP_VERSION + "-replay.27"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -1483,7 +1483,7 @@ body.watching { overflow:hidden; }
 .timeline { position:relative; height:36px; display:flex; align-items:center; }
 #track-bands { position:absolute; left:8px; right:8px; height:6px; border-radius:3px; background:linear-gradient(to right,var(--play-accent) var(--played,0%),var(--muted2) var(--played,0%)); pointer-events:none; }
 #track-bands i { position:absolute; inset-block:0; }
-#track-bands .gap { background:repeating-linear-gradient(110deg,var(--bg),var(--bg) 2px,var(--muted2) 3px,var(--bg) 4px); }
+#track-bands .gap { top:-2px; height:10px; min-width:2px; background:var(--text); }
 #track-bands .trigger { height:13px; top:-4px; width:3px; border-radius:1px; background:#e65050; }
 #seek { position:relative; width:100%; height:36px; margin:0; cursor:pointer; appearance:none; -webkit-appearance:none; background:transparent; }
 #seek::-webkit-slider-runnable-track { background:transparent; height:6px; }
@@ -3192,8 +3192,7 @@ function drawTimeline() {
   };
   curClips.forEach((c, i) => {
     const next = curClips[i + 1];
-    const gapTolerance = libraryCat === 'DriveClips' ? 2 : 0.05;
-    if (next && next.start > c.start + c.length + gapTolerance) mark(c.start + c.length, next.start - c.start - c.length, 'gap');
+    if (next && next.start > c.start + c.length + 0.05) mark(c.start + c.length, next.start - c.start - c.length, 'gap');
   });
   const trigger = byId('trigger-marker');
   trigger.hidden = triggerTime === null;

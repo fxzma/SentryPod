@@ -204,7 +204,14 @@ def check_drive_trips(browser, base, key):
         page.locator("#grid .card").last.click()
         page.wait_for_function("libraryCat==='DriveClips' && curClips.length===2 && curClipIx===1")
         assert page.evaluate("Number(document.getElementById('seek').max)") == 5
-        assert page.locator("#track-bands .gap").count() == 0
+        expect(page.locator("#track-bands .gap")).to_have_count(1)
+        gap = page.locator("#track-bands .gap").evaluate("""element => ({
+            width:element.getBoundingClientRect().width,
+            track:element.parentElement.getBoundingClientRect().width,
+            image:getComputedStyle(element).backgroundImage
+        })""")
+        assert abs(gap["width"] - gap["track"] / 5) < .1, gap
+        assert gap["image"] == "none", gap
         expect(page.locator("#watch-items button")).to_have_count(2)
         expect(page.locator("#watch-items button.selected")).to_have_count(1)
         page.wait_for_function("atEnd&&!wantedPlay", timeout=6000)
