@@ -200,14 +200,20 @@ def check_gap_threshold(browser, base, key):
         response = route.fetch()
         events = response.json()
         for event in events:
+            event['videos'] = [video for video in event['videos']
+                               if not (video['f'][:19] == key(0) and video['cam'] == 'back')]
             for video in event['videos']:
                 stamp = video['f'][:19]
-                seconds = {key(2): .49, key(4): .5, key(6): .51, key(21): 120}.get(stamp, 0)
-                video['gap_before'] = dict(basis='sequence',seconds=seconds if video['cam']=='front' else 0,
-                                           minimum=seconds if video['cam']=='front' else 0)
+                # Deliberately disagree with the seek timeline: markers must follow playable ranges.
+                video['gap_before'] = dict(basis='sequence',seconds=120,minimum=120)
+                video['duration'] = 2
+                if video['cam'] == 'front':
+                    video['duration'] = {key(0): 1.51, key(2): 1.5, key(4): 1.49}.get(stamp, 2)
                 if stamp == key(21):
-                    # A sparse one-hour timeline also exercises the 1 px minimum and 8 px cap.
+                    # A sparse one-hour timeline exercises the 1 px minimum and uncapped large gaps.
                     video['f'] = key(3600) + video['f'][19:]
+                    if video['cam'] == 'back':
+                        video['duration'] = 1
         route.fulfill(response=response,json=events)
     try:
         page.route('**/api/timeline?*', timeline)
@@ -215,16 +221,27 @@ def check_gap_threshold(browser, base, key):
         page.wait_for_function('curClips.length===10')
         page.get_by_role('button', name='暂停', exact=True).click()
         markers = page.locator('#track-bands .gap')
-        expect(markers).to_have_count(2)
-        assert markers.first.bounding_box()['width'] == 1
-        assert markers.last.bounding_box()['width'] == 8
-        assert markers.first.get_attribute('title') == '缺录约 0.51 秒'
-        page.locator('#cambar').get_by_text('后视',exact=True).click()
-        expect(markers).to_have_count(0)
-        page.locator('#cambar').get_by_text('全览',exact=True).click()
-        expect(markers).to_have_count(2)
-        assert markers.first.get_attribute('title') == '前视 缺录约 0.51 秒'
-        print('Gap threshold PASS: 0.49/0.5 excluded, 0.51 included, per-camera overview and 1-8 px bounds')
+        for viewport in (1280, 390):
+            page.set_viewport_size(dict(width=viewport,height=800))
+            for camera, ranges in [('前视',[(5.49,6),(12,15),(21,3600)]),
+                                   ('后视',[(0,2),(10,15),(21,3600),(3601,3602)]),
+                                   ('全览',[(0,2),(5.49,6),(10,15),(21,3600),(3601,3602)])]:
+                page.locator('#cambar').get_by_text(camera,exact=True).click()
+                expect(markers).to_have_count(len(ranges))
+                track = page.locator('#track-bands').bounding_box()
+                for marker, (start,end) in zip(markers.all(),ranges):
+                    box = marker.bounding_box()
+                    width = max(1,(end-start)/3602*track['width'])
+                    right = track['x']+end/3602*track['width']
+                    assert abs(box['width']-width)<.1 and abs(box['x']+box['width']-right)<.1, (camera,box,(start,end))
+                    assert box['height']==6
+                assert max(marker.bounding_box()['width'] for marker in markers.all())>8
+                if camera == '前视':
+                    assert markers.first.get_attribute('title') == '缺录约 0.51 秒'
+                if camera == '全览':
+                    assert markers.nth(1).get_attribute('title') == '前视 缺录约 0.51 秒'
+                    assert '后视 缺录约 5 秒' in markers.nth(2).get_attribute('title')
+        print('Gap mapping PASS: 0.49/0.5 excluded, 0.51 included, actual camera coverage, responsive 1 px minimum and no width cap')
     finally:
         page.close()
 
@@ -239,8 +256,9 @@ def check_drive_trips(browser, base, key):
         page.locator("#grid .card").last.click()
         page.wait_for_function("libraryCat==='DriveClips' && curClips.length===2 && curClipIx===1")
         assert page.evaluate("Number(document.getElementById('seek').max)") == 5
-        # A one-second filename seam without SEI is uncertain, not confirmed missing footage.
-        expect(page.locator("#track-bands .gap")).to_have_count(0)
+        # The white region follows the one-second hole in the actual seek timeline.
+        expect(page.locator("#track-bands .gap")).to_have_count(1)
+        expect(page.locator("#track-bands .gap")).to_have_attribute('title','缺录约 1 秒')
         expect(page.locator("#watch-items button")).to_have_count(2)
         expect(page.locator("#watch-items button.selected")).to_have_count(1)
         page.wait_for_function("atEnd&&!wantedPlay", timeout=6000)
@@ -360,7 +378,10 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
             assert page.locator("#seek").get_attribute("max") == "23"
             assert page.locator("#track-bands .gap").count() == 1
             gap = page.locator("#track-bands .gap").bounding_box()
-            assert gap['width'] == 8
+            track = page.locator('#track-bands').bounding_box()
+            assert abs(gap['width']-3/23*track['width'])<.1 and gap['width']>8
+            assert abs(gap['x']-track['x']-12/23*track['width'])<.1
+            assert abs(gap['x']+gap['width']-track['x']-15/23*track['width'])<.1
             gap_x, gap_y = gap['x'] + gap['width'] / 2, gap['y'] + gap['height'] / 2
             page.mouse.move(gap_x, gap_y)
             expect(page.locator('#seek')).to_have_attribute('title', '缺录约 3 秒')

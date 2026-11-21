@@ -133,7 +133,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.31"
+VIEWER_BUILD = APP_VERSION + "-replay.32"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -1484,7 +1484,7 @@ body.watching { overflow:hidden; }
 .timeline { position:relative; height:36px; display:flex; align-items:center; }
 #track-bands { position:absolute; left:8px; right:8px; height:6px; border-radius:3px; background:linear-gradient(to right,var(--play-accent) var(--played,0%),var(--muted2) var(--played,0%)); pointer-events:none; }
 #track-bands i { position:absolute; inset-block:0; }
-#track-bands .gap { min-width:1px; max-width:8px; background:#fff; }
+#track-bands .gap { min-width:1px; background:#fff; }
 #track-bands .trigger { height:13px; top:-4px; width:3px; border-radius:1px; background:#e65050; }
 #seek { position:relative; width:100%; height:36px; margin:0; cursor:pointer; appearance:none; -webkit-appearance:none; background:transparent; }
 #seek::-webkit-slider-runnable-track { background:transparent; height:6px; }
@@ -3189,16 +3189,46 @@ function renderSegmentButtons() {
   }
 }
 
+function timelineGaps() {
+  if (!curClips.length) return [];
+  const start = curClips[0].start, last = curClips[curClips.length - 1];
+  const end = last.start + last.length;
+  const cameras = camSel === 'all' ? allCameras : [camSel];
+  const missing = [];
+  for (const cam of cameras) {
+    let coveredUntil = start;
+    for (const group of curClips) {
+      const file = group.vids.find(v => v.cam === cam);
+      if (!file) continue;
+      // Match the clip boundaries and camera availability used by seekWall/mountCell.
+      const length = Math.min(group.length, videoDuration(file) || group.length);
+      if (length <= 0) continue;
+      if (group.start - coveredUntil > .5 + 1e-6) {
+        missing.push({start: coveredUntil, end: group.start, cam});
+      }
+      coveredUntil = Math.max(coveredUntil, group.start + length);
+    }
+    if (end - coveredUntil > .5 + 1e-6) missing.push({start: coveredUntil, end, cam});
+  }
+  missing.sort((a, b) => a.start - b.start || a.end - b.end);
+  const gaps = [];
+  for (const interval of missing) {
+    let gap = gaps[gaps.length - 1];
+    if (!gap || interval.start > gap.end) {
+      gap = {start: interval.start, end: interval.end, cameras: new Map()};
+      gaps.push(gap);
+    }
+    gap.end = Math.max(gap.end, interval.end);
+    gap.cameras.set(interval.cam, (gap.cameras.get(interval.cam) || 0) + interval.end - interval.start);
+  }
+  return gaps.map(gap => ({start: gap.start, end: gap.end, seconds: gap.end - gap.start,
+    label: cameras.filter(cam => gap.cameras.has(cam)).map(cam =>
+      (camSel === 'all' ? camLabel(cam) + ' ' : '') + '缺录约 ' + Number(gap.cameras.get(cam).toFixed(2)) + ' 秒'
+    ).join(' · ')}));
+}
+
 function timelineGapSummary(group) {
-  const files = group.vids.filter(v => (camSel === 'all' || v.cam === camSel) &&
-    v.gap_before?.minimum > 0.5 && v.gap_before.seconds > 0.5);
-  if (!files.length) return null;
-  const label = files.map(file => {
-    const gap = file.gap_before;
-    const seconds = gap.basis === 'sequence' ? Number(gap.seconds.toFixed(2)) : Math.round(gap.seconds);
-    return (camSel === 'all' ? camLabel(file.cam) + ' ' : '') + '缺录约 ' + seconds + ' 秒';
-  }).join(' · ');
-  return {seconds: Math.max(...files.map(file => file.gap_before.seconds)), label};
+  return timelineGaps().find(gap => Math.abs(gap.end - group.start) < .001) || null;
 }
 
 function drawTimeline() {
@@ -3209,15 +3239,13 @@ function drawTimeline() {
   const bands = byId('track-bands'); bands.replaceChildren();
   const mark = (left, width, cls, label = '') => {
     const band = document.createElement('i'); band.className = cls;
-    band.style.left = (left - start) / span * 100 + '%';
+    if (cls === 'gap') band.style.right = (start + span - left - width) / span * 100 + '%';
+    else band.style.left = (left - start) / span * 100 + '%';
     if (width) band.style.width = width / span * 100 + '%';
     if (label) band.title = label;
     bands.append(band);
   };
-  curClips.forEach(c => {
-    const gap = timelineGapSummary(c);
-    if (gap) mark(Math.max(start, c.start - gap.seconds), gap.seconds, 'gap', gap.label);
-  });
+  timelineGaps().forEach(gap => mark(gap.start, gap.seconds, 'gap', gap.label));
   const trigger = byId('trigger-marker');
   trigger.hidden = triggerTime === null;
   if (triggerTime !== null) {
