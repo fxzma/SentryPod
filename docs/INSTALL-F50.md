@@ -151,7 +151,9 @@ logread -e tsf-mount
 
 最后在新设备上重启，检查挂载、USB 导出、同步和网页能否恢复。`--start` 的进程与 HTTP 检查不能代替冷启动和真实车机枚举验收。
 
-安装测试覆盖临时目录中的安装、回滚、重复安装、离线文件损坏及搬移后路径，以及 Linux 的 BusyBox/chroot 启动门控。chroot 中的存储和 USB 信息由测试模拟；尚未完成空白 F50 的物理设备验收。每次推送的结果见仓库 [Actions](https://github.com/fxzma/f50-device-source/actions/workflows/verify.yml)。包内 `scripts/check-runtime.py` 可在目标 ARM64 设备上独立验证运行环境；现役设备无需执行安装。
+离线安装支持通过 Windows 与 Linux 的 56 项 Python 回归、Linux 的 6 项 BusyBox/chroot 检查。完整包还在本机 QEMU ARM64 隔离系统实际运行，通过 Python 子进程、动态库加载、四路合成、中文水印、模块自检、exFAT 镜像创建识别、文件锁和进程会话检查。模拟环境未连接现役设备、宿主磁盘或网络。
+
+chroot 中的存储和 USB 信息由测试模拟；尚未完成空白 F50 的物理设备验收。每次推送的结果见仓库 [Actions](https://github.com/fxzma/f50-device-source/actions/workflows/verify.yml)。包内 `scripts/check-runtime.py` 可在目标 ARM64 设备上独立验证运行环境；现役设备无需执行安装。
 
 安装文件发布过程中遇到可捕获的异常，会清理本次新增内容并保留原有任务；启动检查失败时保留已安装文件供排查。断电、进程被强制杀死或文件系统损坏无法保证自动清理，重新运行会拒绝覆盖残留安装。检查 `/tmp/tsf-install.lock` 前先确认没有另一安装进程，勿盲目删除安装目录或数据盘内容。
 

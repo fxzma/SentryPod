@@ -35,6 +35,8 @@ def check(runtime):
         stream = json.loads(result)['streams'][0]
         if (stream['width'], stream['height'], stream['codec_name'], stream['nb_frames']) != (320, 180, 'h264', '5'):
             raise RuntimeError('Unexpected encoded video: ' + result)
+        subprocess.run([str(runtime / 'bin/ffmpeg'), '-v', 'error', '-i', str(folder / 'test.mp4'),
+                        '-f', 'null', '-'], check=True, capture_output=True, timeout=30)
     print('离线运行环境检查通过：Python、子进程、磁盘工具、四路合成、中文水印和 H.264 编解码。')
 
 
