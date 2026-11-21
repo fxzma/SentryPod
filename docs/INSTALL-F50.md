@@ -1,0 +1,140 @@
+# 全新 F50 安装
+
+本流程安装当前仓库的查看器、录像同步、虚拟 U 盘和开机服务。目标是已能通过 SSH 登录的 ARM64 F50，运行兼容的 OpenWrt/procd 固件。仓库不包含刷机、解锁或内核安装程序；原厂系统尚未具备这些条件时，需先完成固件环境准备。
+
+`install.sh` 默认只检查。指定 `--apply` 才写入文件，`--apply --start` 在安装后启动服务。脚本不分区、不格式化物理存储卡、不替换已有安装、不重启设备。请在**新 F50** 上执行，勿把现役设备地址作为安装目标。
+
+## 1. 准备运行环境
+
+- `/usr/bin/python3`：Python 3.11+，含 `ssl`、`fcntl`、`http.server`、`zipfile` 等标准库，无运行时 pip 依赖。网页已内嵌，无需 Node.js 或前端构建。
+- OpenWrt 的 `/etc/rc.common`、procd、cron，以及 `blkid`、`flock`、`mount`、`umount`、`readlink`、`setsid`、`losetup`。
+- 内核具备 ext4、exFAT、configfs、loop、USB mass storage；已加载对应模块或编译为内建支持。
+- 固件已经建立一个 USB Gadget 和一个 configuration；存在 USB Device 控制器。脚本保留固件的网卡、串口等功能，只增加 mass storage。多控制器设备须先由固件绑定正确控制器，安装器会记录该控制器。
+- FFmpeg 和 FFprobe 使用适配 ARM64 Linux 的可执行文件；FFmpeg 必须支持 `libx264`、`scale`、`pad`、`fps`、`xstack`、`setsar`、`subtitles`。安装检查会实际编码一帧。
+
+先确认固件使用的包管理器与软件源：
+
+```sh
+cat /etc/openwrt_release
+uname -m
+command -v apk || command -v opkg
+python3 --version
+```
+
+依赖包应从该固件匹配的软件源安装；不同固件的包名和内核版本可能不同，不混装其他版本的内核模块。系统自带的精简 FFmpeg 若没有 `libx264`，需换用具备上述能力的构建，或将经过来源与哈希校验的 ARM64 FFmpeg、FFprobe 放入单独目录，再用安装参数指定。
+
+```sh
+/path/to/ffmpeg -hide_banner -encoders
+/path/to/ffprobe -version
+```
+
+USB Device 是硬件要求，普通 USB Host 接口无法通过安装软件变成车载 U 盘。参考 [Linux Gadget/configfs 文档](https://docs.kernel.org/usb/gadget_configfs.html)和 [FFmpeg libx264 文档](https://ffmpeg.org/ffmpeg-codecs.html#libx264_002c-libx264rgb)。
+
+## 2. 准备数据盘
+
+使用已准备好的 ext4 数据分区，挂载到 `/mnt/mmc`。先查看设备分区、文件系统和实际挂载情况：
+
+```sh
+blkid
+cat /proc/mounts
+df -h /mnt/mmc /opt
+```
+
+确认新的数据分区后，用它自己的 UUID 挂载。例如将下方占位符替换为 `blkid` 查到的 UUID：
+
+```sh
+mkdir -p /mnt/mmc
+mount -t ext4 -o noatime "$(blkid -U '<新数据分区UUID>')" /mnt/mmc
+```
+
+尚无 ext4 分区时，先在确认选中空白卡后完成分区和格式化，再回到此步骤。格式化会清空选中分区，安装器不会代为执行。已有其他磁盘挂载在 `/mnt/mmc` 时，先核对挂载目标。
+
+默认预留容量：64 GiB 车载镜像＋34 GiB 归档＋4 GiB 缓存预算＋10 GiB 空闲余量，共需 **112 GiB 可用空间**。缓存预算用于安装容量估算；实际运行仍由缓存清理和空闲空间保护管理。`/opt` 另需至少 128 MiB 空闲空间。小容量卡可降低配额，例如 16＋12＋4＋10＝42 GiB：
+
+```sh
+sh install.sh --check --size-gb 16 --archive-gb 12 --drive-gb 4
+```
+
+镜像使用稀疏文件，但容量检查按将来写满后的空间计算。行驶归档配额包含在总归档配额内。
+
+## 3. 获取完整源码
+
+在有此私有仓库访问权限的电脑或新设备上获取 `main`：
+
+```sh
+git clone https://github.com/fxzma/f50-device-source.git
+cd f50-device-source
+git rev-parse HEAD
+```
+
+新设备不便登录 GitHub 时，可在电脑上下载该仓库的 ZIP，或用 `git archive` 导出当前提交，再通过 SCP 传入新设备并解包。不需要把 GitHub 访问令牌留在设备上。
+
+必须保留完整目录，包括 `scripts/` 和 `openwrt/init.d/`。`snapshot.json`、`openwrt/rc.local.f50`、`openwrt/crontab.f50` 是最初设备快照，**不作为新设备安装指令使用**；安装器不覆盖 `/etc/rc.local`。
+
+## 4. 检查与安装
+
+以下命令在**新 F50 的 SSH 终端**、源码根目录执行：
+
+```sh
+sh install.sh --check
+sh install.sh --apply --start
+```
+
+自定义容量、路径或工具时，两次命令应使用相同参数。例如：
+
+```sh
+sh install.sh --check --size-gb 16 --archive-gb 12 --drive-gb 4 \
+  --ffmpeg /opt/ffmpeg/ffmpeg --ffprobe /opt/ffmpeg/ffprobe
+sh install.sh --apply --start --size-gb 16 --archive-gb 12 --drive-gb 4 \
+  --ffmpeg /opt/ffmpeg/ffmpeg --ffprobe /opt/ffmpeg/ffprobe
+```
+
+其他参数：`--data-mount /mnt/mmc`、`--port 8080`。安装目录固定为 `/opt/tesla-sentry`。检查过程读取设备能力并执行短暂编码探测，不挂载磁盘、不加载内核模块、不修改 USB 或服务。
+
+安装生成：
+
+| 位置 | 内容 |
+| --- | --- |
+| `/opt/tesla-sentry/` | 程序、脚本、安装记录、网页登录凭据、设置 |
+| `/etc/tesla-sentry.conf` | 本设备 UUID、控制器、路径、配额和端口 |
+| `/mnt/mmc/tesla-sentry/teslacam.img` | 含 TeslaCam 目录的 exFAT 镜像 |
+| `/mnt/mmc/tesla-sentry/archive/` | 哨兵、手动保存、最近一小时和行驶归档 |
+| `/mnt/mmc/tesla-sentry/cache/` | 缩略图、转码及遥测缓存 |
+| `/mnt/mmc/tesla-sentry/logs/` | 项目脚本日志 |
+| `/etc/init.d/` | 四个项目服务，仅 `tsf-mount` 注册开关机启动链接 |
+| `/etc/crontabs/root` | 追加项目区块，保留原有任务 |
+
+启动门控先核验 UUID、ext4 和读写挂载，再启动 USB 导出、同步、查看器。定时任务仅在服务运行且磁盘匹配时执行；音频队列为空时不运行音频同步。
+
+网页为 `http://新设备IP:8080`。用户名为 `admin`，随机密码和独立会话密钥写入权限为 `0600` 的 `auth.conf`。通过 SSH 在设备上查看密码后登录；不要把该文件提交到 GitHub。默认 `settings.json` 为 `{"auto_update":false}`，保留定制版本；当前内置在线更新仍面向上游仓库，**不要开启自动更新或使用页面“立即升级”来更新本分支**。
+
+未使用 `--start` 时可稍后运行：
+
+```sh
+/etc/init.d/tsf-mount start
+```
+
+同一份源码、相同参数重复安装直接返回，不重建镜像、不覆盖凭据和设置、不重启服务。检测到旧安装、版本不一致或不完整安装时会拒绝覆盖；此安装器不承担原设备升级。
+
+## 5. 验收与故障定位
+
+```sh
+/etc/init.d/tesla-live running
+/etc/init.d/tesla-viewer running
+python3 -B /opt/tesla-sentry/sentry-viewer.py --ota-check
+logread -e tsf-mount
+```
+
+先完成网页登录，再连接车机验证 U 盘识别和新录像持续进入归档。五个播放入口逐一检查单路、四路的播放暂停、拖动、切段和切换录像，并验证导出。中文水印需要字体，可在导出面板安装中文字体；离线部署可预先把合法来源的中文字体放入 `/opt/tesla-sentry/fonts/`。
+
+最后在新设备上重启，检查挂载、USB 导出、同步和网页能否恢复。`--start` 的进程与 HTTP 检查不能代替冷启动和真实车机枚举验收。
+
+安装文件发布过程中遇到可捕获的异常，会清理本次新增内容并保留原有任务；启动检查失败时保留已安装文件供排查。断电、进程被强制杀死或文件系统损坏无法保证自动清理，重新运行会拒绝覆盖残留安装。检查 `/tmp/tsf-install.lock` 前先确认没有另一安装进程，勿盲目删除安装目录或数据盘内容。
+
+常见阻塞：
+
+- `已有路径`：目标并非全新安装，或上次安装中断；先核对文件与安装记录。
+- `ext4` / UUID 错误：数据卡未挂载、挂错分区或只读。服务不会退回系统盘写录像。
+- `libx264` / 滤镜失败：FFmpeg 构建不满足要求，用参数指定完整构建。
+- Gadget / mass storage 错误：固件 USB 环境未准备好，或已有其他 U 盘导出；安装器不自动改造该环境。
+- 启动失败：查看 `logread` 和数据盘 `logs/tesla-gadget.log`，修复后手动启动 `tsf-mount`。
