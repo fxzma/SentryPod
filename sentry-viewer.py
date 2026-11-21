@@ -133,7 +133,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.33"
+VIEWER_BUILD = APP_VERSION + "-replay.34"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -4036,8 +4036,6 @@ function advanceClip() {
     if (!(liveMode && followLatest)) wantedPlay = false;
     updateControls(); return;
   }
-  const gap = timelineGapSummary(next);
-  if (gap) toast('跳过 ' + gap.label);
   showClip(curClipIx + 1, 0, true);
 }
 

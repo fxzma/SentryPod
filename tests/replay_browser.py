@@ -390,6 +390,8 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
             page.wait_for_function('curClipIx===6 && clipOffset===0 && !wantedPlay')
             page.touchscreen.tap(gap_x, gap_y)
             expect(page.locator('#toast')).to_have_text('缺录约 3 秒')
+            page.mouse.move(track['x']+2, gap_y)
+            expect(page.locator('#seek')).to_have_attribute('title', '')
 
             def seek(seconds):
                 page.locator("#seek").evaluate("""(e, value) => {
@@ -397,6 +399,7 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
                 }""", seconds)
             seek(12.5)
             page.wait_for_function("curClipIx === 6 && clipOffset === 0")
+            expect(page.locator('#toast')).to_have_text('跳过 缺录约 3 秒')
             seek(22.6)
             page.wait_for_function("curClipIx === 9 && activeVideos()[0]?.readyState >= 2 && !activeVideos()[0].seeking")
             page.locator("#skip-back").click()
@@ -410,6 +413,14 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
             page.locator("#cambar").get_by_text("前视", exact=True).click()
             seek(0)
             page.wait_for_function("activeVideos()[0]?.readyState >= 2")
+            expect(page.locator('#toast')).to_be_hidden()
+            page.evaluate("""() => {
+                window.gapNotices = [];
+                const notice = document.getElementById('toast');
+                new MutationObserver(() => {
+                    if (getComputedStyle(notice).display !== 'none') gapNotices.push(notice.textContent);
+                }).observe(notice, {attributes:true,childList:true,subtree:true});
+            }""")
             page.locator("#ppbtn").click()
             page.evaluate("""() => {
                 window.displayed = [];
@@ -429,6 +440,7 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
                 sample();
             }""")
             page.wait_for_function("atEnd", timeout=45000)
+            assert not page.evaluate('gapNotices'), 'normal playback displayed a missing-video notice'
             frames = page.evaluate("window.displayed")
             assert sorted({ix for ix, _ in frames}) == list(range(10)), {ix for ix, _ in frames}
             gaps = [round(b[1] - a[1]) for a, b in zip(frames, frames[1:]) if b[0] != a[0]]
