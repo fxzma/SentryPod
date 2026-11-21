@@ -28,7 +28,8 @@ find_gadget() {
 }
 
 GADGET=$(find_gadget) || { echo "ERROR: 找不到 USB gadget (configfs 未挂载?)"; exit 1; }
-UDC=$(ls /sys/class/udc/ 2>/dev/null | head -1)
+UDC=${TSF_UDC:-$(ls /sys/class/udc/ 2>/dev/null | head -1)}
+[ -d "/sys/class/udc/$UDC" ] || { echo "ERROR: USB Device 控制器不可用"; exit 1; }
 [ -z "$UDC" ] && { echo "ERROR: 没有 USB Device 控制器 (UDC)"; exit 1; }
 
 # configfs 里的配置名可能不叫 c.1

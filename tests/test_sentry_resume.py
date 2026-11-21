@@ -22,6 +22,15 @@ def load_viewer(folder):
 
 
 class CameraSwitchTest(unittest.TestCase):
+    def test_configured_usb_controller_is_used_without_falling_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            viewer = load_viewer(folder)
+            with patch.dict(os.environ, TSF_UDC='selected-controller'):
+                with patch.object(viewer.os.path, 'isdir', return_value=True):
+                    self.assertEqual(viewer._udc(), 'selected-controller')
+                with patch.object(viewer.os.path, 'isdir', return_value=False):
+                    self.assertIsNone(viewer._udc())
+
     def test_switch_resume_and_leave(self):
         self.check_resume(cooling=False)
 

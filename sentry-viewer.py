@@ -133,7 +133,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.35"
+VIEWER_BUILD = APP_VERSION + "-replay.36"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -5277,6 +5277,9 @@ def _release_usb_flock():
 
 
 def _udc():
+    configured = os.environ.get("TSF_UDC", "").strip()
+    if configured:
+        return configured if os.path.isdir(os.path.join("/sys/class/udc", configured)) else None
     try:
         return os.listdir("/sys/class/udc")[0]
     except Exception:
