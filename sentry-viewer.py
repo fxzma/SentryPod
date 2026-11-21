@@ -33,6 +33,9 @@ import tempfile
 import sys
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import storage_allocation
+import storage_resize
 
 # ---- 配置加载兜底 ----
 # OpenWrt procd 不会把 init.d 脚本里 export 的变量传给服务进程 (实测 /proc/PID/environ 为空),
@@ -133,7 +136,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.36"
+VIEWER_BUILD = APP_VERSION + "-replay.37"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -1170,6 +1173,15 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .nrow > span:first-child { flex:0 0 auto; }
 .nrow input[type=checkbox] { width:18px; height:18px; accent-color:var(--accent); margin-left:auto; }
 .ninput.num { width:76px; margin:0; text-align:center; }
+.storage-row { display:grid; grid-template-columns:minmax(0,1fr) 96px 28px; gap:8px; align-items:center; margin:12px 0; font-size:13px; }
+.storage-row .ninput { margin:0; width:100%; text-align:right; }
+.storage-row output { text-align:right; font-variant-numeric:tabular-nums; }
+.storage-help { width:28px; height:28px; border:1px solid var(--line2); border-radius:50%; background:var(--panel2); color:var(--muted); cursor:pointer; font-size:13px; }
+.storage-help:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.storage-tip { position:fixed; z-index:205; width:min(300px,calc(100vw - 24px)); padding:12px; box-sizing:border-box; border:1px solid var(--line2); border-radius:10px; background:var(--panel); color:var(--text); font-size:12.5px; line-height:1.6; box-shadow:0 6px 24px #00000030; }
+.storage-advanced { margin:12px 0; font-size:12px; color:var(--muted); }
+.storage-advanced summary { cursor:pointer; }
+#storage-msg { min-height:20px; overflow-wrap:anywhere; }
 .ninput.masked { color:var(--muted2); letter-spacing:1.5px; cursor:default; border-style:dashed; }
 select.ninput { cursor:pointer; }
 .eyebar { display:flex; align-items:center; gap:8px; margin:0 0 8px; }
@@ -1694,12 +1706,14 @@ body.watching { overflow:hidden; }
   <div class="hint" style="margin-top:8px;margin-bottom:0">单选取原文件直接下载(加水印时走本机合成)；多选合成一个多画面视频。下载/打包按所选清晰度导出(首次需等转码)。「推送飞书」按所选画面+水印合成后发到你的飞书私聊 (需已配置推送, 首次合成约1-3分钟)。</div>
 </div>
 
+<div class="storage-tip" id="storage-tip" role="note" hidden></div>
 <div class="mask" id="mask" onclick="closePanel()"></div>
 
 <div class="panel" id="panel">
   <h2><svg class="ic"><use href="#i-gear"/></svg>个性化 <button class="x" onclick="closePanel()">✕</button></h2>
   <div class="stabs">
     <button class="stab active" id="st-files" onclick="stab('files')"><svg class="ic"><use href="#i-folder"/></svg>文件</button>
+    <button class="stab" id="st-storage" onclick="stab('storage')"><svg class="ic"><use href="#i-archive"/></svg>存储分配</button>
     <button class="stab" id="st-audio" onclick="stab('audio')"><svg class="ic"><use href="#i-volume"/></svg>锁车语音</button>
     <button class="stab" id="st-wraps" onclick="stab('wraps')"><svg class="ic"><use href="#i-brush"/></svg>涂装</button>
     <button class="stab" id="st-notify" onclick="stab('notify')"><svg class="ic"><use href="#i-bell"/></svg>推送</button>
@@ -1708,6 +1722,21 @@ body.watching { overflow:hidden; }
     <button class="stab" id="st-skin" onclick="stab('skin')"><svg class="ic"><use href="#i-image"/></svg>网页背景</button>
     <button class="stab" id="st-brand" onclick="stab('brand')"><svg class="ic"><use href="#i-brand"/></svg>品牌</button>
     <button class="stab" id="st-update" onclick="stab('update')"><svg class="ic"><use href="#i-refresh"/></svg>更新</button>
+  </div>
+  <div id="tab-storage" style="display:none">
+    <div class="hint">容量单位：GiB</div>
+    <div class="storage-row"><span>存储卡实际容量</span><output id="storage-total">—</output><button class="storage-help" type="button" aria-label="存储卡实际容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="total">?</button></div>
+    <div class="storage-row"><label for="storage-usb">车机 U 盘容量</label><input class="ninput" id="storage-usb" type="number" min="1" max="128" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="车机 U 盘容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="usb">?</button></div>
+    <div class="updbtns"><button class="mini" id="storage-resize" onclick="storageResize()" disabled>调整 U 盘容量</button></div>
+    <div class="storage-row"><label for="storage-archive">归档总容量</label><input class="ninput" id="storage-archive" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="归档总容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="archive">?</button></div>
+    <div class="storage-row"><label for="storage-drive">行驶归档容量</label><input class="ninput" id="storage-drive" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="行驶归档容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="drive">?</button></div>
+    <div class="storage-row"><label for="storage-reserve">安全预留空间</label><input class="ninput" id="storage-reserve" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="安全预留空间说明" aria-expanded="false" aria-controls="storage-tip" data-help="reserve">?</button></div>
+    <details class="storage-advanced"><summary>高级配置</summary>
+      <div class="storage-row"><label for="storage-minimum">最低空闲空间</label><input class="ninput" id="storage-minimum" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="最低空闲空间说明" aria-expanded="false" aria-controls="storage-tip" data-help="minimum">?</button></div>
+    </details>
+    <div class="hint" id="storage-budget"></div>
+    <div class="updbtns"><button class="mini primary" id="storage-save" onclick="storageSave()" disabled>保存归档设置</button><button class="mini" onclick="storageLoad()">重新加载</button></div>
+    <div class="hint" id="storage-msg" role="status" aria-live="polite"></div>
   </div>
   <div id="tab-brand" style="display:none">
     <div class="hint">标题栏左侧的图标与名称 · 改完立即生效, 访客刷新页面后看到新的; 名称留空即用默认「哨兵一剪梅」</div>
@@ -4220,6 +4249,7 @@ byId('screenbtn').onclick = async () => {
 };
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
+  if (storageHelpButton) { const button = storageHelpButton; storageHelpClose(); button.focus(); return; }
   if (byId('expp').classList.contains('open')) { closeExport(); return; }
   if (document.fullscreenElement) return;
   if (byId('player').classList.contains('expanded')) { byId('player').classList.remove('expanded'); layoutPlayer(); return; }
@@ -4237,7 +4267,8 @@ function doLogout() {
   location.href = '/logout';
 }
 function stab(which) {
-  ['files', 'audio', 'wraps', 'notify', 'auth', 'lang', 'skin', 'brand', 'update'].forEach(k => {
+  storageHelpClose();
+  ['files', 'storage', 'audio', 'wraps', 'notify', 'auth', 'lang', 'skin', 'brand', 'update'].forEach(k => {
     const b = document.getElementById('st-' + k), t = document.getElementById('tab-' + k);
     if (b) b.classList.toggle('active', k === which);
     if (t) t.style.display = k === which ? '' : 'none';
@@ -4248,6 +4279,114 @@ function stab(which) {
   if (which === 'wraps') refreshWraps();
   if (which === 'brand') refreshBrand();
   if (which === 'skin') applyStyle(localStorage.getItem(STYLE_KEY) || 'default');
+  if (which === 'storage') storageLoad();
+}
+
+const STORAGE_HELP = {
+  total: '设备识别到的文件系统容量。1 GiB = 1024³ 字节，通常小于存储卡包装上的 GB 数值。',
+  usb: '车机可用的录像 U 盘容量，支持 1～128 GiB。调整期间车机暂停录像；现有文件复制并校验后才替换镜像，需要额外空闲空间。',
+  archive: '哨兵、手动保存、最近一小时和行驶归档共用的容量预算。超限后按现有规则清理旧录像，正在写入和受保护片段可能延后清理。',
+  drive: '行驶归档的容量上限，已包含在归档总容量内。超限时从最旧行程开始清理，保留最新片段。',
+  reserve: '空间不足时，希望清理后恢复的空闲容量。增大此值可能使旧归档更早被清理。',
+  minimum: '低于此值时暂停新增同步，等待清理释放空间。此值不能高于安全预留空间。'
+};
+let storageData = null, storageTimer = null, storageHelpButton = null, storageRequest = 0;
+function storageHelpClose() {
+  document.getElementById('storage-tip').hidden = true;
+  if (storageHelpButton) storageHelpButton.setAttribute('aria-expanded', 'false');
+  storageHelpButton = null;
+}
+document.querySelectorAll('.storage-help').forEach(button => button.addEventListener('click', () => {
+  const wasOpen = storageHelpButton === button;
+  storageHelpClose();
+  if (wasOpen) return;
+  const tip = document.getElementById('storage-tip');
+  tip.textContent = STORAGE_HELP[button.dataset.help];
+  tip.hidden = false;
+  const rect = button.getBoundingClientRect();
+  tip.style.left = Math.max(12, Math.min(rect.right - tip.offsetWidth, innerWidth - tip.offsetWidth - 12)) + 'px';
+  tip.style.top = Math.max(12, rect.bottom + tip.offsetHeight + 18 < innerHeight ? rect.bottom + 6 : rect.top - tip.offsetHeight - 6) + 'px';
+  button.setAttribute('aria-expanded', 'true');
+  storageHelpButton = button;
+}));
+document.addEventListener('click', event => {
+  if (!event.target.closest('.storage-help') && !document.getElementById('storage-tip').contains(event.target)) storageHelpClose();
+});
+window.addEventListener('resize', storageHelpClose);
+document.getElementById('panel').addEventListener('scroll', storageHelpClose);
+function storageDisable(disabled) {
+  document.querySelectorAll('#tab-storage input, #storage-save, #storage-resize').forEach(element => element.disabled = disabled);
+}
+function storageMessage(message) { document.getElementById('storage-msg').textContent = message; }
+async function storageFetch(path, body) {
+  const options = body ? {method:'POST', headers:{'Content-Type':'application/json', 'X-TSF-Storage':'1'}, body:JSON.stringify(body)} : {cache:'no-store'};
+  const response = await fetch(path, options);
+  const result = await response.json();
+  if (!result.ok && !result.confirm) throw new Error(result.msg || '操作失败');
+  return result;
+}
+async function storageLoad() {
+  const request = ++storageRequest;
+  clearTimeout(storageTimer);
+  storageDisable(true);
+  storageMessage('正在读取存储分配…');
+  try {
+    const data = await storageFetch('/api/storage');
+    if (request !== storageRequest) return;
+    storageData = data;
+    document.getElementById('storage-total').textContent = (data.disk.total_bytes / 1073741824).toFixed(1);
+    document.getElementById('storage-usb').value = data.usb_gib;
+    for (const [id, key] of [['archive','archive_gib'],['drive','drive_gib'],['reserve','free_target_gib'],['minimum','free_min_gib']]) document.getElementById('storage-' + id).value = data.values[key];
+    document.getElementById('storage-budget').textContent = '可分配预算 ' + (data.disk.budget_bytes / 1073741824).toFixed(1) + ' GiB · 本盘缓存预算 ' + data.disk.cache_gib + ' GiB';
+    storageShowJob(data.job);
+  } catch (error) { if (request === storageRequest) { storageData = null; storageMessage(error.message); } }
+}
+function storageShowJob(job) {
+  const busy = ['running', 'recovery'].includes(job.state);
+  storageDisable(busy || !storageData);
+  storageMessage(job.state === 'running' ? job.message + ' ' + job.percent + '%' : job.message || '');
+  if (job.state === 'running') storageTimer = setTimeout(storagePoll, 1500);
+}
+async function storagePoll() {
+  if (!document.getElementById('panel').classList.contains('open') || !document.getElementById('st-storage').classList.contains('active')) return;
+  try {
+    const data = await storageFetch('/api/storage/job');
+    if (data.job.state === 'running') storageShowJob(data.job);
+    else await storageLoad();
+  } catch (error) { storageMessage(error.message); storageTimer = setTimeout(storagePoll, 3000); }
+}
+async function storageSave() {
+  if (!storageData) return;
+  const values = {};
+  for (const [id, key] of [['archive','archive_gib'],['drive','drive_gib'],['reserve','free_target_gib'],['minimum','free_min_gib']]) {
+    const input = document.getElementById('storage-' + id);
+    if (!input.reportValidity()) return;
+    values[key] = Number(input.value);
+  }
+  storageDisable(true);
+  storageMessage('正在保存…');
+  try {
+    const body = {values, revision:storageData.revision};
+    let result = await storageFetch('/api/storage', body);
+    if (result.confirm) {
+      let message = result.msg;
+      if (result.archive_over_gib || result.drive_over_gib) message += '\n当前总归档超出 ' + result.archive_over_gib + ' GiB，行驶归档超出 ' + result.drive_over_gib + ' GiB（包含在总量内）。';
+      if (!confirm(message)) { storageMessage('已取消'); return; }
+      result = await storageFetch('/api/storage', {...body, confirmed:true});
+    }
+    storageData = result;
+    storageMessage('归档设置已保存');
+  } catch (error) { storageMessage(error.message); }
+  finally { storageDisable(false); }
+}
+async function storageResize() {
+  if (!storageData || !document.getElementById('storage-usb').reportValidity()) return;
+  if (!confirm('调整容量期间车机暂停录像。现有文件将保留，迁移需要额外空闲空间。请先停止车机录制，是否继续？')) return;
+  storageDisable(true);
+  try {
+    const result = await storageFetch('/api/storage/resize', {usb_gib:Number(document.getElementById('storage-usb').value), revision:storageData.revision, confirmed:true});
+    storageShowJob(result.job);
+  } catch (error) { storageMessage(error.message); storageDisable(false); }
 }
 
 /* ---------- 飞书推送 ---------- */
@@ -4537,6 +4676,9 @@ document.getElementById('gear').onclick = () => {
   refreshSkins(); refreshAudio(); refreshFiles();
 };
 function closePanel() {
+  storageHelpClose();
+  clearTimeout(storageTimer);
+  ++storageRequest;
   document.getElementById('mask').classList.remove('open');
   document.getElementById('panel').classList.remove('open');
 }
@@ -5301,6 +5443,8 @@ def _gadget_rebind(bind):
 def usb_attach():
     """临时断开车机读取, 挂载镜像到 MNT (读写). 返回 (ok, msg)"""
     global usb_attached, usb_timer
+    if storage_busy():
+        return False, "正在调整 U 盘容量"
     with usb_lock:
         if usb_attached and os.path.ismount(MNT):
             return True, "already"
@@ -5343,6 +5487,8 @@ def usb_attach():
 def usb_detach():
     """卸载镜像并恢复车机导出. 返回 (ok, msg)"""
     global usb_attached, usb_timer
+    if storage_busy():
+        return False, "正在调整 U 盘容量"
     with usb_lock:
         if usb_timer:
             usb_timer.cancel()
@@ -5579,7 +5725,7 @@ def _exf_orphan_count(bm_data, refs, g):
 
 def reclaim_ghost_allocations():
     """回收位图里的幽灵占用。返回释放的字节数 (0 = 本次没动手)。"""
-    if RECLAIM_MIN_MB <= 0 or not os.path.exists(IMG):
+    if storage_busy() or RECLAIM_MIN_MB <= 0 or not os.path.exists(IMG):
         return 0
     now = time.time()
     if now - _reclaim_ts[0] < RECLAIM_EVERY_S:
@@ -6466,6 +6612,125 @@ DRIVE_PARK_SECONDS = 300
 DRIVE_MAX_GAP = 10
 DRIVE_MAX_GB = int(os.environ.get("TSF_DRIVE_MAX_GB", "12"))
 
+_storage_edit_lock = threading.RLock()
+_storage_job_lock = threading.Lock()
+_storage_job = {"state": "idle", "message": "", "percent": 0}
+if storage_resize.pending_recovery(IMG):
+    _storage_job.update(state='recovery', message='发现未完成的容量调整，请检查恢复文件')
+
+
+def refresh_storage_settings():
+    global ARCHIVE_TOTAL_GB, DRIVE_MAX_GB, FREE_MIN_MB, FREE_TARGET_MB
+    try:
+        values = storage_allocation.load()
+    except (OSError, ValueError, TypeError):
+        return
+    ARCHIVE_TOTAL_GB = values['archive_gib']
+    DRIVE_MAX_GB = values['drive_gib']
+    FREE_MIN_MB = int(values['free_min_gib'] * 1024)
+    FREE_TARGET_MB = int(values['free_target_gib'] * 1024)
+
+
+refresh_storage_settings()
+
+
+def storage_job():
+    with _storage_job_lock:
+        return dict(_storage_job)
+
+
+def storage_busy():
+    return storage_job()['state'] in ('running', 'recovery')
+
+
+def storage_status():
+    values = storage_allocation.load()
+    disk = storage_allocation.snapshot(IMG, ARCHIVE, os.environ.get('TSF_CACHE', '/opt/mu300'))
+    return dict(ok=True, values=values, disk=disk, revision=storage_allocation.revision(values, IMG),
+                job=storage_job(), usb_gib=disk['usb_bytes'] / storage_allocation.GIB)
+
+
+def storage_apply(body):
+    if not isinstance(body, dict) or not isinstance(body.get('values'), dict):
+        raise ValueError('存储参数不完整')
+    if storage_busy():
+        raise ValueError('正在调整 U 盘容量')
+    with _storage_edit_lock:
+        if storage_busy():
+            raise ValueError('正在调整 U 盘容量')
+        current = storage_status()
+        if body.get('revision') != current['revision']:
+            return dict(ok=False, msg='存储配置已变化，请重新加载', conflict=True)
+        values = storage_allocation.validate_values(body['values'], current['usb_gib'])
+        storage_allocation.check_budget(values, current['usb_gib'], current['disk'])
+        old = current['values']
+        affects_old = (values['archive_gib'] < old['archive_gib'] or values['drive_gib'] < old['drive_gib']
+                       or values['free_target_gib'] > old['free_target_gib'] or values['free_min_gib'] > old['free_min_gib'])
+        if affects_old and body.get('confirmed') is not True:
+            over = max(0, current['disk']['archive_bytes'] / storage_allocation.GIB - values['archive_gib'])
+            drive_over = max(0, current['disk']['drive_bytes'] / storage_allocation.GIB - values['drive_gib'])
+            return dict(ok=False, confirm=True, msg='保存后可能按原清理规则淘汰旧录像，是否继续？',
+                        archive_over_gib=round(over, 2), drive_over_gib=round(drive_over, 2))
+        storage_allocation.save(values)
+        refresh_storage_settings()
+        return storage_status()
+
+
+def storage_start_resize(body):
+    if not isinstance(body, dict) or body.get('confirmed') is not True:
+        raise ValueError('请确认暂停车机录像后再调整容量')
+    if storage_busy():
+        raise ValueError('已有容量调整任务')
+    with _storage_edit_lock:
+        if storage_busy():
+            raise ValueError('已有容量调整任务')
+        current = storage_status()
+        if body.get('revision') != current['revision']:
+            raise ValueError('存储配置已变化，请重新加载')
+        size = body.get('usb_gib')
+        storage_allocation.validate_values(current['values'], size)
+        storage_allocation.check_budget(current['values'], size, current['disk'])
+        if size * storage_allocation.GIB == current['disk']['usb_bytes']:
+            raise ValueError('U 盘容量未改变')
+        if usb_attached or os.path.ismount(MNT):
+            raise ValueError('请先结束 U 盘文件管理并恢复车机导出')
+        with _storage_job_lock:
+            _storage_job.update(state='running', message='准备调整容量', percent=0)
+        def update(message, percent):
+            with _storage_job_lock:
+                _storage_job.update(message=message, percent=percent)
+        def work():
+            recovery = False
+            try:
+                with _storage_edit_lock, usb_lock:
+                    if usb_attached or os.path.ismount(MNT) or not _acquire_usb_flock():
+                        raise ValueError('U 盘正被其他任务占用，请稍后重试')
+                    try:
+                        script = os.path.join(os.path.dirname(__file__), 'mkexfat.py')
+                        if not os.path.isfile(script):
+                            script = os.path.join(os.path.dirname(__file__), 'scripts', 'mkexfat.py')
+                        storage_resize.resize(IMG, int(size), current['values']['free_target_gib'],
+                                              LOSETUP, GADGET_DIR, _udc(), script, update)
+                    except storage_resize.ResizeError as exc:
+                        recovery = getattr(exc, 'needs_recovery', False)
+                        raise
+                    finally:
+                        if not recovery:
+                            _release_usb_flock()
+                with _storage_job_lock:
+                    _storage_job.update(state='done', message='容量调整完成', percent=100)
+            except Exception as exc:
+                recovery = recovery or storage_resize.pending_recovery(IMG)
+                with _storage_job_lock:
+                    _storage_job.update(state='recovery' if recovery else 'error', message=str(exc))
+        try:
+            threading.Thread(target=work, daemon=True, name='storage-resize').start()
+        except Exception:
+            with _storage_job_lock:
+                _storage_job.update(state='error', message='无法启动容量调整，请稍后重试')
+            raise
+        return dict(ok=True, job=storage_job())
+
 
 def drive_classify(start, duration, gears, previous):
     """按录像时间衔接挡位。返回整组分类、片尾时刻及后续片段需要的挡位状态。"""
@@ -6865,9 +7130,11 @@ def health_logger():
         time.sleep(60)
 
 
-def disk_guard():
-    drive = DriveArchive()
-    while True:
+def disk_guard_cycle(drive):
+    with _storage_edit_lock:
+        if storage_busy():
+            return
+        refresh_storage_settings()
         recent_ready = False
         try:
             drive.review()
@@ -6887,6 +7154,12 @@ def disk_guard():
             reclaim_ghost_allocations()
         except Exception:
             pass
+
+
+def disk_guard():
+    drive = DriveArchive()
+    while True:
+        disk_guard_cycle(drive)
         time.sleep(DISK_GUARD_INTERVAL)
 
 
@@ -10347,6 +10620,11 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/ota/check":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             self._json(ota_check(force=q.get("force", ["0"])[0] == "1"))
+        elif path in ("/api/storage", "/api/storage/job"):
+            try:
+                self._json(dict(ok=True, job=storage_job()) if path.endswith('/job') else storage_status())
+            except (OSError, ValueError, TypeError) as exc:
+                self._json(dict(ok=False, msg='无法读取存储分配：' + str(exc)), 400)
         elif path == "/api/settings":
             self._json({"ok": True, "auto_update": load_settings().get("auto_update", True),
                         "ui_style": load_settings().get("ui_style", "default"),
@@ -10663,6 +10941,20 @@ class Handler(BaseHTTPRequestHandler):
             self._do_login()
             return
         if not self._gate():
+            return
+        if p in ("/api/storage", "/api/storage/resize"):
+            origin = self.headers.get('Origin')
+            if (self.headers.get('X-TSF-Storage') != '1' or
+                    self.headers.get('Sec-Fetch-Site') == 'cross-site' or
+                    (origin and urllib.parse.urlsplit(origin).netloc != self.headers.get('Host'))):
+                self._json(dict(ok=False, msg='请求来源校验失败'), 403)
+                return
+            try:
+                body = self._read_json()
+                result = storage_start_resize(body) if p.endswith('/resize') else storage_apply(body)
+                self._json(result, 200 if result['ok'] else 409)
+            except (OSError, ValueError, TypeError) as exc:
+                self._json(dict(ok=False, msg=str(exc)), 400)
             return
         path = urllib.parse.unquote(self.path)
         if p == "/api/fm":
@@ -11190,6 +11482,8 @@ if __name__ == "__main__":
     # 启动自愈: 若上次退出时镜像仍处于管理挂载状态, 恢复导出。
     # 短暂重试拿锁, 避免与正在进行的归档/同步互相拆台; 拿不到就完全不碰 U 盘。
     for _ in range(6):
+        if storage_busy():
+            break
         if _acquire_usb_flock():
             break
         time.sleep(0.4)

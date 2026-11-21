@@ -3,6 +3,7 @@ __pycache__/
 .venv/
 auth.conf
 settings.json
+storage.json
 .env
 *.mp4
 *.img

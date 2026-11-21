@@ -127,6 +127,15 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / 'tmp/calls').read_text(), 'audio\n')
 
+    def test_unfinished_resize_blocks_gadget_rebinding(self):
+        shutil.copyfile(REPO / 'scripts/tesla-gadget.sh', self.root / 'opt/tesla-sentry/tesla-gadget.sh')
+        self.put('opt/tesla-sentry/teslacam.img.resize-state', '/tmp/unfinished-migration\n')
+        for action in ('on', 'restore', 'off'):
+            result = self.shell('sh /opt/tesla-sentry/tesla-gadget.sh ' + action)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('容量调整未完成', result.stdout)
+        self.assertFalse((self.root / 'tmp/calls').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -51,6 +51,9 @@ if ! flock -n 9; then
         exit 0
     fi
 fi
+for tsf_pending in "$IMG.resize-state" "$IMG.resize-new" "$IMG.resize-backup"; do
+    [ ! -e "$tsf_pending" ] || { echo "SKIP-RESIZE-RECOVERY"; exit 0; }
+done
 
 # --- 自动探测 ---
 find_gadget() {

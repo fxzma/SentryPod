@@ -8,6 +8,7 @@
 | --- | --- |
 | [sentry-viewer.py](sentry-viewer.py) | 查看器服务、内嵌网页、公共播放器、转码、导出及归档管理 |
 | [tesla-live-sync.py](tesla-live-sync.py) | 车载录像同步与归档 |
+| [storage_allocation.py](storage_allocation.py)、[storage_resize.py](storage_resize.py) | 存储额度校验、设置持久化与 U 盘镜像迁移 |
 | [scripts](scripts) | 设备的 USB Gadget、镜像、同步、自检和自愈脚本 |
 | [openwrt](openwrt) | 四个 init 服务、开机及定时任务的项目片段、设备配置示例 |
 | [tests](tests) | 与该查看器版本配套的开发机回归测试，使用临时测试目录 |
@@ -16,7 +17,7 @@
 
 行驶归档按录像连续性分组：相邻片段间隔超过 10 秒，或片段起始日期改变时，另起一组。列表显示每组起止时间，播放、拖动和预加载均限定在所选组内，播完后停止。
 
-行驶归档默认保留 12 GiB，可通过 `TSF_DRIVE_MAX_GB` 调整。新增完整四路片段后超过配额时，按录像时间从最旧行程开始清理，保留较新的行程。若最新一趟行程本身超过配额，则从该行程最早的分钟片段开始清理，保留最新部分。单个四路片段超过整个配额时跳过该片段，不因此清空已有归档。清理范围仅为 `DriveClips`，已清理的旧片段不会从“最近一小时”重复归档；不改动车机 U 盘中的录像。
+行驶归档默认保留 12 GiB，可在“设置 → 存储分配”调整，未保存页面配置时使用 `TSF_DRIVE_MAX_GB`。新增完整四路片段后超过配额时，按录像时间从最旧行程开始清理，保留较新的行程。若最新一趟行程本身超过配额，则从该行程最早的分钟片段开始清理，保留最新部分。单个四路片段超过整个配额时跳过该片段，不因此清空已有归档。清理范围仅为 `DriveClips`，已清理的旧片段不会从“最近一小时”重复归档；不改动车机 U 盘中的录像。
 
 原片缺录元数据按各摄像头分别判断，优先读取原片首尾的 Tesla 帧序号和实际帧间隔。序号不连续时估算缺失时长；序号重置、异常或帧率变化明显时不强行匹配。无可靠帧序号时，用文件名和片长估算明显断档，并扣除一秒的时间精度不确定量后判断。该方法无法保证识别无帧序号录像中的所有亚秒缺失。
 
@@ -27,6 +28,14 @@
 `/api/timeline` 的视频条目可带 `gap_before`：`previous` 为同摄像头的前一片段，`basis` 为 `sequence`（帧序号）、`clock`（粗略时间）或 `unknown`（证据不足）。可用时返回估计秒数 `seconds` 和用于显示阈值的 `minimum`；帧序号结果还包含 `missing_frames`。`unknown` 不代表已经确认录像连续。
 
 播放页请求 `/api/timeline` 时使用 `gaps=0`，只返回片段、时长等起播所需信息，不等待原片帧序号分析；白色缺失区域仍按实际播放时间轴绘制。省略该参数或使用 `gaps=1` 时保留原有的 `gap_before` 分析结果。加载期间点击播放或暂停会立即更新按钮，录像就绪后遵循最后一次操作。
+
+## 存储分配
+
+设置页支持调整车机 U 盘容量、归档总容量、行驶归档容量、安全预留和最低空闲空间，每项右侧的问号提供说明。容量单位为 GiB；存储卡实际容量自动读取。行驶归档包含在归档总额内，归档额度属于共享数据盘上的使用限制，不创建物理分区。
+
+“保存归档设置”在线生效，清理和同步在下一轮使用新额度，无需重启播放器。降低额度或提高空闲空间要求时，页面会确认旧录像清理影响。设置写入程序目录的 `storage.json`，优先于环境变量；可用 `TSF_STORAGE_SETTINGS` 指定其他路径。
+
+“调整 U 盘容量”单独执行，支持 1～128 GiB。先停止车机录制；迁移期间车机不能录制，现有文件复制并逐个校验后才替换镜像。必须有空间同时保留旧镜像与新文件，空间不足会拒绝操作。具体限制及故障恢复见 [安装说明](docs/INSTALL-F50.md#存储分配与容量调整)。
 
 ## 在云端继续开发
 
@@ -46,12 +55,14 @@ python3 -B -m unittest discover -s tests -p test_sentry_resume.py -v
 python3 -B -m unittest discover -s tests -p test_drive_trips.py -v
 python3 -B -m unittest discover -s tests -p test_drive_retention.py -v
 python3 -B -m unittest discover -s tests -p test_clip_continuity.py -v
+python3 -B -m unittest discover -s tests -p 'test_storage_*.py' -v
 ```
 
 如需验证页面、时间轴和连续播放，另准备 Python 包 `playwright`、带 H.264 编码器的 FFmpeg，以及支持 H.264 播放的 Chrome。下方命令会生成测试视频，在本机回环地址启动临时查看器并打开浏览器执行回归。
 
 ```sh
 python3 tests/replay_browser.py --ffmpeg "$(command -v ffmpeg)" --chrome "$(command -v google-chrome)"
+python3 tests/storage_browser.py --chrome "$(command -v google-chrome)" --output /tmp/f50-storage-browser
 ```
 
 设备使用的 FFmpeg、USB 控制器、存储镜像和真实录像由 F50 提供。涉及车机枚举、真实温控或设备转码耗时的修改需在 F50 验证。设备登录配置、用户设置和录像均留在设备上。开机与定时任务文件只包含本项目的片段。

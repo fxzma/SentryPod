@@ -16,6 +16,8 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import storage_allocation
 
 APP = '/opt/tesla-sentry'
 CONF = '/etc/tesla-sentry.conf'
@@ -120,6 +122,8 @@ class Installer:
             raise InstallError('镜像容量须在 1～128 GiB 范围内')
         if not 1 <= self.args.drive_gb <= self.args.archive_gb:
             raise InstallError('行驶归档配额须大于 0 且不超过总归档配额')
+        storage_allocation.validate_values(dict(archive_gib=self.args.archive_gb, drive_gib=self.args.drive_gb,
+                                                free_min_gib=4, free_target_gib=10), self.args.size_gb)
         if not 1 <= self.args.port <= 65535:
             raise InstallError('端口须在 1～65535 范围内')
         if self.args.start and not self.args.apply:
@@ -127,11 +131,11 @@ class Installer:
 
     def required_bytes(self):
         # Cache budget plus free-space target are reserved even for sparse images.
-        return (self.args.size_gb + self.args.archive_gb + 4 + 10) * GIB
+        return storage_allocation.required_bytes(dict(archive_gib=self.args.archive_gb, free_target_gib=10), self.args.size_gb)
 
     def payload(self):
         result = {APP + '/' + name: self.source / name
-                  for name in ('sentry-viewer.py', 'tesla-live-sync.py')}
+                  for name in ('sentry-viewer.py', 'tesla-live-sync.py', 'storage_allocation.py', 'storage_resize.py')}
         result.update({APP + '/' + name: self.source / 'scripts' / name for name in SCRIPTS})
         result.update({'/etc/init.d/' + name: self.source / 'openwrt/init.d' / name
                        for name in SERVICES})

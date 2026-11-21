@@ -32,6 +32,8 @@ import socket
 import struct
 import sys
 import time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import storage_allocation
 
 # 配置兜底: procd 不把 init.d 的 export 传给服务进程, 这里自己读 conf
 # (优先级: 显式环境变量 > /etc/tesla-sentry.conf > 代码默认值; 空值视为用默认)
@@ -72,6 +74,17 @@ USB_LOCK = os.environ.get("TSF_USB_LOCK", "/tmp/tsf-usb.lock")
 # 形成 删除→重抄 的死循环, 既拖慢新片段落地又白写 eMMC
 ROLL_MIN = int(os.environ.get("TSF_RECENT_ROLL_MIN", "60"))
 FREE_MIN_MB = int(os.environ.get("TSF_FREE_MIN_MB", "4096"))
+
+
+def refresh_storage_settings():
+    global FREE_MIN_MB
+    try:
+        FREE_MIN_MB = int(storage_allocation.load()['free_min_gib'] * 1024)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+refresh_storage_settings()
 FREE_LOG_INTERVAL = int(os.environ.get("TSF_SYNC_FREE_LOG_INTERVAL", "300"))
 FAIL_RETRY_BASE = int(os.environ.get("TSF_SYNC_FAIL_RETRY_SEC", "300"))
 FAIL_RETRY_MAX = int(os.environ.get("TSF_SYNC_FAIL_RETRY_MAX_SEC", "1800"))
@@ -103,6 +116,9 @@ def usb_shared_lock():
     try:
         fd = os.open(USB_LOCK, os.O_CREAT | os.O_RDWR, 0o644)
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        if any(os.path.exists(IMG + suffix) for suffix in ('.resize-state', '.resize-new', '.resize-backup')):
+            os.close(fd)
+            return None
         return fd
     except OSError:
         if fd is not None:
@@ -751,6 +767,7 @@ def main():
             continue
         for cat in cats:
             next_scan[cat] = recent.next_check(now) if cat == "RecentClips" else now + intervals[cat]
+        refresh_storage_settings()
         free_mb = archive_free_mb()
         if free_mb < FREE_MIN_MB:
             now = time.time()
