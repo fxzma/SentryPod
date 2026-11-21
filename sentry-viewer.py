@@ -133,7 +133,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.32"
+VIEWER_BUILD = APP_VERSION + "-replay.33"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -6494,7 +6494,49 @@ class DriveArchive:
                 self.records = {}
         except (OSError, ValueError):
             self.records = {}
+        self.pruned_before = ""
+        try:
+            with open(PRUNED_FILE, encoding="utf-8") as stream:
+                for line in stream:
+                    category, _, name = line.strip().partition("/")
+                    if category == "DriveClips" and len(name) == 19 and _ev_dt(name):
+                        self.pruned_before = max(self.pruned_before, name)
+        except FileNotFoundError:
+            pass
         self.limit_reported = False
+
+    def rotate(self, retained, used):
+        """优先整段行程淘汰；单次长行程超过配额时，从最早的分钟片段开始清理。"""
+        limit = DRIVE_MAX_GB * (1 << 30)
+        if limit <= 0 or used <= limit:
+            return used
+        events = [event for event in list_events("DriveClips")["DriveClips"]
+                  if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", event["name"])
+                  and _ev_dt(event["name"])
+                  and not os.path.islink(os.path.join(retained, event["name"]))]
+        trips = list(reversed(drive_groups(events)))
+        removed = 0
+        for index, trip in enumerate(trips):
+            if used <= limit:
+                break
+            newest_trip = index == len(trips) - 1
+            # 永远保留最新片段；正常写入前已排除单片超过配额的情况。
+            candidates = trip["events"][:-1] if newest_trip else trip["events"]
+            for event in candidates:
+                name = event["name"]
+                path = os.path.join(retained, name)
+                size = _dir_size(path)
+                if not _tombstone("DriveClips", name):
+                    raise OSError("无法记录行驶归档清理状态")
+                self.pruned_before = max(self.pruned_before, name)
+                shutil.rmtree(path)
+                used -= size
+                removed += 1
+                if newest_trip and used <= limit:
+                    break
+        if removed:
+            print("行驶归档已清理 %d 个旧片段" % removed, flush=True)
+        return used
 
     def review(self):
         recent = os.path.join(ARCHIVE, "RecentClips")
@@ -6502,15 +6544,13 @@ class DriveArchive:
         os.makedirs(retained, exist_ok=True)
         names = sorted(n for n in os.listdir(recent)
                        if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", n) and _ev_dt(n))
-        if not names:
-            return
         previous = (None, None, None)
-        seed = max((name for name in self.records if name < names[0]), default=None)
+        seed = max((name for name in self.records if not names or name < names[0]), default=None)
         records = {seed: self.records[seed]} if seed else {}
         if seed:
             previous = records[seed]["end"]
         used = _dir_size(retained)
-        initial_used = used
+        changed = False
         full = False
         for name in names:
             files = [os.path.join(recent, name, "%s-%s.mp4" % (name, cam)) for cam in DRIVE_CAMERAS]
@@ -6529,18 +6569,24 @@ class DriveArchive:
             start = (_ev_dt(name) - datetime.datetime(1970, 1, 1)).total_seconds()
             kind, previous = drive_classify(start, duration, gears, previous)
             records[name] = {"files": signature, "info": [duration, gears], "end": list(previous), "kind": kind}
-            if kind != "drive" or os.path.exists(os.path.join(retained, name)):
+            if (kind != "drive" or name <= self.pruned_before
+                    or os.path.exists(os.path.join(retained, name))):
                 continue
             size = sum(st.st_size for st in stats)
-            if used + size > DRIVE_MAX_GB * (1 << 30):
+            if size > DRIVE_MAX_GB * (1 << 30):
                 full = True
                 continue
             staging = tempfile.mkdtemp(dir=ARCHIVE, prefix=".drive-link-")
             try:
-                for p, source_stat in zip(files, stats):
+                for p in files:
                     target = os.path.join(staging, os.path.basename(p))
                     os.link(p, target)
-                    if not os.path.samestat(os.stat(target), source_stat):
+                for p, source_stat in zip(files, stats):
+                    target = os.path.join(staging, os.path.basename(p))
+                    linked_stat = os.stat(target)
+                    if (not os.path.samestat(linked_stat, source_stat)
+                            or (linked_stat.st_size, linked_stat.st_mtime_ns)
+                            != (source_stat.st_size, source_stat.st_mtime_ns)):
                         raise OSError("行车片段正在更新")
                 fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
                 try:
@@ -6552,14 +6598,24 @@ class DriveArchive:
                 if os.path.isdir(staging):
                     shutil.rmtree(staging)
             used += size
-        if used != initial_used:
+            changed = True
+        if changed:
+            fd = os.open(retained, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        # 四路新文件已完整链接并发布后，才允许清理旧归档。失败后的超额也会在下次检查重试。
+        remaining = self.rotate(retained, used)
+        changed = changed or remaining != used
+        if changed:
             fd = os.open(retained, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(fd)
             finally:
                 os.close(fd)
         if full and not self.limit_reported:
-            print("行驶保留空间已满，暂停新增", flush=True)
+            print("行驶归档片段超过容量限制", flush=True)
         self.limit_reported = full
         if records == self.records:
             return

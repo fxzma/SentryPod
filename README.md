@@ -14,6 +14,8 @@
 
 行驶归档按录像连续性分组：相邻片段间隔超过 10 秒，或片段起始日期改变时，另起一组。列表显示每组起止时间，播放、拖动和预加载均限定在所选组内，播完后停止。
 
+行驶归档默认保留 12 GiB，可通过 `TSF_DRIVE_MAX_GB` 调整。新增完整四路片段后超过配额时，按录像时间从最旧行程开始清理，保留较新的行程。若最新一趟行程本身超过配额，则从该行程最早的分钟片段开始清理，保留最新部分。单个四路片段超过整个配额时跳过该片段，不因此清空已有归档。清理范围仅为 `DriveClips`，已清理的旧片段不会从“最近一小时”重复归档；不改动车机 U 盘中的录像。
+
 原片缺录元数据按各摄像头分别判断，优先读取原片首尾的 Tesla 帧序号和实际帧间隔。序号不连续时估算缺失时长；序号重置、异常或帧率变化明显时不强行匹配。无可靠帧序号时，用文件名和片长估算明显断档，并扣除一秒的时间精度不确定量后判断。该方法无法保证识别无帧序号录像中的所有亚秒缺失。
 
 所有播放页面的白色区域按播放器时间轴上的可播放区间计算：使用片段起点、实际片长和切段边界，覆盖超过 0.5 秒的无画面区间。白色与进度条等高，宽度按该区间占整条时间轴的比例绘制，不设最大宽度；不足 1 像素时保留 1 像素并对齐区间右边界。单路显示所选摄像头的缺口，全览合并各路缺口，包含整个片段缺少某个镜头及首尾无画面的情况。悬停或轻点可查看时间轴缺口时长和对应摄像头。白色区域与拖动定位使用相同时间依据；文件时间精度可能使时间轴空档与原片帧序号推算的缺录时长不同。
@@ -38,6 +40,7 @@ python3 -B sentry-viewer.py --ota-check
 python3 -B -m unittest discover -s tests -p test_export_regressions.py -v
 python3 -B -m unittest discover -s tests -p test_sentry_resume.py -v
 python3 -B -m unittest discover -s tests -p test_drive_trips.py -v
+python3 -B -m unittest discover -s tests -p test_drive_retention.py -v
 python3 -B -m unittest discover -s tests -p test_clip_continuity.py -v
 ```
 
