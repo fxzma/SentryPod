@@ -129,6 +129,8 @@ logread -e tsf-mount
 
 最后在新设备上重启，检查挂载、USB 导出、同步和网页能否恢复。`--start` 的进程与 HTTP 检查不能代替冷启动和真实车机枚举验收。
 
+安装支持已通过 Windows 与 Linux 的 53 项 Python 回归，以及 Linux 的 5 项 BusyBox/chroot 检查、模块自检和实际 H.264 编码检查。chroot 中的存储和 USB 信息由测试模拟；尚未完成空白 F50 的物理设备验收。每次推送的结果见仓库 [Actions](https://github.com/fxzma/f50-device-source/actions/workflows/verify.yml)。
+
 安装文件发布过程中遇到可捕获的异常，会清理本次新增内容并保留原有任务；启动检查失败时保留已安装文件供排查。断电、进程被强制杀死或文件系统损坏无法保证自动清理，重新运行会拒绝覆盖残留安装。检查 `/tmp/tsf-install.lock` 前先确认没有另一安装进程，勿盲目删除安装目录或数据盘内容。
 
 常见阻塞：
