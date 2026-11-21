@@ -5446,6 +5446,8 @@ def usb_attach():
     if storage_busy():
         return False, "正在调整 U 盘容量"
     with usb_lock:
+        if storage_busy():
+            return False, "正在调整 U 盘容量"
         if usb_attached and os.path.ismount(MNT):
             return True, "already"
         # 先拿跨进程锁再动 UDC: 归档/自愈正在操作镜像时直接让开, 不抢 loop 与挂载点。
@@ -5490,6 +5492,8 @@ def usb_detach():
     if storage_busy():
         return False, "正在调整 U 盘容量"
     with usb_lock:
+        if storage_busy():
+            return False, "正在调整 U 盘容量"
         if usb_timer:
             usb_timer.cancel()
             usb_timer = None
@@ -5752,7 +5756,7 @@ def reclaim_ghost_allocations():
     # 够门槛: 走与归档同步同款的安全窗口 (进程内互斥 + 跨进程排他锁 + 停止导出)
     _reclaim_ts[0] = now
     with usb_lock:
-        if os.path.ismount(MNT):
+        if storage_busy() or os.path.ismount(MNT):
             return 0
         for _ in range(6):
             if _acquire_usb_flock():

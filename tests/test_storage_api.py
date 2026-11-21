@@ -75,6 +75,13 @@ class StorageIntegrationTest(unittest.TestCase):
         self.assertFalse(self.viewer.usb_attach()[0])
         self.assertFalse(self.viewer.usb_detach()[0])
 
+    def test_queued_usb_requests_recheck_maintenance_after_acquiring_lock(self):
+        for operation in (self.viewer.usb_attach, self.viewer.usb_detach):
+            with patch.object(self.viewer, 'storage_busy', side_effect=[False, True]), \
+                 patch.object(self.viewer.subprocess, 'run') as command:
+                self.assertFalse(operation()[0])
+                command.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()
