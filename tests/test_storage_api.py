@@ -45,6 +45,20 @@ class StorageIntegrationTest(unittest.TestCase):
         sync.refresh_storage_settings()
         self.assertEqual(sync.FREE_MIN_MB, 3072)
 
+    def test_storage_usage_uses_usb_filesystem_and_keeps_unknown_usage_unknown(self):
+        for amount in (3 << 30, None):
+            with patch.object(self.viewer, '_exfat_used', return_value=amount):
+                self.assertEqual(self.viewer.storage_status()['disk']['usb_used_bytes'], amount)
+
+    def test_explicit_archive_maintenance_preserves_recordings_without_changing_limits(self):
+        drive = unittest.mock.Mock()
+        with patch.dict(os.environ, TSF_ARCHIVE_MAINTENANCE='1'), \
+             patch.object(self.viewer, 'roll_box') as cleanup:
+            self.viewer.disk_guard_cycle(drive)
+            drive.review.assert_not_called()
+            cleanup.assert_not_called()
+        self.assertEqual(self.viewer.storage_status()['values']['archive_gib'], 34)
+
     def test_reduction_requires_confirmation_before_any_write(self):
         body = self.body(archive_gib=30, drive_gib=10)
         result = self.viewer.storage_apply(body)
@@ -81,6 +95,17 @@ class StorageIntegrationTest(unittest.TestCase):
                  patch.object(self.viewer.subprocess, 'run') as command:
                 self.assertFalse(operation()[0])
                 command.assert_not_called()
+
+    def test_resize_requires_explicit_clear_consent_even_from_old_clients(self):
+        current = self.viewer.storage_status()
+        body = dict(usb_gib=65, revision=current['revision'], confirmed=True)
+        for consent in (None, False, 'true', 1):
+            with patch.object(self.viewer.threading, 'Thread') as worker:
+                with self.assertRaisesRegex(ValueError, '清空'):
+                    self.viewer.storage_start_resize(dict(body, clear_confirmed=consent))
+                worker.assert_not_called()
+        self.assertEqual((self.root / 'image').read_bytes(), b'image')
+        self.assertEqual(self.viewer.storage_job()['state'], 'idle')
 
 
 if __name__ == '__main__':

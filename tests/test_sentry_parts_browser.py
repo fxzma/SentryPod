@@ -104,6 +104,18 @@ def check_seek_startup_buffer(browser, base, quality):
         page.wait_for_function("""activeVideos()[0].paused && !activeVideos()[0].seeking &&
             activeVideos()[0].readyState >= 2 && Math.abs(activeVideos()[0].currentTime - 27.8) < .35""")
 
+        # A paused seek exactly onto the buffered end needs the following part.
+        # The previous part's final timestamp is not a decodable target frame.
+        page.wait_for_function("""activeVideos()[0].buffered.length &&
+            Math.abs(activeVideos()[0].buffered.end(activeVideos()[0].buffered.length-1)-28)<.01""")
+        slider = page.locator('#seek')
+        steps = round((88 - float(slider.input_value())) / .05)
+        for _ in range(abs(steps)):
+            slider.press('ArrowRight' if steps > 0 else 'ArrowLeft')
+        page.wait_for_function("""activeVideos()[0].paused && activeVideos()[0].readyState>=2 &&
+            !activeVideos()[0].seeking && Math.abs(activeVideos()[0].currentTime-28)<.02""", timeout=8000)
+        assert not page.locator('#vgrid .cload:visible').count()
+
         # The startup threshold cannot exceed the amount of video left in a clip.
         page.get_by_role('button', name='播放', exact=True).click()
         drag_timeline(page, 119.6)
@@ -123,6 +135,11 @@ def check_preview_tail_seek(browser, base, quality):
         page = browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 800})
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
+        tail_requests = []
+        page.on('request', lambda request: tail_requests.append(request.url)
+                if '/api/playback-preview/part.mp4?' in request.url and
+                parse_qs(urlsplit(request.url).query).get('part') == ['59'] and
+                'cache_only' not in parse_qs(urlsplit(request.url).query) else None)
         try:
             page.add_init_script(f"localStorage.setItem('tsfq3','{quality}')")
             page.goto(base + '/?' + urlencode(dict(ev='DriveClips/2026-11-19_10-00-00', cam=camera)))
@@ -155,8 +172,21 @@ def check_preview_tail_seek(browser, base, quality):
                     raise AssertionError(f'{camera} cached tail did not advance: {state}') from None
                 times = page.evaluate('activeVideos().map(v => v.currentTime)')
                 assert max(times) - min(times) < .15, times
+            page.get_by_role('button', name='暂停', exact=True).click()
+            page.locator('#seek').press('End')
+            page.wait_for_function("""curClipIx===2 && activeVideos().every(v=>v.paused &&
+                v.readyState>=2 && !v.seeking && v.currentTime>59.99)""")
+            page.wait_for_timeout(150)
+            requests_at_end = len(tail_requests)
+            page.wait_for_timeout(600)
+            assert len(tail_requests) == requests_at_end, 'paused tail repeatedly fetched the final part'
+            page.get_by_role('button', name='播放', exact=True).click()
+            page.wait_for_function('atEnd')
+            requests_at_end = len(tail_requests)
+            page.wait_for_timeout(600)
+            assert len(tail_requests) == requests_at_end, 'finished clip repeatedly fetched the final part'
             assert not errors, errors
-            print(f'{quality} {camera} tail seeks PASS: repeated rewind, paused seek, and clip transitions')
+            print(f'{quality} {camera} tail seeks PASS: repeated rewind, paused seek, clip transitions and no tail request loop')
         finally:
             page.close()
 
@@ -417,7 +447,7 @@ def check(root, sample, ffmpeg, chrome, mbps, native_hls, entry, quality, viewer
             if entry == 'live':
                 page.locator('#tab-live').click()
             else:
-                page.locator('#tabs').get_by_text(viewer.CAT_NAMES[category], exact=True).click()
+                page.locator(f'#tabs [data-category="{category}"]').click()
                 page.locator('#grid .card').first.click()
             page.wait_for_function(f"activeVideos()[0]?.videoHeight==={height} && activeVideos()[0].currentTime>.2")
             page.get_by_role('button', name='全览', exact=True).click()

@@ -136,7 +136,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.37"
+VIEWER_BUILD = APP_VERSION + "-replay.40"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -1173,11 +1173,35 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .nrow > span:first-child { flex:0 0 auto; }
 .nrow input[type=checkbox] { width:18px; height:18px; accent-color:var(--accent); margin-left:auto; }
 .ninput.num { width:76px; margin:0; text-align:center; }
-.storage-row { display:grid; grid-template-columns:minmax(0,1fr) 96px 28px; gap:8px; align-items:center; margin:12px 0; font-size:13px; }
+.storage-row { display:grid; grid-template-columns:minmax(0,1fr) 84px 24px; gap:8px; align-items:center; margin:8px 0; min-height:40px; font-size:13px; }
 .storage-row .ninput { margin:0; width:100%; text-align:right; }
 .storage-row output { text-align:right; font-variant-numeric:tabular-nums; }
-.storage-help { width:28px; height:28px; border:1px solid var(--line2); border-radius:50%; background:var(--panel2); color:var(--muted); cursor:pointer; font-size:13px; }
+.storage-help { display:grid; place-items:center; width:24px; height:36px; padding:0; border:0; background:transparent; color:var(--muted); cursor:pointer; font-size:0; -webkit-tap-highlight-color:transparent; }
+.storage-help::before { content:'?'; display:block; width:14px; height:14px; box-sizing:border-box; border:1px solid currentColor; border-radius:50%; font:10px/12px system-ui,sans-serif; text-align:center; }
 .storage-help:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.storage-summary { display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px 12px; margin:12px 0 8px; font-size:12px; }
+.storage-bar { display:flex; height:20px; overflow:hidden; border-radius:5px; background:var(--panel2); }
+.storage-bar > span { flex-shrink:0; }
+.storage-usb-color { background:var(--blue); }
+.storage-archive-color { background:#70a58c; }
+.storage-reserve-color { background:var(--amber); }
+.storage-cache-color { background:var(--muted); }
+.storage-free-color { background:var(--line2); }
+.storage-legend { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; margin:10px 0 16px; font-size:12px; }
+.storage-legend > div { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.storage-legend > [hidden] { display:none; }
+.storage-legend i { width:8px; height:8px; flex-shrink:0; border-radius:2px; }
+.storage-legend output { margin-left:auto; font-variant-numeric:tabular-nums; }
+.storage-nested { margin-left:8px; padding-left:12px; border-left:2px solid var(--line2); }
+.storage-nested label { font-size:12px; }
+.storage-usage { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; margin:12px 0; font-size:12px; }
+.storage-usage output { text-align:right; font-variant-numeric:tabular-nums; }
+#storage-budget[data-error=true] { color:var(--accent); }
+@media (pointer:coarse) {
+  .storage-row { grid-template-columns:minmax(0,1fr) 76px 44px; gap:4px; min-height:44px; }
+  .storage-help { width:44px; height:44px; }
+  .storage-row .ninput { font-size:16px; }
+}
 .storage-tip { position:fixed; z-index:205; width:min(300px,calc(100vw - 24px)); padding:12px; box-sizing:border-box; border:1px solid var(--line2); border-radius:10px; background:var(--panel); color:var(--text); font-size:12.5px; line-height:1.6; box-shadow:0 6px 24px #00000030; }
 .storage-advanced { margin:12px 0; font-size:12px; color:var(--muted); }
 .storage-advanced summary { cursor:pointer; }
@@ -1547,6 +1571,272 @@ body.watching { overflow:hidden; }
   .player .ptop { min-height:32px; } .player .cambar button { min-height:30px; padding:4px 9px; }
   .transport { padding:0; } .clockline output { font-size:15px; }
 }
+/* Shared shell for the library, player and settings. Custom skins may override it. */
+:root { --app-header:64px; --accent:#1598ba; --blue:#53b3d2; --bg:#151d25; --headbg:#1b2630; --panel:#1b2630; --panel2:#243340; --chipbg:#243340; --line:#344653; --line2:#2a3b48; --text:#e5edf3; --muted:#a4b5c2; --muted2:#6d8292; --shadow:none; --selected:#173d4c; --danger:#db6565; }
+html[data-theme="light"] { --bg:#f4f8fb; --headbg:#fff; --panel:#fff; --panel2:#edf4f8; --chipbg:#edf4f8; --line:#dce5eb; --line2:#e8eef2; --text:#1e2933; --muted:#617384; --muted2:#9baab5; --accent:#087fa1; --blue:#087fa1; --shadow:none; --selected:#e6f3f8; --danger:#b33b3b; }
+body { font-size:14px; }
+button,input,select { font:inherit; }
+button:focus-visible,input:focus-visible,select:focus-visible,[role="button"]:focus-visible,summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+.app-header { height:var(--app-header); box-sizing:border-box; flex-wrap:nowrap; gap:16px; padding:0 28px; z-index:220; background:var(--headbg); box-shadow:none; border-bottom:1px solid var(--line); }
+.app-header h1 { font-size:19px; gap:9px; min-width:0; flex:0 1 220px; max-width:220px; }
+.app-header #bname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.app-header .blogo { flex-shrink:0; }
+.app-header .blogo { width:28px; height:28px; border-radius:5px; }
+#stat { display:none; }
+#live { order:2; margin-left:auto; background:transparent!important; border:0!important; padding:0!important; max-width:170px; }
+#livetxt { overflow:hidden; text-overflow:ellipsis; }
+.app-header .tabs { order:1; align-self:stretch; align-items:stretch; margin:0 auto; gap:14px; background:none; border:0; padding:0; border-radius:0; flex:0 1 auto; min-width:0; }
+.app-header .tab { padding:0 8px; min-height:44px; background:transparent; color:var(--text); border:0; border-bottom:3px solid transparent; border-radius:0; box-shadow:none; font-size:14px; white-space:nowrap; }
+html[data-theme] .app-header .tab.active { background:transparent; color:var(--accent); border-bottom-color:var(--accent); font-weight:600; box-shadow:none; }
+body.settings-open .app-header .tab.active { color:var(--text); border-bottom-color:transparent; }
+.app-header .tn { display:none; }
+.app-header #theme,.app-header #gear { order:3; height:44px; min-width:36px; width:auto; display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:0 6px; margin:0; border:0; border-radius:0; color:var(--text); background:transparent; }
+.app-header #gear[aria-expanded="true"] { color:var(--accent); border-bottom:3px solid var(--accent); }
+.app-header .ic { width:19px; height:19px; }
+.library-page { max-width:1440px; margin:auto; padding:26px 32px 40px; }
+body.watching .library-page,body.settings-open .library-page { visibility:hidden; }
+.storwrap { max-width:none; margin:0 0 28px; padding:0; }
+.storcard { display:flex; flex-wrap:wrap; align-items:center; gap:24px; padding:14px 48px 14px 20px; border-radius:8px; background:var(--selected); border:1px solid var(--line); box-shadow:none; }
+.storcard #live { display:inline-flex!important; order:0; margin:0; flex-shrink:0; }
+.storwrap.status-only :is(.storage-brief,.storage-link,.storextra,.stortog) { display:none; }
+.storage-brief { width:clamp(180px,25vw,320px); min-width:0; }
+.storrow { font-size:13px; gap:12px; }
+.storval { font-variant-numeric:tabular-nums; }
+.storbar { height:3px; margin:7px 0 0; background:var(--line); }
+.storage-link,.filter-reset { color:var(--accent); background:none; border:0; padding:4px 0; min-height:36px; cursor:pointer; }
+.storage-link { margin-left:auto; }
+.storextra { width:100%; margin:0; padding-top:14px; border-top:1px solid var(--line); }
+.stortog { right:7px; top:16px; }
+.library-toolbar { display:flex; align-items:center; gap:12px; margin-bottom:18px; }
+.library-toolbar h2 { margin:0; font-size:22px; }
+#library-count { color:var(--muted); white-space:nowrap; }
+.library-filters { display:flex; gap:12px; align-items:center; margin-left:auto; }
+.library-filters .filters { padding:0; margin:0; max-width:none; overflow:visible; mask-image:none; }
+.filters select { color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:6px; min-height:38px; padding:0 32px 0 12px; max-width:220px; cursor:pointer; }
+#grid.grid-wrap { display:block; max-width:none; margin:0; padding:0; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+#grid:empty { display:none; }
+#grid .dhead { display:flex; align-items:center; margin:0; padding:10px 18px; background:var(--panel2); font-size:14px; border-bottom:1px solid var(--line); gap:10px; }
+#grid .dhead .n { margin:0; color:var(--muted); font-size:12px; }
+#grid .card { display:grid; grid-template-columns:156px minmax(160px,1.5fr) minmax(90px,.6fr) 60px minmax(110px,1fr) 24px; align-items:center; gap:24px; padding:12px 18px; border:0; border-bottom:1px solid var(--line); border-radius:0; background:var(--panel); box-shadow:none; transform:none; }
+#grid .card:last-child { border-bottom:0; }
+#grid .card:hover { background:var(--panel2); transform:none; }
+#grid .thumb { width:156px; height:88px; border-radius:4px; flex:none; }
+#grid .thumb img { object-fit:cover; }
+#grid .cnum { display:none; }
+#grid .meta { min-width:0; padding:0; display:flex; flex-direction:column; gap:8px; }
+.record-time { font-size:19px; font-variant-numeric:tabular-nums; line-height:1.3; }
+.record-reason,.record-location { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.record-reason,.record-size,.record-location { color:var(--muted); }
+.record-play { color:var(--accent); fill:none; stroke:currentColor; width:22px; }
+.player { top:var(--app-header); height:calc(100% - var(--app-header)); --play-accent:var(--accent); background:var(--bg); }
+.player .ptop { min-height:54px; padding:4px 24px; gap:12px; background:var(--panel); }
+.player .ptitle { text-align:left; font-size:16px; }
+.player .pback { color:var(--muted); font-size:14px; min-height:40px; }
+.player .pscroll { padding:16px 24px max(18px,env(safe-area-inset-bottom)); gap:12px; }
+.player .vwrap,.player .transport,.player .tpanel,.player .infocard,.player .cambar { max-width:1200px; width:100%; margin-inline:auto; }
+.player .vwrap { border-radius:6px; flex:none; }
+.player .cambar { order:-1; gap:0; padding:0; overflow:visible; }
+.player .cambar button { border:1px solid var(--line); border-radius:0; margin-left:-1px; min-height:36px; padding:4px 18px; background:var(--panel); color:var(--text); }
+.player .cambar button:first-child { border-radius:6px 0 0 6px; margin-left:0; }
+.player .cambar button:last-child { border-radius:0 6px 6px 0; }
+.player .cambar button.on { color:var(--accent); background:var(--selected); border-color:var(--accent); z-index:1; }
+.player .transport { padding:0 0 12px; }
+.clockline output { font-size:17px; font-weight:500; font-style:normal; }
+.playtools { grid-template-columns:1fr auto auto; gap:12px; }
+.playtools .shuttle { grid-column:1; grid-row:1; gap:8px; }
+.playtools .qsel { grid-column:2; grid-row:1; }
+.playtools .viewtools { grid-column:3; grid-row:1; }
+.playtools button { background:var(--panel); border:1px solid var(--line); min-height:36px; }
+.shuttle #ppbtn { border-radius:6px; background:var(--accent); color:white; border:0; width:40px; height:36px; }
+.playtools .qsel .qbtn { background:var(--panel); color:var(--accent); border:1px solid var(--line); border-radius:6px; }
+.playtools .qmenu { right:0; left:auto; border-radius:6px; }
+.player .tpanel { padding:14px 18px; border:1px solid var(--line); border-radius:8px; background:var(--panel); }
+.player .tp-spd { font-size:32px; }
+.player .tp-badge { border-radius:5px; padding:5px 8px; font-size:13px; }
+.player .tp-gear { width:25px; height:25px; font-size:15px; }
+.player .tp-date { font-size:13px; }
+.player .tp-fold { padding:5px 0 0; }
+.watch-list { width:248px; padding:20px 12px; }
+.watch-list h2 { margin:0 10px 14px; font-size:16px; }
+#watch-items { overflow:auto; }
+#watch-items button { display:grid; gap:8px; width:100%; text-align:start; background:transparent; color:var(--text); border:0; border-left:3px solid transparent; border-bottom:1px solid var(--line); padding:14px 10px; cursor:pointer; }
+#watch-items strong { font-size:14px; font-weight:500; }
+#watch-items small { font-size:12px; font-variant-numeric:tabular-nums; color:var(--muted); }
+#watch-items button.selected { background:var(--selected); border-left-color:var(--accent); }
+.list-toggle { width:36px; height:36px; display:grid; place-items:center; background:transparent; color:var(--muted); border:1px solid var(--line); border-radius:6px; cursor:pointer; }
+.library-shade { display:none; }
+.player.library-collapsed .watch-list { display:none; }
+body.settings-open { overflow:hidden; }
+.mask.open { display:none; }
+.panel { top:var(--app-header); left:0; right:0; bottom:0; transform:none; width:100%; max-width:none; max-height:none; height:calc(100% - var(--app-header)); padding:0; border:0; border-radius:0; box-shadow:none; overflow:hidden; background:var(--bg); z-index:210; }
+.panel.open { display:flex; }
+.settings-nav { width:220px; flex-shrink:0; padding:22px 12px; overflow:auto; background:var(--panel); border-right:1px solid var(--line); }
+.settings-nav h2 { font-size:20px; padding:0 10px; margin:0 0 24px; }
+.settings-nav .x { font-size:16px; min-width:32px; min-height:32px; }
+.panel .stabs { display:flex; flex-direction:column; gap:2px; margin:0; }
+.stabs h3 { font-size:12px; color:var(--muted); font-weight:500; margin:22px 10px 10px; }
+.stabs h3:first-child { margin-top:0; }
+.panel .stabs .stab { display:flex; align-items:center; justify-content:flex-start; gap:9px; min-height:40px; padding:8px 12px; border:0; border-left:3px solid transparent; border-radius:4px; background:transparent; color:var(--text); font-size:14px; text-align:left; }
+.panel .stabs .stab .ic { width:16px; height:16px; color:var(--muted); }
+.panel .stabs .stab.active { color:var(--accent); background:var(--selected); border-left-color:var(--accent); }
+.settings-content { flex:1; min-width:0; overflow:auto; padding:28px clamp(20px,3vw,48px) 40px; }
+.settings-content > h2 { font-size:23px; margin:0 0 12px; }
+.settings-content > div[id^="tab-"] { max-width:1200px; }
+.settings-content h3 { font-size:17px; margin:0 0 18px; }
+.settings-back { display:none; }
+.panel .ninput,.panel select,.panel input:not([type="checkbox"]):not([type="file"]):not([type="radio"]):not([type="range"]) { border:1px solid var(--line); border-radius:5px; background:var(--panel); color:var(--text); min-height:36px; padding:6px 10px; box-sizing:border-box; max-width:100%; }
+.panel .mini,.panel button.primary,.panel .upbtn { border:1px solid var(--line); border-radius:6px; min-height:36px; padding:7px 14px; background:var(--panel); color:var(--text); box-shadow:none; font-size:13px; }
+.panel .mini.primary,.panel button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+.panel .hint { color:var(--muted); font-size:12px; line-height:1.6; }
+#storage-plan { background:var(--selected); border:1px solid var(--line); border-radius:8px; padding:18px; margin:14px 0 8px; }
+.storage-bar { height:20px; border-radius:4px; }
+.storage-usb-color { background:#087fa1; }
+.storage-archive-color { background:#23896e; }
+.storage-reserve-color { background:#cc9b22; }
+.storage-legend { display:flex; flex-wrap:wrap; gap:12px 24px; }
+.storage-legend output { margin-left:6px; }
+.storage-row { grid-template-columns:minmax(0,1fr) 98px 28px; gap:10px; min-height:48px; margin:0; }
+.storage-row input { width:100%; }
+.storage-row > label,.storage-row > span { font-size:14px; }
+.storage-total-row { display:flex; align-items:center; gap:10px; font-size:16px; font-weight:600; }
+.storage-total-row output { margin-left:4px; }
+.storage-total-row .storage-help { margin-left:auto; }
+.storage-columns { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:20px; margin-top:20px; }
+.storage-quota,#storage-usage { padding:20px; border:1px solid var(--line); border-radius:8px; background:var(--panel); margin:0; }
+.storage-nested { margin-left:12px; padding-left:12px; border-left:1px solid var(--line); }
+.storage-advanced { margin-top:14px; padding-top:12px; border-top:1px solid var(--line); }
+#storage-usage > summary { font-size:17px; color:var(--text); font-weight:600; padding:0 0 18px; }
+.storage-usage { display:block; font-size:13px; }
+.usage-row { display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px; margin:0 0 20px; }
+.usage-row meter { appearance:none; width:100%; height:5px; border:0; background:var(--line); border-radius:3px; }
+.usage-row meter::-webkit-meter-bar { background:var(--line); border:0; border-radius:3px; }
+.usage-row meter::-webkit-meter-optimum-value { background:var(--accent); border-radius:3px; }
+.usage-row meter::-moz-meter-bar { background:var(--accent); border-radius:3px; }
+.usage-row.nested { margin-left:12px; padding-left:12px; border-left:1px solid var(--line); }
+.usage-row.free { margin:0; padding-top:18px; border-top:1px solid var(--line); }
+.storage-usage output { font-variant-numeric:tabular-nums; }
+.storage-danger { margin-top:26px; padding-top:22px; border-top:1px solid var(--line); position:relative; }
+.storage-danger h3 { color:var(--danger); }
+.storage-danger .storage-row { max-width:420px; }
+#storage-resize { border-color:var(--danger); color:var(--danger); background:transparent; }
+.support-box { max-width:1200px; border:0; border-top:1px solid var(--line); border-radius:0; box-shadow:none; background:transparent; margin-top:28px; padding:16px 0; }
+.support-box > summary { color:var(--muted); font-size:13px; cursor:pointer; }
+.support-sec { margin-top:18px; }
+.storage-tip { z-index:240; }
+:root:fullscreen .app-header,body:has(.player.expanded) .app-header { display:none; }
+:root:fullscreen .player,.player.expanded { top:0; height:100%; }
+@media (max-width:1199px) {
+  .app-header { padding-inline:18px; gap:10px; }
+  .app-header .tabs { gap:6px; }
+  #grid .card { gap:18px; grid-template-columns:140px minmax(140px,1.5fr) 90px 50px minmax(90px,1fr) 22px; }
+  #grid .thumb { width:140px; height:80px; }
+  .storage-columns { grid-template-columns:1fr; }
+}
+@media (max-width:999px) {
+  .app-header { --app-header:104px; flex-wrap:wrap; align-content:start; row-gap:0; height:104px; }
+  :root { --app-header:104px; }
+  .app-header h1 { height:54px; margin-right:auto; flex:1 1 0; max-width:none; }
+  .app-header #theme,.app-header #gear { order:0; height:54px; }
+  .app-header .tabs { flex:1 0 100%; height:50px; order:4; justify-content:space-between; gap:4px; }
+  .app-header .tab { flex:1; padding:0 4px; }
+  .library-page { padding:20px; }
+  .library-toolbar { flex-wrap:wrap; }
+  .library-filters { flex:1 0 100%; margin:4px 0 0; }
+  #grid .card { grid-template-columns:132px minmax(0,1fr) 80px 22px; gap:16px; }
+  #grid .thumb { width:132px; height:76px; }
+  .record-location,.record-cameras { display:none; }
+  .player .watch-list { display:none; }
+  .player.library-open .watch-list { display:flex; position:absolute; inset:0 auto 0 0; z-index:6; width:min(300px,80vw); background:var(--panel); border-right:1px solid var(--line); flex-direction:column; }
+  .player.library-open .library-shade { display:block; position:absolute; inset:0; z-index:5; background:#0006; border:0; width:100%; }
+  .player .ptop { padding-inline:16px; }
+  .player .pscroll { padding-inline:16px; }
+  .settings-nav { width:190px; }
+  .settings-content { padding:24px; }
+}
+@media (max-width:600px) {
+  .app-header { padding-inline:12px; }
+  .app-header h1 { font-size:17px; }
+  .app-header .blogo { width:25px; height:25px; }
+  .app-header .tab { font-size:12px; min-width:0; }
+  .app-header #gear span { display:none; }
+  .library-page { padding:16px 12px 28px; }
+  .storwrap { margin-bottom:20px; }
+  .storcard { gap:12px; padding:12px 36px 12px 12px; }
+  .storcard #live { flex-basis:100%; max-width:none; }
+  .storage-brief { width:100%; }
+  .storage-link { margin:0; min-height:24px; font-size:12px; }
+  .stortog { top:8px; }
+  .library-toolbar h2 { font-size:20px; }
+  .library-filters { gap:8px; flex-wrap:wrap; }
+  .library-filters .filters.show { display:block; flex:1; min-width:0; }
+  .filters select { min-height:44px; width:100%; padding:0 8px; font-size:12px; max-width:none; }
+  .filter-reset { min-height:44px; font-size:12px; }
+  #grid .dhead { padding:9px 12px; }
+  #grid .card { grid-template-columns:100px minmax(0,1fr) 18px; padding:12px; gap:12px; }
+  #grid .thumb { width:100px; height:66px; }
+  #grid .cnum { display:block; font-size:10px; }
+  #grid .meta { gap:7px; }
+  .record-time { font-size:16px; }
+  .record-reason { font-size:12px; }
+  .record-size { display:none; }
+  .record-play { width:18px; }
+  .player .ptop { padding:4px 10px; min-height:48px; gap:8px; }
+  .player .ptitle { font-size:12px; }
+  .player .pback { font-size:12px; }
+  .list-toggle { width:40px; min-width:40px; height:40px; }
+  .player .pscroll { padding:12px 10px max(16px,env(safe-area-inset-bottom)); gap:10px; }
+  .player .cambar button { flex:1; min-height:44px; padding:4px; font-size:12px; }
+  .playtools { gap:6px; }
+  .playtools .shuttle { gap:3px; }
+  .playtools button { padding:0 6px; min-height:44px; font-size:12px; }
+  .playtools .viewtools { gap:3px; }
+  .shuttle #ppbtn { width:44px; height:44px; }
+  .viewtools #screenbtn { width:44px; padding:0; }
+  .player .tpanel { padding:12px; }
+  .player .tp-spd { font-size:28px; }
+  .player .tp-badge { font-size:12px; padding:4px 6px; }
+  .settings-nav { width:100%; border:0; box-sizing:border-box; padding:18px 12px; }
+  .settings-content { display:none; padding:16px 12px 32px; }
+  .panel.settings-detail .settings-nav { display:none; }
+  .panel.settings-detail .settings-content { display:block; }
+  .settings-back { display:block; border:0; background:transparent; color:var(--accent); min-height:44px; padding:0; margin-bottom:8px; }
+  .settings-content > h2 { font-size:20px; }
+  .panel .stabs .stab { min-height:48px; }
+  .storage-columns { gap:14px; margin-top:14px; }
+  .storage-quota,#storage-usage { padding:16px 12px; }
+  #storage-plan { padding:14px 12px; }
+  .storage-legend { gap:10px; font-size:12px; }
+  .storage-row { grid-template-columns:minmax(0,1fr) 70px 32px; gap:5px; }
+  .storage-row > label,.storage-row > span { font-size:12px; }
+  .storage-nested { margin-left:4px; padding-left:6px; }
+  .panel .mini,.panel .upbtn,.panel button.primary,.panel .ninput { min-height:44px; }
+  .storage-help { min-height:44px; }
+  .storage-usage { gap:16px 6px; font-size:12px; }
+}
+@media (orientation:landscape) and (max-height:550px) {
+  :root { --app-header:48px; }
+  .app-header { height:48px; flex-wrap:nowrap; padding-inline:10px; gap:6px; }
+  .app-header h1 { height:48px; font-size:13px; flex:0 1 130px; max-width:130px; }
+  .app-header .blogo { display:none; }
+  .app-header .tabs { order:1; flex:1; height:48px; gap:0; }
+  .app-header .tab { font-size:11px; padding:0 3px; }
+  .app-header #theme,.app-header #gear { order:2; height:48px; }
+  .app-header #gear span { display:none; }
+  .player .pscroll { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(260px,1fr); padding:6px 10px; gap:6px 12px; }
+  .player .cambar { grid-row:1; }
+  .player .transport { grid-row:2; }
+  .player .cambar button { padding:3px 8px; min-height:36px; }
+  .player .ptop { min-height:36px; }
+}
+@media (pointer:coarse) {
+  .storage-row { grid-template-columns:minmax(0,1fr) 70px 44px; }
+  .storage-help { width:44px; height:44px; }
+}
+@media (max-width:360px) {
+  .app-header .tabs { gap:0; }
+  .app-header .tab { font-size:11px; padding-inline:0; }
+  .record-time { font-size:14px; overflow-wrap:anywhere; }
+}
 </style><script>
 /* 版本自检: 服务端升级后, 若当前页面仍是旧版本就自动重载 (看片时不打断, 最多 2 次防死循环) */
 (function () {
@@ -1601,16 +1891,18 @@ body.watching { overflow:hidden; }
 <symbol id="i-link" viewBox="0 0 24 24"><path d="M9.6 14.4a4.2 4.2 0 0 0 6 0l2.6-2.6a4.2 4.2 0 0 0-6-6l-1.5 1.5"/><path d="M14.4 9.6a4.2 4.2 0 0 0-6 0L5.8 12.2a4.2 4.2 0 0 0 6 6l1.5-1.5"/></symbol>
 <symbol id="i-brand" viewBox="0 0 24 24"><path d="M12 3.6l2.35 4.05 4.55.7-3.3 3.2.8 4.55L12 13.95 7.6 16.1l.8-4.55-3.3-3.2 4.55-.7z"/></symbol>
 </defs></svg>
-<header><h1><img class="blogo" id="blogo" src="/api/brand/logo" alt=""><span id="bname">哨兵一剪梅</span></h1><span class="sub" id="stat"></span>
-<span id="live" title="车机在线只读同步状态" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:4px 10px;white-space:nowrap"><span id="livedot" style="width:7px;height:7px;border-radius:50%;background:#5f6b76"></span><span id="livetxt">同步状态</span></span>
-<nav class="tabs" id="tabs"></nav><button id="theme" title="主题: 自动/浅色/深色" onclick="cycleTheme()"><svg class="ic"><use href="#i-theme"/></svg></button><button id="gear" title="设置"><svg class="ic"><use href="#i-gear"/></svg></button></header>
-<nav class="storwrap" id="storwrap" style="display:none">
+<header class="app-header"><h1><img class="blogo" id="blogo" src="/api/brand/logo" alt=""><span id="bname">哨兵一剪梅</span></h1><span class="sub" id="stat"></span>
+<nav class="tabs" id="tabs" aria-label="录像分类"></nav><button id="theme" title="主题: 自动/浅色/深色" onclick="cycleTheme()"><svg class="ic"><use href="#i-theme"/></svg></button><button id="gear" title="设置" aria-expanded="false" aria-controls="panel"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button></header>
+<main class="library-page">
+<nav class="storwrap status-only" id="storwrap">
   <div class="storcard" id="storcard">
-<div class="storrow"><span class="storlab">虚拟U盘</span><span class="storval" id="storvusb"></span></div>
+<span id="live" title="车机在线只读同步状态" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:4px 10px;white-space:nowrap"><span id="livedot" style="width:7px;height:7px;border-radius:50%;background:#5f6b76"></span><span id="livetxt">同步状态</span></span>
+<div class="storage-brief"><div class="storrow"><span class="storlab">车机 U 盘</span><span class="storval" id="storvusb"></span></div>
 <div class="storbar"><i id="storvusbbar"></i></div>
-<div class="storextra" id="storextra">
-<div class="storrow"><span class="storlab">归档区</span><span class="storval" id="storarc"></span></div>
+</div><div class="storage-brief"><div class="storrow"><span class="storlab">盒子归档</span><span class="storval" id="storarc"></span></div>
 <div class="storbar"><i id="storarcbar"></i></div>
+</div><button class="storage-link" onclick="openPanel('storage')">查看存储</button>
+<div class="storextra" id="storextra">
 <div class="storrow"><span class="storlab">总占用</span><span class="storval" id="stortot"></span></div>
 <div class="storbar"><i id="stortotbar"></i></div>
 <div class="storsys"><span class="storlab">系统状态</span><div class="sysgrid" id="storsys"></div></div>
@@ -1618,17 +1910,23 @@ body.watching { overflow:hidden; }
 <button class="stortog" id="stortog" onclick="toggleStor()" title="展开归档区、总占用与系统状态" aria-expanded="false" aria-controls="storextra"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </div>
 </nav>
-<nav class="filters" id="filters"></nav>
+<div class="library-toolbar"><h2 id="library-title">录像</h2><span id="library-count"></span><div class="library-filters">
 <nav class="filters" id="dfilters"></nav>
+<nav class="filters" id="filters"></nav>
+<button class="filter-reset" onclick="reasonFilter='all';dateFilter='all';render(currentCat)">重置</button>
+</div></div>
 <input type="date" id="dpick" class="dpick" onchange="if(this.value) setDate(this.value)">
 <div class="grid-wrap" id="grid"></div>
 <div class="empty" id="empty" style="display:none"><div class="big">📹</div>
 <div>暂无归档视频<br><small style="font-size:12px">车机录制后, 归档同步任务会自动把视频收进来 (镜像需空闲10分钟)</small></div></div>
+</main>
 
 <div class="player" id="player">
-  <aside class="watch-list" aria-label="录像列表"><h2 id="watch-list-title">录像</h2><div id="watch-items"></div></aside>
+  <button class="library-shade" aria-label="关闭录像列表" onclick="toggleLibrary(false)"></button>
+  <aside class="watch-list" id="watch-list" aria-label="录像列表"><h2 id="watch-list-title">录像</h2><div id="watch-items"></div></aside>
   <div class="watch-main">
   <div class="ptop">
+    <button class="list-toggle" onclick="toggleLibrary()" aria-label="录像列表" aria-controls="watch-list" aria-expanded="true"><svg class="ic"><use href="#i-folder"/></svg></button>
     <button class="pback" onclick="closePlayer()">‹ 返回</button>
     <span class="ptitle" id="ptitle"></span>
     <button class="pdl" onclick="openExport()" title="导出"><svg class="ic"><use href="#i-download"/></svg></button>
@@ -1710,33 +2008,54 @@ body.watching { overflow:hidden; }
 <div class="mask" id="mask" onclick="closePanel()"></div>
 
 <div class="panel" id="panel">
-  <h2><svg class="ic"><use href="#i-gear"/></svg>个性化 <button class="x" onclick="closePanel()">✕</button></h2>
-  <div class="stabs">
-    <button class="stab active" id="st-files" onclick="stab('files')"><svg class="ic"><use href="#i-folder"/></svg>文件</button>
+  <aside class="settings-nav"><h2>设置 <button class="x" onclick="closePanel()" aria-label="关闭设置">✕</button></h2>
+  <nav class="stabs" aria-label="设置分类"><h3>存储与文件</h3>
     <button class="stab" id="st-storage" onclick="stab('storage')"><svg class="ic"><use href="#i-archive"/></svg>存储分配</button>
+    <button class="stab" id="st-files" onclick="stab('files');switchArea('usb')"><svg class="ic"><use href="#i-folder"/></svg>车机 U 盘文件</button>
+    <button class="stab" id="st-archive" onclick="stab('files');switchArea('archive')"><svg class="ic"><use href="#i-archive"/></svg>盒子归档</button>
+    <h3>车辆个性化</h3>
     <button class="stab" id="st-audio" onclick="stab('audio')"><svg class="ic"><use href="#i-volume"/></svg>锁车语音</button>
     <button class="stab" id="st-wraps" onclick="stab('wraps')"><svg class="ic"><use href="#i-brush"/></svg>涂装</button>
+    <h3>系统与偏好</h3>
     <button class="stab" id="st-notify" onclick="stab('notify')"><svg class="ic"><use href="#i-bell"/></svg>推送</button>
     <button class="stab" id="st-auth" onclick="stab('auth')"><svg class="ic"><use href="#i-key"/></svg>账号</button>
     <button class="stab" id="st-lang" onclick="stab('lang')"><svg class="ic"><use href="#i-globe"/></svg>语言</button>
-    <button class="stab" id="st-skin" onclick="stab('skin')"><svg class="ic"><use href="#i-image"/></svg>网页背景</button>
+    <button class="stab" id="st-skin" onclick="stab('skin')"><svg class="ic"><use href="#i-image"/></svg>外观与背景</button>
     <button class="stab" id="st-brand" onclick="stab('brand')"><svg class="ic"><use href="#i-brand"/></svg>品牌</button>
     <button class="stab" id="st-update" onclick="stab('update')"><svg class="ic"><use href="#i-refresh"/></svg>更新</button>
-  </div>
+  </nav></aside>
+  <div class="settings-content"><button class="settings-back" onclick="settingsBack()">‹ 设置</button><h2 id="settings-title">存储分配</h2>
   <div id="tab-storage" style="display:none">
     <div class="hint">容量单位：GiB</div>
-    <div class="storage-row"><span>存储卡实际容量</span><output id="storage-total">—</output><button class="storage-help" type="button" aria-label="存储卡实际容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="total">?</button></div>
-    <div class="storage-row"><label for="storage-usb">车机 U 盘容量</label><input class="ninput" id="storage-usb" type="number" min="1" max="128" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="车机 U 盘容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="usb">?</button></div>
-    <div class="updbtns"><button class="mini" id="storage-resize" onclick="storageResize()" disabled>调整 U 盘容量</button></div>
-    <div class="storage-row"><label for="storage-archive">归档总容量</label><input class="ninput" id="storage-archive" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="归档总容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="archive">?</button></div>
-    <div class="storage-row"><label for="storage-drive">行驶归档容量</label><input class="ninput" id="storage-drive" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="行驶归档容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="drive">?</button></div>
-    <div class="storage-row"><label for="storage-reserve">安全预留空间</label><input class="ninput" id="storage-reserve" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="安全预留空间说明" aria-expanded="false" aria-controls="storage-tip" data-help="reserve">?</button></div>
-    <details class="storage-advanced"><summary>高级配置</summary>
-      <div class="storage-row"><label for="storage-minimum">最低空闲空间</label><input class="ninput" id="storage-minimum" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="最低空闲空间说明" aria-expanded="false" aria-controls="storage-tip" data-help="minimum">?</button></div>
+    <div id="storage-plan" hidden>
+      <div class="storage-total-row"><span>存储卡实际容量</span><output id="storage-total">—</output><span>GiB</span><button class="storage-help" type="button" aria-label="存储卡实际容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="total">?</button></div>
+      <div class="storage-summary"><span>分配预览</span><span>可分配 <output id="storage-available">—</output> GiB</span></div>
+      <div class="storage-bar" id="storage-bar" role="img" aria-label="容量分配">
+        <span class="storage-usb-color" data-storage-segment="usb"></span><span class="storage-archive-color" data-storage-segment="archive"></span><span class="storage-reserve-color" data-storage-segment="reserve"></span><span class="storage-cache-color" data-storage-segment="cache"></span><span class="storage-free-color" data-storage-segment="free"></span>
+      </div>
+      <div class="storage-legend">
+        <div><i class="storage-usb-color"></i>车机 U 盘<output data-storage-value="usb"></output></div>
+        <div><i class="storage-archive-color"></i>盒子归档<output data-storage-value="archive"></output></div>
+        <div><i class="storage-reserve-color"></i>安全预留<output data-storage-value="reserve"></output></div>
+        <div id="storage-cache-legend"><i class="storage-cache-color"></i>缓存预算<output data-storage-value="cache"></output></div>
+        <div><i class="storage-free-color"></i>未分配<output data-storage-value="free"></output></div>
+      </div>
+    </div>
+    <div class="hint" id="storage-budget" role="status"></div>
+    <div class="storage-columns"><section class="storage-quota"><h3>容量设置</h3>
+    <div class="storage-row"><label for="storage-archive">盒子归档总上限</label><input class="ninput" id="storage-archive" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="归档总上限说明" aria-expanded="false" aria-controls="storage-tip" data-help="archive">?</button></div>
+    <div class="storage-nested"><div class="storage-row"><label for="storage-drive">其中：行驶归档上限</label><input class="ninput" id="storage-drive" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="行驶归档上限说明" aria-expanded="false" aria-controls="storage-tip" data-help="drive">?</button></div></div>
+    <div class="storage-row"><label for="storage-reserve">安全预留（清理目标）</label><input class="ninput" id="storage-reserve" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="安全预留空间说明" aria-expanded="false" aria-controls="storage-tip" data-help="reserve">?</button></div>
+    <details class="storage-advanced"><summary>高级保护</summary>
+      <div class="storage-row"><label for="storage-minimum">暂停同步保护线</label><input class="ninput" id="storage-minimum" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="暂停同步保护线说明" aria-expanded="false" aria-controls="storage-tip" data-help="minimum">?</button></div>
     </details>
-    <div class="hint" id="storage-budget"></div>
     <div class="updbtns"><button class="mini primary" id="storage-save" onclick="storageSave()" disabled>保存归档设置</button><button class="mini" onclick="storageLoad()">重新加载</button></div>
-    <div class="hint" id="storage-msg" role="status" aria-live="polite"></div>
+    <div id="storage-quota-status"><div class="hint" id="storage-msg" role="status" aria-live="polite"></div></div>
+    </section><details class="storage-advanced" id="storage-usage" open><summary>实际用量 · 已用／上限</summary>
+      <div class="storage-usage"><div class="usage-row"><span>车机 U 盘</span><output id="storage-used-usb">—</output><meter id="storage-meter-usb" min="0" max="100" value="0" aria-label="车机 U 盘用量"></meter></div><div class="usage-row"><span>盒子归档</span><output id="storage-used-archive">—</output><meter id="storage-meter-archive" min="0" max="100" value="0" aria-label="盒子归档用量"></meter></div><div class="usage-row nested"><span>其中：行驶归档</span><output id="storage-used-drive">—</output><meter id="storage-meter-drive" min="0" max="100" value="0" aria-label="行驶归档用量"></meter></div><div class="usage-row free"><span>存储卡当前空闲</span><output id="storage-used-free">—</output></div></div>
+    </details></div>
+    <section class="storage-danger"><h3>调整车机 U 盘容量</h3><div class="storage-row"><label for="storage-usb">车机 U 盘容量</label><input class="ninput" id="storage-usb" type="number" min="1" max="128" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="车机 U 盘容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="usb">?</button></div>
+    <div class="hint">调整会清空车机 U 盘全部内容，盒子归档保留。</div><button class="mini" id="storage-resize" onclick="storageResize()" disabled>调整 U 盘容量</button><div id="storage-resize-status"></div></section>
   </div>
   <div id="tab-brand" style="display:none">
     <div class="hint">标题栏左侧的图标与名称 · 改完立即生效, 访客刷新页面后看到新的; 名称留空即用默认「哨兵一剪梅」</div>
@@ -1888,8 +2207,7 @@ body.watching { overflow:hidden; }
     <div class="langgrid" id="lang-grid"></div>
     <div class="hint">界面语言，保存在本机浏览器</div>
   </div>
-  <!-- 常驻模块: 在 stab 控制的 tab 容器之外, 所有设置子菜单下都可见 -->
-  <div class="support-box" id="support-box">
+  <details class="support-box" id="support-box"><summary>交流与赞助</summary>
     <div class="support-sec">
       <div class="support-title">💬 交流加群</div>
       <div class="support-text">交流加群请联系作者，扫码关注抖音或添加微信好友~</div>
@@ -1906,7 +2224,7 @@ body.watching { overflow:hidden; }
         <figure><img src="/sponsor/wechatpay?v=__SPONSOR_VER__" alt="微信收款码" loading="lazy"><figcaption>微信支付</figcaption></figure>
       </div>
     </div>
-  </div>
+  </details></div>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -1929,6 +2247,7 @@ let curClips = [], curClipIx = 0, TEL = null;
    切回中文时从节点上保存的原文还原, 不会叠加翻译。 */
 const I18N = window.__I18N || {};
 const LANGS = window.__LANGS || [['zh', '中文']];
+const UI_LABEL_ALIASES = {'哨兵录像':'哨兵告警', '车机 U 盘文件':'车机U盘', '盒子归档':'归档区', '外观与背景':'网页背景'};
 let LANG = (localStorage.getItem('tsf_lang') || '').trim();
 if (!LANGS.some(l => l[0] === LANG)) {
   const nav = String((navigator.languages && navigator.languages[0]) || navigator.language || 'zh').toLowerCase();
@@ -1938,7 +2257,8 @@ if (!LANGS.some(l => l[0] === LANG)) {
 function t(s) {
   if (!s || LANG === 'zh') return s;
   const m = I18N[LANG] || {};
-  return m[s] || (I18N.en || {})[s] || s;
+  const key = UI_LABEL_ALIASES[s] || s;
+  return m[s] || m[key] || (I18N.en || {})[key] || s;
 }
 function langName(code) {
   const l = LANGS.find(x => x[0] === code);
@@ -2092,6 +2412,7 @@ function setQuality(q) {
   if (curClips.length) showClip(curClipIx, playbackOffset());
 }
 const CATS_NAME = __CAT_NAMES__;
+CATS_NAME.SentryClips = '哨兵录像';
 /* event.json 里的 reason → 中文名 (reason 是自由文本, 新值靠前缀匹配兜底) */
 const REASON_LABEL = {
   sentry_aware_object_detection: '哨兵警觉',
@@ -2192,8 +2513,9 @@ async function load() {
   for (const c of Object.keys(data)) {
     const b = document.createElement('button');
     b.className = 'tab' + (!liveOpen && c === currentCat ? ' active' : '');
+    b.dataset.category = c;
     b.innerHTML = `<span class="tl">${t(CATS_NAME[c] || c)}</span><span class="tn">${data[c].length}</span>`;
-    b.onclick = () => { closePlayer(); document.querySelectorAll('.tab').forEach(t => t.classList.remove('active')); b.classList.add('active'); currentCat = c; reasonFilter = 'all'; dateFilter = 'all'; render(c); };
+    b.onclick = () => { closePanel(); closePlayer(); document.querySelectorAll('.tab').forEach(t => t.classList.remove('active')); b.classList.add('active'); currentCat = c; reasonFilter = 'all'; dateFilter = 'all'; render(c); };
     tabs.appendChild(b);
   }
   /* 实时预览与分类页签同级 */
@@ -2201,7 +2523,7 @@ async function load() {
   lv.className = 'tab' + (liveOpen ? ' active' : '');
   lv.id = 'tab-live';
   lv.innerHTML = `<span class="tl">${t('实时预览')}</span>`;   // 与其它页签同结构 (单行分段控件里才不会错位)
-  lv.onclick = () => { document.querySelectorAll('.tab').forEach(x => x.classList.remove('active')); lv.classList.add('active'); openLive(); };
+  lv.onclick = () => { closePanel(); document.querySelectorAll('.tab').forEach(x => x.classList.remove('active')); lv.classList.add('active'); openLive(); };
   tabs.appendChild(lv);
   document.getElementById('stat').textContent = `${t('归档')} ${Object.values(data).reduce((a, v) => a + v.length, 0)} ${t('条')}`;
   lastSig = sigOf(data);
@@ -2271,8 +2593,9 @@ async function refreshLive() {
     dot.style.background = '#e8443f';
     txt.textContent = t('同步服务未运行');
   }
-  // 存储卡: 默认只显示虚拟U盘, 点右下角小箭头再展开归档区/总占用
+  // 同步状态常驻；容量尚未读到时只隐藏容量摘要。
   const sw = document.getElementById('storwrap');  const dk = live.disk;
+  sw.classList.toggle('status-only', !(dk && dk.disk_total > 0));
   if (dk && dk.disk_total > 0) {
     const GB = 1073741824;
     const gb = n => {
@@ -2286,7 +2609,6 @@ async function refreshLive() {
       el.style.width = pct.toFixed(1) + '%';
       el.style.background = storColor(pct);
     };
-    sw.style.display = '';
     // 虚拟U盘: 卷内实际写入 / 镜像标称容量
     // (img_real 是镜像在宿主盘上的预分配占用, 几乎等于标称容量, 永远 100% 不直观)
     tset('storvusb', dk.img_used != null ? dk.img_used : dk.img_real, dk.img_nominal,
@@ -2315,8 +2637,6 @@ async function refreshLive() {
         cell('CPU', (sy && sy.cpu_pct != null) ? sy.cpu_pct + '%' : '—') +
         cell('内存', mem);
     }
-  } else {
-    sw.style.display = 'none';
   }
   // 实时预览单独检查 RecentClips，避免全量归档请求与视频争用连接。
   if (liveMode) return;
@@ -2389,7 +2709,22 @@ function matchReason(cat, ev) {
   if (cat === 'SentryClips') return reasonTab(reasonOf(ev)) === reasonFilter;
   return reasonOf(ev) === reasonFilter;
 }
-/* 两行筛选: 触发原因 / 日期, 互为主次 (计数按对方的筛选结果算) */
+/* 日期和事件互相筛选，计数仍按另一项的筛选结果计算。 */
+function filterSelect(box, label, items, value, change) {
+  box.replaceChildren();
+  box.className = 'filters show';
+  const select = document.createElement('select');
+  select.setAttribute('aria-label', label);
+  for (const [key, title, count] of items) {
+    const option = document.createElement('option');
+    option.value = key;
+    option.textContent = title + (count == null ? '' : ' · ' + count);
+    select.append(option);
+  }
+  select.value = value;
+  select.onchange = () => change(select.value);
+  box.append(select);
+}
 function renderFilters(cat) {
   const evs = data[cat] || [];
   const rbox = document.getElementById('filters'), dbox = document.getElementById('dfilters');
@@ -2399,25 +2734,18 @@ function renderFilters(cat) {
   const byReason = reasonFilter === 'all' ? evs : evs.filter(ev => matchReason(cat, ev));
 
   if (cat === 'SentryClips') {
-    // 官方App样式: 固定分类行常驻, 计数为 0 也显示 (和车机/官方App一致)
     const cnt = { all: byDate.length };
     byDate.forEach(ev => { const t = reasonTab(reasonOf(ev)); cnt[t] = (cnt[t] || 0) + 1; });
-    rbox.className = 'filters show';
-    rbox.innerHTML = SENTRY_TABS.map(([k, label]) =>
-      `<button class="chip${k === reasonFilter ? ' on' : ''}" onclick="setReason('${k}')">${t(label)}<span class="n">${cnt[k] || 0}</span></button>`
-    ).join('');
+    filterSelect(rbox, t('原因'), SENTRY_TABS.map(([k, label]) => [k, t(label), cnt[k] || 0]), reasonFilter, setReason);
   } else {
     const rcnt = {};
     byDate.forEach(ev => { const r = reasonOf(ev); rcnt[r] = (rcnt[r] || 0) + 1; });
     const rkeys = Object.keys(rcnt).sort((a, b) => rcnt[b] - rcnt[a]);
     if (rkeys.length < 2) { rbox.className = 'filters'; rbox.innerHTML = ''; }
     else {
-      rbox.className = 'filters show';
       const items = [['all', t('全部'), byDate.length]].concat(
         rkeys.map(k => [k, reasonLabel(k) !== k ? reasonLabel(k) : t('未标注原因'), rcnt[k]]));
-      rbox.innerHTML = '<span class="flab">' + t('原因') + '</span>' + items.map(([k, label, n]) =>
-        `<button class="chip${k === reasonFilter ? ' on' : ''}" onclick="setReason('${k}')">${label}<span class="n">${n}</span></button>`
-      ).join('');
+      filterSelect(rbox, t('原因'), items, reasonFilter, setReason);
     }
   }
 
@@ -2429,12 +2757,12 @@ function renderFilters(cat) {
   // 自选日期可能当天没有事件, 仍然把选中的那天显示出来, 方便点回「全部日期」
   if (dateFilter !== 'all' && !days.includes(dateFilter)) days = [dateFilter].concat(days);
   if (!alldays.length && dateFilter === 'all') { dbox.className = 'filters'; dbox.innerHTML = ''; return; }
-  dbox.className = 'filters show';
   const items = [['all', t('全部日期'), byReason.length]].concat(
-    days.map(d => [d, d.slice(5).replace('-', '/'), dcnt[d] || 0]));
-  dbox.innerHTML = '<span class="flab">' + t('日期') + '</span>' + items.map(([k, label, n]) =>
-    `<button class="chip d${k === dateFilter ? ' on' : ''}" onclick="setDate('${k}')">${label}<span class="n">${n}</span></button>`
-  ).join('') + '<button class="chip pick" onclick="pickDate()" title="' + t('选择日期…') + '">' + t('选择日期…') + '</button>';
+    days.map(d => [d, d.replaceAll('-', '/'), dcnt[d] || 0]), [['pick', t('选择日期…'), null]]);
+  filterSelect(dbox, t('日期'), items, dateFilter, value => {
+    if (value === 'pick') { dbox.querySelector('select').value = dateFilter; pickDate(); }
+    else setDate(value);
+  });
 }
 /* 原生日期选择器: 分类里只有一天时也能翻到别的日期 */
 function pickDate() {
@@ -2484,6 +2812,8 @@ function render(cat) {
   let evs = data[cat] || [];
   evs = evs.filter(ev => matchReason(cat, ev));
   if (dateFilter !== 'all') evs = evs.filter(ev => dateOf(ev) === dateFilter);
+  document.getElementById('library-title').textContent = t(CATS_NAME[cat] || cat);
+  document.getElementById('library-count').textContent = evs.length + ' ' + t('条');
   e.style.display = evs.length ? 'none' : 'block';
   if (!evs.length) {
     e.innerHTML = (reasonFilter !== 'all' || dateFilter !== 'all')
@@ -2524,15 +2854,13 @@ function render(cat) {
     }
     /* 列表时间优先用 event.json 的触发时刻, 与点进去后播放器标题一致
        (目录名是录制收尾时间, 常比触发晚几十秒) */
-    const tsM = String(mm.timestamp || '').match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
-    const tm = tsM ? tsM[4] + ':' + tsM[5]
-                   : (ev.name.match(/_(\d{2}-\d{2})/) || [,''])[1].replace('-', ':');
-    const tmTxt = (tm ? tm : fmtName(ev.name)) + (ev.end ? '–' + ev.end.slice(11, 16).replace('-', ':') : '');
+    const tmTxt = evTime(ev).replace(/^\d{4}\/\d{2}\/\d{2} /, '');
     const locationText = [mm.city, mm.street].filter(Boolean).join(' · ');
-    const secondary = locationText || fmtSize(ev.size || 0);
-    card.innerHTML = th + '<div class="meta"><div class="l1"><span class="rt">' +
-      esc(title) + '</span><span class="tm">' + esc(tmTxt) + '</span></div><div class="l2"><span>' +
-      esc(secondary) + '</span></div></div>';
+    card.innerHTML = th + '<div class="meta"><strong class="record-time">' + esc(tmTxt) +
+      '</strong><span class="record-reason">' + esc(title) + '</span></div><span class="record-size">' +
+      esc(fmtSize(ev.size || 0)) + '</span><span class="record-cameras">' + vids.length + ' ' + t('路') +
+      '</span><span class="record-location">' + esc(locationText || '—') +
+      '</span><svg class="ic record-play" aria-hidden="true"><use href="#i-play"/></svg>';
     card.tabIndex = 0; card.setAttribute('role', 'button');
     card.onclick = () => openPlayer(ev);
     card.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPlayer(ev); } };
@@ -2623,6 +2951,10 @@ function dropPrefetch() {
 
 function layoutPlayer() {
   const grid = byId('vgrid'), count = grid.children.length;
+  const player = byId('player');
+  const listVisible = matchMedia('(max-width:999px)').matches
+    ? player.classList.contains('library-open') : !player.classList.contains('library-collapsed');
+  player.querySelector('.list-toggle').setAttribute('aria-expanded', String(listVisible));
   if (!count) return;
   const [cols, rows] = gridDims(count);
   const width = grid.clientWidth;
@@ -2630,9 +2962,23 @@ function layoutPlayer() {
   const ratio = video && video.videoWidth ? video.videoHeight / video.videoWidth : 0.75;
   const landscapePhone = matchMedia('(orientation:landscape) and (max-height:550px)').matches;
   const immersive = !!document.fullscreenElement || byId('player').classList.contains('expanded');
-  const limit = landscapePhone ? innerHeight * 0.82 : immersive ? Math.max(160, innerHeight - 240) : innerHeight * 0.54;
+  const top = document.querySelector('.player .ptop').getBoundingClientRect().bottom;
+  const controls = document.querySelector('.transport').offsetHeight + byId('cambar').offsetHeight;
+  const available = innerHeight - top - controls - 55;
+  const limit = landscapePhone ? Math.max(100, innerHeight - top - 16) :
+    immersive ? Math.max(160, available) : Math.max(160, Math.min(innerHeight * .58, available));
   grid.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0,1fr))';
   grid.style.gridAutoRows = Math.max(1, Math.min(width / cols * ratio, limit / rows)) + 'px';
+}
+
+function toggleLibrary(show) {
+  const player = byId('player');
+  const mobile = matchMedia('(max-width:999px)').matches;
+  const open = show == null ? (mobile ? !player.classList.contains('library-open') : player.classList.contains('library-collapsed')) : show;
+  player.classList.toggle('library-open', mobile && open);
+  player.classList.toggle('library-collapsed', !mobile && !open);
+  player.querySelector('.list-toggle').setAttribute('aria-expanded', String(open));
+  requestAnimationFrame(layoutPlayer);
 }
 
 function triggerCam(ev) {
@@ -2651,10 +2997,12 @@ function showLibrary(ev) {
     button.classList.toggle('selected', !!ev && item.name === (ev.trip || ev.name));
     const label = document.createElement('strong'), time = document.createElement('small');
     button.dataset.event = item.name;
-    label.textContent = reasonLabel((item.meta || {}).reason) || t(CATS_NAME[libraryCat]);
-    time.textContent = evTime(item);
+    const dateTime = evTime(item);
+    label.textContent = dateTime.replace(/^\d{4}\/\d{2}\/\d{2} /, '');
+    time.textContent = dateTime.slice(0, 10) + ' · ' + (reasonLabel((item.meta || {}).reason) || t(CATS_NAME[libraryCat]));
     button.append(label, time);
     button.onclick = () => {
+      if (matchMedia('(max-width:999px)').matches) toggleLibrary(false);
       if (liveMode) {
         const clip = curClips.find(c => c.event.name === item.name);
         if (clip) seekWall(clip.start);
@@ -2838,10 +3186,14 @@ function previewStream(video, file, seconds, quality, signal, failed) {
       source.endOfStream();
     }
     const at = position();
+    if (finalPartEnd && at >= finalPartEnd && buffer.buffered.length &&
+        buffer.buffered.end(buffer.buffered.length - 1) >= finalPartEnd - .001) return;
     let index = indexAt(at);
     for (let i = 0; i < buffer.buffered.length; ++i) {
       const end = buffer.buffered.end(i);
-      if (buffer.buffered.start(i) > at + .045 || end < at - .045) continue;
+      // The buffered end is exclusive. A paused seek onto that boundary needs
+      // the next part, even when it is within the normal timestamp tolerance.
+      if (buffer.buffered.start(i) > at + .045 || end <= at) continue;
       if (!wantedPlay || end - at >= readAhead * baseRate || end >= file.duration - .045) return;
       index = Math.max(index, Math.round(end / seconds));
       break;
@@ -4186,11 +4538,12 @@ function closePlayback() {
 }
 
 function closePlayer() {
+  closeExport(); closeQ();
   if (!byId('player').classList.contains('open')) return;
   if (document.fullscreenElement === document.documentElement) document.exitFullscreen().catch(() => {});
   closePlayback(); liveMode = false;
   byId('vgrid').replaceChildren();
-  byId('player').classList.remove('open', 'expanded');
+  byId('player').classList.remove('open', 'expanded', 'library-open');
   byId('livep').hidden = true;
   document.body.classList.remove('watching');
   const liveTab = byId('tab-live');
@@ -4268,27 +4621,32 @@ function doLogout() {
 }
 function stab(which) {
   storageHelpClose();
+  document.getElementById('panel').classList.add('settings-detail');
+  document.getElementById('st-archive').classList.remove('active');
   ['files', 'storage', 'audio', 'wraps', 'notify', 'auth', 'lang', 'skin', 'brand', 'update'].forEach(k => {
     const b = document.getElementById('st-' + k), t = document.getElementById('tab-' + k);
     if (b) b.classList.toggle('active', k === which);
     if (t) t.style.display = k === which ? '' : 'none';
   });
+  document.getElementById('settings-title').textContent = document.getElementById('st-' + which).textContent;
+  document.querySelector('.settings-content').scrollTop = 0;
+  if (which === 'audio') refreshAudio();
   if (which === 'update') { otaCheck(false); autoLoad(); }
   if (which === 'notify') ntLoad();
   if (which === 'auth') pwLoad();
   if (which === 'wraps') refreshWraps();
   if (which === 'brand') refreshBrand();
-  if (which === 'skin') applyStyle(localStorage.getItem(STYLE_KEY) || 'default');
+  if (which === 'skin') { applyStyle(localStorage.getItem(STYLE_KEY) || 'default'); refreshSkins(); }
   if (which === 'storage') storageLoad();
 }
 
 const STORAGE_HELP = {
-  total: '设备识别到的文件系统容量。1 GiB = 1024³ 字节，通常小于存储卡包装上的 GB 数值。',
-  usb: '车机可用的录像 U 盘容量，支持 1～128 GiB。调整期间车机暂停录像；现有文件复制并校验后才替换镜像，需要额外空闲空间。',
-  archive: '哨兵、手动保存、最近一小时和行驶归档共用的容量预算。超限后按现有规则清理旧录像，正在写入和受保护片段可能延后清理。',
+  total: '设备识别到的文件系统容量。可分配空间已扣除其他文件和文件系统保留量。1 GiB = 1024³ 字节，通常小于存储卡包装上的 GB 数值。',
+  usb: '车机可用的录像 U 盘容量，支持 1～128 GiB。调整会清空车机 U 盘中的全部内容，盒子归档保留；期间车机暂停录像。',
+  archive: '哨兵、手动保存、最近一小时和行驶归档共用的容量上限，不代表已经占用的空间。超限后按现有规则清理旧录像，正在写入和受保护片段可能延后清理。',
   drive: '行驶归档的容量上限，已包含在归档总容量内。超限时从最旧行程开始清理，保留最新片段。',
-  reserve: '空间不足时，希望清理后恢复的空闲容量。增大此值可能使旧归档更早被清理。',
-  minimum: '低于此值时暂停新增同步，等待清理释放空间。此值不能高于安全预留空间。'
+  reserve: '空间不足时，希望清理后恢复的空闲容量，不创建独立分区。增大此值可能使旧归档更早被清理。',
+  minimum: '存储卡空闲低于此值时暂停新增同步，等待清理释放空间。这条保护线不另占容量，不能高于安全预留空间。'
 };
 let storageData = null, storageTimer = null, storageHelpButton = null, storageRequest = 0;
 function storageHelpClose() {
@@ -4313,11 +4671,15 @@ document.addEventListener('click', event => {
   if (!event.target.closest('.storage-help') && !document.getElementById('storage-tip').contains(event.target)) storageHelpClose();
 });
 window.addEventListener('resize', storageHelpClose);
-document.getElementById('panel').addEventListener('scroll', storageHelpClose);
+document.querySelector('.settings-content').addEventListener('scroll', storageHelpClose);
 function storageDisable(disabled) {
   document.querySelectorAll('#tab-storage input, #storage-save, #storage-resize').forEach(element => element.disabled = disabled);
 }
-function storageMessage(message) { document.getElementById('storage-msg').textContent = message; }
+function storageMessage(message, resize = false) {
+  const output = document.getElementById('storage-msg');
+  document.getElementById(resize ? 'storage-resize-status' : 'storage-quota-status').append(output);
+  output.textContent = message;
+}
 async function storageFetch(path, body) {
   const options = body ? {method:'POST', headers:{'Content-Type':'application/json', 'X-TSF-Storage':'1'}, body:JSON.stringify(body)} : {cache:'no-store'};
   const response = await fetch(path, options);
@@ -4325,6 +4687,55 @@ async function storageFetch(path, body) {
   if (!result.ok && !result.confirm) throw new Error(result.msg || '操作失败');
   return result;
 }
+function storageRenderAllocation() {
+  const plan = document.getElementById('storage-plan');
+  const budgetText = document.getElementById('storage-budget');
+  plan.hidden = !storageData;
+  budgetText.textContent = '';
+  budgetText.dataset.error = 'false';
+  if (!storageData) return;
+  const values = {};
+  for (const name of ['usb', 'archive', 'drive', 'reserve', 'minimum']) {
+    const input = document.getElementById('storage-' + name);
+    if (!input.value || !input.validity.valid) {
+      plan.hidden = true;
+      budgetText.dataset.error = 'true';
+      budgetText.textContent = '请输入有效的整数容量';
+      return;
+    }
+    values[name] = Number(input.value);
+  }
+  const budget = storageData.disk.budget_bytes / 1073741824;
+  values.cache = storageData.disk.cache_gib;
+  const allocated = values.usb + values.archive + values.reserve + values.cache;
+  values.free = Math.max(0, budget - allocated);
+  const scale = Math.max(budget, allocated, 1);
+  document.getElementById('storage-available').textContent = budget.toFixed(1);
+  document.getElementById('storage-cache-legend').hidden = values.cache === 0;
+  for (const name of ['usb', 'archive', 'reserve', 'cache', 'free']) {
+    document.querySelector('[data-storage-segment="' + name + '"]').style.width = values[name] / scale * 100 + '%';
+    document.querySelector('[data-storage-value="' + name + '"]').textContent = values[name].toFixed(1) + ' GiB';
+  }
+  document.getElementById('storage-bar').setAttribute('aria-label', '容量分配：车机 U 盘 ' + values.usb + '，盒子归档 ' + values.archive + '，安全预留 ' + values.reserve + '，缓存预算 ' + values.cache + '，未分配 ' + values.free.toFixed(1) + ' GiB');
+  let message = '';
+  if (values.drive > values.archive) message = '行驶归档上限不能超过归档总上限';
+  else if (values.minimum > values.reserve) message = '暂停同步保护线不能高于安全预留';
+  else if (allocated > budget) message = '超过可分配容量 ' + (allocated - budget).toFixed(1) + ' GiB';
+  budgetText.dataset.error = String(Boolean(message));
+  budgetText.textContent = message || '还可分配 ' + values.free.toFixed(1) + ' GiB';
+}
+function storageRenderUsage() {
+  const {disk, values, usb_gib} = storageData;
+  for (const [name, used, limit] of [['usb', disk.usb_used_bytes, usb_gib], ['archive', disk.archive_bytes, values.archive_gib], ['drive', disk.drive_bytes, values.drive_gib]]) {
+    const amount = used == null ? '—' : (used / 1073741824).toFixed(1);
+    document.getElementById('storage-used-' + name).textContent = amount + ' / ' + limit + ' GiB';
+    const meter = document.getElementById('storage-meter-' + name);
+    meter.hidden = used == null;
+    meter.value = limit > 0 ? Math.min(100, used / 1073741824 / limit * 100) : 0;
+  }
+  document.getElementById('storage-used-free').textContent = (disk.free_bytes / 1073741824).toFixed(1) + ' GiB';
+}
+document.querySelectorAll('#tab-storage input').forEach(input => input.addEventListener('input', storageRenderAllocation));
 async function storageLoad() {
   const request = ++storageRequest;
   clearTimeout(storageTimer);
@@ -4337,14 +4748,15 @@ async function storageLoad() {
     document.getElementById('storage-total').textContent = (data.disk.total_bytes / 1073741824).toFixed(1);
     document.getElementById('storage-usb').value = data.usb_gib;
     for (const [id, key] of [['archive','archive_gib'],['drive','drive_gib'],['reserve','free_target_gib'],['minimum','free_min_gib']]) document.getElementById('storage-' + id).value = data.values[key];
-    document.getElementById('storage-budget').textContent = '可分配预算 ' + (data.disk.budget_bytes / 1073741824).toFixed(1) + ' GiB · 本盘缓存预算 ' + data.disk.cache_gib + ' GiB';
+    storageRenderAllocation();
+    storageRenderUsage();
     storageShowJob(data.job);
-  } catch (error) { if (request === storageRequest) { storageData = null; storageMessage(error.message); } }
+  } catch (error) { if (request === storageRequest) { storageData = null; storageRenderAllocation(); storageMessage(error.message); } }
 }
 function storageShowJob(job) {
   const busy = ['running', 'recovery'].includes(job.state);
   storageDisable(busy || !storageData);
-  storageMessage(job.state === 'running' ? job.message + ' ' + job.percent + '%' : job.message || '');
+  storageMessage(job.state === 'running' ? job.message + ' ' + job.percent + '%' : job.message || '', true);
   if (job.state === 'running') storageTimer = setTimeout(storagePoll, 1500);
 }
 async function storagePoll() {
@@ -4353,7 +4765,7 @@ async function storagePoll() {
     const data = await storageFetch('/api/storage/job');
     if (data.job.state === 'running') storageShowJob(data.job);
     else await storageLoad();
-  } catch (error) { storageMessage(error.message); storageTimer = setTimeout(storagePoll, 3000); }
+  } catch (error) { storageMessage(error.message, true); storageTimer = setTimeout(storagePoll, 3000); }
 }
 async function storageSave() {
   if (!storageData) return;
@@ -4375,18 +4787,21 @@ async function storageSave() {
       result = await storageFetch('/api/storage', {...body, confirmed:true});
     }
     storageData = result;
+    storageRenderAllocation();
+    storageRenderUsage();
     storageMessage('归档设置已保存');
   } catch (error) { storageMessage(error.message); }
   finally { storageDisable(false); }
 }
 async function storageResize() {
   if (!storageData || !document.getElementById('storage-usb').reportValidity()) return;
-  if (!confirm('调整容量期间车机暂停录像。现有文件将保留，迁移需要额外空闲空间。请先停止车机录制，是否继续？')) return;
+  if (!confirm('调整容量将清空车机 U 盘中的全部录像和其他文件，无法撤销。盒子归档保留。\n调整期间车机暂停录像，请保持供电。确认清空并继续？')) return;
   storageDisable(true);
+  storageMessage('正在调整容量…', true);
   try {
-    const result = await storageFetch('/api/storage/resize', {usb_gib:Number(document.getElementById('storage-usb').value), revision:storageData.revision, confirmed:true});
+    const result = await storageFetch('/api/storage/resize', {usb_gib:Number(document.getElementById('storage-usb').value), revision:storageData.revision, clear_confirmed:true});
     storageShowJob(result.job);
-  } catch (error) { storageMessage(error.message); storageDisable(false); }
+  } catch (error) { storageMessage(error.message, true); storageDisable(false); }
 }
 
 /* ---------- 飞书推送 ---------- */
@@ -4669,18 +5084,28 @@ setTimeout(() => {
     }
   }).catch(() => {});
 }, 5000);
-document.getElementById('gear').onclick = () => {
+function openPanel(which) {
+  closePlayer();
   document.getElementById('mask').classList.add('open');
   document.getElementById('panel').classList.add('open');
-  stab('files');
-  refreshSkins(); refreshAudio(); refreshFiles();
-};
+  document.body.classList.add('settings-open');
+  document.getElementById('gear').setAttribute('aria-expanded', 'true');
+  stab(which || 'storage');
+  if (!which && matchMedia('(max-width:600px)').matches) settingsBack();
+}
+document.getElementById('gear').onclick = () => openPanel();
+function settingsBack() {
+  storageHelpClose();
+  document.getElementById('panel').classList.remove('settings-detail');
+}
 function closePanel() {
   storageHelpClose();
   clearTimeout(storageTimer);
   ++storageRequest;
   document.getElementById('mask').classList.remove('open');
   document.getElementById('panel').classList.remove('open');
+  document.body.classList.remove('settings-open');
+  document.getElementById('gear').setAttribute('aria-expanded', 'false');
 }
 
 async function uploadFile(input, url, fields) {
@@ -5001,6 +5426,9 @@ document.getElementById('wraps-file').onchange = async function () {
 };
 function switchArea(a) {
   area = a;
+  document.getElementById('st-files').classList.toggle('active', a === 'usb');
+  document.getElementById('st-archive').classList.toggle('active', a === 'archive');
+  document.getElementById('settings-title').textContent = document.getElementById(a === 'usb' ? 'st-files' : 'st-archive').textContent;
   document.getElementById('area-usb').classList.toggle('active', a === 'usb');
   document.getElementById('area-archive').classList.toggle('active', a === 'archive');
   document.getElementById('usb-hint').style.display = a === 'usb' ? '' : 'none';
@@ -6650,6 +7078,7 @@ def storage_busy():
 def storage_status():
     values = storage_allocation.load()
     disk = storage_allocation.snapshot(IMG, ARCHIVE, os.environ.get('TSF_CACHE', '/opt/mu300'))
+    disk['usb_used_bytes'] = _exfat_used(IMG)
     return dict(ok=True, values=values, disk=disk, revision=storage_allocation.revision(values, IMG),
                 job=storage_job(), usb_gib=disk['usb_bytes'] / storage_allocation.GIB)
 
@@ -6681,8 +7110,9 @@ def storage_apply(body):
 
 
 def storage_start_resize(body):
-    if not isinstance(body, dict) or body.get('confirmed') is not True:
-        raise ValueError('请确认暂停车机录像后再调整容量')
+    # Old pages only acknowledged pausing recording and must never authorize erasure.
+    if not isinstance(body, dict) or body.get('clear_confirmed') is not True:
+        raise ValueError('请确认清空车机 U 盘中的全部内容后再调整容量')
     if storage_busy():
         raise ValueError('已有容量调整任务')
     with _storage_edit_lock:
@@ -6713,8 +7143,7 @@ def storage_start_resize(body):
                         script = os.path.join(os.path.dirname(__file__), 'mkexfat.py')
                         if not os.path.isfile(script):
                             script = os.path.join(os.path.dirname(__file__), 'scripts', 'mkexfat.py')
-                        storage_resize.resize(IMG, int(size), current['values']['free_target_gib'],
-                                              LOSETUP, GADGET_DIR, _udc(), script, update)
+                        storage_resize.resize(IMG, int(size), GADGET_DIR, _udc(), script, update)
                     except storage_resize.ResizeError as exc:
                         recovery = getattr(exc, 'needs_recovery', False)
                         raise
@@ -7136,7 +7565,7 @@ def health_logger():
 
 def disk_guard_cycle(drive):
     with _storage_edit_lock:
-        if storage_busy():
+        if storage_busy() or os.environ.get('TSF_ARCHIVE_MAINTENANCE') == '1':
             return
         refresh_storage_settings()
         recent_ready = False

@@ -1,10 +1,6 @@
-import importlib.util
-import os
 from pathlib import Path
-import shutil
 import sys
 import tempfile
-import types
 import unittest
 from unittest.mock import patch
 
@@ -24,60 +20,59 @@ class ResizeTest(unittest.TestCase):
         self.lun.write_text(str(self.image), encoding='utf-8')
         self.binding = self.gadget / 'UDC'
         self.binding.write_text('controller', encoding='ascii')
-        self.loops = []
         self.commands = []
-        self.copied = None
+        # Small fake capacities avoid allocating GiB-sized files on Windows.
+        self.enterContext(patch.object(resize, 'GIB', 1 << 20))
         self.enterContext(patch.object(resize, 'command', side_effect=self.command))
 
     def command(self, args):
         args = [str(arg) for arg in args]
         self.commands.append(args)
-        if args[0] == 'losetup':
-            if args[1] == '-f':
-                return '/dev/loop' + str(len(self.loops))
-            if args[1] == '-d':
-                self.loops.remove(args[2])
-            else:
-                self.loops.append(args[-2])
-        elif any(arg.endswith('mkexfat.py') for arg in args):
+        if any(arg.endswith('mkexfat.py') for arg in args):
             with Path(args[-2]).open('wb') as stream:
                 stream.write(b'\xebv\x90EXFAT   ')
-                stream.truncate(int(args[-1]) * (1 << 30))
-        elif args[0] == 'mount' and 'ro' in args:
-            source = Path(args[-1])
-            (source / 'TeslaCam').mkdir()
-            (source / 'TeslaCam/录像.mp4').write_bytes(b'video-sei' * 1000)
-        elif args[0] == 'umount':
-            folder = Path(args[-1])
-            if folder.name == 'target' and (folder / 'TeslaCam/录像.mp4').exists():
-                self.copied = (folder / 'TeslaCam/录像.mp4').read_bytes()
-            for path in folder.iterdir():
-                if path.is_dir():
-                    shutil.rmtree(path)
-                else:
-                    path.unlink()
+                stream.truncate(int(args[-1]) * resize.GIB)
+        else:
+            raise AssertionError('Recreation must not mount or copy existing recordings: %s' % args)
         return ''
 
     def run_resize(self):
-        resize.resize(self.image, 1, 1, 'losetup', self.gadget, 'controller',
+        resize.resize(self.image, 1, self.gadget, 'controller',
                       REPO / 'scripts/mkexfat.py', lambda *args: None)
 
-    def test_copy_preserves_video_bytes_and_rebinds_new_image(self):
+    def test_recreation_clears_usb_and_rebinds_without_changing_archives(self):
+        archive = self.root / 'archive/DriveClips/录像.mp4'
+        archive.parent.mkdir(parents=True)
+        archive.write_bytes(b'archived-video')
         self.run_resize()
-        self.assertEqual(self.copied, b'video-sei' * 1000)
-        self.assertEqual(self.image.stat().st_size, 1 << 30)
+        self.assertNotIn(b'original-image', self.image.read_bytes())
+        self.assertEqual(archive.read_bytes(), b'archived-video')
+        self.assertEqual(self.image.stat().st_size, resize.GIB)
         self.assertEqual(self.binding.read_text().strip(), 'controller')
         self.assertEqual(self.lun.read_text().strip(), str(self.image))
-        self.assertEqual(self.loops, [])
         self.assertEqual(list(self.root.glob('*.resize-*')), [])
 
-    def test_failed_copy_keeps_old_image_and_restores_usb(self):
-        with patch.object(resize, 'copy_verified', side_effect=OSError('copy failed')):
-            with self.assertRaisesRegex(OSError, 'copy failed'):
+    def test_failed_creation_keeps_old_image_and_restores_usb(self):
+        with patch.object(resize, 'command', side_effect=OSError('No space left on device')):
+            with self.assertRaisesRegex(OSError, 'No space'):
                 self.run_resize()
         self.assertEqual(self.image.read_bytes(), b'original-image')
         self.assertEqual(self.binding.read_text().strip(), 'controller')
         self.assertFalse(Path(str(self.image) + '.resize-new').exists())
+
+    def test_creation_runs_with_empty_lun_and_connected_other_usb_functions(self):
+        def check_and_create(args):
+            self.assertEqual(self.binding.read_text().strip(), 'controller')
+            self.assertEqual(self.lun.read_text().strip(), '')
+            return self.command(args)
+        with patch.object(resize, 'command', side_effect=check_and_create):
+            self.run_resize()
+
+    def test_already_bound_controller_is_accepted_only_when_it_matches(self):
+        with patch.object(Path, 'write_text', side_effect=OSError('Device or resource busy')):
+            resize.bind_controller(self.binding, 'controller')
+            with self.assertRaises(OSError):
+                resize.bind_controller(self.binding, 'foreign-controller')
 
     def test_failed_publish_keeps_old_image(self):
         with patch.object(resize.os, 'replace', side_effect=OSError('publish failed')):
@@ -87,12 +82,12 @@ class ResizeTest(unittest.TestCase):
         self.assertEqual(self.binding.read_text().strip(), 'controller')
         self.assertFalse(Path(str(self.image) + '.resize-backup').exists())
 
-    def test_low_free_space_never_creates_new_image(self):
-        with patch.object(resize.shutil, 'disk_usage', return_value=types.SimpleNamespace(free=1)):
-            with self.assertRaisesRegex(resize.ResizeError, '剩余空间'):
-                self.run_resize()
-        self.assertEqual(self.image.read_bytes(), b'original-image')
-        self.assertFalse(Path(str(self.image) + '.resize-new').exists())
+    def test_old_contents_can_exceed_new_capacity_when_clearing(self):
+        with self.image.open('wb') as stream:
+            stream.write(b'original-image')
+            stream.truncate(2 * resize.GIB)
+        self.run_resize()
+        self.assertEqual(self.image.stat().st_size, resize.GIB)
 
     def test_existing_recovery_file_and_foreign_lun_are_protected(self):
         backup = Path(str(self.image) + '.resize-backup')
@@ -106,8 +101,8 @@ class ResizeTest(unittest.TestCase):
             self.run_resize()
         self.assertEqual(self.binding.read_text(), 'controller')
 
-    def test_checksum_failure_does_not_publish(self):
-        with patch.object(resize, 'file_hash', return_value=b'bad'):
+    def test_invalid_new_image_does_not_publish(self):
+        with patch.object(resize, 'command', return_value=''):
             with self.assertRaisesRegex(resize.ResizeError, '校验失败'):
                 self.run_resize()
         self.assertEqual(self.image.read_bytes(), b'original-image')
@@ -117,7 +112,7 @@ class ResizeTest(unittest.TestCase):
         failed = False
         def reject_new_export(path, data, *args, **kwargs):
             nonlocal failed
-            if path == self.binding and data.strip() == 'controller' and not failed:
+            if path == self.binding and data.strip() == 'controller' and not failed and Path(str(self.image) + '.resize-backup').exists():
                 failed = True
                 raise OSError('rebind failed')
             return original_write(path, data, *args, **kwargs)

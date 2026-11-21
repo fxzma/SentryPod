@@ -151,7 +151,7 @@ def check_review_fixes(browser, base, key):
 
     def archive_directory():
         page.locator("#gear").click()
-        page.locator("#area-archive").click()
+        page.locator("#st-archive").click()
         path = page.locator("#dest-dir")
         path.fill("/archive")
         page.get_by_role("button", name="跳转", exact=True).click()
@@ -161,11 +161,11 @@ def check_review_fixes(browser, base, key):
         expect(path).to_have_value("/archive")
 
     def empty_filter():
-        page.locator("#filters").get_by_role("button", name="车门拉动0").click()
-        expect(page.locator("#filters .on")).to_contain_text("车门拉动", timeout=1500)
+        page.locator("#filters select").select_option(label="车门拉动 · 0")
+        expect(page.locator("#filters select option:checked")).to_contain_text("车门拉动", timeout=1500)
         expect(page.locator("#grid .card")).to_have_count(0)
         expect(page.locator("#empty")).to_contain_text("该筛选下暂无事件")
-        page.locator("#filters").get_by_role("button", name="全部1", exact=True).click()
+        page.locator("#filters select").select_option("all")
         expect(page.locator("#grid .card")).to_have_count(1)
 
     def quality_failure_message():
@@ -332,7 +332,7 @@ def check_drive_trips(browser, base, key):
         # A date-filtered library must not reopen other days or unrelated trips.
         page.goto(base + "/?" + urlencode(dict(cat="DriveClips", date=key(0)[:10])))
         expect(page.locator("#grid .card")).to_have_count(2)
-        expect(page.locator("#grid .card .tm").last).to_contain_text("–")
+        expect(page.locator("#grid .card .record-time").last).to_contain_text("–")
         page.locator("#grid .card").last.click()
         page.wait_for_function("libraryCat==='DriveClips' && curClips.length===2 && curClipIx===1")
         assert page.evaluate("Number(document.getElementById('seek').max)") == 5

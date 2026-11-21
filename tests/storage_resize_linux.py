@@ -29,15 +29,20 @@ def main():
     data = b'video-sei-test\0' * 50000
     relative = 'TeslaCam/SavedClips/测试文件.mp4'
 
-    def check_contents():
+    def check_contents(cleared=False):
         loop = command(['losetup', '-f'])
         command(['losetup', '-r', loop, image])
         try:
             command(['mount', '-t', 'exfat', '-o', 'ro', loop, mount])
             try:
-                assert (mount / relative).read_bytes() == data
-                assert abs((mount / relative).stat().st_mtime - 1700000000) < 2
-                assert (mount / 'TeslaCam/空目录').is_dir()
+                if cleared:
+                    assert not [path for path in mount.rglob('*') if path.is_file()]
+                    for category in ('RecentClips', 'SavedClips', 'SentryClips', 'EncryptedClips'):
+                        assert (mount / 'TeslaCam' / category).is_dir()
+                else:
+                    assert (mount / relative).read_bytes() == data
+                    assert abs((mount / relative).stat().st_mtime - 1700000000) < 2
+                    assert (mount / 'TeslaCam/空目录').is_dir()
             finally:
                 command(['umount', mount])
         finally:
@@ -51,13 +56,24 @@ def main():
     (mount / 'TeslaCam/空目录').mkdir()
     command(['umount', mount])
     command(['losetup', '-d', loop])
-    storage_resize.resize(image, 2, 1, 'losetup', gadget, 'controller', tool, lambda *args: None)
+    check_contents()
+    storage_resize.resize(image, 2, gadget, 'controller', tool, lambda *args: None)
     assert image.stat().st_size == 2 << 30
     assert binding.read_text().strip() == 'controller'
     assert lun.read_text().strip() == str(image)
     assert not list(root.glob('*.resize-*'))
-    check_contents()
-    print('EXFAT_RESIZE_VERIFIED', flush=True)
+    check_contents(cleared=True)
+    print('EXFAT_CLEAR_AND_EXPAND_VERIFIED', flush=True)
+
+    # Populate the new disk so rollback checks real recordings, not only an empty disk.
+    loop = command(['losetup', '-f'])
+    command(['losetup', loop, image])
+    command(['mount', '-t', 'exfat', loop, mount])
+    (mount / relative).write_bytes(data)
+    os.utime(mount / relative, (1700000000, 1700000000))
+    (mount / 'TeslaCam/空目录').mkdir()
+    command(['umount', mount])
+    command(['losetup', '-d', loop])
 
     # Fail the first USB rebind after publication, then allow rollback to rebind.
     original_inode = image.stat().st_ino
@@ -71,7 +87,7 @@ def main():
         return original_write(path, data, *args, **kwargs)
     try:
         with patch.object(Path, 'write_text', reject_new_export):
-            storage_resize.resize(image, 1, 1, 'losetup', gadget, 'controller', tool, lambda *args: None)
+            storage_resize.resize(image, 1, gadget, 'controller', tool, lambda *args: None)
         raise AssertionError('failure was not injected')
     except OSError as exc:
         assert 'injected' in str(exc)
@@ -81,6 +97,11 @@ def main():
     assert not list(root.glob('*.resize-*'))
     check_contents()
     print('EXFAT_ROLLBACK_VERIFIED', flush=True)
+    storage_resize.resize(image, 1, gadget, 'controller', tool, lambda *args: None)
+    assert image.stat().st_size == 1 << 30
+    check_contents(cleared=True)
+    assert not list(root.glob('*.resize-*'))
+    print('EXFAT_CLEAR_AND_SHRINK_VERIFIED', flush=True)
 
 
 if __name__ == '__main__':
