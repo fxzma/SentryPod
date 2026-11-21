@@ -70,6 +70,38 @@ class Installer:
         self.args = args
         self.root = Path(root)
         self.device = {}
+        self.runtime = self.source / 'runtime' if (self.source / 'runtime').is_dir() else None
+
+    def python(self):
+        return str(self.runtime / 'bin/python3') if self.runtime else sys.executable
+
+    def tool(self, name):
+        if self.runtime and (self.runtime / 'bin' / name).is_file():
+            return str(self.runtime / 'bin' / name)
+        return shutil.which(name)
+
+    def runtime_files(self):
+        if not self.runtime:
+            return {}
+        manifest = json.loads((self.runtime / 'manifest.json').read_text(encoding='utf-8'))
+        files = manifest['files']
+        required = {'bin/python3', 'bin/ffmpeg', 'bin/ffprobe', 'bin/losetup', 'bin/blkid',
+                    'bin/flock', 'bin/mount', 'bin/umount', 'bin/readlink', 'bin/setsid',
+                    'fonts/NotoSansSC.ttf', 'certs/cacert.pem', 'lib/ld-musl-aarch64.so.1'}
+        if manifest.get('platform') != 'aarch64-linux-musl' or not required.issubset(files):
+            raise InstallError('离线运行环境不完整或平台不匹配')
+        for name, info in files.items():
+            relative = PurePosixPath(name)
+            if (relative.is_absolute() or '..' in relative.parts or '\\' in name or
+                    str(relative) != name):
+                raise InstallError('离线运行环境含非法路径')
+            path = self.runtime / name
+            if (not path.is_file() or path.is_symlink() or path.stat().st_size != info['size'] or
+                    not path.resolve().is_relative_to(self.runtime.resolve()) or
+                    info.get('mode') not in (0o644, 0o755) or
+                    hashlib.sha256(path.read_bytes()).hexdigest() != info['sha256']):
+                raise InstallError('离线运行环境校验失败：' + name)
+        return files
 
     def path(self, absolute):
         return self.root / absolute.lstrip('/')
@@ -116,6 +148,9 @@ class Installer:
                 saved = json.loads(marker.read_text(encoding='utf-8'))
                 matches = (saved['files'] == self.source_hashes() and
                            saved['options'] == self.options_record())
+                for name, info in self.runtime_files().items():
+                    installed = self.path(APP) / 'runtime' / name
+                    matches = matches and hashlib.sha256(installed.read_bytes()).hexdigest() == info['sha256']
                 for name, digest in saved['files'].items():
                     matches = matches and hashlib.sha256(self.path(name).read_bytes()).hexdigest() == digest
                 matches = matches and self.path(CONF).is_file()
@@ -135,8 +170,11 @@ class Installer:
         return False
 
     def options_record(self):
-        return {key: getattr(self.args, key) for key in
-                ('data_mount', 'size_gb', 'archive_gb', 'drive_gb', 'port', 'ffmpeg', 'ffprobe')}
+        options = {key: getattr(self.args, key) for key in
+                   ('data_mount', 'size_gb', 'archive_gb', 'drive_gb', 'port', 'ffmpeg', 'ffprobe')}
+        if self.runtime:
+            options['runtime'] = hashlib.sha256((self.runtime / 'manifest.json').read_bytes()).hexdigest()
+        return options
 
     def configuration(self):
         settings = dict(TSF_DIR=APP, TSF_CARD_UUID=self.device['uuid'],
@@ -158,6 +196,14 @@ class Installer:
                         TSF_DISK_GUARD_INTERVAL=60, TSF_FREE_MIN_MB=4096, TSF_FREE_TARGET_MB=10240,
                         TSF_LIVE_INTERVAL=15, TSF_SYNC_FAIL_RETRY_SEC=300,
                         TSF_SYNC_FAIL_RETRY_MAX_SEC=1800)
+        if self.runtime:
+            runtime = APP + '/runtime'
+            settings.update(TSF_PYTHON=runtime + '/bin/python3', TSF_FONTS=runtime + '/fonts')
+            for key in ('TSF_FFMPEG', 'TSF_FFPROBE', 'TSF_LOSETUP'):
+                name = Path(settings[key]).name
+                if str(settings[key]) == str(self.runtime / 'bin' / name):
+                    settings[key] = runtime + '/bin/' + name
+            settings['PATH'] = runtime + '/bin:/usr/sbin:/usr/bin:/sbin:/bin'
         return ''.join('%s=%s\n' % item for item in settings.items())
 
     def cron_text(self, original):
@@ -182,13 +228,16 @@ class Installer:
             raise InstallError('请用 root 执行')
         if not self.path('/etc/rc.common').is_file() or not self.path('/etc/init.d/cron').is_file():
             raise InstallError('需要 OpenWrt procd 与 cron；本安装器不安装系统固件')
+        runtime_files = self.runtime_files()
         if self.existing_install():
             return False
         for name in ('blkid', 'flock', 'mount', 'umount', 'readlink', 'setsid'):
-            if not shutil.which(name):
+            if not self.tool(name):
                 raise InstallError('缺少工具：' + name)
-        run(['/usr/bin/python3', '-c',
+        run([self.python() if self.runtime else '/usr/bin/python3', '-c',
              'import sys,ssl,fcntl,http.server,zipfile,threading; assert sys.version_info >= (3,11)'])
+        if self.runtime:
+            run([self.python(), '-B', str(self.source / 'scripts/check-runtime.py')], timeout=90)
         for dest, src in self.payload().items():
             if not src.is_file():
                 raise InstallError('安装包缺少：' + str(src))
@@ -200,14 +249,15 @@ class Installer:
             raise InstallError('数据盘须预先以 ext4 读写挂载到 ' + self.args.data_mount)
         if self.path(self.args.data_mount).is_symlink():
             raise InstallError('数据盘挂载路径不能是符号链接')
-        uuid = run(['blkid', '-o', 'value', '-s', 'UUID', mounted[0]]).strip()
+        uuid = run([self.tool('blkid'), '-o', 'value', '-s', 'UUID', mounted[0]]).strip()
         if not re.fullmatch(r'[A-Za-z0-9-]+', uuid):
             raise InstallError('无法读取数据盘 UUID')
         if shutil.disk_usage(self.path(self.args.data_mount)).free < self.required_bytes():
             raise InstallError('数据盘至少需要 %d GiB 空闲空间（镜像、归档、缓存、余量）' %
                                (self.required_bytes() // GIB))
-        if shutil.disk_usage(self.path('/opt')).free < 128 * 1024 * 1024:
-            raise InstallError('/opt 至少需要 128 MiB 空闲空间')
+        app_bytes = sum(info['size'] for info in runtime_files.values()) + 128 * 1024 * 1024
+        if shutil.disk_usage(self.path('/opt')).free < app_bytes:
+            raise InstallError('/opt 至少需要 %d MiB 空闲空间' % ((app_bytes + (1 << 20) - 1) >> 20))
         gadgets = list(self.path('/sys/kernel/config/usb_gadget').glob('*/configs'))
         if len(gadgets) != 1:
             raise InstallError('需要固件预先建立唯一 USB Gadget；请先完成固件 USB 配置')
@@ -235,7 +285,7 @@ class Installer:
                     mass_storage = 'CONFIG_USB_F_MASS_STORAGE=y' in stream.read()
         if not mass_storage:
             raise InstallError('未确认 USB mass storage 支持；请先加载匹配内核的 usb_f_mass_storage')
-        losetup = shutil.which('losetup')
+        losetup = self.tool('losetup')
         if not losetup and self.path('/opt/mu300/busybox-bin/losetup').is_file():
             losetup = '/opt/mu300/busybox-bin/losetup'
         if not losetup:
@@ -246,7 +296,7 @@ class Installer:
         self.device = dict(uuid=uuid, gadget='/' + gadget.relative_to(self.root).as_posix(),
                            gadget_config=configs[0], udc=udc, losetup=losetup, loop=loop)
         for name in ('ffmpeg', 'ffprobe'):
-            binary = getattr(self.args, name) or shutil.which(name)
+            binary = getattr(self.args, name) or self.tool(name)
             if not binary and self.path('/opt/mu300/ffmpeg/' + name).is_file():
                 binary = '/opt/mu300/ffmpeg/' + name
             if not binary or not re.fullmatch(r'/[A-Za-z0-9_./-]+', binary):
@@ -297,6 +347,13 @@ class Installer:
             stages.append(data_stage)
             os.chmod(app_stage, 0o755)
             os.chmod(data_stage, 0o755)
+            if self.runtime:
+                for name, info in self.runtime_files().items():
+                    target = app_stage / 'runtime' / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(self.runtime / name, target)
+                    os.chmod(target, info['mode'])
+                shutil.copyfile(self.runtime / 'manifest.json', app_stage / 'runtime/manifest.json')
             for dest, src in self.payload().items():
                 if dest.startswith(APP + '/'):
                     write(app_stage / Path(dest).name, src.read_text(encoding='utf-8'), 0o755)
@@ -306,7 +363,7 @@ class Installer:
             write(app_stage / 'settings.json', '{"auto_update": false}\n', 0o600)
             for name in ('archive', 'cache', 'logs'):
                 (data_stage / name).mkdir()
-            run([sys.executable, '-B', str(self.source / 'scripts/mkexfat.py'),
+            run([self.python(), '-B', str(self.source / 'scripts/mkexfat.py'),
                  str(data_stage / 'teslacam.img'), str(self.args.size_gb)])
             image = data_stage / 'teslacam.img'
             with image.open('rb') as stream:
@@ -317,7 +374,7 @@ class Installer:
             env.update(TSF_ARCHIVE=str(data_stage / 'archive'), TSF_CACHE=str(data_stage / 'cache'),
                        TSF_AUTH_FILE=str(app_stage / 'auth.conf'),
                        TSF_SETTINGS=str(app_stage / 'settings.json'))
-            run([sys.executable, '-B', str(app_stage / 'sentry-viewer.py'), '--ota-check'], env=env)
+            run([self.python(), '-B', str(app_stage / 'sentry-viewer.py'), '--ota-check'], env=env)
             write(app_stage / MARKER, json.dumps({'files': self.source_hashes(),
                   'options': self.options_record()}, indent=2) + '\n')
             data_stage.rename(self.path(self.data_home))
@@ -401,7 +458,7 @@ def main(argv=None):
         else:
             print('相同版本已安装，未改动设备。')
         return 0
-    except (InstallError, OSError, UnicodeError, subprocess.SubprocessError) as exc:
+    except (InstallError, OSError, UnicodeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         print('安装未完成：%s' % exc, file=sys.stderr)
         return 1
 

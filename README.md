@@ -2,7 +2,7 @@
 
 本仓库的初始版本是 2026-11-20 从 F50 读取的 `2.8.42-replay.20`。查看器提供哨兵录像、手动保存、最近一小时、行驶归档、实时预览与导出。设备文件的路径、执行权限、SHA-256 和启动链接记在 [snapshot.json](snapshot.json)。
 
-当前版本见 [CHANGELOG.md](CHANGELOG.md)。全新设备请按 [F50 安装说明](docs/INSTALL-F50.md) 准备固件、依赖和数据盘，再执行 `sh install.sh --check`、`sh install.sh --apply --start`。安装器只支持全新 ARM64 F50/OpenWrt，拒绝覆盖旧安装；默认关闭上游自动更新。历史快照中的 UUID、开机及定时任务片段不可直接照搬到新设备。
+当前版本见 [CHANGELOG.md](CHANGELOG.md)。全新设备推荐使用含 `runtime/` 的离线完整包，已包含 Python、FFmpeg、FFprobe、磁盘工具和中文字体，无需联网准备这些依赖。按 [F50 安装说明](docs/INSTALL-F50.md) 核对固件和数据盘，再执行 `sh install.sh --check`、`sh install.sh --apply --start`。安装器只支持全新 ARM64 F50/OpenWrt，拒绝覆盖旧安装；默认关闭上游自动更新。历史快照中的 UUID、开机及定时任务片段不可直接照搬到新设备。
 
 | 仓库位置 | 用途 |
 | --- | --- |

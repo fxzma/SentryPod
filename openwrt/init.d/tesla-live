@@ -8,7 +8,7 @@ start_service() {
         tsf_storage_ready || return 1
     fi
     procd_open_instance
-    procd_set_param command /usr/bin/python3 "$TSF_DIR/tesla-live-sync.py"
+    procd_set_param command "${TSF_PYTHON:-/usr/bin/python3}" "$TSF_DIR/tesla-live-sync.py"
     procd_set_param respawn 3600 5 0
     procd_set_param stdout 1
     procd_set_param stderr 1

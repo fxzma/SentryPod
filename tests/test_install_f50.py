@@ -1,5 +1,6 @@
 """Fresh installs use a temporary filesystem; never touch host services or USB."""
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -93,7 +94,7 @@ class InstallTest(unittest.TestCase):
 
     def fake_run(self, command, **kwargs):
         self.commands.append(command)
-        if command[0] == 'blkid':
+        if Path(command[0]).name == 'blkid':
             return 'new-card-uuid\n'
         if command[-1] == '-f':
             return '/dev/loop3\n'
@@ -193,6 +194,58 @@ class InstallTest(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 self.installer.install()
         self.assertEqual(self.installer.path(self.module.CONF).read_text(), 'foreign config')
+
+    def prepare_runtime(self):
+        runtime = self.root / 'package/runtime'
+        runtime.mkdir(parents=True)
+        files = {}
+        for name in ('bin/python3', 'bin/ffmpeg', 'bin/ffprobe', 'bin/losetup', 'bin/blkid',
+                     'bin/flock', 'bin/mount', 'bin/umount', 'bin/readlink', 'bin/setsid',
+                     'fonts/NotoSansSC.ttf', 'certs/cacert.pem', 'lib/ld-musl-aarch64.so.1'):
+            target = runtime / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            data = ('fixture:' + name).encode()
+            target.write_bytes(data)
+            files[name] = dict(size=len(data), sha256=hashlib.sha256(data).hexdigest(), mode=0o755)
+        (runtime / 'manifest.json').write_text(json.dumps(dict(platform='aarch64-linux-musl', files=files)), encoding='utf-8')
+        self.installer.runtime = runtime
+        return runtime
+
+    def test_corrupted_runtime_is_rejected_before_install(self):
+        self.prepare_device()
+        runtime = self.prepare_runtime()
+        (runtime / 'bin/ffmpeg').write_bytes(b'truncated')
+        with self.assertRaisesRegex(self.module.InstallError, '校验失败'):
+            self.installer.install()
+        self.assertFalse(self.installer.path(self.module.APP).exists())
+
+    def test_runtime_paths_cannot_escape_package(self):
+        runtime = self.prepare_runtime()
+        manifest = json.loads((runtime / 'manifest.json').read_text())
+        manifest['files']['../outside'] = {}
+        (runtime / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+        with self.assertRaisesRegex(self.module.InstallError, '非法路径'):
+            self.installer.runtime_files()
+
+    def test_offline_install_moves_runtime_and_uses_final_paths(self):
+        self.prepare_device()
+        self.installer.preflight()
+        runtime = self.prepare_runtime()
+        self.installer.device.update({name: str(runtime / 'bin' / name)
+                                      for name in ('ffmpeg', 'ffprobe', 'losetup')})
+        # Native ARM64 execution is covered separately; this test verifies publication.
+        with patch.object(self.installer, 'preflight', return_value=True), \
+                patch.object(self.installer, 'python', return_value=self.module.sys.executable):
+            self.assertTrue(self.installer.install())
+        conf = self.installer.path(self.module.CONF).read_text()
+        self.assertNotIn(str(runtime), conf)
+        self.assertIn('TSF_PYTHON=/opt/tesla-sentry/runtime/bin/python3', conf)
+        self.assertIn('TSF_FFMPEG=/opt/tesla-sentry/runtime/bin/ffmpeg', conf)
+        self.assertIn('PATH=/opt/tesla-sentry/runtime/bin:', conf)
+        self.assertTrue(self.installer.existing_install())
+        (self.installer.path(self.module.APP) / 'runtime/bin/ffmpeg').write_bytes(b'broken')
+        with self.assertRaisesRegex(self.module.InstallError, '已有安装'):
+            self.installer.existing_install()
 
 
 if __name__ == '__main__':

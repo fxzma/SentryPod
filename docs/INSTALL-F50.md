@@ -4,7 +4,29 @@
 
 `install.sh` 默认只检查。指定 `--apply` 才写入文件，`--apply --start` 在安装后启动服务。脚本不分区、不格式化物理存储卡、不替换已有安装、不重启设备。请在**新 F50** 上执行，勿把现役设备地址作为安装目标。
 
-## 1. 准备运行环境
+## 1. 选择离线完整包
+
+推荐使用 `f50-offline-*.tar.gz`，包含当前源码及 `runtime/`：Python 3.13.18、标准库和配套动态库、FFmpeg/FFprobe 7.0.2 ARM64 静态构建、BusyBox、blkid、flock、Noto Sans SC 字体及公共 CA 根证书。安装不下载运行依赖，不执行 pip、apk 或 opkg。
+
+把压缩包传到新设备的已挂载数据盘，在新设备 SSH 终端解压：
+
+```sh
+cd /mnt/mmc
+tar -xzf f50-offline-<版本及提交号>.tar.gz
+cd f50-device-source
+sh install.sh --check
+sh install.sh --apply --start
+```
+
+请将文件名替换为实际包名。使用 tar 解包以保留执行权限；不要把包解到容量有限的 `/tmp` 或系统根分区。压缩包旁的 `.sha256` 可用 `sha256sum -c <文件名>.sha256` 校验。包内 `PACKAGE.json` 记录源码提交，`runtime/manifest.json` 记录依赖的大小、权限和 SHA-256，`runtime/licenses/` 保留来源与许可。
+
+运行环境会复制到 `/opt/tesla-sentry/runtime`，不覆盖系统 Python 和共享库。程序、子进程和服务均使用包内解释器；安装后不依赖解包目录。`--check` 会验证文件哈希、Python 子进程、磁盘工具，并实际测试四路合成、中文水印和 H.264 编码。
+
+完整包仍要求 F50 的基础固件已提供 OpenWrt/procd、cron、ext4/exFAT、loop、configfs 和 USB Device 控制器；这些内核及板级功能不能由用户态运行包补齐。本包不包含原厂 Android 到 OpenWrt 的刷机过程，也不自动分区或格式化物理卡。
+
+仅从 GitHub 下载的源码 ZIP **不含** `runtime/`。使用源码安装时，需自行满足下面的环境要求；离线完整包已包含其中的用户态依赖。
+
+### 源码安装的运行环境
 
 - `/usr/bin/python3`：Python 3.11+，含 `ssl`、`fcntl`、`http.server`、`zipfile` 等标准库，无运行时 pip 依赖。网页已内嵌，无需 Node.js 或前端构建。
 - OpenWrt 的 `/etc/rc.common`、procd、cron，以及 `blkid`、`flock`、`mount`、`umount`、`readlink`、`setsid`、`losetup`。
@@ -49,7 +71,7 @@ mount -t ext4 -o noatime "$(blkid -U '<新数据分区UUID>')" /mnt/mmc
 
 尚无 ext4 分区时，先在确认选中空白卡后完成分区和格式化，再回到此步骤。格式化会清空选中分区，安装器不会代为执行。已有其他磁盘挂载在 `/mnt/mmc` 时，先核对挂载目标。
 
-默认预留容量：64 GiB 车载镜像＋34 GiB 归档＋4 GiB 缓存预算＋10 GiB 空闲余量，共需 **112 GiB 可用空间**。缓存预算用于安装容量估算；实际运行仍由缓存清理和空闲空间保护管理。`/opt` 另需至少 128 MiB 空闲空间。小容量卡可降低配额，例如 16＋12＋4＋10＝42 GiB：
+默认预留容量：64 GiB 车载镜像＋34 GiB 归档＋4 GiB 缓存预算＋10 GiB 空闲余量，共需 **112 GiB 可用空间**。缓存预算用于安装容量估算；实际运行仍由缓存清理和空闲空间保护管理。离线完整包的 `/opt` 另需约 280 MiB 空闲空间（运行环境加 128 MiB 余量，检查时按实际大小计算）；源码安装需 128 MiB。小容量卡可降低配额，例如 16＋12＋4＋10＝42 GiB：
 
 ```sh
 sh install.sh --check --size-gb 16 --archive-gb 12 --drive-gb 4
@@ -57,7 +79,7 @@ sh install.sh --check --size-gb 16 --archive-gb 12 --drive-gb 4
 
 镜像使用稀疏文件，但容量检查按将来写满后的空间计算。行驶归档配额包含在总归档配额内。
 
-## 3. 获取完整源码
+## 3. 获取完整源码（使用离线包可跳过）
 
 在有此私有仓库访问权限的电脑或新设备上获取 `main`：
 
@@ -125,11 +147,11 @@ python3 -B /opt/tesla-sentry/sentry-viewer.py --ota-check
 logread -e tsf-mount
 ```
 
-先完成网页登录，再连接车机验证 U 盘识别和新录像持续进入归档。五个播放入口逐一检查单路、四路的播放暂停、拖动、切段和切换录像，并验证导出。中文水印需要字体，可在导出面板安装中文字体；离线部署可预先把合法来源的中文字体放入 `/opt/tesla-sentry/fonts/`。
+离线完整包的模块检查使用 `/opt/tesla-sentry/runtime/bin/python3`。先完成网页登录，再连接车机验证 U 盘识别和新录像持续进入归档。五个播放入口逐一检查单路、四路的播放暂停、拖动、切段和切换录像，并验证导出。离线包已包含中文字体；源码安装可在导出面板安装字体。
 
 最后在新设备上重启，检查挂载、USB 导出、同步和网页能否恢复。`--start` 的进程与 HTTP 检查不能代替冷启动和真实车机枚举验收。
 
-安装支持已通过 Windows 与 Linux 的 53 项 Python 回归，以及 Linux 的 5 项 BusyBox/chroot 检查、模块自检和实际 H.264 编码检查。chroot 中的存储和 USB 信息由测试模拟；尚未完成空白 F50 的物理设备验收。每次推送的结果见仓库 [Actions](https://github.com/fxzma/f50-device-source/actions/workflows/verify.yml)。
+安装测试覆盖临时目录中的安装、回滚、重复安装、离线文件损坏及搬移后路径，以及 Linux 的 BusyBox/chroot 启动门控。chroot 中的存储和 USB 信息由测试模拟；尚未完成空白 F50 的物理设备验收。每次推送的结果见仓库 [Actions](https://github.com/fxzma/f50-device-source/actions/workflows/verify.yml)。包内 `scripts/check-runtime.py` 可在目标 ARM64 设备上独立验证运行环境；现役设备无需执行安装。
 
 安装文件发布过程中遇到可捕获的异常，会清理本次新增内容并保留原有任务；启动检查失败时保留已安装文件供排查。断电、进程被强制杀死或文件系统损坏无法保证自动清理，重新运行会拒绝覆盖残留安装。检查 `/tmp/tsf-install.lock` 前先确认没有另一安装进程，勿盲目删除安装目录或数据盘内容。
 

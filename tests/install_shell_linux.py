@@ -51,7 +51,12 @@ class BootTest(unittest.TestCase):
 script=$1
 action=$2
 procd_open_instance() { :; }
-procd_set_param() { [ "$1" != command ] || echo "$3" >>/tmp/calls; }
+procd_set_param() {
+  if [ "$1" = command ]; then
+    echo "$3" >>/tmp/calls
+    echo "$2" >>/tmp/interpreters
+  fi
+}
 procd_close_instance() { :; }
 . "$script"
 case "$action" in
@@ -86,6 +91,15 @@ esac
         self.assertEqual((self.root / 'tmp/calls').read_text().splitlines(),
                          ['gadget-on', '/opt/tesla-sentry/tesla-live-sync.py',
                           '/opt/tesla-sentry/sentry-viewer.py'])
+
+    def test_offline_services_use_bundled_python(self):
+        conf = self.root / 'etc/tesla-sentry.conf'
+        with conf.open('a', encoding='utf-8') as stream:
+            stream.write('TSF_PYTHON=/opt/tesla-sentry/runtime/bin/python3\n')
+        result = self.shell('. /etc/init.d/tsf-mount; start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'tmp/interpreters').read_text().splitlines(),
+                         ['/opt/tesla-sentry/runtime/bin/python3'] * 2)
 
     def test_wrong_card_blocks_each_service_and_mount_does_not_replace_it(self):
         self.put('proc/mounts', '/dev/other /mnt/mmc ext4 rw 0 0\n')
