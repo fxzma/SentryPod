@@ -13,7 +13,7 @@ import tempfile
 import threading
 import types
 import zipfile
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from playwright.sync_api import TimeoutError as BrowserTimeout, expect, sync_playwright
@@ -194,6 +194,86 @@ def check_review_fixes(browser, base, key):
         page.close()
 
 
+def check_loading_controls(browser, base):
+    for category in ("SentryClips", "SavedClips", "RecentClips", "DriveClips", "live"):
+        page = browser.new_page(viewport={"width": 1280, "height": 800}, locale="zh-CN")
+        held = []
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+
+        def hold_timeline(route):
+            held.append((route, route.fetch()))
+
+        def pending():
+            for _ in range(100):
+                if held:
+                    return held.pop(0)
+                page.wait_for_timeout(50)
+            raise AssertionError("timeline request not received")
+
+        try:
+            page.goto(base + "/?cat=" + ("RecentClips" if category == "live" else category))
+            page.locator("#grid .card").first.wait_for()
+            page.route("**/api/timeline?*", hold_timeline)
+            if category == "live":
+                page.locator("#tab-live").click()
+            else:
+                page.locator("#grid .card").first.click()
+            expect(page.locator("#vgrid")).to_have_text("正在加载录像…")
+            button = page.locator("#ppbtn")
+            expect(button).to_be_enabled()
+            expect(button).to_have_attribute("aria-label", "暂停")
+            for label in ("播放", "暂停", "播放"):
+                button.click()
+                expect(button).to_have_attribute("aria-label", label)
+            assert page.evaluate("!wantedPlay && curClips.length===0")
+            route, response = pending()
+            assert parse_qs(urlsplit(route.request.url).query).get("gaps") == ["0"]
+            if category == "live":
+                # A paused empty live window must stay paused when recordings arrive.
+                route.fulfill(response=response, json=[])
+                expect(page.locator("#vgrid")).to_have_text("等待新录像")
+                expect(button).to_have_attribute("aria-label", "播放")
+                if not held:
+                    page.locator("#livep").get_by_text("检查更新", exact=True).click()
+                route, response = pending()
+            route.fulfill(response=response)
+            page.unroute("**/api/timeline?*", hold_timeline)
+            page.wait_for_function("curClips.length>0 && activeVideos().length>0 && activeVideos().every(v=>v.readyState>=2&&!v.seeking)")
+            assert page.evaluate("!wantedPlay && activeVideos().every(v=>v.paused)")
+            paused_at = page.evaluate("activeVideos()[0].currentTime")
+            page.wait_for_timeout(250)
+            assert abs(page.evaluate("activeVideos()[0].currentTime") - paused_at) < .01
+            button.click()
+            page.wait_for_function("wantedPlay && activeVideos().some(v=>!v.paused)")
+            button.click()
+            assert page.evaluate("!wantedPlay && activeVideos().every(v=>v.paused)")
+            if category == "SentryClips":
+                def fail_timeline(route):
+                    route.fulfill(status=503, body="unavailable")
+
+                page.route("**/api/timeline?*", fail_timeline)
+                page.locator("#watch-items button").first.click()
+                expect(page.locator("#vgrid")).to_contain_text("录像加载失败")
+                expect(button).to_be_disabled()
+                expect(button).to_have_attribute("aria-label", "播放")
+                page.unroute("**/api/timeline?*", fail_timeline)
+                page.route("**/api/timeline?*", hold_timeline)
+                page.locator("#vgrid").get_by_role("button", name="重试", exact=True).click()
+                expect(button).to_be_enabled()
+                button.click()
+                expect(button).to_have_attribute("aria-label", "播放")
+                route, response = pending()
+                route.fulfill(response=response)
+                page.unroute("**/api/timeline?*", hold_timeline)
+                page.wait_for_function("curClips.length>0&&activeVideos().every(v=>v.readyState>=2)")
+                assert page.evaluate("!wantedPlay&&activeVideos().every(v=>v.paused)")
+            assert not errors, errors
+            print(category, "loading controls and deferred playback intent PASS", flush=True)
+        finally:
+            page.close()
+
+
 def check_gap_threshold(browser, base, key):
     page = browser.new_page(viewport={"width": 1280, "height": 800}, locale="zh-CN", has_touch=True)
     def timeline(route):
@@ -361,6 +441,7 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
             assert response.headers.get_all("Content-Length") == [str((root / "2s.mp4").stat().st_size)]
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=chrome, headless=True)
+            check_loading_controls(browser, base)
             check_review_fixes(browser, base, key)
             page = browser.new_page(viewport={"width": 1280, "height": 800}, locale="zh-CN", has_touch=True)
             errors = []

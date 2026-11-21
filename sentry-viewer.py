@@ -133,7 +133,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.34"
+VIEWER_BUILD = APP_VERSION + "-replay.35"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -2636,7 +2636,7 @@ function showLibrary(ev) {
 }
 
 async function fetchTimeline(category, name, signal) {
-  const query = new URLSearchParams({cat: category, event: name || ''});
+  const query = new URLSearchParams({cat: category, event: name || '', gaps: '0'});
   const response = await fetch('/api/timeline?' + query, {signal, cache: 'no-store'});
   if (!response.ok) throw Error('timeline');
   return timelineOf(await response.json());
@@ -2661,6 +2661,9 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
   byId('vgrid').classList.add('loading');
   byId('trigger-marker').hidden = true;
   byId('seek').disabled = true;
+  wantedPlay = true;
+  byId('ppbtn').disabled = false;
+  updateControls();
   showLibrary(ev);
   indexRequest = new AbortController();
   try {
@@ -2670,6 +2673,8 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
     if (live) liveRestart();
     if (!curClips.length) {
       byId('vgrid').textContent = live ? '等待新录像' : '暂无录像';
+      if (!live) { wantedPlay = false; byId('ppbtn').disabled = true; }
+      updateControls();
       return false;
     }
     updateCameras();
@@ -2681,12 +2686,14 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
     const preferred = camera || (live && localStorage.getItem('tsflivecam')) || triggerCam(ev);
     camSel = preferred === '__all' || preferred === 'all' ? 'all'
       : allCameras.includes(preferred) ? preferred : (curClips[target.ix].vids.find(v => v.cam === 'front') || curClips[target.ix].vids[0]).cam;
-    wantedPlay = true;
     showClip(target.ix, target.offset);
     syncTimer = setInterval(tick, 100);
     return true;
   } catch (error) {
     if (ticket === sessionId) {
+      wantedPlay = false;
+      byId('ppbtn').disabled = true;
+      updateControls();
       byId('vgrid').textContent = '录像加载失败';
       const retry = document.createElement('button');
       retry.textContent = '重试'; retry.onclick = () => openPlayer(ev, live, camera);
@@ -3589,7 +3596,7 @@ async function liveTick(force = true) {
     data.RecentClips = [...recentEvents.values()].reverse();
     showLibrary(cur);
     if (!curClips.length) {
-      curClips = groups; updateCameras(); wantedPlay = true;
+      curClips = groups; updateCameras();
       if (!allCameras.includes(camSel) && camSel !== 'all') camSel = allCameras[0];
       showClip(groups.length - 1, 0);
       syncTimer = setInterval(tick, 100);
@@ -3961,6 +3968,10 @@ function doExportZip() {
   downloadExport('/api/export/' + encodeURIComponent(libraryCat) + '/' + encodeURIComponent(cur.name) + '?' + query);
 }
 function updateControls() {
+  const playing = wantedPlay && !atEnd;
+  byId('ppicon').setAttribute('href', playing ? '#i-pause' : '#i-play');
+  byId('ppbtn').setAttribute('aria-label', playing ? '暂停' : '播放');
+  byId('spdbtn').textContent = baseRate + '×';
   if (!curClips.length) return;
   const wall = currentClip().start + clipOffset;
   if (!editingSeek) {
@@ -3969,10 +3980,6 @@ function updateControls() {
     byId('ptime').textContent = wallLabel(wall);
     byId('seek').setAttribute('aria-valuetext', wallLabel(wall));
   }
-  const playing = wantedPlay && !atEnd;
-  byId('ppicon').setAttribute('href', playing ? '#i-pause' : '#i-play');
-  byId('ppbtn').setAttribute('aria-label', playing ? '暂停' : '播放');
-  byId('spdbtn').textContent = baseRate + '×';
   if (liveMode) {
     byId('lv-status').textContent = followLatest ? (atEnd ? '等待新录像' : '跟随最新') : '回看中';
     byId('lv-back').disabled = followLatest && curClipIx === curClips.length - 1;
@@ -4094,15 +4101,15 @@ function tick() {
 }
 
 function playAll() {
-  if (!curClips.length) return;
   wantedPlay = true; lastTick = performance.now();
   byId('startmask').classList.remove('show');
+  if (!curClips.length) { updateControls(); return; }
   if (atEnd) { showClip(liveMode && followLatest ? curClips.length - 1 : 0, 0); return; }
   activeVideos().forEach(tryPlay); updateControls();
 }
 
 function pauseAll() {
-  clipOffset = playbackOffset();
+  if (curClips.length) clipOffset = playbackOffset();
   wantedPlay = false;
   dropPrefetch();
   updateDemand();
@@ -4145,6 +4152,8 @@ function closePlayback() {
   byId('ptime').textContent = '--:--:--'; byId('track-end').textContent = '';
   byId('ic-fold').textContent = '片段详情';
   byId('startmask').classList.remove('show');
+  byId('ppbtn').disabled = true;
+  updateControls();
 }
 
 function closePlayer() {
@@ -10280,7 +10289,8 @@ class Handler(BaseHTTPRequestHandler):
                                  if any(member["name"] == event for member in group["events"])), None)
                 events = ([dict(member, trip=selected["events"][0]["name"]) for member in selected["events"]]
                           if selected else [])
-            annotate_timeline_gaps(events)
+            if query.get("gaps", ["1"])[0] != "0":
+                annotate_timeline_gaps(events)
             self._json(events)
         elif re.fullmatch(r"/api/(?:playback-preview|sentry-preview)/(?:part\.mp4|part\.ts|index\.m3u8)", path):
             try:

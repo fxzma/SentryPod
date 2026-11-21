@@ -103,6 +103,27 @@ class DriveTripsTest(unittest.TestCase):
         with ZipFile(io.BytesIO(body)) as archive:
             self.assertEqual(archive.namelist(), [f"{selected}/{selected}-back.mp4"])
 
+    def test_playback_timeline_skips_optional_frame_analysis(self):
+        selected = next(iter(self.clips))
+        with patch.object(self.viewer, "annotate_timeline_gaps") as annotate:
+            status, body = self.get("/api/timeline", cat="DriveClips", event=selected, gaps="0")
+        self.assertEqual(status, 200)
+        annotate.assert_not_called()
+        events = json.loads(body)
+        self.assertEqual([event["name"] for event in events], list(self.clips)[:3])
+        self.assertTrue(all(video["duration"] > 0 for event in events for video in event["videos"]))
+        self.assertFalse(any("gap_before" in video for event in events for video in event["videos"]))
+
+    def test_timeline_keeps_frame_metadata_by_default(self):
+        selected = next(iter(self.clips))
+        for query in ({}, {"gaps": "1"}):
+            with self.subTest(query=query), patch.object(self.viewer, "annotate_timeline_gaps",
+                    wraps=self.viewer.annotate_timeline_gaps) as annotate:
+                status, body = self.get("/api/timeline", cat="DriveClips", event=selected, **query)
+                self.assertEqual(status, 200)
+                annotate.assert_called_once()
+                self.assertTrue(any("gap_before" in video for event in json.loads(body) for video in event["videos"]))
+
 
 if __name__ == "__main__":
     unittest.main()
