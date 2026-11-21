@@ -12,6 +12,7 @@ case "$1" in
         for tsf_audio in "$TSF_ARCHIVE"/boombox-queue/*.wav "$TSF_ARCHIVE"/boombox-queue/*.mp3; do
             [ -f "$tsf_audio" ] && exec /bin/sh "$TSF_DIR/tesla-sync.sh"
         done
+        exit 0
         ;;
     *) exit 2 ;;
 esac

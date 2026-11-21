@@ -282,10 +282,12 @@ class Installer:
         created = []
         stages = []
         cron_path = self.path('/etc/crontabs/root')
-        old_cron = cron_path.read_bytes() if cron_path.exists() else None
-        old_cron_mode = cron_path.stat().st_mode & 0o777 if cron_path.exists() else 0o600
+        old_cron = None
+        old_cron_mode = 0o600
         cron_changed = False
         try:
+            old_cron = cron_path.read_bytes() if cron_path.exists() else None
+            old_cron_mode = cron_path.stat().st_mode & 0o777 if cron_path.exists() else 0o600
             # Recheck under the install lock before publishing any files.
             if self.existing_install():
                 return False
@@ -399,7 +401,7 @@ def main(argv=None):
         else:
             print('相同版本已安装，未改动设备。')
         return 0
-    except (InstallError, OSError, subprocess.SubprocessError) as exc:
+    except (InstallError, OSError, UnicodeError, subprocess.SubprocessError) as exc:
         print('安装未完成：%s' % exc, file=sys.stderr)
         return 1
 

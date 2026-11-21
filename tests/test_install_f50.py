@@ -159,6 +159,9 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(link.read_text(), 'symlink:../init.d/tsf-mount')
         else:
             self.assertTrue(link.is_symlink())
+            self.assertEqual((app / 'auth.conf').stat().st_mode & 0o777, 0o600)
+            self.assertEqual((app / 'settings.json').stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.installer.path('/etc/init.d/tsf-mount').stat().st_mode & 0o777, 0o755)
         self.assertFalse(self.installer.path('/etc/rc.d/S99tesla-viewer').exists())
         self.assertIn('/usr/bin/backup', self.installer.path('/etc/crontabs/root').read_text())
 
