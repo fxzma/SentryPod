@@ -117,6 +117,50 @@ def check_seek_startup_buffer(browser, base, quality):
         page.close()
 
 
+def check_preview_tail_seek(browser, base, quality):
+    """Cached clip tails must still finish after seeks append earlier fragments."""
+    for camera in ('front', 'all'):
+        page = browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 800})
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        try:
+            page.add_init_script(f"localStorage.setItem('tsfq3','{quality}')")
+            page.goto(base + '/?' + urlencode(dict(ev='DriveClips/2026-11-19_10-00-00', cam=camera)))
+            count = 4 if camera == 'all' else 1
+            page.wait_for_function("""count => activeVideos().length === count &&
+                activeVideos().every(v => !v.paused && v.currentTime > .2)""", arg=count)
+            for cycle in range(2):
+                # Cache the tail, then append an earlier unbuffered range to reopen MSE.
+                drag_timeline(page, 114)
+                page.wait_for_function("""curClipIx === 1 && activeVideos().every(v =>
+                    v.buffered.length && v.buffered.end(v.buffered.length - 1) >= v.duration - .02)""")
+                if cycle:
+                    page.get_by_role('button', name='暂停', exact=True).click()
+                drag_timeline(page, 96 if cycle else 106)
+                target = 36 if cycle else 46
+                page.wait_for_function("""target => activeVideos().every(v => !v.seeking &&
+                    v.readyState >= 2 && v.currentTime >= target - .3 && v.currentTime < target + 2)""", arg=target)
+                if cycle:
+                    assert page.evaluate('!wantedPlay && activeVideos().every(v => v.paused)')
+                    page.get_by_role('button', name='播放', exact=True).click()
+                drag_timeline(page, 111.75)
+                try:
+                    page.wait_for_function("""curClipIx === 2 && activeVideos().every(v =>
+                        !v.paused && !v.seeking && v.currentTime > .4)""", timeout=22000)
+                except PlaywrightTimeout:
+                    state = page.evaluate("""({clip:curClipIx, videos:activeVideos().map(v => ({
+                        time:v.currentTime, duration:v.duration, paused:v.paused, ended:v.ended,
+                        ready:v.readyState, buffered:Array.from({length:v.buffered.length},
+                            (_,i) => [v.buffered.start(i),v.buffered.end(i)])}))})""")
+                    raise AssertionError(f'{camera} cached tail did not advance: {state}') from None
+                times = page.evaluate('activeVideos().map(v => v.currentTime)')
+                assert max(times) - min(times) < .15, times
+            assert not errors, errors
+            print(f'{quality} {camera} tail seeks PASS: repeated rewind, paused seek, and clip transitions')
+        finally:
+            page.close()
+
+
 def open_live_overview(browser, base, camera_count, quality='orig', init_script=None, camera='all'):
     page = browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 800})
     page.add_init_script(f"localStorage.setItem('tsfliveq','{quality}');localStorage.setItem('tsflivecam','{camera}')")
@@ -349,6 +393,8 @@ def check(root, sample, ffmpeg, chrome, mbps, native_hls, entry, quality, viewer
             assert state['state'] == 'parts', (entry, quality, state)
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=chrome)
+            if entry == 'DriveClips' and not native_hls and not mbps:
+                check_preview_tail_seek(browser, base, quality)
             if entry == 'SentryClips' and quality in ('360p', '720p') and not native_hls and not mbps:
                 check_seek_startup_buffer(browser, base, quality)
             if entry == 'live' and quality == '360p' and not native_hls and not mbps:

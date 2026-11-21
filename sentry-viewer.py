@@ -133,7 +133,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.30"
+VIEWER_BUILD = APP_VERSION + "-replay.31"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -2777,6 +2777,7 @@ function previewStream(video, file, seconds, quality, signal, failed) {
   const readAhead = quality === '720p' ? PREVIEW_HD_READ_AHEAD_SECONDS : 5;
   const source = new MediaSource(), url = URL.createObjectURL(source);
   let buffer, timer, fetching = null, fetchingIndex = -1, stopped = false;
+  let finalPartEnd = 0;
   const total = Math.max(1, Math.ceil((file.duration - .08) / seconds));
   const position = () => video.dataset.positioning ? Number(video.dataset.seekTarget) : video.currentTime;
   const indexAt = pos => Math.min(total - 1, Math.max(0, Math.floor(pos / seconds)));
@@ -2794,6 +2795,12 @@ function previewStream(video, file, seconds, quality, signal, failed) {
       return;
     }
     if (buffer.updating || source.readyState === 'closed') return;
+    // Appending an earlier part after a seek reopens an ended MediaSource.
+    // Restore its end only while the final encoded frames are still buffered.
+    if (finalPartEnd && source.readyState === 'open' && buffer.buffered.length &&
+        buffer.buffered.end(buffer.buffered.length - 1) >= finalPartEnd - .001) {
+      source.endOfStream();
+    }
     const at = position();
     let index = indexAt(at);
     for (let i = 0; i < buffer.buffered.length; ++i) {
@@ -2824,7 +2831,9 @@ function previewStream(video, file, seconds, quality, signal, failed) {
       buffer.appendBuffer(data);
       buffer.addEventListener('updateend', () => {
         if (signal.aborted) return;
-        if (index + 1 === total && source.readyState === 'open') source.endOfStream();
+        if (index + 1 === total && buffer.buffered.length) {
+          finalPartEnd = buffer.buffered.end(buffer.buffered.length - 1);
+        }
         fill();
       }, {once:true});
     } catch (e) {
