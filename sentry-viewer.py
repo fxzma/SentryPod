@@ -200,7 +200,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.12"
+APP_VERSION = "26.0.13"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -1730,7 +1730,7 @@ body.watching { overflow:hidden; }
   .transport { padding:0; } .clockline output { font-size:15px; }
 }
 /* Shared shell for the library, player and settings. Custom skins may override it. */
-:root { --app-header:64px; --status-strip:28px; }
+:root { --app-header:64px; --status-strip:28px; --overlay-top:var(--app-header); }
 body { font-size:14px; --control-font-size:13px; --control-radius:6px;
   --success-text:#81dbae; --warning-text:#ffcf78; }
 html[data-theme="light"] body { --success-text:#176342; --warning-text:#774900; }
@@ -1786,7 +1786,7 @@ body.watching .library-page,body.settings-open .library-page { visibility:hidden
 .record-reason,.record-location { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .record-reason,.record-size,.record-location { color:var(--muted); }
 .record-play { color:var(--accent); fill:none; stroke:currentColor; width:22px; }
-.player { top:var(--app-header); height:calc(100% - var(--app-header)); --play-accent:var(--accent); background:var(--bg); }
+.player { top:var(--overlay-top); height:calc(100% - var(--overlay-top)); --play-accent:var(--accent); background:var(--bg); }
 .player .ptop { min-height:54px; padding:4px 24px; gap:12px; background:var(--panel); }
 .player .ptitle { text-align:left; font-size:16px; }
 .player .pback { color:var(--muted); font-size:14px; min-height:40px; }
@@ -1826,7 +1826,7 @@ body.watching .library-page,body.settings-open .library-page { visibility:hidden
 .player.library-collapsed .watch-list { display:none; }
 body.settings-open { overflow:hidden; }
 .mask.open { display:none; }
-.panel { top:var(--app-header); left:0; right:0; bottom:0; transform:none; width:100%; max-width:none; max-height:none; height:calc(100% - var(--app-header)); padding:0; border:0; border-radius:0; box-shadow:none; overflow:hidden; background:var(--bg); z-index:210; }
+.panel { top:var(--overlay-top); left:0; right:0; bottom:0; transform:none; width:100%; max-width:none; max-height:none; height:calc(100% - var(--overlay-top)); padding:0; border:0; border-radius:0; box-shadow:none; overflow:hidden; background:var(--bg); z-index:210; }
 .panel.open { display:flex; }
 .settings-nav { width:220px; flex-shrink:0; padding:22px 12px; overflow:auto; background:var(--panel); border-right:1px solid var(--line); }
 .settings-nav h2 { font-size:20px; padding:0 10px; margin:0 0 24px; }
@@ -1882,10 +1882,10 @@ body.settings-open { overflow:hidden; }
 .support-box > summary { color:var(--muted); font-size:13px; cursor:pointer; }
 .support-sec { margin-top:18px; }
 .storage-tip { z-index:240; }
-:is(:root:fullscreen,body:has(.player.expanded)) .app-header { position:fixed; inset:0 0 auto; height:var(--status-strip); justify-content:center; align-content:center; }
+:is(:root:fullscreen,body:has(.player.expanded)) .app-header { position:fixed; inset:0 0 auto; height:auto; min-height:var(--status-strip); justify-content:center; align-content:center; }
 :is(:root:fullscreen,body:has(.player.expanded)) .app-header > :is(h1,#stat,#tabs,#theme,#gear) { display:none; }
 :is(:root:fullscreen,body:has(.player.expanded)) .system-status { flex:0 1 auto; height:auto; flex-flow:row wrap; align-items:center; justify-content:center; gap:2px 12px; }
-:root:fullscreen .player,.player.expanded { top:var(--status-strip); height:calc(100% - var(--status-strip)); }
+:root:fullscreen,:root:has(.player.expanded) { --overlay-top:var(--status-strip); }
 @media (max-width:1199px) {
   .app-header { padding-inline:18px; gap:10px; }
   .app-header .tabs { gap:6px; }
@@ -2021,8 +2021,7 @@ body.settings-open { overflow:hidden; }
 #sys-mem { --number-width:3ch; }
 .play-traffic strong { column-gap:.25em; }
 .play-traffic strong > :first-child { margin-inline-start:-.7ch; }
-#play-rate { --number-width:6ch; }
-#play-bytes { --number-width:8ch; }
+.play-traffic { --number-width:6ch; }
 .system-status .hot { color:var(--danger-text); }
 .system-readings,.play-traffic { display:inline-flex; align-items:center; gap:10px; }
 .visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
@@ -2038,9 +2037,9 @@ body.settings-open { overflow:hidden; }
 @media (max-width:999px) { .system-status { order:0; } }
 @media (max-width:600px) {
   :root { --app-header:132px; }
-  .app-header { --app-header:132px; height:132px; }
-  .system-status { order:1; flex:1 0 100%; height:28px; justify-content:flex-start; gap:8px; }
-  .system-readings,.play-traffic { gap:5px; }
+  .app-header { height:auto; }
+  .system-status { order:1; flex:1 0 100%; min-width:0; min-height:28px; flex-wrap:wrap; align-content:center; justify-content:flex-start; gap:2px 8px; }
+  .system-readings,.play-traffic { max-width:100%; flex-wrap:wrap; gap:2px 5px; }
   .play-traffic { gap:9px; }
   :is(:root:fullscreen,body:has(.player.expanded)) .app-header { padding-inline:6px; }
   .player .ptop { flex-wrap:nowrap; }
@@ -2053,8 +2052,7 @@ body.settings-open { overflow:hidden; }
 }
 @media (max-width:380px) {
   :root { --app-header:144px; --status-strip:40px; }
-  .app-header { --app-header:144px; height:144px; }
-  .system-status { height:40px; flex-direction:column; align-items:flex-start; justify-content:center; gap:2px; }
+  .system-status { min-height:40px; flex-direction:column; align-items:flex-start; align-content:flex-start; justify-content:center; gap:2px; }
   .playtools { gap:3px; }
   .shuttle #skip-back,.shuttle #skip-next { width:30px; padding:0; }
   .shuttle #ppbtn { width:36px; }
@@ -2065,8 +2063,8 @@ body.settings-open { overflow:hidden; }
 }
 @media (orientation:landscape) and (max-height:550px) {
   :root { --app-header:calc(48px + var(--status-strip)); }
-  .app-header { height:calc(48px + var(--status-strip)); flex-wrap:wrap; row-gap:0; }
-  .system-status { order:4; flex:1 0 100%; height:var(--status-strip); flex-flow:row wrap; align-items:center; justify-content:flex-end; gap:2px 14px; }
+  .app-header { height:auto; flex-wrap:wrap; row-gap:0; }
+  .system-status { order:4; flex:1 0 100%; min-width:0; min-height:var(--status-strip); flex-flow:row wrap; align-items:center; justify-content:flex-end; gap:2px 14px; }
   .app-header .tabs { flex:1; }
   .player .ptop { flex-wrap:nowrap; }
   .player .ptitle { flex:1; }
@@ -2131,7 +2129,7 @@ body.settings-open { overflow:hidden; }
 <header class="app-header"><h1><img class="blogo" id="blogo" src="/api/brand/logo" alt=""><span id="bname">哨兵一剪梅</span></h1><span class="sub" id="stat"></span>
 <div class="system-status" aria-label="系统状态">
   <div class="system-readings"><span>温度 <strong id="sys-temp"><span>—</span><span>°C</span></strong></span><span>CPU <strong id="sys-cpu"><span>—</span><span>%</span></strong></span><span id="sys-memory">内存 <strong id="sys-mem"><span>—</span><span>%</span></strong></span></div>
-  <div class="play-traffic"><span title="视频接收速度"><span aria-hidden="true">↓</span><span class="visually-hidden">视频接收速度</span> <strong id="play-rate"><span>0.00</span><span> MB/s</span></strong></span><span title="本次累计"><span aria-hidden="true">Σ</span><span class="visually-hidden">本次累计</span> <strong id="play-bytes"><span>0.0000</span><span> GB</span></strong></span></div>
+  <div class="play-traffic"><span title="视频接收速度"><span aria-hidden="true">↓</span><span class="visually-hidden">视频接收速度</span> <strong id="play-rate"><span>0.00</span><span> MB/s</span></strong></span><span title="本次累计"><span aria-hidden="true">Σ</span><span class="visually-hidden">本次累计</span> <strong id="play-bytes"><span>0.00</span><span> GB</span></strong></span></div>
 </div>
 <nav class="tabs" id="tabs" aria-label="录像分类"></nav><button id="theme" title="主题: 自动/浅色/深色" onclick="cycleTheme()"><svg class="ic"><use href="#i-theme"/></svg></button><button id="gear" title="设置" aria-expanded="false" aria-controls="panel"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button></header>
 <main class="library-page">
@@ -2841,8 +2839,8 @@ function setMetric(id, value) {
 }
 function setTrafficValue(id, bytes) {
   if (!Number.isFinite(bytes)) { setMetric(id, null); return; }
-  const rate = id === 'play-rate';
-  setMetric(id, rate ? (bytes / 1024 ** 2).toFixed(2) : (bytes / 1024 ** 3).toFixed(4));
+  const bytesPerUnit = id === 'play-rate' ? 1024 ** 2 : 1024 ** 3;
+  setMetric(id, (bytes / bytesPerUnit).toFixed(2));
 }
 function updateSystemStatus(sys) {
   const temp = sys?.cpu_temp, cpu = sys?.cpu_pct;
@@ -3216,6 +3214,11 @@ function render(cat) {
 }
 
 const byId = id => document.getElementById(id);
+if (window.ResizeObserver) {
+  new ResizeObserver(([entry]) => {
+    document.documentElement.style.setProperty('--overlay-top', entry.target.getBoundingClientRect().height + 'px');
+  }).observe(document.querySelector('.app-header'), {box:'border-box'});
+}
 let camSel = 'front', baseRate = 1, wantedPlay = false, clipOffset = 0;
 let sessionId = 0, renderId = 0, lastTick = 0, editingSeek = false;
 let seekPointerStart = null;

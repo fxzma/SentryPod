@@ -40,7 +40,7 @@ def check_status_stability(page):
                 const expected = [
                     [temp?.toFixed(1),'°C'], [cpu?.toFixed(1),'%'], [mem?.toString(),'%'],
                     [(rate == null ? null : rate/2**20)?.toFixed(2),'MB/s'],
-                    [(total == null ? null : total/2**30)?.toFixed(4),'GB']
+                    [(total == null ? null : total/2**30)?.toFixed(2),'GB']
                 ];
                 fields.forEach((field,i)=>{
                     const [value,unit] = expected[i];
@@ -122,7 +122,7 @@ def main(CHROME, FFMPEG, ROOT):
                 meter=page.locator('.app-header .system-status .play-traffic')
                 expect(meter.locator('[aria-hidden="true"]')).to_have_text(['↓','Σ'])
                 expect(meter.locator('#play-rate')).to_have_text('0.00 MB/s')
-                expect(meter.locator('#play-bytes')).to_have_text('0.0000 GB')
+                expect(meter.locator('#play-bytes')).to_have_text('0.00 GB')
                 assert page.locator('text=查看存储').count()==0
                 assert page.locator('text=行驶归档').count()==0
                 for width,height in ((320,800),(375,812),(380,840),(381,840),(390,844),(430,932),(601,960),(768,1024),(1024,800),(1440,1000),(568,320),(844,390)):
@@ -148,6 +148,22 @@ def main(CHROME, FFMPEG, ROOT):
                     page.evaluate('style=>applyStyle(style)', style)
                     check_status_stability(page)
                     assert page.locator('.app-header').evaluate('el=>el.scrollWidth<=innerWidth+1'), style
+                page.set_viewport_size(dict(width=393,height=852))
+                status = page.locator('.system-status')
+                for size in ('', '14px', '16px'):
+                    status.evaluate('(el,size)=>el.style.fontSize=size',size)
+                    check_status_stability(page)
+                    fits = page.locator('#play-bytes').evaluate("""field=>{
+                        const header=field.closest('header'), range=document.createRange();
+                        range.selectNodeContents(field.lastElementChild);
+                        const edge=header.getBoundingClientRect().right-parseFloat(getComputedStyle(header).paddingRight);
+                        return range.getBoundingClientRect().right<=edge+0.5 && header.scrollWidth<=header.clientWidth+1;
+                    }""")
+                    assert fits, f'GB exceeds the mobile header at font size {size}'
+                page.locator('#gear').click()
+                page.wait_for_function("Math.abs(byId('panel').getBoundingClientRect().top-document.querySelector('.app-header').getBoundingClientRect().bottom)<1")
+                page.locator('#tabs').get_by_text('哨兵录像',exact=True).click()
+                status.evaluate("el=>el.style.removeProperty('font-size')")
                 page.set_viewport_size(dict(width=390,height=844))
                 # A slow response for the old recording must not change the
                 # management controls of a recording opened in the meantime.
