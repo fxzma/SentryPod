@@ -30,12 +30,31 @@ def check_status_stability(page):
         const before = positions();
         try {
             for (const [temp,cpu,mem,rate,total] of [
-                [9,3,7,0,0], [105.5,99.9,100,999.9*1024**2,999.99*1024**3],
+                [9,3,7,0,0], [47,12,9,1.25*1024**2,0.5*1024**3],
+                [105.5,99.9,100,999.9*1024**2,999.99*1024**3],
                 [55.6,12.5,45,943,1024], [149.9,99.9,100,1024**2-1,1024**3-1],
                 [80,100,97,1024**3-1,1024**4-1], [null,null,null,null,null]
             ]) {
                 updateSystemStatus(temp == null ? null : {cpu_temp:temp,cpu_pct:cpu,mem_total:100,mem_used:mem});
                 setTrafficValue('play-rate',rate); setTrafficValue('play-bytes',total);
+                const expected = [
+                    [temp?.toFixed(1),'°C'], [cpu?.toFixed(1),'%'], [mem?.toString(),'%'],
+                    [(rate == null ? null : rate/2**20)?.toFixed(2),'MB/s'],
+                    [(total == null ? null : total/2**30)?.toFixed(4),'GB']
+                ];
+                fields.forEach((field,i)=>{
+                    const [value,unit] = expected[i];
+                    if (field.firstElementChild.textContent !== (value ?? '—') || field.lastElementChild.textContent.trim() !== unit)
+                        throw Error('Unexpected reading: '+field.id+' '+field.textContent);
+                    const label = field.parentElement.querySelector('[aria-hidden=true]') ?? field.parentElement.firstChild;
+                    const range = document.createRange();
+                    range.selectNodeContents(label);
+                    if (label.nodeType === Node.TEXT_NODE) range.setEnd(label,label.textContent.trimEnd().length);
+                    const labelRight = range.getBoundingClientRect().right;
+                    range.selectNodeContents(field.firstElementChild);
+                    if (range.getBoundingClientRect().left < labelRight)
+                        throw Error('Reading overlaps label: '+field.id);
+                });
                 if (JSON.stringify(positions()) !== JSON.stringify(before)) throw Error('Header moved at '+innerWidth+'px, '+rate+' B/s');
                 for (const el of cells) {
                     if (!el.textContent) continue;
@@ -43,6 +62,10 @@ def check_status_stability(page):
                     const text=range.getBoundingClientRect(), cell=el.getBoundingClientRect();
                     if (text.left < cell.left-.5 || text.right > cell.right+.5)
                         throw Error('Value exceeds its column: '+el.parentElement.id+' '+el.textContent+' at '+innerWidth+'px');
+                    const isNumber = el === el.parentElement.firstElementChild;
+                    const offset = isNumber ? text.right-cell.right : text.left-cell.left;
+                    if (Math.abs(offset)>.1)
+                        throw Error('Text moved away from its anchor: '+el.parentElement.id+' '+el.textContent+' '+offset+'px');
                 }
             }
         } finally {
@@ -93,12 +116,13 @@ def main(CHROME, FFMPEG, ROOT):
                 page.on('pageerror',lambda err:errors.append(str(err)))
                 page.add_init_script("localStorage.setItem('tsf_theme','light');localStorage.setItem('tsfq3','orig')")
                 page.goto(base)
-                expect(page.locator('#sys-temp')).to_have_text('47°C')
+                expect(page.locator('#sys-temp')).to_have_text('47.0°C')
+                expect(page.locator('#sys-cpu')).to_have_text('12.0%')
                 expect(page.locator('#sys-mem')).to_have_text('50%')
                 meter=page.locator('.app-header .system-status .play-traffic')
                 expect(meter.locator('[aria-hidden="true"]')).to_have_text(['↓','Σ'])
-                expect(meter.locator('#play-rate')).to_have_text('0 B/s')
-                expect(meter.locator('#play-bytes')).to_have_text('0 B')
+                expect(meter.locator('#play-rate')).to_have_text('0.00 MB/s')
+                expect(meter.locator('#play-bytes')).to_have_text('0.0000 GB')
                 assert page.locator('text=查看存储').count()==0
                 assert page.locator('text=行驶归档').count()==0
                 for width,height in ((320,800),(375,812),(380,840),(381,840),(390,844),(430,932),(601,960),(768,1024),(1024,800),(1440,1000),(568,320),(844,390)):

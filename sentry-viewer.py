@@ -200,7 +200,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.11"
+APP_VERSION = "26.0.12"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2011,12 +2011,18 @@ body.settings-open { overflow:hidden; }
   .record-time { font-size:14px; overflow-wrap:anywhere; }
 }
 .system-status { order:2; display:flex; align-items:center; gap:12px; color:var(--muted); font:12px -apple-system,"Segoe UI","Microsoft YaHei",sans-serif; white-space:nowrap; letter-spacing:normal; font-variant-numeric:tabular-nums; }
-.system-status strong { display:inline-grid; grid-template-columns:var(--digits) var(--unit-width); text-align:start; color:var(--text); font-weight:500; }
-#sys-temp { --digits:5ch; --unit-width:max(2ch,1.15em); }
-#sys-cpu { --digits:4ch; --unit-width:1em; }
-#sys-mem { --digits:3ch; --unit-width:1em; }
-#play-rate { --digits:6ch; --unit-width:max(5ch,2.6em); }
-#play-bytes { --digits:7ch; --unit-width:max(3ch,1.8em); }
+.system-status strong { display:inline-grid; grid-template-columns:var(--number-width) max-content; color:var(--text); font-weight:500; }
+.system-status strong > :first-child { min-width:0; text-align:right; }
+.system-status strong > :last-child { text-align:left; }
+.system-readings { --number-width:4ch; }
+/* A third integer digit, e.g. 100.0%, can use the gap after the label. */
+:is(#sys-temp,#sys-cpu) { margin-inline-start:.3ch; }
+:is(#sys-temp,#sys-cpu) > :first-child { margin-inline-start:-1ch; }
+#sys-mem { --number-width:3ch; }
+.play-traffic strong { column-gap:.25em; }
+.play-traffic strong > :first-child { margin-inline-start:-.7ch; }
+#play-rate { --number-width:6ch; }
+#play-bytes { --number-width:8ch; }
 .system-status .hot { color:var(--danger-text); }
 .system-readings,.play-traffic { display:inline-flex; align-items:center; gap:10px; }
 .visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
@@ -2035,6 +2041,8 @@ body.settings-open { overflow:hidden; }
   .app-header { --app-header:132px; height:132px; }
   .system-status { order:1; flex:1 0 100%; height:28px; justify-content:flex-start; gap:8px; }
   .system-readings,.play-traffic { gap:5px; }
+  .play-traffic { gap:9px; }
+  :is(:root:fullscreen,body:has(.player.expanded)) .app-header { padding-inline:6px; }
   .player .ptop { flex-wrap:nowrap; }
   .player .ptitle { min-width:0; }
   .player-actions { gap:3px; }
@@ -2122,8 +2130,8 @@ body.settings-open { overflow:hidden; }
 </defs></svg>
 <header class="app-header"><h1><img class="blogo" id="blogo" src="/api/brand/logo" alt=""><span id="bname">哨兵一剪梅</span></h1><span class="sub" id="stat"></span>
 <div class="system-status" aria-label="系统状态">
-  <div class="system-readings"><span>温度 <strong id="sys-temp"><span>—</span><span></span></strong></span><span>CPU <strong id="sys-cpu"><span>—</span><span></span></strong></span><span id="sys-memory">内存 <strong id="sys-mem"><span>—</span><span></span></strong></span></div>
-  <div class="play-traffic"><span title="视频接收速度"><span aria-hidden="true">↓</span><span class="visually-hidden">视频接收速度</span> <strong id="play-rate"><span>0</span><span> B/s</span></strong></span><span title="本次累计"><span aria-hidden="true">Σ</span><span class="visually-hidden">本次累计</span> <strong id="play-bytes"><span>0</span><span> B</span></strong></span></div>
+  <div class="system-readings"><span>温度 <strong id="sys-temp"><span>—</span><span>°C</span></strong></span><span>CPU <strong id="sys-cpu"><span>—</span><span>%</span></strong></span><span id="sys-memory">内存 <strong id="sys-mem"><span>—</span><span>%</span></strong></span></div>
+  <div class="play-traffic"><span title="视频接收速度"><span aria-hidden="true">↓</span><span class="visually-hidden">视频接收速度</span> <strong id="play-rate"><span>0.00</span><span> MB/s</span></strong></span><span title="本次累计"><span aria-hidden="true">Σ</span><span class="visually-hidden">本次累计</span> <strong id="play-bytes"><span>0.0000</span><span> GB</span></strong></span></div>
 </div>
 <nav class="tabs" id="tabs" aria-label="录像分类"></nav><button id="theme" title="主题: 自动/浅色/深色" onclick="cycleTheme()"><svg class="ic"><use href="#i-theme"/></svg></button><button id="gear" title="设置" aria-expanded="false" aria-controls="panel"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button></header>
 <main class="library-page">
@@ -2828,27 +2836,21 @@ function storColor(pct) {
 }
 
 /* 实时同步状态 + 新片段自动出现 */
-function setMetric(id, value, unit) {
-  const field = byId(id);
-  field.firstElementChild.textContent = value == null ? '—' : value;
-  field.lastElementChild.textContent = value == null ? '' : unit;
+function setMetric(id, value) {
+  byId(id).firstElementChild.textContent = value ?? '—';
 }
 function setTrafficValue(id, bytes) {
-  if (bytes == null) { setMetric(id, null); return; }
+  if (!Number.isFinite(bytes)) { setMetric(id, null); return; }
   const rate = id === 'play-rate';
-  const units = ['B','KB','MB','GB','TB','PB'];
-  let value = bytes, scale = 0;
-  while (value >= 1024 && scale < units.length - 1) { value /= 1024; scale++; }
-  const decimals = scale === 0 ? 0 : !rate && scale >= 3 ? 2 : 1;
-  setMetric(id, value.toFixed(decimals), ' ' + units[scale] + (rate ? '/s' : ''));
+  setMetric(id, rate ? (bytes / 1024 ** 2).toFixed(2) : (bytes / 1024 ** 3).toFixed(4));
 }
 function updateSystemStatus(sys) {
-  const temp = sys && sys.cpu_temp != null ? sys.cpu_temp : null;
-  setMetric('sys-temp', temp, '°C');
+  const temp = sys?.cpu_temp, cpu = sys?.cpu_pct;
+  setMetric('sys-temp', Number.isFinite(temp) ? temp.toFixed(1) : null);
   byId('sys-temp').classList.toggle('hot', temp > 70);
-  setMetric('sys-cpu', sys?.cpu_pct, '%');
+  setMetric('sys-cpu', Number.isFinite(cpu) ? cpu.toFixed(1) : null);
   const validMemory = sys && sys.mem_total > 0;
-  setMetric('sys-mem', validMemory ? Math.round(sys.mem_used / sys.mem_total * 100) : null, '%');
+  setMetric('sys-mem', validMemory ? Math.round(sys.mem_used / sys.mem_total * 100) : null);
   byId('sys-memory').title = validMemory ? Math.round(sys.mem_used / 1048576) + ' / ' + Math.round(sys.mem_total / 1048576) + ' MB' : '';
 }
 async function refreshLive() {
