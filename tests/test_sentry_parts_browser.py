@@ -31,6 +31,139 @@ def drag_timeline(page, target):
     page.mouse.up()
 
 
+def check_paused_seek_runway(browser, base, quality):
+    page = browser.new_page(locale='zh-CN', viewport={'width':1280,'height':800})
+    held, aborted = [], []
+    def is_runway(url):
+        query = parse_qs(urlsplit(url).query)
+        return ('/2026-11-19_10-01-00-front.mp4' in query.get('file',[''])[0]
+                and query.get('part') == ['27'])
+    def intercept(route):
+        if is_runway(route.request.url): held.append(route)
+        else: route.continue_()
+    try:
+        page.add_init_script(f"localStorage.setItem('tsfq3','{quality}')")
+        page.route('**/api/playback-preview/part.mp4?*', intercept)
+        page.on('requestfailed',lambda request: aborted.append(request.url) if is_runway(request.url) else None)
+        page.goto(base)
+        page.locator('#grid .card').first.click()
+        page.locator('#cambar').get_by_text('前视',exact=True).click()
+        page.get_by_role('button',name='暂停',exact=True).click()
+        drag_timeline(page,85.8)
+        page.wait_for_function("curClipIx===1 && activeVideos()[0]?.readyState>=2 && !activeVideos()[0].seeking")
+        page.get_by_role('button',name='播放',exact=True).click()
+        for _ in range(100):
+            if held: break
+            page.wait_for_timeout(50)
+        assert held,'startup runway was not requested'
+        page.wait_for_timeout(800)
+        assert not aborted,'needed startup runway was cancelled by its own fill timer'
+        for route in held: route.continue_()
+        page.unroute('**/api/playback-preview/part.mp4?*',intercept)
+        page.wait_for_function('!activeVideos()[0].paused && activeVideos()[0].currentTime>28')
+        print('Paused seek resume PASS: delayed required runway remains active')
+    finally:
+        page.close()
+
+
+def check_tiny_preview_cut(browser, base, quality):
+    page=browser.new_page(locale='zh-CN',viewport={'width':1280,'height':800})
+    try:
+        page.add_init_script(f"localStorage.setItem('tsfq3','{quality}')")
+        page.add_init_script("""(() => {
+            window.injectCut=false; window.shiftedCut=false;
+            const create=MediaSource.prototype.addSourceBuffer;
+            MediaSource.prototype.addSourceBuffer=function(...args) {
+                const buffer=create.apply(this,args), append=buffer.appendBuffer.bind(buffer);
+                buffer.appendBuffer=function(data) {
+                    if(window.injectCut&&!window.shiftedCut&&this.timestampOffset===13) {
+                        this.timestampOffset=13.01; window.shiftedCut=true;
+                    }
+                    return append(data);
+                };
+                return buffer;
+            };
+        })()""")
+        page.goto(base)
+        page.locator('#grid .card').first.click()
+        page.locator('#cambar').get_by_text('全览',exact=True).click()
+        page.get_by_role('button',name='暂停',exact=True).click()
+        page.evaluate("injectCut=true; seekWall(curClips[1].start+13)")
+        page.wait_for_function('shiftedCut && activeVideos().length===4 && activeVideos().every(v=>v.readyState>=2&&!v.seeking)')
+        page.get_by_role('button',name='播放',exact=True).click()
+        page.wait_for_function('activeVideos().every(v=>!v.paused&&v.currentTime>15)')
+        times=page.evaluate('activeVideos().map(v=>v.currentTime)')
+        assert max(times)-min(times)<.15,times
+        print('Preview cut offset PASS: one camera starts 10 ms late; four views recover together')
+    finally:
+        page.close()
+
+
+def check_seek_promotes_inflight_read_ahead(browser, base, quality):
+    page=browser.new_page(locale='zh-CN',viewport={'width':1280,'height':800})
+    held=[]
+    promoted=[]
+    aborted=[]
+    def intercept(route):
+        query=parse_qs(urlsplit(route.request.url).query)
+        if (not held and query.get('ahead')==['1'] and 'prime' not in query
+                and 'cache_only' not in query and '-front.mp4' in query.get('file',[''])[0]):
+            held.append((route,query))
+            return
+        if held and query.get('file')==held[0][1]['file'] and query.get('part')==held[0][1]['part'] and query.get('ahead')==['0']:
+            promoted.append(query)
+        route.continue_()
+    try:
+        page.add_init_script(f"localStorage.setItem('tsfq3','{quality}')")
+        page.route('**/api/playback-preview/part.mp4?*',intercept)
+        page.on('requestfailed',lambda request:aborted.append(request.url))
+        page.goto(base)
+        page.locator('#grid .card').first.click()
+        page.locator('#cambar').get_by_text('前视',exact=True).click()
+        for _ in range(150):
+            if held:break
+            page.wait_for_timeout(50)
+        assert held,'ordinary read-ahead was not requested'
+        target=int(held[0][1]['part'][0])+.2
+        page.evaluate('target=>seekWall(currentClip().start+target)',target)
+        for _ in range(100):
+            if promoted:break
+            page.wait_for_timeout(50)
+        assert len(promoted)==1,'seek must promote its existing low-priority request exactly once'
+        assert held[0][0].request.url in aborted,'obsolete request was not cancelled'
+        page.wait_for_function('target=>!activeVideos()[0].paused&&activeVideos()[0].currentTime>target+.3',arg=target)
+        print('Seek priority PASS: in-flight read-ahead promoted once at the selected position')
+    finally:
+        page.close()
+
+
+def check_stale_waiting_event(browser, base, quality):
+    page=browser.new_page(locale='zh-CN',viewport={'width':1280,'height':800})
+    try:
+        page.add_init_script(f"localStorage.setItem('tsfq3','{quality}')")
+        page.goto(base)
+        page.locator('#grid .card').first.click()
+        page.locator('#cambar').get_by_text('全览',exact=True).click()
+        page.wait_for_function('activeVideos().length===4&&activeVideos().every(v=>v.readyState>=3&&!v.paused)')
+        state=page.evaluate("""() => {
+            activeVideos()[0].dispatchEvent(new Event('waiting'));
+            return activeVideos().map(v=>({ready:v.readyState,paused:v.paused}));
+        }""")
+        assert all(not v['paused'] for v in state),('already recovered waiting event paused the group',state)
+        page.evaluate('window.oldCamera=activeVideos()[0]; showClip(1,8)')
+        page.wait_for_function('curClipIx===1&&activeVideos().length===4&&activeVideos().every(v=>v.readyState>=3&&!v.paused)')
+        state=page.evaluate("""() => {
+            oldCamera.removeAttribute('src');oldCamera.load();
+            oldCamera.dispatchEvent(new Event('waiting'));
+            return activeVideos().map(v=>v.paused);
+        }""")
+        assert not any(state),'a detached camera must not pause the new group'
+        page.wait_for_function('activeVideos().every(v=>!v.paused&&v.currentTime>9)')
+        print('Stale waiting PASS: recovered and detached cameras cannot pause the active group')
+    finally:
+        page.close()
+
+
 def check_seek_startup_buffer(browser, base, quality):
     page = browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 800})
     height = int(quality[:-1])
@@ -284,9 +417,41 @@ def check_late_live_camera(browser, base, missing_cameras, automatic=False):
                 pending.rename(camera)
 
 
+def check_manual_refresh_during_seek(browser, base):
+    page = open_live_overview(browser, base, 4)
+    held, requests = [], []
+    def intercept(route):
+        query = parse_qs(urlsplit(route.request.url).query)
+        if query.get('gaps') != ['0']: return route.continue_()
+        requests.append(route.request.url)
+        if len(requests) == 1: held.append((route,route.fetch()))
+        else: route.continue_()
+    try:
+        page.get_by_role('button',name='暂停',exact=True).click()
+        page.route('**/api/timeline?*',intercept)
+        page.locator('#livep').get_by_text('检查更新',exact=True).click()
+        for _ in range(60):
+            if held: break
+            page.wait_for_timeout(50)
+        assert held
+        box=page.locator('#seek').bounding_box()
+        page.mouse.move(box['x']+box['width']/2,box['y']+box['height']/2)
+        page.mouse.down()
+        route,response=held[0]
+        route.fulfill(response=response)
+        page.wait_for_function('editingSeek&&liveDirty&&!liveReading')
+        page.mouse.up()
+        page.wait_for_function('!editingSeek&&!liveDirty&&!liveReading')
+        assert len(requests)>=2,'manual refresh was stranded after the seek gesture'
+        assert page.evaluate('!wantedPlay')
+    finally:
+        page.close()
+
+
 def check_live_regressions(browser, base, latest_cameras):
     failures = []
-    tests = [('one camera stops advancing', lambda: check_stalled_live_camera(browser, base)),
+    tests = [('manual refresh during seek',lambda:check_manual_refresh_during_seek(browser,base)),
+             ('one camera stops advancing', lambda: check_stalled_live_camera(browser, base)),
              ('fourth camera arrives late', lambda: check_late_live_camera(browser, base, latest_cameras[-1:])),
              ('poll notices another camera in a partial group',
               lambda: check_late_live_camera(browser, base, latest_cameras[1:], automatic=True))]
@@ -426,7 +591,11 @@ def check(root, sample, ffmpeg, chrome, mbps, native_hls, entry, quality, viewer
             if entry == 'DriveClips' and not native_hls and not mbps:
                 check_preview_tail_seek(browser, base, quality)
             if entry == 'SentryClips' and quality in ('360p', '720p') and not native_hls and not mbps:
+                check_stale_waiting_event(browser, base, quality)
                 check_seek_startup_buffer(browser, base, quality)
+                check_paused_seek_runway(browser, base, quality)
+                check_tiny_preview_cut(browser, base, quality)
+                check_seek_promotes_inflight_read_ahead(browser, base, quality)
             if entry == 'live' and quality == '360p' and not native_hls and not mbps:
                 stamp = '2026-11-19_10-02-00'
                 latest_cameras = [archive / category / stamp / f'{stamp}-{cam}.mp4' for cam in cams]

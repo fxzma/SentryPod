@@ -286,6 +286,8 @@ def check_gap_threshold(browser, base, key):
                 stamp = video['f'][:19]
                 # Deliberately disagree with the seek timeline: markers must follow playable ranges.
                 video['gap_before'] = dict(basis='sequence',seconds=120,minimum=120)
+                if stamp == key(6) and video['cam'] == 'front':
+                    video['gap_before'] = dict(basis='sequence', seconds=.51, minimum=.51, previous=key(4))
                 video['duration'] = 2
                 if video['cam'] == 'front':
                     video['duration'] = {key(0): 1.51, key(2): 1.5, key(4): 1.49}.get(stamp, 2)
@@ -336,9 +338,8 @@ def check_drive_trips(browser, base, key):
         page.locator("#grid .card").last.click()
         page.wait_for_function("libraryCat==='DriveClips' && curClips.length===2 && curClipIx===1")
         assert page.evaluate("Number(document.getElementById('seek').max)") == 5
-        # The white region follows the one-second hole in the actual seek timeline.
-        expect(page.locator("#track-bands .gap")).to_have_count(1)
-        expect(page.locator("#track-bands .gap")).to_have_attribute('title','缺录约 1 秒')
+        # A one-second filename difference alone cannot establish missing footage.
+        expect(page.locator("#track-bands .gap")).to_have_count(0)
         expect(page.locator("#watch-items button")).to_have_count(2)
         expect(page.locator("#watch-items button.selected")).to_have_count(1)
         page.wait_for_function("atEnd&&!wantedPlay", timeout=6000)
@@ -563,9 +564,10 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
             page.locator("#tabs .tab").nth(1).click()
             page.locator("#grid .card").last.click()
             page.locator("#cambar").get_by_text("全览", exact=True).click()
-            seek(1.4)
+            assert page.evaluate("curClips[0].length") == 2
+            assert page.evaluate("locateWall(curClips[0].start+1.4).ix") == 0
+            seek(2.4)
             page.wait_for_function("activeVideos().length === 6 && activeVideos().every(v => v.readyState >= 2)")
-            assert page.evaluate("curClips[0].length") == 1
             page.locator(".pback").click()
             page.locator("#tabs .tab").nth(2).click()
             page.locator("#grid .card").last.click()

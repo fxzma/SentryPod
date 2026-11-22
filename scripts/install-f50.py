@@ -121,7 +121,7 @@ class Installer:
         if not 1 <= self.args.size_gb <= 128:
             raise InstallError('镜像容量须在 1～128 GiB 范围内')
         if not 1 <= self.args.drive_gb <= self.args.archive_gb:
-            raise InstallError('行驶归档配额须大于 0 且不超过总归档配额')
+            raise InstallError('行车记录配额须大于 0 且不超过总归档配额')
         storage_allocation.validate_values(dict(archive_gib=self.args.archive_gb, drive_gib=self.args.drive_gb,
                                                 free_min_gib=4, free_target_gib=10), self.args.size_gb)
         if not 1 <= self.args.port <= 65535:

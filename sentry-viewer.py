@@ -111,19 +111,19 @@ def lang_from_accept(hdr, default="zh"):
     return default
 
 CAT_NAMES = {"SentryClips": "哨兵告警", "SavedClips": "手动保存",
-             "RecentClips": "最近1小时", "DriveClips": "行驶归档"}
-for language, recent_label, drive_label in (
-    ("de", "Letzte Stunde", "Fahrtarchiv"),
-    ("en", "Last hour", "Driving archive"),
-    ("es", "Última hora", "Archivo de conducción"),
-    ("fr", "Dernière heure", "Archives de conduite"),
-    ("it", "Ultima ora", "Archivio di guida"),
-    ("ja", "直近1時間", "走行アーカイブ"),
-    ("ko", "최근 1시간", "주행 보관함"),
-    ("nl", "Afgelopen uur", "Ritarchief"),
-    ("ru", "Последний час", "Архив поездок"),
+             "RecentClips": "最近1小时", "DriveClips": "行车记录"}
+for language, recent_label in (
+    ("de", "Letzte Stunde"),
+    ("en", "Last hour"),
+    ("es", "Última hora"),
+    ("fr", "Dernière heure"),
+    ("it", "Ultima ora"),
+    ("ja", "直近1時間"),
+    ("ko", "최근 1시간"),
+    ("nl", "Afgelopen uur"),
+    ("ru", "Последний час"),
 ):
-    LANG_TABLE[language].update({"最近1小时": recent_label, "行驶归档": drive_label})
+    LANG_TABLE[language].update({"最近1小时": recent_label})
 # 注入页面用的 JSON (预生成, 避免每次请求都序列化)
 I18N_JS = json.dumps(LANG_TABLE, ensure_ascii=False, separators=(",", ":"))
 LANG_JS = json.dumps([[c, n] for c, n in LANG_NAMES], ensure_ascii=False, separators=(",", ":"))
@@ -135,8 +135,8 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "2.8.42"
-VIEWER_BUILD = APP_VERSION + "-replay.40"
+APP_VERSION = "26.0.2"
+VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
@@ -1540,7 +1540,7 @@ body.watching { overflow:hidden; }
 .watch-live { margin-top:12px; flex-wrap:wrap; font-size:13px; color:var(--muted); }
 .watch-live #lv-status { margin-right:auto; }
 .watch-live :disabled { opacity:.5; cursor:default; }
-.player .tpanel { order:3; box-shadow:none; border-radius:6px; }
+.player .tpanel { order:-1; box-shadow:none; border-radius:6px; }
 .player .infocard { order:4; border:0; padding:0; border-radius:0; background:transparent; box-shadow:none; }
 .player .ic-fold { margin:0; font-size:13px; }
 .player .ic-rows.open + .clipbar { display:flex; }
@@ -1598,13 +1598,12 @@ body.watching .library-page,body.settings-open .library-page { visibility:hidden
 .storwrap { max-width:none; margin:0 0 28px; padding:0; }
 .storcard { display:flex; flex-wrap:wrap; align-items:center; gap:24px; padding:14px 48px 14px 20px; border-radius:8px; background:var(--selected); border:1px solid var(--line); box-shadow:none; }
 .storcard #live { display:inline-flex!important; order:0; margin:0; flex-shrink:0; }
-.storwrap.status-only :is(.storage-brief,.storage-link,.storextra,.stortog) { display:none; }
+.storwrap.status-only :is(.storage-brief,.storextra,.stortog) { display:none; }
 .storage-brief { width:clamp(180px,25vw,320px); min-width:0; }
 .storrow { font-size:13px; gap:12px; }
 .storval { font-variant-numeric:tabular-nums; }
 .storbar { height:3px; margin:7px 0 0; background:var(--line); }
-.storage-link,.filter-reset { color:var(--accent); background:none; border:0; padding:4px 0; min-height:36px; cursor:pointer; }
-.storage-link { margin-left:auto; }
+.filter-reset { color:var(--accent); background:none; border:0; padding:4px 0; min-height:36px; cursor:pointer; }
 .storextra { width:100%; margin:0; padding-top:14px; border-top:1px solid var(--line); }
 .stortog { right:7px; top:16px; }
 .library-toolbar { display:flex; align-items:center; gap:12px; margin-bottom:18px; }
@@ -1635,7 +1634,7 @@ body.watching .library-page,body.settings-open .library-page { visibility:hidden
 .player .pscroll { padding:16px 24px max(18px,env(safe-area-inset-bottom)); gap:12px; }
 .player .vwrap,.player .transport,.player .tpanel,.player .infocard,.player .cambar { max-width:1200px; width:100%; margin-inline:auto; }
 .player .vwrap { border-radius:6px; flex:none; }
-.player .cambar { order:-1; gap:0; padding:0; overflow:visible; }
+.player .cambar { order:-2; gap:0; padding:0; overflow:visible; }
 .player .cambar button { border:1px solid var(--line); border-radius:0; margin-left:-1px; min-height:36px; padding:4px 18px; background:var(--panel); color:var(--text); }
 .player .cambar button:first-child { border-radius:6px 0 0 6px; margin-left:0; }
 .player .cambar button:last-child { border-radius:0 6px 6px 0; }
@@ -1764,7 +1763,6 @@ body.settings-open { overflow:hidden; }
   .storcard { gap:12px; padding:12px 36px 12px 12px; }
   .storcard #live { flex-basis:100%; max-width:none; }
   .storage-brief { width:100%; }
-  .storage-link { margin:0; min-height:24px; font-size:12px; }
   .stortog { top:8px; }
   .library-toolbar h2 { font-size:20px; }
   .library-filters { gap:8px; flex-wrap:wrap; }
@@ -1823,8 +1821,15 @@ body.settings-open { overflow:hidden; }
   .app-header #theme,.app-header #gear { order:2; height:48px; }
   .app-header #gear span { display:none; }
   .player .pscroll { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(260px,1fr); padding:6px 10px; gap:6px 12px; }
-  .player .cambar { grid-row:1; }
+  .player .tpanel { grid-column:1; grid-row:1; }
+  .player .vwrap { grid-row:2 / span 4; }
+  .player:not(.has-telemetry) .vwrap { grid-row:1 / span 4; }
+  .player .cambar { grid-row:1; align-self:start; }
   .player .transport { grid-row:2; }
+  .playtools { grid-template-columns:1fr auto; }
+  .playtools .shuttle { grid-column:1 / -1; }
+  .playtools .qsel { grid-column:1; grid-row:2; }
+  .playtools .viewtools { grid-column:2; grid-row:2; }
   .player .cambar button { padding:3px 8px; min-height:36px; }
   .player .ptop { min-height:36px; }
 }
@@ -1836,6 +1841,44 @@ body.settings-open { overflow:hidden; }
   .app-header .tabs { gap:0; }
   .app-header .tab { font-size:11px; padding-inline:0; }
   .record-time { font-size:14px; overflow-wrap:anywhere; }
+}
+.system-status { order:2; display:flex; align-items:center; gap:12px; color:var(--muted); font-size:12px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.system-status strong { color:var(--text); font-weight:500; }
+.system-status .hot { color:var(--danger); }
+.player-actions { display:flex; gap:4px; flex:none; }
+.player-actions button { display:inline-flex; align-items:center; justify-content:center; width:40px; height:36px; padding:0; background:var(--panel); border:1px solid var(--line); border-radius:6px; color:var(--muted); cursor:pointer; }
+.player-actions button:disabled { opacity:.5; cursor:default; }
+.player-actions button[aria-disabled="true"] { opacity:.5; }
+.player-actions button[aria-pressed="true"] { color:var(--danger); }
+.player-actions .ic { width:20px; height:20px; }
+@media (min-width:1000px) { .app-header { gap:12px; } .app-header h1 { flex-basis:170px; } .app-header .tabs { gap:4px; } }
+@media (max-width:1199px) and (min-width:1000px) { .system-status { gap:6px; font-size:11px; } .app-header h1 { flex-basis:140px; font-size:16px; } }
+@media (max-width:999px) { .system-status { order:0; } }
+@media (max-width:600px) {
+  :root { --app-header:132px; }
+  .app-header { --app-header:132px; height:132px; }
+  .system-status { order:1; flex:1 0 100%; height:28px; justify-content:flex-end; gap:16px; }
+  .player .ptop { flex-wrap:nowrap; }
+  .player .ptitle { min-width:0; }
+  .player-actions { gap:3px; }
+  .player-actions button { height:44px; min-height:44px; }
+}
+@media (max-width:380px) {
+  .playtools { gap:3px; }
+  .shuttle #skip-back,.shuttle #skip-next { width:30px; padding:0; }
+  .shuttle #ppbtn { width:36px; }
+  .player-actions button { width:32px; }
+  .playtools .qsel .qbtn { width:52px; padding:0 3px; }
+  .viewtools #spdbtn { width:28px; padding:0; }
+  .viewtools #screenbtn { width:32px; }
+}
+@media (orientation:landscape) and (max-height:550px) {
+  :root { --app-header:76px; }
+  .app-header { --app-header:76px; height:76px; flex-wrap:wrap; row-gap:0; }
+  .system-status { order:4; flex:1 0 100%; height:28px; justify-content:flex-end; }
+  .app-header .tabs { flex:1; }
+  .player .ptop { flex-wrap:nowrap; }
+  .player .ptitle { flex:1; }
 }
 </style><script>
 /* 版本自检: 服务端升级后, 若当前页面仍是旧版本就自动重载 (看片时不打断, 最多 2 次防死循环) */
@@ -1888,10 +1931,13 @@ body.settings-open { overflow:hidden; }
 <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.6 12S6.1 5.6 12 5.6 21.4 12 21.4 12 17.9 18.4 12 18.4 2.6 12 2.6 12z"/><circle cx="12" cy="12" r="2.9"/></symbol>
 <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M4 4.2 20 20"/><path d="M9.7 5.9A9.4 9.4 0 0 1 12 5.6c5.9 0 9.4 6.4 9.4 6.4a17 17 0 0 1-2.5 3.4"/><path d="M6.4 7.3A16.6 16.6 0 0 0 2.6 12S6.1 18.4 12 18.4c1.3 0 2.5-.28 3.6-.76"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
 <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3.8v11.4"/><path d="m7.4 10.8 4.6 4.6 4.6-4.6"/><path d="M4.4 20h15.2"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></symbol>
+<symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.5-2M12 14v3"/></symbol>
 <symbol id="i-link" viewBox="0 0 24 24"><path d="M9.6 14.4a4.2 4.2 0 0 0 6 0l2.6-2.6a4.2 4.2 0 0 0-6-6l-1.5 1.5"/><path d="M14.4 9.6a4.2 4.2 0 0 0-6 0L5.8 12.2a4.2 4.2 0 0 0 6 6l1.5-1.5"/></symbol>
 <symbol id="i-brand" viewBox="0 0 24 24"><path d="M12 3.6l2.35 4.05 4.55.7-3.3 3.2.8 4.55L12 13.95 7.6 16.1l.8-4.55-3.3-3.2 4.55-.7z"/></symbol>
 </defs></svg>
 <header class="app-header"><h1><img class="blogo" id="blogo" src="/api/brand/logo" alt=""><span id="bname">哨兵一剪梅</span></h1><span class="sub" id="stat"></span>
+<div class="system-status" aria-label="系统状态"><span>温度 <strong id="sys-temp">—</strong></span><span>CPU <strong id="sys-cpu">—</strong></span><span id="sys-memory">内存 <strong id="sys-mem">—</strong></span></div>
 <nav class="tabs" id="tabs" aria-label="录像分类"></nav><button id="theme" title="主题: 自动/浅色/深色" onclick="cycleTheme()"><svg class="ic"><use href="#i-theme"/></svg></button><button id="gear" title="设置" aria-expanded="false" aria-controls="panel"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button></header>
 <main class="library-page">
 <nav class="storwrap status-only" id="storwrap">
@@ -1901,13 +1947,12 @@ body.settings-open { overflow:hidden; }
 <div class="storbar"><i id="storvusbbar"></i></div>
 </div><div class="storage-brief"><div class="storrow"><span class="storlab">盒子归档</span><span class="storval" id="storarc"></span></div>
 <div class="storbar"><i id="storarcbar"></i></div>
-</div><button class="storage-link" onclick="openPanel('storage')">查看存储</button>
+</div>
 <div class="storextra" id="storextra">
 <div class="storrow"><span class="storlab">总占用</span><span class="storval" id="stortot"></span></div>
 <div class="storbar"><i id="stortotbar"></i></div>
-<div class="storsys"><span class="storlab">系统状态</span><div class="sysgrid" id="storsys"></div></div>
 </div>
-<button class="stortog" id="stortog" onclick="toggleStor()" title="展开归档区、总占用与系统状态" aria-expanded="false" aria-controls="storextra"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+<button class="stortog" id="stortog" onclick="toggleStor()" title="展开总占用" aria-expanded="false" aria-controls="storextra"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </div>
 </nav>
 <div class="library-toolbar"><h2 id="library-title">录像</h2><span id="library-count"></span><div class="library-filters">
@@ -1958,7 +2003,13 @@ body.settings-open { overflow:hidden; }
       <div class="timeline"><div id="track-bands" aria-hidden="true"></div><input type="range" id="seek" min="0" max="1" step="0.05" value="0" aria-label="录像时间"></div>
       <div class="playtools">
         <div class="qsel" id="qsel"></div>
-        <div class="shuttle"><button id="skip-back" aria-label="回退十秒">−10s</button><button id="ppbtn" aria-label="播放"><svg class="ic" aria-hidden="true" focusable="false"><use id="ppicon" href="#i-play"/></svg></button><button id="skip-next" aria-label="前进十秒">+10s</button></div>
+        <div class="shuttle">
+          <button id="skip-back" aria-label="回退十秒">−10s</button><button id="ppbtn" aria-label="播放"><svg class="ic" aria-hidden="true" focusable="false"><use id="ppicon" href="#i-play"/></svg></button><button id="skip-next" aria-label="前进十秒">+10s</button>
+          <div class="player-actions">
+            <button id="record-lock" disabled onclick="manageRecording('lock')" aria-label="锁定" aria-pressed="false"><svg class="ic" aria-hidden="true"><use href="#i-unlock"/></svg></button>
+            <button id="record-delete" disabled onclick="manageRecording('delete')" aria-label="删除"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg></button>
+          </div>
+        </div>
         <div class="viewtools"><button id="spdbtn" onclick="cycleSpeed()">1×</button><button id="screenbtn" aria-label="全屏" title="全屏"><svg class="ic" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button></div>
       </div>
       <div id="livep" class="watch-live" hidden>
@@ -2044,7 +2095,7 @@ body.settings-open { overflow:hidden; }
     <div class="hint" id="storage-budget" role="status"></div>
     <div class="storage-columns"><section class="storage-quota"><h3>容量设置</h3>
     <div class="storage-row"><label for="storage-archive">盒子归档总上限</label><input class="ninput" id="storage-archive" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="归档总上限说明" aria-expanded="false" aria-controls="storage-tip" data-help="archive">?</button></div>
-    <div class="storage-nested"><div class="storage-row"><label for="storage-drive">其中：行驶归档上限</label><input class="ninput" id="storage-drive" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="行驶归档上限说明" aria-expanded="false" aria-controls="storage-tip" data-help="drive">?</button></div></div>
+    <div class="storage-nested"><div class="storage-row"><label for="storage-drive">其中：行车记录上限</label><input class="ninput" id="storage-drive" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="行车记录上限说明" aria-expanded="false" aria-controls="storage-tip" data-help="drive">?</button></div></div>
     <div class="storage-row"><label for="storage-reserve">安全预留（清理目标）</label><input class="ninput" id="storage-reserve" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="安全预留空间说明" aria-expanded="false" aria-controls="storage-tip" data-help="reserve">?</button></div>
     <details class="storage-advanced"><summary>高级保护</summary>
       <div class="storage-row"><label for="storage-minimum">暂停同步保护线</label><input class="ninput" id="storage-minimum" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="暂停同步保护线说明" aria-expanded="false" aria-controls="storage-tip" data-help="minimum">?</button></div>
@@ -2052,7 +2103,7 @@ body.settings-open { overflow:hidden; }
     <div class="updbtns"><button class="mini primary" id="storage-save" onclick="storageSave()" disabled>保存归档设置</button><button class="mini" onclick="storageLoad()">重新加载</button></div>
     <div id="storage-quota-status"><div class="hint" id="storage-msg" role="status" aria-live="polite"></div></div>
     </section><details class="storage-advanced" id="storage-usage" open><summary>实际用量 · 已用／上限</summary>
-      <div class="storage-usage"><div class="usage-row"><span>车机 U 盘</span><output id="storage-used-usb">—</output><meter id="storage-meter-usb" min="0" max="100" value="0" aria-label="车机 U 盘用量"></meter></div><div class="usage-row"><span>盒子归档</span><output id="storage-used-archive">—</output><meter id="storage-meter-archive" min="0" max="100" value="0" aria-label="盒子归档用量"></meter></div><div class="usage-row nested"><span>其中：行驶归档</span><output id="storage-used-drive">—</output><meter id="storage-meter-drive" min="0" max="100" value="0" aria-label="行驶归档用量"></meter></div><div class="usage-row free"><span>存储卡当前空闲</span><output id="storage-used-free">—</output></div></div>
+      <div class="storage-usage"><div class="usage-row"><span>车机 U 盘</span><output id="storage-used-usb">—</output><meter id="storage-meter-usb" min="0" max="100" value="0" aria-label="车机 U 盘用量"></meter></div><div class="usage-row"><span>盒子归档</span><output id="storage-used-archive">—</output><meter id="storage-meter-archive" min="0" max="100" value="0" aria-label="盒子归档用量"></meter></div><div class="usage-row nested"><span>其中：行车记录</span><output id="storage-used-drive">—</output><meter id="storage-meter-drive" min="0" max="100" value="0" aria-label="行车记录用量"></meter></div><div class="usage-row free"><span>存储卡当前空闲</span><output id="storage-used-free">—</output></div></div>
     </details></div>
     <section class="storage-danger"><h3>调整车机 U 盘容量</h3><div class="storage-row"><label for="storage-usb">车机 U 盘容量</label><input class="ninput" id="storage-usb" type="number" min="1" max="128" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="车机 U 盘容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="usb">?</button></div>
     <div class="hint">调整会清空车机 U 盘全部内容，盒子归档保留。</div><button class="mini" id="storage-resize" onclick="storageResize()" disabled>调整 U 盘容量</button><div id="storage-resize-status"></div></section>
@@ -2312,6 +2363,7 @@ function setLang(code) {
   LANG = code;
   localStorage.setItem('tsf_lang', code);
   applyLang();
+  updateRecordingActions();
   const th = localStorage.getItem('tsf_theme') || 'auto';
   const b = document.getElementById('theme');
   if (b) b.title = t('主题') + ': ' + t(th === 'auto' ? '自动' : th === 'light' ? '浅色' : '深色');
@@ -2568,7 +2620,7 @@ function openDeepLink() {
 }
 
 function sigOf(d) {
-  return Object.keys(d).map(c => c + ':' + d[c].map(e => e.name + '/' + e.videos.length).join(',')).join('|');
+  return Object.keys(d).map(c => c + ':' + d[c].map(e => e.name + '/' + e.videos.length + '/' + !!e.locked + '/' + !!e.lock_unknown).join(',')).join('|');
 }
 
 /* 容量条配色: <30% 绿 / 30%~85% 蓝 / >85% 红 (三行同规则) */
@@ -2580,9 +2632,19 @@ function storColor(pct) {
 }
 
 /* 实时同步状态 + 新片段自动出现 */
+function updateSystemStatus(sys) {
+  const temp = sys && sys.cpu_temp != null ? sys.cpu_temp : null;
+  byId('sys-temp').textContent = temp == null ? '—' : temp + '°C';
+  byId('sys-temp').classList.toggle('hot', temp > 70);
+  byId('sys-cpu').textContent = sys && sys.cpu_pct != null ? sys.cpu_pct + '%' : '—';
+  const validMemory = sys && sys.mem_total > 0;
+  byId('sys-mem').textContent = validMemory ? Math.round(sys.mem_used / sys.mem_total * 100) + '%' : '—';
+  byId('sys-memory').title = validMemory ? Math.round(sys.mem_used / 1048576) + ' / ' + Math.round(sys.mem_total / 1048576) + ' MB' : '';
+}
 async function refreshLive() {
   let live = null;
-  try { live = await (await fetch('/api/live')).json(); } catch (e) { return; }
+  try { live = await (await fetch('/api/live')).json(); } catch (e) { updateSystemStatus(null); return; }
+  updateSystemStatus(live.sys);
   const dot = document.getElementById('livedot'), txt = document.getElementById('livetxt');
   if (live.running) {
     dot.style.background = '#4cc38a';
@@ -2622,21 +2684,6 @@ async function refreshLive() {
     if (ia) ia.title = t('盒子上保存的历史副本 (车机 U 盘里只保留滚动缓冲)');
     // 总占用: 整盘已用 / 整盘容量 (三行统一按 storColor 的占用比例取色)
     tset('stortot', dk.disk_used, dk.disk_total, 'stortotbar');
-    // 系统状态 (同一折叠区): 三等分指标格, 标签在上/数值在下; 温度异常时染色
-    const sy = live.sys, syEl = document.getElementById('storsys');
-    if (syEl) {
-      const cell = (k, v, color) =>
-        '<div class="syscell"><span class="k">' + k + '</span>' +
-        '<span class="v"' + (color ? ' style="color:' + color + '"' : '') + '>' + v + '</span></div>';
-      const tp = (sy && sy.cpu_temp != null) ? sy.cpu_temp : null;
-      const tc = tp == null ? '' : tp > 70 ? '#e8443f' : tp < 40 ? '#4cc38a' : '';
-      const mem = (sy && sy.mem_total > 0)
-        ? gb(sy.mem_used) + '<span class="u">/' + gb(sy.mem_total) + '</span>' : '—';
-      syEl.innerHTML =
-        cell('温度', tp != null ? tp + '°C' : '—', tc) +
-        cell('CPU', (sy && sy.cpu_pct != null) ? sy.cpu_pct + '%' : '—') +
-        cell('内存', mem);
-    }
   }
   // 实时预览单独检查 RecentClips，避免全量归档请求与视频争用连接。
   if (liveMode) return;
@@ -2653,6 +2700,11 @@ async function refreshLive() {
       });
       document.getElementById('stat').textContent = `${t('归档')} ${Object.values(d).reduce((a, v) => a + v.length, 0)} ${t('条')}`;
       if (!document.getElementById('player').classList.contains('open')) render(currentCat);
+      if (playerRecording) {
+        const item = (d[playerRecording.cat] || []).find(e => e.name === playerRecording.name);
+        if (item) { playerRecording.locked = !!item.locked; playerRecording.lock_unknown = !!item.lock_unknown; }
+        updateRecordingActions();
+      }
     }
   } catch (e) {}
 }
@@ -2873,11 +2925,13 @@ const byId = id => document.getElementById(id);
 let camSel = 'front', baseRate = 1, wantedPlay = false, clipOffset = 0;
 let sessionId = 0, renderId = 0, lastTick = 0, editingSeek = false;
 let seekPointerStart = null;
-let prefetch = null, triggerTime = null, libraryCat = '', listScroll = 0;
+let prefetch = null, triggerTime = null, triggerSource = null, libraryCat = '', listScroll = 0;
 let liveMode = false, followLatest = false, atEnd = false;
 let overviewPosition = null;
 let clockVideo = null, videoTimes = new WeakMap();
 let indexRequest = null, clipRequest = null;
+let gapRequest = null, gapSignature = '';
+const gapEvidence = new Map();
 let allCameras = [];
 const activeVideos = () => [...byId('vgrid').querySelectorAll('video')];
 const currentClip = () => curClips[curClipIx];
@@ -2892,14 +2946,26 @@ function timelineOf(events) {
     }
   }
   groups.sort((a, b) => a.key.localeCompare(b.key));
-  let previousEnd = 0;
-  for (const [index, group] of groups.entries()) {
-    group.start = group.start || previousEnd || clipEpoch(group.event.name) / 1000;
-    const next = groups[index + 1];
-    const span = next && next.start > group.start ? next.start - group.start : Infinity;
+  return arrangeTimeline(groups);
+}
+
+function arrangeTimeline(groups, anchor = null) {
+  const anchorStart = anchor?.start;
+  let previousEnd = 0, sourceEnd = 0;
+  for (const group of groups) {
+    group.sourceStart = group.sourceStart || group.start || sourceEnd || clipEpoch(group.event.name) / 1000;
     const measured = Math.max(0, ...group.vids.map(videoDuration));
-    group.length = Math.min(span, measured || 60);
+    group.length = measured || 60;
+    // The filenames can overlap even when the source files contain new frames.
+    // Keep every file playable; only the progress coordinate is serialized.
+    group.start = previousEnd ? previousEnd + Math.max(0, group.sourceStart - sourceEnd) : group.sourceStart;
     previousEnd = group.start + group.length;
+    sourceEnd = Math.max(sourceEnd, group.sourceStart + group.length);
+  }
+  const found = anchor && groups.find(group => group.key === anchor.key);
+  if (found) {
+    const shift = anchorStart - found.start;
+    groups.forEach(group => { group.start += shift; });
   }
   return groups;
 }
@@ -2917,6 +2983,11 @@ function locateWall(target) {
   return {ix, offset: Math.max(0, Math.min(target - c.start, c.length - 0.001))};
 }
 
+function recordingTime(position) {
+  const {ix, offset} = locateWall(position);
+  return curClips[ix].sourceStart + offset;
+}
+
 function playbackOffset() {
   if (wantedPlay && clockVideo && !clockVideo.seeking && !clockVideo.dataset.positioning) {
     return Math.min(currentClip().length, Math.max(clipOffset, clockVideo.currentTime));
@@ -2930,11 +3001,22 @@ function resetPlaybackClock() {
 }
 
 function hasBufferedTime(video, time, through = time) {
+  time = bufferedPosition(video, time);
   for (let i = 0; i < video.buffered.length; ++i) {
     const end = video.buffered.end(i);
     if (video.buffered.start(i) <= time && time < end && through <= end + .001) return true;
   }
   return false;
+}
+
+function bufferedPosition(video, time) {
+  // Independently encoded previews can begin a few milliseconds after the cut.
+  // Snap only within that encoded second; never bridge a missing part.
+  if (video.dataset.mse) for (let i = 0; i < video.buffered.length; ++i) {
+    const start = video.buffered.start(i);
+    if (start > time && start - time <= .045 && Math.floor(start) === Math.floor(time)) return start;
+  }
+  return time;
 }
 
 function releaseVideo(v) {
@@ -2964,8 +3046,10 @@ function layoutPlayer() {
   const immersive = !!document.fullscreenElement || byId('player').classList.contains('expanded');
   const top = document.querySelector('.player .ptop').getBoundingClientRect().bottom;
   const controls = document.querySelector('.transport').offsetHeight + byId('cambar').offsetHeight;
-  const available = innerHeight - top - controls - 55;
-  const limit = landscapePhone ? Math.max(100, innerHeight - top - 16) :
+  const telemetryHeight = byId('tpanel').offsetHeight;
+  player.classList.toggle('has-telemetry', telemetryHeight > 0);
+  const available = innerHeight - top - controls - telemetryHeight - 55;
+  const limit = landscapePhone ? Math.max(100, innerHeight - top - telemetryHeight - 22) :
     immersive ? Math.max(160, available) : Math.max(160, Math.min(innerHeight * .58, available));
   grid.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0,1fr))';
   grid.style.gridAutoRows = Math.max(1, Math.min(width / cols * ratio, limit / rows)) + 'px';
@@ -3019,6 +3103,80 @@ async function fetchTimeline(category, name, signal) {
   return timelineOf(await response.json());
 }
 
+async function loadGapEvidence(attempt = 0) {
+  const files = curClips.flatMap(group => group.vids);
+  const signature = files.map(file => file.url + '|' + file.revision).join();
+  for (const file of files) file.gap_before = gapEvidence.get(file.url + '|' + file.revision) || file.gap_before;
+  if (!editingSeek) drawTimeline();
+  if (!files.length || signature === gapSignature) return;
+  gapSignature = signature;
+  if (gapRequest) gapRequest.abort();
+  const request = gapRequest = new AbortController(), ticket = sessionId;
+  const query = new URLSearchParams({cat:libraryCat, event:cur.event || cur.name, gaps:'1'});
+  try {
+    const response = await fetch('/api/timeline?' + query, {signal:request.signal, cache:'no-store'});
+    if (ticket !== sessionId || request.signal.aborted) return;
+    if (!response.ok || response.status === 202) {
+      if (attempt < 2) setTimeout(() => {
+        if (!request.signal.aborted && ticket === sessionId && gapRequest === request) {
+          gapSignature = ''; loadGapEvidence(attempt + 1);
+        }
+      }, 1500);
+      return;
+    }
+    const events = await response.json();
+    if (ticket !== sessionId || request.signal.aborted) return;
+    for (const event of events) for (const file of event.videos) {
+      if (file.gap_before) gapEvidence.set(file.url + '|' + file.revision, file.gap_before);
+    }
+    for (const file of curClips.flatMap(group => group.vids)) {
+      file.gap_before = gapEvidence.get(file.url + '|' + file.revision);
+    }
+    if (!editingSeek) drawTimeline();
+  } catch (error) { if (!request.signal.aborted) gapSignature = ''; }
+}
+
+let playerRecording = null, recordingBusy = false;
+function updateRecordingActions() {
+  const record = playerRecording;
+  const available = record && !liveMode && ['SentryClips','SavedClips','DriveClips'].includes(record.cat);
+  const reason = record?.lock_unknown ? '无法读取录像锁定状态' : !available ? '循环录像不支持锁定和删除' : '';
+  const lock = byId('record-lock'), remove = byId('record-delete');
+  lock.disabled = recordingBusy || (!record && !liveMode);
+  remove.disabled = lock.disabled || !!record?.locked;
+  lock.setAttribute('aria-disabled', String(!!reason || lock.disabled));
+  remove.setAttribute('aria-disabled', String(!!reason || remove.disabled));
+  lock.dataset.reason = remove.dataset.reason = reason;
+  lock.setAttribute('aria-pressed', String(!!record?.locked));
+  lock.setAttribute('aria-label', t(record?.locked ? '解锁' : '锁定'));
+  remove.setAttribute('aria-label', t('删除'));
+  lock.querySelector('use').setAttribute('href', record?.locked ? '#i-lock' : '#i-unlock');
+  lock.title = reason || (record.locked ? '解除自动清理保护' : '锁定后不参与自动清理');
+  remove.title = reason || (record.locked ? '请先解锁录像' : '删除整条录像的所有视角');
+}
+async function manageRecording(action) {
+  const record = playerRecording, ticket = sessionId;
+  if (recordingBusy || byId(action === 'delete' ? 'record-delete' : 'record-lock').disabled) return;
+  const reason = byId(action === 'delete' ? 'record-delete' : 'record-lock').dataset.reason;
+  if (reason) { toast(reason); return; }
+  if (!record) return;
+  if (action === 'delete' && !confirm('确定删除这条' + t(CATS_NAME[record.cat]) + '的全部片段和所有视角吗？\n' +
+      record.label + '\n仅删除盒子里的录像，删除后不可恢复。')) return;
+  recordingBusy = true;
+  updateRecordingActions();
+  try {
+    const response = await fetch('/api/recording', {method:'POST', headers:{'Content-Type':'application/json','X-TSF-Recording':'1'},
+      body:JSON.stringify({cat:record.cat, event:record.name, clips:record.clips, action, locked:!record.locked})});
+    const result = await response.json();
+    if (result.ok && action === 'lock') record.locked = result.locked;
+    // The request owns the captured recording, even if another recording has since opened.
+    if (action === 'delete' && result.done > 0 && ticket === sessionId) closePlayer();
+    await refreshLive();
+    toast(result.msg || (result.ok ? '已保存' : '操作失败'));
+  } catch (error) { toast('操作结果未确认，请刷新后查看'); }
+  finally { recordingBusy = false; updateRecordingActions(); }
+}
+
 async function openPlayer(ev, live = false, camera = '', clipName = '') {
   const firstOpen = !byId('player').classList.contains('open');
   if (firstOpen) listScroll = window.scrollY;
@@ -3027,6 +3185,8 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
   liveMode = live;
   followLatest = live;
   libraryCat = live ? 'RecentClips' : currentCat;
+  playerRecording = ev ? {cat:libraryCat, name:ev.name, clips:ev.clips || [ev.name], locked:!!ev.locked, lock_unknown:!!ev.lock_unknown, label:evTime(ev)} : null;
+  updateRecordingActions();
   curQ = localStorage.getItem(live ? 'tsfliveq' : 'tsfq3') || (live && localStorage.getItem('tsfq3')) || defaultQuality;
   if (!Q_LIST.some(([q]) => q === curQ)) curQ = defaultQuality;
   renderQSel();
@@ -3058,12 +3218,15 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
     const initial = live ? curClips[curClips.length - 1] : curClips.find(c => c.event.name === (clipName || ev.name)) || curClips[0];
     const stamp = live ? '' : (ev.meta || {}).timestamp;
     const seconds = stamp && clipEpoch(String(stamp).replace('T', '_').slice(0, 19).replace(/:(\d\d)/g, '-$1')) / 1000;
-    triggerTime = seconds && curClips.some(c => seconds >= c.start && seconds < c.start + c.length) ? seconds : null;
+    const matches = seconds ? curClips.filter(c => seconds >= c.sourceStart && seconds < c.sourceStart + c.length) : [];
+    triggerSource = matches.length === 1 ? {key:matches[0].key, offset:seconds-matches[0].sourceStart} : null;
+    triggerTime = matches.length === 1 ? matches[0].start + seconds - matches[0].sourceStart : null;
     const target = locateWall(triggerTime === null ? initial.start : triggerTime - 5);
     const preferred = camera || (live && localStorage.getItem('tsflivecam')) || triggerCam(ev);
     camSel = preferred === '__all' || preferred === 'all' ? 'all'
       : allCameras.includes(preferred) ? preferred : (curClips[target.ix].vids.find(v => v.cam === 'front') || curClips[target.ix].vids[0]).cam;
     showClip(target.ix, target.offset);
+    loadGapEvidence();
     syncTimer = setInterval(tick, 100);
     return true;
   } catch (error) {
@@ -3160,10 +3323,12 @@ function previewStream(video, file, seconds, quality, signal, failed) {
   video.dataset.previewLead = String(quality === '720p' ? PREVIEW_HD_START_SECONDS : PREVIEW_START_SECONDS);
   const readAhead = quality === '720p' ? PREVIEW_HD_READ_AHEAD_SECONDS : 5;
   const source = new MediaSource(), url = URL.createObjectURL(source);
-  let buffer, timer, fetching = null, fetchingIndex = -1, stopped = false;
+  let buffer, timer, fetching = null, stopped = false;
+  let fetchingIndex = -1, fetchingPriority = 2, fetchingSeekRevision = 0;
+  let waitingIndex = -1, waitingSeekRevision = -1, waitingSince = 0;
   let finalPartEnd = 0;
   const total = Math.max(1, Math.ceil((file.duration - .08) / seconds));
-  const position = () => video.dataset.positioning ? Number(video.dataset.seekTarget) : video.currentTime;
+  const position = () => video.dataset.positioning || video.seeking ? Number(video.dataset.seekTarget) : video.currentTime;
   const indexAt = pos => Math.min(total - 1, Math.max(0, Math.floor(pos / seconds)));
   const stop = () => {
     stopped = true;
@@ -3175,6 +3340,7 @@ function previewStream(video, file, seconds, quality, signal, failed) {
   async function fill() {
     if (stopped || !buffer) return;
     if (editingSeek) {
+      waitingIndex = -1;
       if (fetching) fetching.abort();
       return;
     }
@@ -3186,6 +3352,13 @@ function previewStream(video, file, seconds, quality, signal, failed) {
       source.endOfStream();
     }
     const at = position();
+    const synchronizing = camSel === 'all' && overviewPosition !== null;
+    if (wantedPlay && synchronizing && hasPreviewLead(video, at)) {
+      // Let the lagging cameras finish the shared recovery before reading farther.
+      waitingIndex = -1;
+      if (fetching) fetching.abort();
+      return;
+    }
     if (finalPartEnd && at >= finalPartEnd && buffer.buffered.length &&
         buffer.buffered.end(buffer.buffered.length - 1) >= finalPartEnd - .001) return;
     let index = indexAt(at);
@@ -3193,40 +3366,67 @@ function previewStream(video, file, seconds, quality, signal, failed) {
       const end = buffer.buffered.end(i);
       // The buffered end is exclusive. A paused seek onto that boundary needs
       // the next part, even when it is within the normal timestamp tolerance.
-      if (buffer.buffered.start(i) > at + .045 || end <= at) continue;
-      if (!wantedPlay || end - at >= readAhead * baseRate || end >= file.duration - .045) return;
+      if (buffer.buffered.start(i) > bufferedPosition(video, at) || end <= at) continue;
+      if (!wantedPlay || end - at >= readAhead * baseRate || end >= file.duration - .045) {
+        waitingIndex = -1;
+        if (fetching) fetching.abort();
+        return;
+      }
       index = Math.max(index, Math.round(end / seconds));
       break;
     }
     if (index >= total) return;
+    const ahead = index > indexAt(at);
+    const recovering = !!video.dataset.startBuffer || synchronizing;
+    const prime = wantedPlay && recovering && !hasPreviewLead(video, at);
+    const priority = !ahead ? 0 : prime ? 1 : 2;
+    const seekRevision = Number(video.dataset.seekRevision) || 0;
     if (fetching) {
-      if (fetchingIndex !== index && (fetchingIndex < indexAt(at) || fetchingIndex > indexAt(at) + 1)) fetching.abort();
+      if (fetchingIndex === index && (seekRevision !== fetchingSeekRevision || recovering) && priority < fetchingPriority ||
+          fetchingIndex !== index && (fetchingIndex < indexAt(at) || fetchingIndex > indexAt(at) + 1)) fetching.abort();
       return;
     }
     const request = new AbortController();
-    fetching = request; fetchingIndex = index;
+    fetching = request; fetchingIndex = index; fetchingPriority = priority; fetchingSeekRevision = seekRevision;
+    if (waitingIndex !== index || waitingSeekRevision !== seekRevision) {
+      waitingIndex = index; waitingSeekRevision = seekRevision; waitingSince = performance.now();
+    }
+    let timedOut = false;
+    const remaining = Math.max(0, 30000 - (performance.now() - waitingSince));
+    const timeout = setTimeout(() => { timedOut = true; request.abort(); }, remaining);
     try {
       params.set('part', String(index));
-      params.set('ahead', index > indexAt(at) ? '1' : '0');
-      if (wantedPlay && video.dataset.startBuffer && video.dataset.previewLead) params.set('prime', '1');
+      params.set('ahead', ahead ? '1' : '0');
+      if (prime) params.set('prime', '1');
       else params.delete('prime');
       const response = await fetch('/api/playback-preview/part.mp4?' + params, {signal:request.signal});
-      if (response.status === 503) return;
+      if (response.status === 503) {
+        if (performance.now() - waitingSince > 30000) throw Error('preview timeout');
+        return;
+      }
       if (!response.ok) throw Error('preview part');
       const data = await response.arrayBuffer();
       if (request.signal.aborted || signal.aborted) return;
       buffer.timestampOffset = index * seconds;
       buffer.appendBuffer(data);
+      waitingIndex = -1;
       buffer.addEventListener('updateend', () => {
         if (signal.aborted) return;
+        const target = position(), playable = bufferedPosition(video, target);
+        if (playable > target && !video.dataset.positioning) {
+          video.dataset.seekTarget = String(playable);
+          video.currentTime = playable;
+        }
         if (index + 1 === total && buffer.buffered.length) {
           finalPartEnd = buffer.buffered.end(buffer.buffered.length - 1);
         }
         fill();
       }, {once:true});
     } catch (e) {
-      if (!request.signal.aborted && !signal.aborted) { stop(); failed(); }
+      if (request.signal.aborted && !timedOut) waitingIndex = -1;
+      if ((!request.signal.aborted || timedOut) && !signal.aborted) { stop(); failed(); }
     } finally {
+      clearTimeout(timeout);
       if (fetching === request) fetching = null;
     }
   }
@@ -3365,10 +3565,11 @@ function syncOverview(videos) {
       Math.max(...times) - Math.min(...times) > .15) holdOverview();
   if (overviewPosition === null) return true;
   for (const v of playing) {
+    const target = bufferedPosition(v, overviewPosition);
     if (v.readyState >= 1 && !v.dataset.positioning && !v.seeking &&
-        Math.abs(v.currentTime - overviewPosition) > .04) {
-      v.dataset.seekTarget = String(overviewPosition);
-      v.currentTime = overviewPosition;
+        (Math.abs(v.currentTime - target) > .04 || v.currentTime < target && target !== overviewPosition)) {
+      v.dataset.seekTarget = String(target);
+      v.currentTime = target;
     }
   }
   if (playing.some(v => v.error || v.dataset.loadFailed || v.seeking || v.dataset.positioning ||
@@ -3428,8 +3629,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false)
       const group = currentClip();
       if (!videoDuration(file)) {
         file.duration = length;
-        const next = curClips[curClipIx + 1];
-        group.length = Math.min(next ? next.start - group.start : Infinity, Math.max(...group.vids.map(videoDuration)));
+        arrangeTimeline(curClips, group);
         drawTimeline();
       }
       // A pending camera may have been scrubbed backwards since it was mounted.
@@ -3446,7 +3646,8 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false)
     if (!v.dataset.outside && (!v.dataset.startBuffer || !wantedPlay)) status.hidden = true;
   };
   v.onwaiting = () => {
-    if (!wantedPlay) return;
+    // A queued waiting event can arrive after decoding recovered or the clip changed.
+    if (generation !== renderId || !wantedPlay || v.readyState >= 3) return;
     if (camSel === 'all') holdOverview();
     if (v.dataset.startBuffer || (v.dataset.mse && v.seeking)) return;
     status.textContent = '缓冲中…'; status.hidden = false;
@@ -3572,7 +3773,7 @@ function renderInfo() {
 function renderSegmentButtons() {
   const bar = byId('clipbar'); bar.replaceChildren();
   for (const [i, clip] of curClips.entries()) {
-    const button = document.createElement('button'); button.textContent = wallLabel(clip.start);
+    const button = document.createElement('button'); button.textContent = wallLabel(clip.sourceStart);
     button.classList.toggle('on', i === curClipIx); button.onclick = () => seekWall(clip.start); bar.append(button);
   }
 }
@@ -3584,17 +3785,25 @@ function timelineGaps() {
   const cameras = camSel === 'all' ? allCameras : [camSel];
   const missing = [];
   for (const cam of cameras) {
-    let coveredUntil = start;
-    for (const group of curClips) {
+    let coveredUntil = start, previousIndex = -1;
+    for (const [index, group] of curClips.entries()) {
       const file = group.vids.find(v => v.cam === cam);
       if (!file) continue;
       // Match the clip boundaries and camera availability used by seekWall/mountCell.
       const length = Math.min(group.length, videoDuration(file) || group.length);
       if (length <= 0) continue;
-      if (group.start - coveredUntil > .5 + 1e-6) {
-        missing.push({start: coveredUntil, end: group.start, cam});
+      const gap = group.start - coveredUntil;
+      const evidence = file.gap_before;
+      const previous = curClips[previousIndex];
+      const omittedClip = index > previousIndex + 1;
+      const known = evidence && evidence.previous === previous?.key;
+      const confirmed = omittedClip || (known ? evidence.minimum > .5 : gap > 1.5);
+      if (gap > .5 + 1e-6 && confirmed) {
+        const reported = known && evidence.basis === 'sequence' ? evidence.seconds : gap;
+        missing.push({start: coveredUntil, end: group.start, cam, reported});
       }
       coveredUntil = Math.max(coveredUntil, group.start + length);
+      previousIndex = index;
     }
     if (end - coveredUntil > .5 + 1e-6) missing.push({start: coveredUntil, end, cam});
   }
@@ -3607,7 +3816,8 @@ function timelineGaps() {
       gaps.push(gap);
     }
     gap.end = Math.max(gap.end, interval.end);
-    gap.cameras.set(interval.cam, (gap.cameras.get(interval.cam) || 0) + interval.end - interval.start);
+    gap.cameras.set(interval.cam, (gap.cameras.get(interval.cam) || 0) +
+      (interval.reported ?? interval.end - interval.start));
   }
   return gaps.map(gap => ({start: gap.start, end: gap.end, seconds: gap.end - gap.start,
     label: cameras.filter(cam => gap.cameras.has(cam)).map(cam =>
@@ -3635,12 +3845,16 @@ function drawTimeline() {
   };
   timelineGaps().forEach(gap => mark(gap.start, gap.seconds, 'gap', gap.label));
   const trigger = byId('trigger-marker');
+  if (triggerSource) {
+    const clip = curClips.find(group => group.key === triggerSource.key);
+    triggerTime = clip ? clip.start + triggerSource.offset : null;
+  }
   trigger.hidden = triggerTime === null;
   if (triggerTime !== null) {
-    trigger.textContent = '◆ ' + wallLabel(triggerTime) + ' 触发';
+    trigger.textContent = '◆ ' + wallLabel(recordingTime(triggerTime)) + ' 触发';
     mark(triggerTime, 0, 'trigger');
   }
-  byId('track-end').textContent = wallLabel(last.start + last.length);
+  byId('track-end').textContent = wallLabel(last.sourceStart + last.length);
 }
 
 function timelineGapAt(clientX) {
@@ -3689,6 +3903,7 @@ function loadTelemetry(url, meta) {
       TEL = d;
       p.classList.add('show');
       renderHud(d.frames[0]);
+      layoutPlayer();
       // 事件信息已搬到上方遥测面板, 下方卡片去掉重复项
       ['time', 'city', 'street', 'coord', 'camera'].forEach(k => {
         const el = document.querySelector('#ic-rows > div[data-k="' + k + '"]');
@@ -3959,6 +4174,7 @@ function addLiveCameras(previous) {
 
 async function liveTick(force = true) {
   if (!liveMode) return;
+  if (editingSeek) { liveDirty = true; return; }
   if (liveReading) { if (force) liveDirty = true; return; }
   const ticket = sessionId;
   liveReading = true;
@@ -3973,6 +4189,7 @@ async function liveTick(force = true) {
     const groups = await fetchTimeline('RecentClips', '', indexRequest.signal);
     if (ticket === sessionId) liveSignature = signature;
     if (ticket !== sessionId || !groups.length) return;
+    if (editingSeek) { liveDirty = true; return; }
     const recentEvents = new Map(groups.map(c => [c.event.name, c.event]));
     data.RecentClips = [...recentEvents.values()].reverse();
     showLibrary(cur);
@@ -3985,9 +4202,16 @@ async function liveTick(force = true) {
     }
     const current = currentClip();
     const index = groups.findIndex(c => c.key === current.key);
+    const anchor = index >= 0 ? groups[index] : groups.find(c => c.sourceStart > current.sourceStart);
+    if (anchor) {
+      const fixedStart = index >= 0 ? current.start : current.start + current.length +
+        Math.max(0, anchor.sourceStart - current.sourceStart - current.length);
+      const shift = fixedStart - anchor.start;
+      groups.forEach(group => { group.start += shift; });
+    }
     // A recording can expire while its last buffered frames are still playing.
     if (index < 0) {
-      const newer = groups.filter(c => c.start > current.start);
+      const newer = groups.filter(c => c.sourceStart > current.sourceStart);
       curClips = [current, ...newer]; curClipIx = 0;
     } else { curClips = groups; curClipIx = index; }
     const addedCamera = allCameras.join(',');
@@ -4008,6 +4232,7 @@ async function liveTick(force = true) {
         if (!addLiveCameras(current)) showClip(curClipIx, playbackOffset());
       }
     }
+    loadGapEvidence();
   } catch (error) {
     if (ticket === sessionId) byId('lv-status').textContent = '更新暂不可用';
   } finally {
@@ -4358,8 +4583,9 @@ function updateControls() {
   if (!editingSeek) {
     byId('seek').value = wall - curClips[0].start;
     byId('track-bands').style.setProperty('--played', byId('seek').value / byId('seek').max * 100 + '%');
-    byId('ptime').textContent = wallLabel(wall);
-    byId('seek').setAttribute('aria-valuetext', wallLabel(wall));
+    const label = wallLabel(currentClip().sourceStart + clipOffset);
+    byId('ptime').textContent = label;
+    byId('seek').setAttribute('aria-valuetext', label);
   }
   if (liveMode) {
     byId('lv-status').textContent = followLatest ? (atEnd ? '等待新录像' : '跟随最新') : '回看中';
@@ -4399,6 +4625,7 @@ function seekWall(target, direction = 1) {
     }
     if (camSel === 'all' && overviewPosition !== null) overviewPosition = offset;
     videos.forEach(v => {
+      v.dataset.seekRevision = String((Number(v.dataset.seekRevision) || 0) + 1);
       v.dataset.seekTarget = String(offset);
       if (v.readyState < 1 || v.dataset.positioning) return;
       const status = v.parentElement.querySelector('.cload');
@@ -4408,7 +4635,9 @@ function seekWall(target, direction = 1) {
         status.classList.add('buffering');
         status.textContent = '缓冲中…';
       } else delete v.dataset.startBuffer;
-      v.currentTime = Math.min(offset, v.duration);
+      const target = bufferedPosition(v, Math.min(offset, v.duration));
+      v.dataset.seekTarget = String(target);
+      v.currentTime = target;
       status.hidden = !v.dataset.startBuffer;
       if (wantedPlay) tryPlay(v);
     });
@@ -4458,6 +4687,7 @@ function tick() {
         const target = Math.min(clipOffset, v.duration || clipOffset);
         if (v.dataset.mse ? hasPreviewLead(v, target) : (!v.dataset.parts || hasBufferedTime(v, target))) {
           v.currentTime = target;
+          v.dataset.seekTarget = String(target);
         }
       }
       v.playbackRate = baseRate * (Math.abs(diff) > 0.06 && Math.abs(diff) <= 0.45 ? 1 - diff * 0.2 : 1);
@@ -4520,12 +4750,16 @@ function closePlayback() {
   liveStream = null; liveDirty = false; liveSignature = '';
   if (indexRequest) indexRequest.abort();
   if (clipRequest) clipRequest.abort();
+  if (gapRequest) gapRequest.abort();
+  gapSignature = ''; gapEvidence.clear();
   clearInterval(syncTimer); clearInterval(liveTimer);
   liveReading = false; atEnd = false; wantedPlay = false; editingSeek = false; overviewPosition = null;
   resetPlaybackClock();
   activeVideos().forEach(v => { v.onended = v.onerror = null; releaseVideo(v); });
   dropPrefetch();
-  cur = null; curClips = []; triggerTime = null; TEL = null;
+  cur = null; curClips = []; triggerTime = null; triggerSource = null; TEL = null;
+  playerRecording = null;
+  updateRecordingActions();
   seekPointerStart = null; byId('seek').removeAttribute('title');
   byId('cambar').replaceChildren(); byId('track-bands').replaceChildren();
   byId('ic-rows').replaceChildren(); byId('ic-rows').classList.remove('open');
@@ -4576,20 +4810,26 @@ byId('seek').onpointerup = event => {
   }
   seekPointerStart = null;
 };
-window.addEventListener('pointerup', () => { editingSeek = false; });
-window.addEventListener('pointercancel', () => { editingSeek = false; seekPointerStart = null; });
+function finishSeek() {
+  editingSeek = false;
+  // Flush a refresh deferred during the gesture, including manual-only live mode.
+  setTimeout(() => { if (liveMode && liveDirty && !editingSeek) liveTick(); }, 0);
+}
+window.addEventListener('pointerup', finishSeek);
+window.addEventListener('pointercancel', () => { finishSeek(); seekPointerStart = null; });
 byId('seek').oninput = function() {
   if (!curClips.length) return;
   editingSeek = true;
   byId('track-bands').style.setProperty('--played', this.value / this.max * 100 + '%');
-  const time = wallLabel(curClips[0].start + Number(this.value));
+  const time = wallLabel(recordingTime(curClips[0].start + Number(this.value)));
   byId('ptime').textContent = time; this.setAttribute('aria-valuetext', time);
 };
 byId('seek').onchange = function() {
   editingSeek = false;
   if (curClips.length) seekWall(curClips[0].start + Number(this.value));
+  finishSeek();
 };
-byId('seek').onblur = () => { editingSeek = false; };
+byId('seek').onblur = finishSeek;
 document.addEventListener('fullscreenchange', () => requestAnimationFrame(layoutPlayer));
 byId('screenbtn').onclick = async () => {
   const player = byId('player');
@@ -4643,8 +4883,8 @@ function stab(which) {
 const STORAGE_HELP = {
   total: '设备识别到的文件系统容量。可分配空间已扣除其他文件和文件系统保留量。1 GiB = 1024³ 字节，通常小于存储卡包装上的 GB 数值。',
   usb: '车机可用的录像 U 盘容量，支持 1～128 GiB。调整会清空车机 U 盘中的全部内容，盒子归档保留；期间车机暂停录像。',
-  archive: '哨兵、手动保存、最近一小时和行驶归档共用的容量上限，不代表已经占用的空间。超限后按现有规则清理旧录像，正在写入和受保护片段可能延后清理。',
-  drive: '行驶归档的容量上限，已包含在归档总容量内。超限时从最旧行程开始清理，保留最新片段。',
+  archive: '哨兵、手动保存、最近一小时和行车记录共用的容量上限，不代表已经占用的空间。超限后按现有规则清理旧录像，正在写入和受保护片段可能延后清理。',
+  drive: '行车记录的容量上限，已包含在归档总容量内。超限时从最旧行程开始清理，保留最新片段。',
   reserve: '空间不足时，希望清理后恢复的空闲容量，不创建独立分区。增大此值可能使旧归档更早被清理。',
   minimum: '存储卡空闲低于此值时暂停新增同步，等待清理释放空间。这条保护线不另占容量，不能高于安全预留空间。'
 };
@@ -4718,7 +4958,7 @@ function storageRenderAllocation() {
   }
   document.getElementById('storage-bar').setAttribute('aria-label', '容量分配：车机 U 盘 ' + values.usb + '，盒子归档 ' + values.archive + '，安全预留 ' + values.reserve + '，缓存预算 ' + values.cache + '，未分配 ' + values.free.toFixed(1) + ' GiB');
   let message = '';
-  if (values.drive > values.archive) message = '行驶归档上限不能超过归档总上限';
+  if (values.drive > values.archive) message = '行车记录上限不能超过归档总上限';
   else if (values.minimum > values.reserve) message = '暂停同步保护线不能高于安全预留';
   else if (allocated > budget) message = '超过可分配容量 ' + (allocated - budget).toFixed(1) + ' GiB';
   budgetText.dataset.error = String(Boolean(message));
@@ -4782,7 +5022,7 @@ async function storageSave() {
     let result = await storageFetch('/api/storage', body);
     if (result.confirm) {
       let message = result.msg;
-      if (result.archive_over_gib || result.drive_over_gib) message += '\n当前总归档超出 ' + result.archive_over_gib + ' GiB，行驶归档超出 ' + result.drive_over_gib + ' GiB（包含在总量内）。';
+      if (result.archive_over_gib || result.drive_over_gib) message += '\n当前总归档超出 ' + result.archive_over_gib + ' GiB，行车记录超出 ' + result.drive_over_gib + ' GiB（包含在总量内）。';
       if (!confirm(message)) { storageMessage('已取消'); return; }
       result = await storageFetch('/api/storage', {...body, confirmed:true});
     }
@@ -5571,8 +5811,11 @@ async function refreshFiles(dir) {
 async function delFile(p) {
   if (!confirm('删除 ' + (area === 'usb' ? 'U盘/' : '') + p + ' ?')) return;
   const url = area === 'usb' ? '/api/usb?path=' : '/api/file?path=';
-  await fetch(url + encodeURIComponent(p), { method: 'DELETE' });
-  toast('已删除'); refreshFiles();
+  try {
+    const result = await (await fetch(url + encodeURIComponent(p), { method: 'DELETE' })).json();
+    toast(result.ok ? '已删除' : result.msg || '删除失败');
+    if (result.ok) refreshFiles();
+  } catch (error) { toast('删除结果未确认，请刷新后查看'); }
 }
 document.getElementById('anyfile-file').onchange = async function () {
   const url = area === 'usb' ? '/api/upload/usb' : '/api/upload/file';
@@ -5665,6 +5908,11 @@ def drive_groups(events):
 
 def list_events(category=None, event=None, durations=False, trips=False):
     out = {}
+    try:
+        locks = recording_locks()
+        lock_unknown = False
+    except ValueError:
+        locks, lock_unknown = set(), True
     for cat in ([category] if category in CATS else CATS):
         base = os.path.join(ARCHIVE, cat)
         events = []
@@ -5689,6 +5937,7 @@ def list_events(category=None, event=None, durations=False, trips=False):
                             total += stat.st_size
                             if durations or cat == "DriveClips":
                                 vids[-1]["duration"] = movie_duration(path, stat.st_size, stat.st_mtime_ns)
+                                vids[-1]["revision"] = "%d:%d" % (stat.st_size, stat.st_mtime_ns)
                         except OSError:
                             pass
                 meta = {}
@@ -5699,7 +5948,8 @@ def list_events(category=None, event=None, durations=False, trips=False):
                             meta = json.load(jf)
                     except Exception:
                         meta = {}
-                events.append({"name": name, "videos": vids, "size": total, "meta": meta})
+                events.append({"name": name, "videos": vids, "size": total, "meta": meta,
+                               "locked": cat + "/" + name in locks, "lock_unknown": lock_unknown})
         if cat == "DriveClips" and trips:
             summaries = []
             for group in drive_groups(events):
@@ -5708,6 +5958,8 @@ def list_events(category=None, event=None, durations=False, trips=False):
                                   "videos": [video for member in members for video in member["videos"]],
                                   "size": sum(member["size"] for member in members),
                                   "clips": [member["name"] for member in members],
+                                  "locked": any(member["locked"] for member in members),
+                                  "lock_unknown": lock_unknown,
                                   "end": group["end"].strftime("%Y-%m-%d_%H-%M-%S") if group["end"] else ""})
             events = summaries
         out[cat] = events
@@ -5725,8 +5977,9 @@ def recording_gap(before, after, interval, duration):
         if missing >= 0 and max(first_step, last_step) <= min(first_step, last_step) * 1.2:
             seconds = missing * (first_step + last_step) / 2
             # Filenames have one-second resolution. Reject resets, pauses and unrelated recordings.
-            if abs(seconds - clock_gap) <= 1 + max(first_step, last_step) * 2:
-                return {"basis": "sequence", "seconds": seconds, "minimum": seconds,
+            if seconds <= 2 and abs(seconds - clock_gap) <= 1 + max(first_step, last_step) * 2:
+                minimum = max(0, missing * min(first_step, last_step) - 2 * max(first_step, last_step))
+                return {"basis": "sequence", "seconds": seconds, "minimum": minimum,
                         "missing_frames": missing}
     minimum = clock_gap - 1
     if minimum > .5:
@@ -5734,10 +5987,15 @@ def recording_gap(before, after, interval, duration):
     return {"basis": "unknown"}
 
 
-def annotate_timeline_gaps(events):
+TIMELINE_GAP_LOCK = threading.Lock()
+
+
+def annotate_timeline_gaps(events, connected=lambda: True):
     previous = {}
     videos = sorted((video for event in events for video in event["videos"]), key=lambda video: video["f"])
     for video in videos:
+        if not connected():
+            return
         key = video["f"][:19]
         start = _ev_dt(key)
         if not start:
@@ -6302,6 +6560,112 @@ def usb_real(p):
 
 
 # ---------- 文件管理器: 批量操作 (多选删除/移动/复制/重命名) ----------
+def recording_locks():
+    try:
+        with open(os.path.join(ARCHIVE, ".recording-locks.json"), encoding="utf-8") as stream:
+            values = json.load(stream)
+        if not isinstance(values, list) or not all(
+                isinstance(key, str) and len(key.split('/')) == 2
+                and key.split('/')[0] in ("SentryClips", "SavedClips", "DriveClips")
+                and _fm_name(key.split('/')[1]) for key in values):
+            raise ValueError()
+        return set(values)
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError):
+        raise ValueError("无法读取录像锁定状态")
+
+
+def recording_action(body):
+    """Manage the exact event/trip the user saw, serialized with quota cleanup."""
+    if not isinstance(body, dict):
+        raise ValueError("参数错误")
+    cat, name, action = (body.get(key) for key in ("cat", "event", "action"))
+    if cat not in ("SentryClips", "SavedClips", "DriveClips") or action not in ("lock", "delete"):
+        raise ValueError("此录像不支持该操作")
+    if not isinstance(name, str) or not _fm_name(name):
+        raise ValueError("录像无效")
+    with _storage_edit_lock:
+        if storage_busy():
+            raise ValueError("正在调整存储容量，请稍后重试")
+        events = list_events(cat, trips=True)[cat]
+        event = next((item for item in events if item["name"] == name), None)
+        if not event:
+            raise ValueError("录像不存在，请刷新列表")
+        names = event.get("clips", [name])
+        if body.get("clips") != names:
+            raise ValueError("录像片段已变化，请重新打开后操作")
+        paths = [os.path.join(ARCHIVE, cat, item) for item in names]
+        if any(os.path.realpath(path) != os.path.abspath(path) for path in paths):
+            raise ValueError("录像路径无效")
+        keys = {cat + '/' + item for item in names}
+        locks = recording_locks()
+        if action == "lock":
+            locked = body.get("locked")
+            if not isinstance(locked, bool):
+                raise ValueError("锁定参数错误")
+            locks = locks | keys if locked else locks - keys
+            storage_allocation.save(sorted(locks), os.path.join(ARCHIVE, ".recording-locks.json"))
+            return dict(ok=True, locked=locked, msg="已锁定" if locked else "已解锁")
+        if locks & keys:
+            raise ValueError("请先解锁录像")
+        # The synchronizer reads tombstones inside its shared USB lock. Taking
+        # the exclusive lock prevents an in-flight copy from reviving deletion.
+        with usb_lock:
+            if usb_attached or _usb_flock_fd is not None or not _acquire_usb_flock():
+                raise ValueError("录像正在同步，请稍后重试")
+            done = 0
+            try:
+                for item in names:
+                    if not _tombstone(cat, item):
+                        raise OSError("无法保存删除状态")
+                for path in paths:
+                    shutil.rmtree(path)
+                    done += 1
+                storage_allocation.sync_directory(os.path.join(ARCHIVE, cat))
+                return dict(ok=True, done=done, msg="已删除")
+            except OSError:
+                return dict(ok=False, done=done, msg="删除未完成，请刷新后重试")
+            finally:
+                _release_usb_flock()
+
+
+def check_recording_write(paths):
+    """Shared by all archive file mutations; callers hold _storage_edit_lock."""
+    protected = [os.path.realpath(os.path.join(ARCHIVE, key)) for key in recording_locks()]
+    protected.extend(os.path.realpath(os.path.join(ARCHIVE, name)) for name in ('.recording-locks.json', '.pruned'))
+    for path in paths:
+        source = os.path.realpath(path)
+        if any(source == locked or source.startswith(locked + os.sep) or locked.startswith(source + os.sep)
+               for locked in protected):
+            raise ValueError("请先解锁录像")
+
+
+def archive_upload(directory, name, data):
+    with _storage_edit_lock:
+        destination = os.path.join(directory, name)
+        check_recording_write([destination])
+        os.makedirs(directory, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix='.upload-', dir=directory)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            # Do not truncate an inode also linked from a protected drive trip.
+            os.replace(temporary, destination)
+            storage_allocation.sync_directory(directory)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+
+
+def archive_delete_file(path):
+    with _storage_edit_lock:
+        check_recording_write([path])
+        os.remove(path)
+
+
 # 清空 TeslaCam 时保留这几个直属目录, 车机继续录制时会直接往里写
 FM_KEEP_ROOTS = ("RecentClips", "SavedClips", "SentryClips")
 
@@ -6425,6 +6789,11 @@ def fm_action(area, op, items, dest, name):
         srcs.append(rp)
     # 父目录先于子项处理时子项会消失, 按深度降序删更稳
     srcs.sort(key=lambda x: x.count(os.sep), reverse=True)
+    if area == "archive" and op in ("delete", "move", "rename"):
+        try:
+            check_recording_write(srcs)
+        except ValueError as exc:
+            return False, str(exc), 0, [], {}
     done, failed = 0, []
 
     def fail(s, why):
@@ -6471,6 +6840,11 @@ def fm_action(area, op, items, dest, name):
         dd = _fm_dest_dir(area, dest, root)
         if not dd:
             return False, "目标目录不存在或不在允许范围内", 0, [], {}
+        if area == "archive":
+            try:
+                check_recording_write([os.path.join(dd, os.path.basename(source)) for source in srcs])
+            except ValueError as exc:
+                return False, str(exc), 0, [], {}
         verb = "移动" if op == "move" else "复制"
         for s in srcs:
             d = os.path.join(dd, os.path.basename(s))
@@ -7202,19 +7576,20 @@ class DriveArchive:
                 self.records = {}
         except (OSError, ValueError):
             self.records = {}
-        self.pruned_before = ""
-        try:
-            with open(PRUNED_FILE, encoding="utf-8") as stream:
-                for line in stream:
-                    category, _, name = line.strip().partition("/")
-                    if category == "DriveClips" and len(name) == 19 and _ev_dt(name):
-                        self.pruned_before = max(self.pruned_before, name)
-        except FileNotFoundError:
-            pass
         self.limit_reported = False
 
     def rotate(self, retained, used):
         """优先整段行程淘汰；单次长行程超过配额时，从最早的分钟片段开始清理。"""
+        locks = recording_locks()
+        if any(key.startswith('DriveClips/') for key in locks):
+            expanded = set(locks)
+            for trip in drive_groups(list_events("DriveClips")["DriveClips"]):
+                keys = {'DriveClips/' + event['name'] for event in trip['events']}
+                if keys & locks:
+                    expanded.update(keys)
+            if expanded != locks:
+                storage_allocation.save(sorted(expanded), os.path.join(ARCHIVE, '.recording-locks.json'))
+                locks = expanded
         limit = DRIVE_MAX_GB * (1 << 30)
         if limit <= 0 or used <= limit:
             return used
@@ -7232,23 +7607,29 @@ class DriveArchive:
             candidates = trip["events"][:-1] if newest_trip else trip["events"]
             for event in candidates:
                 name = event["name"]
+                if "DriveClips/" + name in locks:
+                    continue
                 path = os.path.join(retained, name)
                 size = _dir_size(path)
                 if not _tombstone("DriveClips", name):
-                    raise OSError("无法记录行驶归档清理状态")
-                self.pruned_before = max(self.pruned_before, name)
+                    raise OSError("无法记录行车记录清理状态")
                 shutil.rmtree(path)
                 used -= size
                 removed += 1
                 if newest_trip and used <= limit:
                     break
         if removed:
-            print("行驶归档已清理 %d 个旧片段" % removed, flush=True)
+            print("行车记录已清理 %d 个旧片段" % removed, flush=True)
         return used
 
     def review(self):
         recent = os.path.join(ARCHIVE, "RecentClips")
         retained = os.path.join(ARCHIVE, "DriveClips")
+        try:
+            with open(PRUNED_FILE, encoding="utf-8") as stream:
+                pruned = {line.strip() for line in stream}
+        except FileNotFoundError:
+            pruned = set()
         os.makedirs(retained, exist_ok=True)
         names = sorted(n for n in os.listdir(recent)
                        if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", n) and _ev_dt(n))
@@ -7277,7 +7658,7 @@ class DriveArchive:
             start = (_ev_dt(name) - datetime.datetime(1970, 1, 1)).total_seconds()
             kind, previous = drive_classify(start, duration, gears, previous)
             records[name] = {"files": signature, "info": [duration, gears], "end": list(previous), "kind": kind}
-            if (kind != "drive" or name <= self.pruned_before
+            if (kind != "drive" or "DriveClips/" + name in pruned
                     or os.path.exists(os.path.join(retained, name))):
                 continue
             size = sum(st.st_size for st in stats)
@@ -7323,7 +7704,7 @@ class DriveArchive:
             finally:
                 os.close(fd)
         if full and not self.limit_reported:
-            print("行驶归档片段超过容量限制", flush=True)
+            print("行车记录片段超过容量限制", flush=True)
         self.limit_reported = full
         if records == self.records:
             return
@@ -7417,6 +7798,7 @@ def _tombstone(cat, ev):
 def roll_box():
     """盒子侧 SentryClips / SavedClips 定期清理 (按天数 + 按体积), 只删盒子归档, 不碰车机 U 盘"""
     n = 0
+    locks = recording_locks()
     for cat in ("SentryClips", "SavedClips"):
         base = os.path.join(ARCHIVE, cat)
         if not os.path.isdir(base):
@@ -7443,7 +7825,7 @@ def roll_box():
         if BOX_KEEP_DAYS > 0:
             cutoff = evs[-1][0] - datetime.timedelta(days=BOX_KEEP_DAYS)
             for dt, e, p, _sz in sized:
-                if dt < cutoff and os.path.isdir(p):
+                if dt < cutoff and os.path.isdir(p) and cat + '/' + e not in locks:
                     if _tombstone(cat, e):
                         shutil.rmtree(p, ignore_errors=True)
                         if not os.path.isdir(p):
@@ -7457,6 +7839,8 @@ def roll_box():
             for dt, e, p, sz in left:
                 if total <= budget:
                     break
+                if cat + '/' + e in locks:
+                    continue
                 if not _tombstone(cat, e):
                     continue
                 shutil.rmtree(p, ignore_errors=True)
@@ -7471,6 +7855,7 @@ def roll_archive_total(recent_ready=True):
     if ARCHIVE_TOTAL_GB <= 0:
         return 0
     rows = []
+    locks = recording_locks()
     now = time.time()
     for cat in ("SentryClips", "SavedClips", "RecentClips"):
         base = os.path.join(ARCHIVE, cat)
@@ -7508,6 +7893,8 @@ def roll_archive_total(recent_ready=True):
         available = free_mb(ARCHIVE)
         if total <= budget and available >= FREE_TARGET_MB:
             break
+        if cat + '/' + e in locks:
+            continue
         # 最近一小时独立滚动，实际可用空间不足时仍允许原有空间兜底。
         if cat == "RecentClips" and (not recent_ready or not sz or available >= FREE_TARGET_MB):
             continue
@@ -7574,7 +7961,7 @@ def disk_guard_cycle(drive):
             recent_ready = True
             roll_recent()
         except Exception as ex:
-            print("行驶归档检查失败: %s" % ex, flush=True)
+            print("行车记录检查失败: %s" % ex, flush=True)
         try:   # 盒子侧哨兵/手动保存归档定期清理 (方案B)
             roll_box()
         except Exception:
@@ -8767,11 +9154,12 @@ _thermal_last = 0
 _thermal_value = None
 _thermal_mode = 0
 _thermal_hold = False
+_thermal_recovering = False
 _thermal_cool_since = None
 
 
 def preview_cores():
-    global _thermal_last, _thermal_value, _thermal_mode, _thermal_hold, _thermal_cool_since
+    global _thermal_last, _thermal_value, _thermal_mode, _thermal_hold, _thermal_recovering, _thermal_cool_since
     with _thermal_lock:
         now = time.monotonic()
         elapsed = now - _thermal_last
@@ -8791,17 +9179,32 @@ def preview_cores():
                   and hot >= 65 and hot - _thermal_value >= 3 * elapsed)
         if hot is None or hot >= 78:
             _thermal_hold = True
+            _thermal_recovering = False
         if _thermal_hold:
-            if hot is not None and hot < 65:
+            if hot is not None and hot < 70:
                 if _thermal_cool_since is None:
                     _thermal_cool_since = now
                 if now - _thermal_cool_since >= 3:
                     _thermal_hold = False
+                    _thermal_recovering = True
                     _thermal_cool_since = None
             else:
                 _thermal_cool_since = None
         if _thermal_hold:
             _thermal_mode = 0
+        elif _thermal_recovering:
+            # Resume at reduced load; require a second stable cool interval before
+            # returning to normal throughput and the existing startup boost.
+            _thermal_mode = 2
+            if hot < 65:
+                if _thermal_cool_since is None:
+                    _thermal_cool_since = now
+                if now - _thermal_cool_since >= 3:
+                    _thermal_recovering = False
+                    _thermal_cool_since = None
+                    _thermal_mode = 3
+            else:
+                _thermal_cool_since = None
         elif hot >= 70 or rising or (_thermal_mode == 2 and hot >= 67):
             _thermal_mode = 2
         else:
@@ -9197,7 +9600,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
     if data:
         return data
     deadline = time.monotonic() + 24
-    priority = 2 if cache_only else int(ahead and not prime)
+    priority = 3 if cache_only else (0 if not ahead else (1 if prime else 2))
     ticket = (priority, object())
     with _part_queue_changed:
         # Visible frames and player read-ahead outrank cache-only work.
@@ -9210,7 +9613,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
             return _part_waiters[0] == ticket
 
     def still_needed():
-        return connected() and (not cache_only or first_in_queue())
+        return connected() and time.monotonic() < deadline and first_in_queue()
 
     USER_TRANS[0] += 1
     try:
@@ -9230,15 +9633,21 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 data = cached()
                 if data:
                     return data
+                cancelled = False
+                def encoding_needed():
+                    nonlocal cancelled
+                    if not still_needed():
+                        cancelled = True
+                    return not cancelled
                 _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead or prime or cache_only,
-                                      still_needed, warm, startup_boost=prime and not ahead)
+                                      encoding_needed, warm, startup_boost=prime)
                 data = cached()
                 if data:
                     if time.monotonic() >= _part_cleanup_at:
                         _part_cleanup_at = time.monotonic() + 30
                         res_cleanup()
                     return data
-                if preview_cores() and still_needed():
+                if not cancelled and preview_cores() and still_needed():
                     raise ValueError("preview encoding failed")
             finally:
                 Q_SEM.release()
@@ -10999,7 +11408,19 @@ class Handler(BaseHTTPRequestHandler):
                 events = ([dict(member, trip=selected["events"][0]["name"]) for member in selected["events"]]
                           if selected else [])
             if query.get("gaps", ["1"])[0] != "0":
-                annotate_timeline_gaps(events)
+                if not TIMELINE_GAP_LOCK.acquire(blocking=False):
+                    self._json({"pending": True}, 202)
+                    return
+                def connected():
+                    try:
+                        readable = select.select([self.connection], [], [], 0)[0]
+                        return not readable or bool(self.connection.recv(1, socket.MSG_PEEK))
+                    except OSError:
+                        return False
+                try:
+                    annotate_timeline_gaps(events, connected)
+                finally:
+                    TIMELINE_GAP_LOCK.release()
             self._json(events)
         elif re.fullmatch(r"/api/(?:playback-preview|sentry-preview)/(?:part\.mp4|part\.ts|index\.m3u8)", path):
             try:
@@ -11375,6 +11796,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._gate():
             return
+        if p == "/api/recording":
+            origin = self.headers.get('Origin')
+            if (self.headers.get('X-TSF-Recording') != '1' or
+                    self.headers.get('Sec-Fetch-Site') == 'cross-site' or
+                    (origin and urllib.parse.urlsplit(origin).netloc != self.headers.get('Host'))):
+                self._json(dict(ok=False, msg='请求来源校验失败'), 403)
+                return
+            try:
+                result = recording_action(self._read_json())
+                self._json(result, 200 if result['ok'] else 409)
+            except (OSError, ValueError, TypeError) as exc:
+                # Validations have stable, user-facing messages; filesystem
+                # failures must not expose device paths or implementation data.
+                self._json(dict(ok=False, msg=str(exc) if isinstance(exc, ValueError) else '操作失败，请稍后重试'), 409)
+            return
         if p in ("/api/storage", "/api/storage/resize"):
             origin = self.headers.get('Origin')
             if (self.headers.get('X-TSF-Storage') != '1' or
@@ -11399,9 +11835,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": "参数错误"}, 400)
                 return
             try:
-                ok, msg, done, failed, extra = fm_action(
-                    str(body.get("area") or ""), str(body.get("op") or ""),
-                    body.get("items") or [], body.get("dest") or "", body.get("name") or "")
+                with _storage_edit_lock:
+                    ok, msg, done, failed, extra = fm_action(
+                        str(body.get("area") or ""), str(body.get("op") or ""),
+                        body.get("items") or [], body.get("dest") or "", body.get("name") or "")
             except Exception as ex:
                 self._json({"ok": False, "msg": "操作失败: %s" % ex}, 500)
                 return
@@ -11772,9 +12209,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not dest_dir:
                 dest_dir = FILES_DIR
-            os.makedirs(dest_dir, exist_ok=True)
-            with open(os.path.join(dest_dir, fn), "wb") as f:
-                f.write(data)
+            try:
+                archive_upload(dest_dir, fn, data)
+            except (OSError, ValueError) as exc:
+                self._json(dict(ok=False, msg=str(exc) if isinstance(exc, ValueError) else '上传失败'), 409)
+                return
             self._json({"ok": True, "msg": f"已上传到 {dest_dir}/{fn} ({len(data)//1024} KB)"})
         elif path == "/api/skin/activate":
             body = self._read_json()
@@ -11846,7 +12285,11 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             fp = safe_archive_path(q.get("path", [""])[0])
             if fp:
-                os.remove(fp)
+                try:
+                    archive_delete_file(fp)
+                except (OSError, ValueError) as exc:
+                    self._json(dict(ok=False, msg=str(exc) if isinstance(exc, ValueError) else '删除失败'), 409)
+                    return
                 self._json({"ok": True})
             else:
                 self._json({"ok": False, "msg": "not found"}, 404)

@@ -107,7 +107,91 @@ class CameraSwitchTest(unittest.TestCase):
 
 
 class PreviewQueueTest(unittest.TestCase):
+    def test_thermal_hold_resumes_gently_without_waiting_for_idle_temperature(self):
+        with tempfile.TemporaryDirectory() as folder:
+            viewer = load_viewer(folder)
+            sensor = Path(folder) / 'temp'
+            now = [10.0]
+            def sample(temperature, seconds=.5):
+                now[0] += seconds
+                sensor.write_text(str(int(temperature * 1000)), encoding='utf-8')
+                return viewer.preview_cores()
+            with (patch.object(viewer, '_thermal_files', [str(sensor)]),
+                  patch.object(viewer.time, 'monotonic', side_effect=lambda: now[0])):
+                self.assertEqual(sample(78.2), 0)
+                for index in range(6):
+                    self.assertEqual(sample(66.5 if index % 2 else 68.9), 0)
+                self.assertEqual(sample(68.2), 2)
+                self.assertFalse(viewer._thermal_hold)
+                for _ in range(8):
+                    self.assertEqual(sample(66.0), 2)
+                for _ in range(6):
+                    self.assertEqual(sample(64.0), 2)
+                self.assertEqual(sample(64.0), 3)
+                self.assertEqual(sample(78.0), 0)
+                sensor.unlink()
+                now[0] += 5
+                self.assertEqual(viewer.preview_cores(), 0, 'missing sensors must retain the hard stop')
+
+    def test_recovery_waits_for_a_continuous_cool_interval(self):
+        with tempfile.TemporaryDirectory() as folder:
+            viewer = load_viewer(folder)
+            sensor = Path(folder) / 'temp'
+            now = [10.0]
+            with (patch.object(viewer, '_thermal_files', [str(sensor)]),
+                  patch.object(viewer.time, 'monotonic', side_effect=lambda: now[0])):
+                for temperature, expected in [(78,0),(69,0),(69,0),(70,0),(69,0),(69,0),(69,0),(69,2)]:
+                    sensor.write_text(str(temperature*1000), encoding='utf-8')
+                    now[0] += 1
+                    self.assertEqual(viewer.preview_cores(), expected)
+
+    def test_cancelled_preemptor_does_not_turn_old_read_ahead_into_an_encoding_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            viewer = load_viewer(folder)
+            source = Path(folder) / '2026-11-19_14-00-00-front.mp4'
+            source.write_bytes(b'source')
+            started = threading.Event()
+            target_connected = threading.Event()
+            target_connected.set()
+            attempts = []
+
+            def encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+                attempts.append(index)
+                if len(attempts) == 1:
+                    started.set()
+                    with viewer._part_queue_changed:
+                        self.assertTrue(viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 2, timeout=3))
+                    self.assertFalse(connected())
+                    target_connected.clear()
+                    with viewer._part_queue_changed:
+                        viewer._part_queue_changed.notify_all()
+                        self.assertTrue(viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 1, timeout=3))
+                    self.assertFalse(connected(), 'cancelled encode must stay cancelled after preemptor leaves')
+                    return
+                Path(f'{prefix}{index}.{transport}').write_bytes(b'preview')
+
+            with (patch.object(viewer, 'preview_cores', return_value=2),
+                  patch.object(viewer, '_encode_preview_parts', side_effect=encode),
+                  ThreadPoolExecutor(max_workers=2) as pool):
+                background = pool.submit(viewer.preview_part, str(source), '360p', 0, 5,
+                                         'mp4', True, lambda: True)
+                self.assertTrue(started.wait(3))
+                target = pool.submit(viewer.preview_part, str(source), '360p', 2, 5,
+                                     'mp4', False, target_connected.is_set)
+                self.assertIsNone(target.result(timeout=4))
+                self.assertEqual(background.result(timeout=4), b'preview')
+                self.assertEqual(attempts, [0, 0])
+
     def test_background_batch_yields_to_a_playback_request_then_resumes(self):
+        self.check_preemption(cache_only=True, prime=False)
+
+    def test_read_ahead_yields_to_another_camera_seek(self):
+        self.check_preemption(cache_only=False, prime=False)
+
+    def test_startup_runway_yields_to_another_camera_first_frame(self):
+        self.check_preemption(cache_only=False, prime=True)
+
+    def check_preemption(self, cache_only, prime):
         with tempfile.TemporaryDirectory() as folder:
             viewer = load_viewer(folder)
             source = Path(folder) / "2026-11-19_14-00-00-front.mp4"
@@ -130,12 +214,12 @@ class PreviewQueueTest(unittest.TestCase):
                   patch.object(viewer, "_encode_preview_parts", side_effect=encode),
                   ThreadPoolExecutor(max_workers=2) as pool):
                 background = pool.submit(viewer.preview_part, str(source), "360p", 0, 2,
-                                         "mp4", True, lambda: True, cache_only=True)
+                                         "mp4", True, lambda: True, cache_only=cache_only, prime=prime)
                 self.assertTrue(background_started.wait(timeout=3))
                 playback = pool.submit(viewer.preview_part, str(source), "360p", 1, 2,
-                                       "mp4", True, lambda: True)
+                                       "mp4", False, lambda: True)
                 self.assertEqual(playback.result(timeout=3), b"part-1")
-                self.assertEqual(background.result(timeout=3), 2)
+                self.assertEqual(background.result(timeout=3), 2 if cache_only else b"part-0")
             self.assertEqual(attempts, [0, 1, 0])
 
 

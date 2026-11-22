@@ -22,7 +22,7 @@ def check(runtime):
         subprocess.run([str(runtime / 'bin' / name), '--version'], check=True, capture_output=True)
     with tempfile.TemporaryDirectory(prefix='f50-runtime-check-') as directory:
         folder = Path(directory)
-        (folder / 'test.srt').write_text('1\n00:00:00,000 --> 00:00:01,000\n行驶录像\n', encoding='utf-8')
+        (folder / 'test.srt').write_text('1\n00:00:00,000 --> 00:00:01,000\n行车记录\n', encoding='utf-8')
         graph = ('[0:v]split=4[a][b][c][d];[a][b][c][d]xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0,'
                  'subtitles=test.srt:fontsdir=' + str(runtime / 'fonts') + '[v]')
         subprocess.run([str(runtime / 'bin/ffmpeg'), '-v', 'error', '-f', 'lavfi', '-i',

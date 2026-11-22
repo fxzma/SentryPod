@@ -77,6 +77,17 @@ class DriveRetentionTest(unittest.TestCase):
             self.assertEqual(self.names(), expected)
         self.assertEqual(expected, ["2026-11-20_09-00-00", "2026-11-20_10-00-00"])
 
+    def test_manual_delete_skips_only_deleted_clip_and_refreshes_running_guard(self):
+        earlier = self.clip('08-00-00')
+        deleted = self.clip('09-00-00')
+        later = self.clip('10-00-00')
+        guard = self.viewer.DriveArchive()
+        self.assertTrue(self.viewer._tombstone('DriveClips', deleted))
+        guard.review()
+        self.assertEqual(self.names(), [earlier, later])
+        self.viewer.DriveArchive().review()
+        self.assertEqual(self.names(), [earlier, later])
+
     def test_long_single_trip_keeps_latest_minutes(self):
         for minute in range(5):
             self.clip("08-%02d-00" % minute)

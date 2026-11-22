@@ -104,6 +104,24 @@ class ClipContinuityTest(unittest.TestCase):
         self.assertEqual(gap['basis'], 'sequence')
         self.assertEqual(gap['seconds'], 0)
 
+    def test_near_threshold_estimate_is_not_a_certain_lower_bound(self):
+        before = self.metadata(first=1000)
+        after = self.metadata('next.mp4', first=1101)
+        gap = self.viewer.recording_gap(before, after, 2, 1.975)
+        self.assertAlmostEqual(gap['seconds'], .525)
+        self.assertLess(gap['minimum'], .5)
+
+    def test_edge_frame_rate_is_not_extrapolated_across_a_long_pause(self):
+        before = self.metadata(first=1000)
+        after = self.metadata('next.mp4', first=2080)
+        gap = self.viewer.recording_gap(before, after, 27, 1.975)
+        self.assertEqual(gap['basis'], 'clock')
+
+    def test_cancelled_scan_stops_before_reading_a_file(self):
+        video = dict(f='2026-11-20_08-00-00-front.mp4',cam='front',url='/media/missing')
+        self.viewer.annotate_timeline_gaps([dict(videos=[video])],connected=lambda:False)
+        self.assertNotIn('gap_before',video)
+
     def test_reset_rate_change_and_recording_pause_are_not_false_sequence_matches(self):
         before = self.metadata(first=1000)
         reset = self.metadata('reset.mp4', first=0)

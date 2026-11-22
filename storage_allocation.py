@@ -31,7 +31,7 @@ def validate_values(values, usb_gib):
     if usb_gib > 128:
         raise ValueError('U 盘容量须在 1～128 GiB 范围内')
     if values['drive_gib'] > values['archive_gib']:
-        raise ValueError('行驶归档容量不能超过归档总容量')
+        raise ValueError('行车记录容量不能超过归档总容量')
     if values['free_min_gib'] > values['free_target_gib']:
         raise ValueError('最低空闲空间不能超过安全预留空间')
     return {name: int(values[name]) for name in FIELDS}
