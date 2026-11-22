@@ -200,7 +200,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.13"
+APP_VERSION = "26.0.14"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2014,11 +2014,12 @@ body.settings-open { overflow:hidden; }
 .system-status strong { display:inline-grid; grid-template-columns:var(--number-width) max-content; color:var(--text); font-weight:500; }
 .system-status strong > :first-child { min-width:0; text-align:right; }
 .system-status strong > :last-child { text-align:left; }
-.system-readings { --number-width:4ch; }
-/* A third integer digit, e.g. 100.0%, can use the gap after the label. */
-:is(#sys-temp,#sys-cpu) { margin-inline-start:.3ch; }
-:is(#sys-temp,#sys-cpu) > :first-child { margin-inline-start:-1ch; }
-#sys-mem { --number-width:3ch; }
+.system-readings { --number-width:3.5ch; font-kerning:none; }
+.system-readings strong > :first-child { margin-inline-start:-.5ch; }
+.system-readings .reading-fraction:not(:empty) { display:inline-block; width:1.5ch; text-align:left; }
+#sys-mem { --number-width:2ch; }
+/* 三位整数借用标签后的间隙，小数部分和单位保持原位。 */
+.system-readings .three-digit { display:inline-block; margin-inline-start:-.66ch; transform:scaleX(.78); transform-origin:right; }
 .play-traffic strong { column-gap:.25em; }
 .play-traffic strong > :first-child { margin-inline-start:-.7ch; }
 .play-traffic { --number-width:6ch; }
@@ -2128,7 +2129,11 @@ body.settings-open { overflow:hidden; }
 </defs></svg>
 <header class="app-header"><h1><img class="blogo" id="blogo" src="/api/brand/logo" alt=""><span id="bname">哨兵一剪梅</span></h1><span class="sub" id="stat"></span>
 <div class="system-status" aria-label="系统状态">
-  <div class="system-readings"><span>温度 <strong id="sys-temp"><span>—</span><span>°C</span></strong></span><span>CPU <strong id="sys-cpu"><span>—</span><span>%</span></strong></span><span id="sys-memory">内存 <strong id="sys-mem"><span>—</span><span>%</span></strong></span></div>
+  <div class="system-readings">
+    <span>温度 <strong id="sys-temp"><span><span>—</span><span class="reading-fraction"></span></span><span>°C</span></strong></span>
+    <span>CPU <strong id="sys-cpu"><span><span>—</span><span class="reading-fraction"></span></span><span>%</span></strong></span>
+    <span id="sys-memory">内存 <strong id="sys-mem"><span><span>—</span></span><span>%</span></strong></span>
+  </div>
   <div class="play-traffic"><span title="视频接收速度"><span aria-hidden="true">↓</span><span class="visually-hidden">视频接收速度</span> <strong id="play-rate"><span>0.00</span><span> MB/s</span></strong></span><span title="本次累计"><span aria-hidden="true">Σ</span><span class="visually-hidden">本次累计</span> <strong id="play-bytes"><span>0.00</span><span> GB</span></strong></span></div>
 </div>
 <nav class="tabs" id="tabs" aria-label="录像分类"></nav><button id="theme" title="主题: 自动/浅色/深色" onclick="cycleTheme()"><svg class="ic"><use href="#i-theme"/></svg></button><button id="gear" title="设置" aria-expanded="false" aria-controls="panel"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button></header>
@@ -2842,13 +2847,22 @@ function setTrafficValue(id, bytes) {
   const bytesPerUnit = id === 'play-rate' ? 1024 ** 2 : 1024 ** 3;
   setMetric(id, (bytes / bytesPerUnit).toFixed(2));
 }
+function setSystemReading(id, value, decimals) {
+  const cell = byId(id).firstElementChild;
+  const text = Number.isFinite(value) ? value.toFixed(decimals) : '—';
+  if (cell.textContent === text) return;
+  const [integer, fraction] = text.split('.');
+  cell.firstElementChild.textContent = integer;
+  cell.firstElementChild.classList.toggle('three-digit', integer.length === 3);
+  if (decimals) cell.lastElementChild.textContent = fraction ? '.' + fraction : '';
+}
 function updateSystemStatus(sys) {
   const temp = sys?.cpu_temp, cpu = sys?.cpu_pct;
-  setMetric('sys-temp', Number.isFinite(temp) ? temp.toFixed(1) : null);
+  setSystemReading('sys-temp', temp, 1);
   byId('sys-temp').classList.toggle('hot', temp > 70);
-  setMetric('sys-cpu', Number.isFinite(cpu) ? cpu.toFixed(1) : null);
+  setSystemReading('sys-cpu', cpu, 1);
   const validMemory = sys && sys.mem_total > 0;
-  setMetric('sys-mem', validMemory ? Math.round(sys.mem_used / sys.mem_total * 100) : null);
+  setSystemReading('sys-mem', validMemory ? sys.mem_used / sys.mem_total * 100 : null, 0);
   byId('sys-memory').title = validMemory ? Math.round(sys.mem_used / 1048576) + ' / ' + Math.round(sys.mem_total / 1048576) + ' MB' : '';
 }
 async function refreshLive() {

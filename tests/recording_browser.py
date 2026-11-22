@@ -20,7 +20,7 @@ def check_status_stability(page):
         const header = document.querySelector('.app-header');
         const fields = [...header.querySelectorAll('.system-status strong')];
         const cells = fields.flatMap(f => [f.firstElementChild, f.lastElementChild]);
-        const saved = cells.map(el => el.textContent);
+        const saved = cells.map(el => [...el.childNodes].map(node => node.cloneNode(true)));
         const hot = byId('sys-temp').classList.contains('hot'), title = byId('sys-memory').title;
         const anchors = [...header.querySelectorAll('h1,#tabs,#theme,#gear,.system-readings>span,.play-traffic>span'), ...cells];
         const positions = () => anchors.map(el => {
@@ -28,9 +28,10 @@ def check_status_stability(page):
             return [r.x, r.y, r.width, r.height];
         });
         const before = positions();
+        const decimalPositions = new Map();
         try {
             for (const [temp,cpu,mem,rate,total] of [
-                [9,3,7,0,0], [47,12,9,1.25*1024**2,0.5*1024**3],
+                [49.7,0.8,33,0,0], [9,3,7,0,0], [47,10,9,1.25*1024**2,0.5*1024**3],
                 [105.5,99.9,100,999.9*1024**2,999.99*1024**3],
                 [55.6,12.5,45,943,1024], [149.9,99.9,100,1024**2-1,1024**3-1],
                 [80,100,97,1024**3-1,1024**4-1], [null,null,null,null,null]
@@ -52,8 +53,22 @@ def check_status_stability(page):
                     if (label.nodeType === Node.TEXT_NODE) range.setEnd(label,label.textContent.trimEnd().length);
                     const labelRight = range.getBoundingClientRect().right;
                     range.selectNodeContents(field.firstElementChild);
-                    if (range.getBoundingClientRect().left < labelRight)
+                    const gap = range.getBoundingClientRect().left-labelRight;
+                    if (gap < 0)
                         throw Error('Reading overlaps label: '+field.id);
+                    if (field.closest('.system-readings') && value != null) {
+                        const font = parseFloat(getComputedStyle(field).fontSize);
+                        const maxGap = value.split('.')[0].length === 1 ? font : font*.44;
+                        if (gap > maxGap) throw Error('Excess space after label: '+field.id+' '+gap);
+                        if (value.includes('.')) {
+                            const fraction = field.firstElementChild.lastElementChild.firstChild;
+                            range.setStart(fraction,0); range.setEnd(fraction,1);
+                            const left = range.getBoundingClientRect().left;
+                            if (decimalPositions.has(field) && Math.abs(left-decimalPositions.get(field))>.1)
+                                throw Error('Decimal point moved: '+field.id);
+                            decimalPositions.set(field,left);
+                        }
+                    }
                 });
                 if (JSON.stringify(positions()) !== JSON.stringify(before)) throw Error('Header moved at '+innerWidth+'px, '+rate+' B/s');
                 for (const el of cells) {
@@ -69,7 +84,7 @@ def check_status_stability(page):
                 }
             }
         } finally {
-            cells.forEach((el,i)=>{ el.textContent=saved[i]; });
+            cells.forEach((el,i)=>{ el.replaceChildren(...saved[i]); });
             byId('sys-temp').classList.toggle('hot',hot); byId('sys-memory').title=title;
         }
     }""")
