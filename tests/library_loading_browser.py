@@ -25,6 +25,7 @@ def verify(base, browser):
         else:
             route.fulfill(json={"running": True})
     page.route("**/api/live", live_status)
+    page.route("**/api/system-status", lambda route: route.fulfill(json={"sys": {"cpu_pct": 42}}))
 
     def next_request():
         deadline = time.monotonic() + 5
@@ -62,7 +63,7 @@ def verify(base, browser):
     fallback = page.locator("#grid .card .thumb svg")
     expect(fallback).to_have_attribute("aria-hidden", "true")
     expect(fallback.locator("use")).to_have_attribute("href", "#i-image")
-    initial_live[0].fulfill(json={"running": True, "sys": {"cpu_pct": 42}})
+    initial_live[0].fulfill(json={"running": True})
     expect(page.locator("#sys-cpu")).to_have_text("42%")
 
     with page.expect_request("**/api/events"):

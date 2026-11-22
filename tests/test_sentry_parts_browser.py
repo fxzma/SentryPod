@@ -11,7 +11,7 @@ import tempfile
 import threading
 import types
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
 
@@ -691,10 +691,23 @@ def check(root, sample, ffmpeg, chrome, mbps, native_hls, entry, quality, viewer
         with urlopen(playlist.replace('/playback-preview/', '/sentry-preview/'), timeout=4) as legacy:
             assert legacy.read().decode() == text
         part = base + '/api/playback-preview/part.mp4?' + urlencode(dict(file=uri, q=quality, part=0, ahead=1))
-        with urlopen(part + '&cache_only=1', timeout=30) as warmed:
+        watch = '1' * 32
+        counter = base + '/api/system-status?watch=' + watch
+        with urlopen(part + '&cache_only=1&watch=' + watch, timeout=30) as warmed:
             assert warmed.status == 204 and not warmed.read()
-        with urlopen(part, timeout=4) as media:
-            assert media.status == 200 and len(media.read()) > 0
+        with urlopen(playlist + '&watch=' + watch) as response:
+            segments = [s for s in response.read().decode().splitlines() if s.startswith('part.ts?')]
+            assert segments and all(parse_qs(urlsplit(s).query)['watch'] == [watch] for s in segments)
+        assert json.load(urlopen(counter))['video_bytes'] == 0
+        with urlopen(part + '&watch=' + watch, timeout=4) as media:
+            expected = len(media.read())
+            assert media.status == 200 and expected > 0
+        with urlopen(base + '/api/playback-preview/' + segments[0]) as media:
+            expected += len(media.read())
+        with urlopen(Request(base + uri + '?watch=' + watch, headers={'Range':'bytes=123-567'})) as media:
+            assert media.status == 206 and len(media.read()) == 445
+        assert json.load(urlopen(counter))['video_bytes'] == expected + 445
+        assert json.load(urlopen(base + '/api/system-status?watch=' + '2' * 32))['video_bytes'] == 0
         frames = subprocess.run([ffmpeg, '-v', 'error', '-ss', '12', '-i', playlist, '-t', '4.2',
                                  '-f', 'framehash', '-'], capture_output=True, check=True, timeout=30)
         assert sum(line.startswith(b'0,') for line in frames.stdout.splitlines()) >= 96

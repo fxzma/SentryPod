@@ -29,7 +29,8 @@ def main(CHROME, FFMPEG, ROOT):
         viewer.ensure_dirs()
         viewer._acquire_usb_flock = lambda: True
         viewer._release_usb_flock = lambda: None
-        viewer.live_status = lambda: dict(running=True,sys=dict(cpu_temp=47,cpu_pct=12,mem_used=512<<20,mem_total=1024<<20))
+        viewer.sys_status = lambda: dict(cpu_temp=47,cpu_pct=12,mem_used=512<<20,mem_total=1024<<20)
+        viewer.live_status = lambda: dict(running=True,sys=viewer.sys_status())
         viewer.telemetry_cached = lambda path: dict(frames=[[0,'D',24,20,0,False,0,0,0,0,0,0,0,0]],
                                                     brake_ratio=0,count=1,fps=24)
         subprocess.run([FFMPEG,'-v','error','-f','lavfi','-i','testsrc2=size=320x240:rate=24','-t','2',

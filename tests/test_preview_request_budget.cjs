@@ -29,7 +29,7 @@ async function player() {
     previewMime:()=>'',supportsPreviewMse:()=>true,hasPreviewLead:()=>false,
     bufferedPosition:(_v,at)=>at,PREVIEW_START_SECONDS:1.5,PREVIEW_HD_START_SECONDS:2.5,
     PREVIEW_HD_READ_AHEAD_SECONDS:12,editingSeek:false,wantedPlay:true,baseRate:1,
-    camSel:'front',overviewPosition:null,
+    camSel:'front',overviewPosition:null,watchId:'a'.repeat(32),
   });
   vm.runInContext(code,ctx);
   vm.runInContext("previewStream(video,{url:'clip',duration:60},1,'360p',new AbortController().signal,()=>{throw Error('unexpected failure')})",ctx);

@@ -13,6 +13,7 @@ import re
 import hmac
 import hashlib
 from functools import lru_cache
+from collections import OrderedDict
 import math
 import shutil
 import signal
@@ -199,7 +200,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.8"
+APP_VERSION = "26.0.9"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2010,6 +2011,7 @@ body.settings-open { overflow:hidden; }
 .system-status { order:2; display:flex; align-items:center; gap:12px; color:var(--muted); font-size:12px; white-space:nowrap; font-variant-numeric:tabular-nums; }
 .system-status strong { color:var(--text); font-weight:500; }
 .system-status .hot { color:var(--danger-text); }
+.play-traffic { display:flex; flex-wrap:wrap; justify-content:flex-end; column-gap:12px; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
 .player-actions { display:flex; gap:4px; flex:none; }
 .player-actions button { display:inline-flex; align-items:center; justify-content:center; width:40px; height:36px; padding:0; background:var(--panel); border:1px solid var(--line); border-radius:6px; color:var(--muted); cursor:pointer; }
 .player-actions button:disabled { opacity:.5; cursor:default; }
@@ -2182,6 +2184,7 @@ body.settings-open { overflow:hidden; }
         </div>
         <div class="viewtools"><button id="spdbtn" onclick="cycleSpeed()">1×</button><button id="screenbtn" aria-label="全屏" title="全屏"><svg class="ic" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button></div>
       </div>
+      <div class="play-traffic"><span>视频流量 <strong id="play-rate">—</strong></span><span>本次累计 <strong id="play-bytes">—</strong></span></div>
       <div id="livep" class="watch-live" hidden>
         <span id="lv-status"></span><button id="lv-back" onclick="backToLatest()">回到最新</button>
         <select id="lv-iv" aria-label="检查间隔" onchange="liveRestart()"><option value="3">3 秒</option><option value="15">15 秒</option><option value="30">30 秒</option><option value="60">1 分钟</option><option value="0">仅手动</option></select>
@@ -2819,8 +2822,7 @@ function updateSystemStatus(sys) {
 async function refreshLive() {
   const refreshEvents = libraryReady && !libraryLoadPending;
   let live = null;
-  try { live = await (await fetch('/api/live')).json(); } catch (e) { updateSystemStatus(null); return; }
-  updateSystemStatus(live.sys);
+  try { live = await (await fetch('/api/live')).json(); } catch (e) { return; }
   const dot = document.getElementById('livedot'), txt = document.getElementById('livetxt');
   if (live.running) {
     dot.style.background = '#4cc38a';
@@ -2889,6 +2891,45 @@ async function refreshLive() {
 }
 refreshLive();
 setInterval(refreshLive, 10000);
+
+let watchId = '', trafficSample = null, systemTimer, systemRequest;
+async function refreshSystemStatus() {
+  if (document.hidden || systemRequest) return;
+  const watch = watchId;
+  const request = systemRequest = new AbortController();
+  const timeout = setTimeout(() => request.abort(), 6000);
+  try {
+    const response = await fetch('/api/system-status' + (watch ? '?watch=' + watch : ''), {cache:'no-store',signal:request.signal});
+    if (!response.ok) throw Error('status');
+    const data = await response.json();
+    if (request.signal.aborted) return;
+    updateSystemStatus(data.sys);
+    if (watch && watch === watchId) {
+      const bytes = data.video_bytes, now = performance.now();
+      const previous = trafficSample;
+      byId('play-bytes').textContent = bytes >= 1073741824 ? (bytes / 1073741824).toFixed(2) + ' GB' : fmtSize(bytes);
+      byId('play-rate').textContent = previous && bytes >= previous.bytes && now > previous.time
+        ? fmtSize(Math.round((bytes - previous.bytes) * 1000 / (now - previous.time))) + '/s' : '—';
+      trafficSample = {time:now, bytes};
+    }
+  } catch {
+    if (!document.hidden) {
+      updateSystemStatus(null);
+      if (watch && watch === watchId) { byId('play-rate').textContent = '—'; trafficSample = null; }
+    }
+  } finally {
+    clearTimeout(timeout);
+    systemRequest = null;
+    if (!document.hidden) systemTimer = setTimeout(refreshSystemStatus, watch !== watchId ? 0 : 2000);
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(systemTimer);
+  trafficSample = null;
+  if (document.hidden) { if (systemRequest) systemRequest.abort(); }
+  else refreshSystemStatus();
+});
+refreshSystemStatus();
 
 /* 缩略图: 服务端抽帧的静态图, 原生懒加载; 不再用 <video> 预览 (会把设备和解码器一起拖死) */
 function reasonOf(ev) {
@@ -3400,6 +3441,9 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
   const firstOpen = !byId('player').classList.contains('open');
   if (firstOpen) listScroll = window.scrollY;
   closePlayback();
+  watchId = newClientId();
+  trafficSample = {time:performance.now(), bytes:0};
+  byId('play-rate').textContent = '—'; byId('play-bytes').textContent = '0 B';
   const ticket = sessionId;
   liveMode = live;
   followLatest = live;
@@ -3521,7 +3565,7 @@ function previewReadyToPlay(video) {
 }
 
 async function readySource(file, quality, signal, openParts) {
-  if (quality === 'orig') return file.url;
+  if (quality === 'orig') return file.url + '?watch=' + watchId;
   const params = new URLSearchParams({file: file.url, q: quality});
   if (openParts) params.set('parts', '1');
   const response = await fetch('/api/playback-source?' + params, {signal, cache: 'no-store'});
@@ -3530,12 +3574,12 @@ async function readySource(file, quality, signal, openParts) {
   if (state === 'parts' && openParts && !signal.aborted) return openParts(seconds, quality);
   if (state === 'pending' || state === 'cooling') return null;
   if (state !== 'ready') throw Error('quality');
-  return file.url + '?q=' + quality + '&exact=1';
+  return file.url + '?q=' + quality + '&exact=1&watch=' + watchId;
 }
 
 function previewStream(video, file, seconds, quality, signal, failed) {
   video.dataset.parts = '1';
-  const params = new URLSearchParams({file:file.url, q:quality});
+  const params = new URLSearchParams({file:file.url, q:quality, watch:watchId});
   const mime = previewMime(quality);
   if (!supportsPreviewMse(quality)) {
     params.set('at', String(clipOffset));
@@ -3907,7 +3951,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false)
     if (v.readyState >= 1) { v.removeEventListener('loadedmetadata', position); position(); }
     status.hidden = v.readyState >= 2;
   } else if (curQ === 'orig') {
-    v.src = file.url;
+    v.src = file.url + '?watch=' + watchId;
   } else {
     const resolve = async () => {
       try {
@@ -4329,7 +4373,10 @@ function updateHud(t) {
 window.addEventListener('resize', () => { if (document.getElementById('player').classList.contains('open')) layoutPlayer(); });
 
 let liveTimer = null, liveReading = false, liveStream = null, liveDirty = false, liveSignature = '';
-const demandClient = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
+function newClientId() {
+  return Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
+}
+const demandClient = newClientId();
 let demandRevision = 0, demandTimer = null, activeDemand = null;
 function postDemand(body, closing = false) {
   return fetch('/api/live/demand', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -5009,6 +5056,7 @@ function closePlayback() {
 function closePlayer() {
   closeExport(); closeQ();
   if (!byId('player').classList.contains('open')) return;
+  watchId = ''; trafficSample = null;
   if (document.fullscreenElement === document.documentElement) document.exitFullscreen().catch(() => {});
   closePlayback(); liveMode = false;
   byId('vgrid').replaceChildren();
@@ -7395,17 +7443,22 @@ def archive_size():
     return sz
 
 
-_SYS_CACHE = {"t": 0.0, "v": {}}
+_SYS_CACHE = {"t": 0.0, "v": {}, "cpu": None}
+_SYS_LOCK = threading.Lock()
 
 
 def sys_status():
-    """系统状态一行: CPU 温度 / CPU 占用 / 内存占用 (给存储卡折叠区显示)。
+    """前台轮询共享采样；相邻快照的差值给出 CPU 占用。"""
+    with _SYS_LOCK:
+        now = time.monotonic()
+        if _SYS_CACHE["v"] and now - _SYS_CACHE["t"] < 1:
+            return _SYS_CACHE["v"]
+        data, cpu = _read_system_status(_SYS_CACHE["cpu"])
+        _SYS_CACHE.update(t=now, v=data, cpu=cpu)
+        return data
 
-    存储卡每 10 秒轮询一次, 可能多个端同时打开 —— 结果缓存 3 秒;
-    CPU 占用必须两次采样 /proc/stat 求差, 睡 150ms 就当是采样窗口。"""
-    now = time.time()
-    if _SYS_CACHE["t"] and now - _SYS_CACHE["t"] < 3:
-        return _SYS_CACHE["v"]
+
+def _read_system_status(previous_cpu):
     d = {"cpu_temp": None, "cpu_pct": None, "mem_total": 0, "mem_used": 0}
     # CPU 温度: thermal_zone 里取读数合理的热区最大值 (SoC 通常只有一两个)
     temps = []
@@ -7419,20 +7472,16 @@ def sys_status():
             temps.append(v / 1000.0)
     if temps:
         d["cpu_temp"] = round(max(temps), 1)
-    # CPU 占用: /proc/stat 两次采样求差 (user+nice+system+idle+... 与 idle+ iowait)
-    def _cpu_pair():
-        with open("/proc/stat") as f:
-            vals = [int(x) for x in f.readline().split()[1:] if x.isdigit()]
-        idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
-        return sum(vals), idle
+    cpu = None
     try:
-        t1, i1 = _cpu_pair()
-        time.sleep(0.15)
-        t2, i2 = _cpu_pair()
-        dt = t2 - t1
-        if dt > 0:
-            d["cpu_pct"] = round(max(0.0, min(100.0, (dt - (i2 - i1)) / dt * 100)), 1)
-    except Exception:
+        with open("/proc/stat") as f:
+            # guest and guest_nice are already included in user and nice.
+            vals = [int(x) for x in f.readline().split()[1:9]]
+        cpu = (sum(vals), vals[3] + (vals[4] if len(vals) > 4 else 0))
+        if previous_cpu and cpu[0] > previous_cpu[0]:
+            busy = 1 - (cpu[1] - previous_cpu[1]) / (cpu[0] - previous_cpu[0])
+            d["cpu_pct"] = round(max(0.0, min(100.0, busy * 100)), 1)
+    except (OSError, ValueError, IndexError):
         pass
     # 内存: MemTotal - MemAvailable (MemAvailable 才是内核估计的真正可用量)
     try:
@@ -7446,8 +7495,26 @@ def sys_status():
         d["mem_used"] = max(0, mi.get("MemTotal", 0) - avail)
     except Exception:
         pass
-    _SYS_CACHE.update(t=now, v=d)
-    return d
+    return d, cpu
+
+
+_PLAYBACK_BYTES = OrderedDict()
+_PLAYBACK_BYTES_LOCK = threading.Lock()
+
+
+def playback_watch(query):
+    watch = query.get("watch", [""])[0]
+    return watch if re.fullmatch(r"[0-9a-f]{32}", watch) else ""
+
+
+def playback_bytes(watch, sent=0):
+    """Count delivered media payload per open player, in bounded process memory."""
+    with _PLAYBACK_BYTES_LOCK:
+        total = _PLAYBACK_BYTES.pop(watch, 0) + sent
+        _PLAYBACK_BYTES[watch] = total
+        if len(_PLAYBACK_BYTES) > 512:
+            _PLAYBACK_BYTES.popitem(last=False)
+        return total
 
 
 def disk_usage():
@@ -11202,6 +11269,13 @@ def language_representations(code):
     english = LANG_TABLE["en"]
     dictionary = english.copy()
     dictionary.update({k: v for k, v in selected.items() if v})
+    dictionary["视频流量"], dictionary["本次累计"] = {
+        "en": ("Video transfer", "Session total"), "de": ("Videodaten", "Sitzung gesamt"),
+        "fr": ("Débit vidéo", "Total de la session"), "it": ("Traffico video", "Totale sessione"),
+        "es": ("Tráfico de vídeo", "Total de la sesión"), "nl": ("Videoverkeer", "Sessietotaal"),
+        "ru": ("Видеотрафик", "Всего за сеанс"), "ja": ("動画の通信速度", "今回の通信量"),
+        "ko": ("동영상 전송 속도", "세션 합계"),
+    }[code]
     for label, key in (("哨兵录像", "哨兵告警"), ("车机 U 盘文件", "车机U盘"),
                        ("盒子归档", "归档区"), ("外观与背景", "网页背景")):
         dictionary[label] = selected.get(label) or selected.get(key) or english.get(key) or label
@@ -11266,7 +11340,11 @@ class Handler(BaseHTTPRequestHandler):
             playlist = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:VOD",
                         "#EXT-X-TARGETDURATION:%d" % seconds, "#EXT-X-MEDIA-SEQUENCE:0",
                         "#EXT-X-START:TIME-OFFSET=%.4f,PRECISE=YES" % at]
-            params = urllib.parse.urlencode({"file": url, "q": quality})
+            fields = {"file": url, "q": quality}
+            watch = playback_watch(query)
+            if watch:
+                fields["watch"] = watch
+            params = urllib.parse.urlencode(fields)
             for index in range(total):
                 length = duration - index * seconds if index + 1 == total else seconds
                 ahead = int(index != min(total - 1, int(at / seconds)))
@@ -11303,7 +11381,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Preview-Next-Part", str(data))
             self.end_headers()
             return
-        self._send(200, data, "video/mp2t" if transport == "ts" else "video/mp4")
+        self._send(200, data, "video/mp2t" if transport == "ts" else "video/mp4", watch=playback_watch(query))
 
     # ---- 认证 ----
     def _cookie(self, name):
@@ -11457,7 +11535,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         return True
 
-    def _send(self, code, body, ctype="text/html; charset=utf-8"):
+    def _send(self, code, body, ctype="text/html; charset=utf-8", watch=""):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -11468,7 +11546,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Pragma", "no-cache")
             self.send_header("Expires", "0")
         self.end_headers()
-        self.wfile.write(body)
+        if watch:
+            view = memoryview(body)
+            for start in range(0, len(view), 65536):
+                chunk = view[start:start + 65536]
+                self.wfile.write(chunk)
+                playback_bytes(watch, len(chunk))
+        else:
+            self.wfile.write(body)
 
     def _json(self, obj, code=200):
         self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json")
@@ -11836,6 +11921,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "reason": "no-sei"})
                 return
             self._json({"ok": True, **tel})
+        elif path == "/api/system-status":
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            watch = playback_watch(query)
+            result = {"sys": sys_status()}
+            if watch:
+                result["video_bytes"] = playback_bytes(watch)
+            self._json(result)
         elif path == "/api/live":
             self._json(live_status())
         elif path == "/api/auth/info":
@@ -12047,6 +12139,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.connection.settimeout(5)
                 except OSError:
                     pass
+                watch = playback_watch(params)
                 peer_dead = False
                 with open(fp, "rb") as f:
                     f.seek(start)
@@ -12070,6 +12163,8 @@ class Handler(BaseHTTPRequestHandler):
                         except (BrokenPipeError, ConnectionResetError, socket.timeout, TimeoutError, OSError):
                             peer_dead = True
                             break
+                        if watch:
+                            playback_bytes(watch, len(chunk))
                         remain -= len(chunk)
                         if time.time() > deadline:
                             break     # 链路太慢, 交还线程给别的请求
