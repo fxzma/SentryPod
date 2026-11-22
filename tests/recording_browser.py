@@ -15,6 +15,43 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 
+def check_status_stability(page):
+    page.evaluate("""() => {
+        const header = document.querySelector('.app-header');
+        const fields = [...header.querySelectorAll('.system-status strong')];
+        const cells = fields.flatMap(f => [f.firstElementChild, f.lastElementChild]);
+        const saved = cells.map(el => el.textContent);
+        const hot = byId('sys-temp').classList.contains('hot'), title = byId('sys-memory').title;
+        const anchors = [...header.querySelectorAll('h1,#tabs,#theme,#gear,.system-readings>span,.play-traffic>span'), ...cells];
+        const positions = () => anchors.map(el => {
+            const r = el.getBoundingClientRect();
+            return [r.x, r.y, r.width, r.height];
+        });
+        const before = positions();
+        try {
+            for (const [temp,cpu,mem,rate,total] of [
+                [9,3,7,0,0], [105.5,99.9,100,999.9*1024**2,999.99*1024**3],
+                [55.6,12.5,45,943,1024], [149.9,99.9,100,1024**2-1,1024**3-1],
+                [80,100,97,1024**3-1,1024**4-1], [null,null,null,null,null]
+            ]) {
+                updateSystemStatus(temp == null ? null : {cpu_temp:temp,cpu_pct:cpu,mem_total:100,mem_used:mem});
+                setTrafficValue('play-rate',rate); setTrafficValue('play-bytes',total);
+                if (JSON.stringify(positions()) !== JSON.stringify(before)) throw Error('Header moved at '+innerWidth+'px, '+rate+' B/s');
+                for (const el of cells) {
+                    if (!el.textContent) continue;
+                    const range=document.createRange(); range.selectNodeContents(el);
+                    const text=range.getBoundingClientRect(), cell=el.getBoundingClientRect();
+                    if (text.left < cell.left-.5 || text.right > cell.right+.5)
+                        throw Error('Value exceeds its column: '+el.parentElement.id+' '+el.textContent+' at '+innerWidth+'px');
+                }
+            }
+        } finally {
+            cells.forEach((el,i)=>{ el.textContent=saved[i]; });
+            byId('sys-temp').classList.toggle('hot',hot); byId('sys-memory').title=title;
+        }
+    }""")
+
+
 def main(CHROME, FFMPEG, ROOT):
     ROOT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='f50-recording-ui-') as temporary:
@@ -64,10 +101,10 @@ def main(CHROME, FFMPEG, ROOT):
                 expect(meter.locator('#play-bytes')).to_have_text('0 B')
                 assert page.locator('text=查看存储').count()==0
                 assert page.locator('text=行驶归档').count()==0
-                page.evaluate("byId('play-rate').textContent='999.9 MB/s'; byId('play-bytes').textContent='999.99 GB'")
                 for width,height in ((320,800),(375,812),(380,840),(381,840),(390,844),(430,932),(601,960),(768,1024),(1024,800),(1440,1000),(568,320),(844,390)):
                     page.set_viewport_size(dict(width=width,height=height))
                     page.wait_for_timeout(120)
+                    check_status_stability(page)
                     bounds=page.locator('.app-header').evaluate('''el=>({width:innerWidth,scroll:el.scrollWidth,rects:[...el.querySelectorAll('.system-status,.tabs,#theme,#gear')].map(e=>{const r=e.getBoundingClientRect();return [e.className||e.id,r.x,r.y,r.right,r.bottom]})})''')
                     assert bounds['scroll']<=width+1,bounds
                     header_bottom=page.locator('.app-header').evaluate('el=>el.getBoundingClientRect().bottom')
@@ -82,6 +119,11 @@ def main(CHROME, FFMPEG, ROOT):
                                     min(rect['bottom'],other['bottom'])-max(rect['top'],other['top'])<=1),(width,rect,other)
                     page.screenshot(path=str(ROOT/f'local-home-{width}.png'))
                     report.append(dict(width=width,height=height,header=bounds))
+                page.set_viewport_size(dict(width=381,height=840))
+                for style in ('apple','claude','pixel','default'):
+                    page.evaluate('style=>applyStyle(style)', style)
+                    check_status_stability(page)
+                    assert page.locator('.app-header').evaluate('el=>el.scrollWidth<=innerWidth+1'), style
                 page.set_viewport_size(dict(width=390,height=844))
                 # A slow response for the old recording must not change the
                 # management controls of a recording opened in the meantime.
