@@ -106,7 +106,8 @@ def main(CHROME, FFMPEG, ROOT):
         viewer._acquire_usb_flock = lambda: True
         viewer._release_usb_flock = lambda: None
         viewer.sys_status = lambda: dict(cpu_temp=47,cpu_pct=12,mem_used=512<<20,mem_total=1024<<20)
-        viewer.live_status = lambda: dict(running=True,sys=viewer.sys_status())
+        viewer.live_status = lambda: dict(running=True,sys=viewer.sys_status(),
+            disk=dict(arc_used=viewer.archive_size(), arc_limit=6 << 30, disk_total=8 << 30))
         viewer.telemetry_cached = lambda path: dict(frames=[[0,'D',24,20,0,False,0,0,0,0,0,0,0,0]],
                                                     brake_ratio=0,count=1,fps=24)
         subprocess.run([FFMPEG,'-v','error','-f','lavfi','-i','testsrc2=size=320x240:rate=24','-t','2',
@@ -118,6 +119,8 @@ def main(CHROME, FFMPEG, ROOT):
                 folder.mkdir(parents=True,exist_ok=True)
                 for cam in ('front','back','left_repeater','right_repeater'):
                     shutil.copyfile(root/'sample.mp4',folder/(key+'-'+cam+'.mp4'))
+        with (archive/'SentryClips'/first/'fixture-padding').open('wb') as stream:
+            stream.truncate(4 << 20)
         class Handler(viewer.Handler):
             def log_message(self,*args): pass
         server=viewer.BoundedServer(('127.0.0.1',0),Handler)
@@ -250,8 +253,15 @@ def main(CHROME, FFMPEG, ROOT):
                     page.once('dialog',lambda d:d.dismiss())
                     page.locator('#record-delete').click()
                     assert (archive/cat/first).is_dir()
+                    if cat == 'SentryClips':
+                        storage = page.locator('#storarc')
+                        expect(storage).to_have_text(__import__('re').compile(r'^[4-9]MB / '))
                     page.once('dialog',lambda d:d.accept())
                     page.locator('#record-delete').click()
+                    if cat == 'SentryClips':
+                        expect(page.locator('#toast')).to_have_text('已删除')
+                        expected_mb = (viewer._dir_size(archive, deduplicate=True) + (1 << 19)) >> 20
+                        expect(storage).to_have_text(f'{expected_mb}MB / 6.0GB', timeout=2500)
                     expect(page.locator('#player')).not_to_have_class(__import__('re').compile(r'\bopen\b'))
                     expect(page.locator('#grid .card')).to_have_count(0)
                     assert not list((archive/cat).glob('*/'))

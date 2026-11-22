@@ -200,7 +200,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.15"
+APP_VERSION = "26.0.16"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2867,10 +2867,14 @@ function updateSystemStatus(sys) {
   setReading('sys-mem', validMemory ? sys.mem_used / sys.mem_total * 100 : null, 0);
   byId('sys-memory').title = validMemory ? Math.round(sys.mem_used / 1048576) + ' / ' + Math.round(sys.mem_total / 1048576) + ' MB' : '';
 }
+let liveRefreshId = 0, appliedLiveRefreshId = 0;
 async function refreshLive() {
+  const refreshId = ++liveRefreshId;
   const refreshEvents = libraryReady && !libraryLoadPending;
   let live = null;
   try { live = await (await fetch('/api/live')).json(); } catch (e) { return; }
+  if (refreshId < appliedLiveRefreshId) return;
+  appliedLiveRefreshId = refreshId;
   const dot = document.getElementById('livedot'), txt = document.getElementById('livetxt');
   if (live.running) {
     dot.style.background = '#4cc38a';
@@ -2918,7 +2922,7 @@ async function refreshLive() {
     const response = await fetch('/api/events');
     if (!response.ok) return;
     const d = await response.json();
-    if (!d || !Array.isArray(d[currentCat])) return;
+    if (refreshId < appliedLiveRefreshId || !d || !Array.isArray(d[currentCat])) return;
     const s = sigOf(d);
     if (s !== lastSig) {
       lastSig = s; data = d;
@@ -6995,10 +6999,12 @@ def recording_action(body):
             if usb_attached or _usb_flock_fd is not None or not _acquire_usb_flock():
                 raise ValueError("录像正在同步，请稍后重试")
             done = 0
+            removing = False
             try:
                 for item in names:
                     if not _tombstone(cat, item):
                         raise OSError("无法保存删除状态")
+                removing = True
                 for path in paths:
                     shutil.rmtree(path)
                     done += 1
@@ -7008,6 +7014,9 @@ def recording_action(body):
                 return dict(ok=False, done=done, msg="删除未完成，请刷新后重试")
             finally:
                 _release_usb_flock()
+                if removing:
+                    with _ARC_SIZE_LOCK:
+                        _ARC_SIZE_CACHE["t"] = None
 
 
 def check_recording_write(paths):
@@ -7395,7 +7404,8 @@ def _proc_running(needle):
     return False
 
 
-_ARC_SIZE_CACHE = {"t": 0.0, "v": 0}
+_ARC_SIZE_CACHE = {"t": None, "v": 0}
+_ARC_SIZE_LOCK = threading.Lock()
 
 _BITCOUNT = bytes(bin(i).count("1") for i in range(256))
 _IMG_USED_CACHE = {"t": 0.0, "path": "", "v": None}
@@ -7489,12 +7499,14 @@ def _exfat_used(path):
 def archive_size():
     """归档区实际占用。os.walk 在文件多的时候要几十~几百毫秒, 而存储卡每 10 秒轮询一次,
     所以做 60 秒缓存, 别让面板把设备拖慢。"""
-    now = time.time()
-    if _ARC_SIZE_CACHE["t"] and now - _ARC_SIZE_CACHE["t"] < 60:
-        return _ARC_SIZE_CACHE["v"]
-    sz = _dir_size(ARCHIVE, deduplicate=True) if os.path.isdir(ARCHIVE) else 0
-    _ARC_SIZE_CACHE.update(t=now, v=sz)
-    return sz
+    with _ARC_SIZE_LOCK:
+        now = time.monotonic()
+        cached_at = _ARC_SIZE_CACHE["t"]
+        if cached_at is not None and now - cached_at < 60:
+            return _ARC_SIZE_CACHE["v"]
+        size = _dir_size(ARCHIVE, deduplicate=True) if os.path.isdir(ARCHIVE) else 0
+        _ARC_SIZE_CACHE.update(t=now, v=size)
+        return size
 
 
 _SYS_CACHE = {"t": 0.0, "v": {}, "cpu": None}
