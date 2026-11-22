@@ -4,6 +4,34 @@ import re
 from playwright.sync_api import expect
 
 
+def check_theme_before_body(browser, state, base):
+    """Render the HTTP response through its head, before the application bundle arrives."""
+    for preference, system, wanted, local_skin in [
+        ('light', 'dark', 'light', 'pixel'), ('dark', 'light', 'dark', None),
+        ('auto', 'light', 'light', None),
+    ]:
+        context = browser.new_context(storage_state=state, color_scheme=system)
+        context.add_init_script(f"localStorage.setItem('tsf_theme','{preference}');")
+        if local_skin:
+            context.add_init_script(f"localStorage.setItem('tsf_style','{local_skin}');")
+        def head_only(route):
+            response = route.fetch()
+            head, end, _ = response.text().partition('</head>')
+            assert end
+            route.fulfill(content_type='text/html; charset=utf-8', body=head + end + '<body></body></html>')
+        for path in ('/', '/login'):
+            page = context.new_page()
+            page.route(base + path, head_only)
+            page.goto(base + path)
+            expect(page.locator('html')).to_have_attribute('data-theme', wanted)
+            expect(page.locator('html')).to_have_attribute('data-style', local_skin or 'apple')
+            assert page.locator('html').evaluate('el => getComputedStyle(el).colorScheme') == wanted
+            page.emulate_media(color_scheme='dark' if system == 'light' else 'light')
+            expect(page.locator('html')).to_have_attribute('data-theme', 'dark' if preference == 'auto' else wanted)
+            page.close()
+        context.close()
+
+
 def text_contrast(locator):
     """Measure text on its nearest opaque surface, including small-label opacity."""
     foreground, background, opacity = locator.evaluate("""el => {
@@ -60,9 +88,11 @@ def check_theme_controls(page):
             page.locator('#st-lang').click()
             page.evaluate("""async () => { await Promise.allSettled(document.getAnimations()
                 .filter(a => a instanceof CSSTransition).map(a => a.finished)); }""")
-            ratios = {selector: text_contrast(page.locator(selector)) for selector in
-                      ('#st-lang', '#lang-grid button.on', '#lang-grid button.on .code')}
+            ratios = {selector: text_contrast(page.locator(selector).first) for selector in
+                      ('#st-lang', '#lang-grid button.on', '#lang-grid button.on .code',
+                       '#lang-grid button:not(.on) .code')}
             page.locator('#st-brand').click()
+            ratios['brand-preview'] = text_contrast(page.locator('.brandmeta span'))
             dimensions = page.locator('#tab-brand .upbtn, #tab-brand .brandreset, #tab-brand .brandrow button').evaluate_all(
                 """buttons => buttons.map(el => {
                   const style = getComputedStyle(el); return [style.fontSize, style.borderRadius];

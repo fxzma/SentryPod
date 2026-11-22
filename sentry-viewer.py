@@ -192,7 +192,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.4"
+APP_VERSION = "26.0.5"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -895,16 +895,41 @@ SPONSOR_IMGS = {
 SPONSOR_BYTES = {k: base64.b64decode(v.split(",", 1)[1]) for k, v in SPONSOR_IMGS.items()}
 
 
-HTML = r"""<!DOCTYPE html>
-<html lang="zh"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>哨兵一剪梅</title>
-<style id="base">
+THEME_HEAD = r"""<meta name="color-scheme" content="light dark">
+<script>
+const STYLE_KEY = 'tsf_style';
+const STYLE_LIST = ['default', 'apple', 'claude', 'pixel'];
+const systemDarkTheme = window.matchMedia && matchMedia('(prefers-color-scheme: dark)');
+let themeMode = 'auto', initialStyle = '__DEVICE_STYLE__';
+try {
+  const savedMode = localStorage.getItem('tsf_theme');
+  if (savedMode === 'light' || savedMode === 'dark') themeMode = savedMode;
+  const savedStyle = localStorage.getItem(STYLE_KEY);
+  if (STYLE_LIST.includes(savedStyle)) initialStyle = savedStyle;
+} catch (e) {}
+function paintTheme() {
+  document.documentElement.dataset.theme = themeMode === 'auto'
+    ? (systemDarkTheme && systemDarkTheme.matches ? 'dark' : 'light') : themeMode;
+}
+function cycleTheme() {
+  themeMode = { auto:'light', light:'dark', dark:'auto' }[themeMode];
+  try { localStorage.setItem('tsf_theme', themeMode); } catch (e) {}
+  paintTheme();
+  if (typeof updateThemeButton === 'function') updateThemeButton();
+}
+paintTheme();
+if (initialStyle !== 'default') document.documentElement.dataset.style = initialStyle;
+if (systemDarkTheme) {
+  const followSystem = () => { if (themeMode === 'auto') paintTheme(); };
+  if (systemDarkTheme.addEventListener) systemDarkTheme.addEventListener('change', followSystem);
+  else if (systemDarkTheme.addListener) systemDarkTheme.addListener(followSystem);
+}
+</script><style>
 :root, .stylepick [data-style="default"]:not(.on) .sw {
   color-scheme: dark;
   --bg:#151d25; --headbg:#1b2630; --panel:#1b2630; --panel2:#243340; --chipbg:#243340;
-  --line:#344653; --line2:#2a3b48; --text:#e5edf3; --muted:#a4b5c2; --muted2:#6d8292;
-  --accent:#1598ba; --accent-text:#70c6dd; --blue:#53b3d2; --selected:#173d4c; --danger:#db6565;
+  --line:#344653; --line2:#2a3b48; --text:#e5edf3; --muted:#a4b5c2; --muted2:#96aab9;
+  --accent:#1598ba; --accent-text:#70c6dd; --blue:#53b3d2; --selected:#173d4c; --danger:#db6565; --danger-text:#ffa6a6;
   --shadow:none; --headline:#ffffff0d;
   /* 播放器子页面专用 */
   --stage:#0d1117;                        /* 视频区域始终深色, 两种主题都不变 */
@@ -913,11 +938,64 @@ HTML = r"""<!DOCTYPE html>
 html[data-theme="light"], html[data-theme="light"] .stylepick [data-style="default"]:not(.on) .sw {
   color-scheme: light;
   --bg:#f4f8fb; --headbg:#fff; --panel:#fff; --panel2:#edf4f8; --chipbg:#edf4f8;
-  --line:#dce5eb; --line2:#e8eef2; --text:#1e2933; --muted:#617384; --muted2:#9baab5;
-  --accent:#087fa1; --accent-text:#086782; --blue:#087fa1; --selected:#e6f3f8; --danger:#b33b3b;
+  --line:#dce5eb; --line2:#e8eef2; --text:#1e2933; --muted:#536878; --muted2:#596d7c;
+  --accent:#087fa1; --accent-text:#086782; --blue:#087fa1; --selected:#e6f3f8; --danger:#b33b3b; --danger-text:#9f3039;
   --shadow:none; --headline:#0f172a0d;
   --amberbg:rgba(245,158,11,.16); --amber:#9a5b00; --amberb:#875000; --amberline:rgba(245,158,11,.34);
 }
+html[data-style="apple"], .stylepick [data-style="apple"]:not(.on) .sw {
+  --bg:#f5f5f7; --headbg:rgba(255,255,255,.78); --panel:#ffffff; --panel2:#f0f0f2; --chipbg:#ffffff;
+  --line:#e6e6eb; --line2:#d6d6dc; --text:#1d1d1f; --muted:#606067; --muted2:#65656a;
+  --accent:#ff3b30; --blue:#0071e3; --shadow:0 1px 2px #00000008, 0 10px 28px #0000000f; --headline:#00000000;
+  --accent-text:#a7302c; --selected:#fceae9;
+}
+html[data-style="apple"][data-theme="dark"], html[data-theme="dark"] .stylepick [data-style="apple"]:not(.on) .sw {
+  --bg:#000000; --headbg:rgba(28,28,30,.78); --panel:#1c1c1e; --panel2:#2c2c2e; --chipbg:#1c1c1e;
+  --line:#2c2c2e; --line2:#3a3a3c; --text:#f5f5f7; --muted:#a1a1a6; --muted2:#a0a0a7;
+  --accent:#ff453a; --blue:#0a84ff; --shadow:0 10px 28px #00000066; --headline:#ffffff00;
+  --accent-text:#ff9b92; --selected:#39282b;
+}
+html[data-style="claude"], .stylepick [data-style="claude"]:not(.on) .sw {
+  --bg:#faf9f5; --headbg:rgba(250,249,245,.86); --panel:#ffffff; --panel2:#f2efe7; --chipbg:#fffdf8;
+  --line:#e8e3d7; --line2:#ddd6c8; --text:#1f1e1d; --muted:#6b6862; --muted2:#67635a;
+  --accent:#c96442; --blue:#b8563a; --shadow:0 1px 0 #00000006; --headline:#00000000;
+  --accent-text:#954127; --selected:#f6e9df;
+}
+html[data-style="claude"][data-theme="dark"], html[data-theme="dark"] .stylepick [data-style="claude"]:not(.on) .sw {
+  --bg:#1f1e1d; --headbg:rgba(31,30,29,.86); --panel:#262521; --panel2:#302e29; --chipbg:#262521;
+  --line:#35322c; --line2:#423e36; --text:#f0eee6; --muted:#a8a49a; --muted2:#a39f94;
+  --accent:#d97757; --blue:#d97757; --shadow:none; --headline:#ffffff00;
+  --accent-text:#efa88d; --selected:#3d3029;
+}
+html[data-style="pixel"], .stylepick [data-style="pixel"]:not(.on) .sw {
+  color-scheme: dark;
+  --bg:#1a1c2c; --headbg:#1a1c2c; --panel:#242947; --panel2:#2d3355; --chipbg:#242947;
+  --line:#414a78; --line2:#525c8f; --text:#f2f3f7; --muted:#a6abcc; --muted2:#a5abcf;
+  --accent:#ff004d; --blue:#29adff; --shadow:4px 4px 0 #0a0b12; --headline:#00000000;
+  --accent-text:#ff87aa; --selected:#382736;
+  --pxshadow:#0a0b12; --pxhi:#ffec27; --pxink:#1a1c2c; --pxdot:#2b3152;
+  --amberbg:rgba(255,236,39,.16); --amber:#ffec27; --amberb:#ffec27; --amberline:#ffec27;
+}
+/* 浅色: 纸白面板 + 深靛硬边框, 像 8-bit 游戏说明书; 蓝在浅底上要压深一档才够对比 */
+html[data-style="pixel"][data-theme="light"], html[data-theme="light"] .stylepick [data-style="pixel"]:not(.on) .sw {
+  color-scheme: light;
+  --bg:#f4f4f4; --headbg:#ffffff; --panel:#ffffff; --panel2:#f2f2f4; --chipbg:#ffffff;
+  --line:#1a1c2c; --line2:#1a1c2c; --text:#1a1c2c; --muted:#5c6284; --muted2:#626783;
+  --accent:#ff004d; --blue:#0074c9; --shadow:4px 4px 0 #1a1c2c; --headline:#00000000;
+  --accent-text:#b00043; --selected:#f8e7ed;
+  --pxshadow:#1a1c2c; --pxhi:#ffec27; --pxink:#1a1c2c; --pxdot:#dfe1ea;
+  --amberbg:rgba(255,236,39,.42); --amber:#7a5f00; --amberb:#5c4700; --amberline:#c2a000;
+}
+html { background-color:var(--bg); }
+</style>"""
+
+
+HTML = r"""<!DOCTYPE html>
+<html lang="zh"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>哨兵一剪梅</title>
+""" + THEME_HEAD + r"""
+<style id="base">
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body { background:var(--bg); color:var(--text); font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
   transition:background .25s,color .25s; }
@@ -971,7 +1049,7 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .chip { padding:8px 13px; border-radius:14px; background:var(--chipbg); color:var(--muted); border:1px solid var(--line2);
   font-size:12px; cursor:pointer; white-space:nowrap; flex:0 0 auto; transition:background .15s,color .15s; }
 .chip:hover { color:var(--text); border-color:var(--muted2); }
-.chip.on { background:var(--blue); border-color:var(--blue); color:#fff; }
+.chip.on { background:var(--accent-text); border-color:var(--accent-text); color:var(--panel); }
 .chip .n { opacity:.62; margin-left:4px; font-variant-numeric:tabular-nums; }
 /* 存储卡: 默认只露「虚拟U盘」一行, 右下角小箭头展开归档区/总占用
    (行距刻意压紧, 收起时约 40px, 手机首屏别占太多) */
@@ -1180,7 +1258,7 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .clipbar.show { display:flex; }
 .clipbar button { background:var(--panel2); color:var(--muted); border:1px solid var(--line2); border-radius:8px;
   font-size:12px; padding:9px 11px; cursor:pointer; font-variant-numeric:tabular-nums; }
-.clipbar button.on { background:var(--blue); border-color:var(--blue); color:#fff; }
+.clipbar button.on { background:var(--accent-text); border-color:var(--accent-text); color:var(--panel); }
 /* 含触发时刻的那一段: 前面点个小圆点, 窄屏也不额外占宽度 */
 .clipbar button.trig::before { content:''; display:inline-block; width:5px; height:5px; border-radius:50%;
   background:#ff453a; margin-right:5px; vertical-align:1px; }
@@ -1255,7 +1333,7 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .storage-nested label { font-size:12px; }
 .storage-usage { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; margin:12px 0; font-size:12px; }
 .storage-usage output { text-align:right; font-variant-numeric:tabular-nums; }
-#storage-budget[data-error=true] { color:var(--accent); }
+#storage-budget[data-error=true] { color:var(--danger-text); }
 @media (pointer:coarse) {
   .storage-row { grid-template-columns:minmax(0,1fr) 76px 44px; gap:4px; min-height:44px; }
   .storage-help { width:44px; height:44px; }
@@ -1276,7 +1354,7 @@ select.ninput { cursor:pointer; }
 .updrow { display:flex; align-items:baseline; gap:8px; padding:7px 0; font-size:13px; }
 .updk { color:var(--muted); min-width:64px; flex:0 0 auto; }
 .updtag { font-size:11px; padding:1px 8px; border-radius:9px; background:var(--amberbg); color:var(--amber); border:1px solid var(--amberline); white-space:nowrap; }
-.updtag.new { background:rgba(232,68,63,.14); color:var(--accent); border-color:rgba(232,68,63,.32); }
+.updtag.new { background:rgba(232,68,63,.14); color:var(--accent-text); border-color:rgba(232,68,63,.32); }
 .updnotes { display:none; background:var(--panel2); border-radius:10px; padding:9px 12px; font-size:12.5px; line-height:1.85; color:var(--muted); margin:6px 0 2px; }
 /* 自动更新开关: 一行 + 右侧勾选框, 默认勾上 */
 .updauto { display:flex; align-items:center; gap:8px; margin:10px 0 2px; padding-top:10px;
@@ -1285,7 +1363,7 @@ select.ninput { cursor:pointer; }
 .updauto input[type=checkbox] { width:18px; height:18px; margin:0; accent-color:var(--accent); cursor:pointer; }
 .updbtns { display:flex; gap:8px; margin:10px 0 8px; }
 .updbtns .mini { flex:1; }
-.updbtns .mini.logout { background:transparent; border:1px solid var(--accent); color:var(--accent); }
+.updbtns .mini.logout { background:transparent; border:1px solid var(--accent); color:var(--accent-text); }
 .updbtns .mini.primary { background:var(--accent); color:#fff; }
 .updbtns .mini:disabled { opacity:.45; cursor:default; }
 #gear { position:relative; }
@@ -1337,7 +1415,7 @@ select.ninput { cursor:pointer; }
 #wraps-grid .wrap-file { width:110px; text-align:center; }
 #wraps-grid img { width:100px; height:68px; object-fit:contain; background:var(--panel2); border:1px solid var(--line); border-radius:8px; cursor:pointer; }
 #wraps-grid .wrap-name { color:var(--text); font-size:12px; margin:4px 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:var(--accent); color:#fff; padding:9px 20px; border-radius:20px; font-size:13px; z-index:300; display:none; }
+.toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:var(--accent-text); color:var(--panel); padding:9px 20px; border-radius:20px; font-size:13px; z-index:300; display:none; }
 .expp { display:none; position:fixed; right:14px; bottom:70px; width:min(320px,92vw); background:var(--panel); border:1px solid var(--line2); border-radius:14px; padding:14px; z-index:150; box-shadow:0 10px 30px #00000060; }
 .expp.open { display:block; }
 .expp .expt { font-size:13.5px; font-weight:600; margin-bottom:10px; display:flex; align-items:center; }
@@ -1389,37 +1467,13 @@ body.livemode #grid, body.livemode #empty { display:none !important; }
 .lvgrid .lvcell .clabel { position:absolute; right:6px; bottom:6px; font-size:11px; color:#e8eef4; background:rgba(20,24,29,.72); border-radius:6px; padding:2px 7px; pointer-events:none; }
 .lvrow { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .lvbtn { padding:9px 14px; border-radius:9px; border:1px solid var(--line2); background:var(--panel2); color:var(--text); font-size:13px; cursor:pointer; }
-.lvbtn.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+.lvbtn.on { background:var(--accent-text); color:var(--panel); border-color:var(--accent-text); }
 .lvrow select { padding:9px 10px; border-radius:9px; border:1px solid var(--line2); background:var(--panel2); color:var(--text); font-size:13px; }
 .lvbody > .hint { margin-top:2px; margin-bottom:0; }
 @media (max-width:640px){ .expp { left:50%; right:auto; transform:translateX(-50%); bottom:78px; } }
 /* ===== 可选界面风格: 默认 / Apple / Claude / 像素 =====
    只覆盖颜色、圆角、阴影与少量排版, 不改布局与 DOM, 与深/浅色主题正交。
    放在基础样式之后, 保证同名选择器 (如 .tab.active) 能盖过默认规则。 */
-html[data-style="apple"], .stylepick [data-style="apple"]:not(.on) .sw {
-  --bg:#f5f5f7; --headbg:rgba(255,255,255,.78); --panel:#ffffff; --panel2:#f0f0f2; --chipbg:#ffffff;
-  --line:#e6e6eb; --line2:#d6d6dc; --text:#1d1d1f; --muted:#6e6e73; --muted2:#86868b;
-  --accent:#ff3b30; --blue:#0071e3; --shadow:0 1px 2px #00000008, 0 10px 28px #0000000f; --headline:#00000000;
-  --accent-text:#a7302c; --selected:#fceae9;
-}
-html[data-style="apple"][data-theme="dark"], html[data-theme="dark"] .stylepick [data-style="apple"]:not(.on) .sw {
-  --bg:#000000; --headbg:rgba(28,28,30,.78); --panel:#1c1c1e; --panel2:#2c2c2e; --chipbg:#1c1c1e;
-  --line:#2c2c2e; --line2:#3a3a3c; --text:#f5f5f7; --muted:#a1a1a6; --muted2:#8e8e93;
-  --accent:#ff453a; --blue:#0a84ff; --shadow:0 10px 28px #00000066; --headline:#ffffff00;
-  --accent-text:#ff9b92; --selected:#39282b;
-}
-html[data-style="claude"], .stylepick [data-style="claude"]:not(.on) .sw {
-  --bg:#faf9f5; --headbg:rgba(250,249,245,.86); --panel:#ffffff; --panel2:#f2efe7; --chipbg:#fffdf8;
-  --line:#e8e3d7; --line2:#ddd6c8; --text:#1f1e1d; --muted:#6b6862; --muted2:#8a857c;
-  --accent:#c96442; --blue:#b8563a; --shadow:0 1px 0 #00000006; --headline:#00000000;
-  --accent-text:#954127; --selected:#f6e9df;
-}
-html[data-style="claude"][data-theme="dark"], html[data-theme="dark"] .stylepick [data-style="claude"]:not(.on) .sw {
-  --bg:#1f1e1d; --headbg:rgba(31,30,29,.86); --panel:#262521; --panel2:#302e29; --chipbg:#262521;
-  --line:#35322c; --line2:#423e36; --text:#f0eee6; --muted:#a8a49a; --muted2:#8f8b81;
-  --accent:#d97757; --blue:#d97757; --shadow:none; --headline:#ffffff00;
-  --accent-text:#efa88d; --selected:#3d3029;
-}
 html[data-style="apple"] header,
 html[data-style="claude"] header {
   box-shadow:none; border-bottom:1px solid var(--line);
@@ -1433,7 +1487,7 @@ html[data-style="apple"] .thumb { border-radius:12px; }
 html[data-style="apple"] .storcard { border-radius:18px; border-color:transparent; }
 html[data-style="apple"] .syscell { border-radius:10px; border-color:transparent; }
 html[data-style="apple"] .chip { border-radius:999px; background:#fff; box-shadow:0 .5px 1px #0000000a; }
-html[data-style="apple"] .chip.on { background:var(--blue); box-shadow:none; }
+html[data-style="apple"] .chip.on { box-shadow:none; }
 /* 页签做成 iOS 分段控件: 灰槽里浮起一块白色选中块, 而不是深色药丸 */
 html[data-style="apple"] .tab { border-radius:999px; background:#e9e9ec; color:#6e6e73; }
 html[data-style="apple"] .tab:hover { color:#1d1d1f; }
@@ -1483,7 +1537,7 @@ html[data-style="claude"] .toast { border-radius:12px; }
 .brandrow { display:flex; gap:8px; margin-bottom:12px; }
 .brandrow .ninput { margin:0; flex:1; padding:10px 12px; }
 .brandrow button { flex:0 0 auto; padding:0 20px; border-radius:9px; border:1px solid var(--accent);
-  background:var(--accent); color:#fff; font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap; }
+  background:var(--accent-text); color:var(--panel); font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap; }
 .brandrow button:hover { filter:brightness(1.07); }
 .panel .brandreset:hover { border-color:var(--accent-text); color:var(--accent-text); }
 html[data-style="pixel"] .brandbox .blogo { border-radius:0; box-shadow:none; border:2px solid var(--line); }
@@ -1491,25 +1545,6 @@ html[data-style="pixel"] .brandbox .blogo { border-radius:0; box-shadow:none; bo
    参考 StyleKit pixel-art: 零圆角 / 2px 硬边框 / 4px 硬偏移阴影 / 8-bit 调色板。
    灵魂是「没有过渡」—— 像素游戏是状态机不是动画引擎, hover 直接换色、按下真的陷进去,
    所以这里统一 transition:none, 用调色板替换代替淡入淡出。 */
-html[data-style="pixel"], .stylepick [data-style="pixel"]:not(.on) .sw {
-  color-scheme: dark;
-  --bg:#1a1c2c; --headbg:#1a1c2c; --panel:#242947; --panel2:#2d3355; --chipbg:#242947;
-  --line:#414a78; --line2:#525c8f; --text:#f2f3f7; --muted:#a6abcc; --muted2:#8f95bb;
-  --accent:#ff004d; --blue:#29adff; --shadow:4px 4px 0 #0a0b12; --headline:#00000000;
-  --accent-text:#ff87aa; --selected:#382736;
-  --pxshadow:#0a0b12; --pxhi:#ffec27; --pxink:#1a1c2c; --pxdot:#2b3152;
-  --amberbg:rgba(255,236,39,.16); --amber:#ffec27; --amberb:#ffec27; --amberline:#ffec27;
-}
-/* 浅色: 纸白面板 + 深靛硬边框, 像 8-bit 游戏说明书; 蓝在浅底上要压深一档才够对比 */
-html[data-style="pixel"][data-theme="light"], html[data-theme="light"] .stylepick [data-style="pixel"]:not(.on) .sw {
-  color-scheme: light;
-  --bg:#f4f4f4; --headbg:#ffffff; --panel:#ffffff; --panel2:#f2f2f4; --chipbg:#ffffff;
-  --line:#1a1c2c; --line2:#1a1c2c; --text:#1a1c2c; --muted:#5c6284; --muted2:#767c9c;
-  --accent:#ff004d; --blue:#0074c9; --shadow:4px 4px 0 #1a1c2c; --headline:#00000000;
-  --accent-text:#b00043; --selected:#f8e7ed;
-  --pxshadow:#1a1c2c; --pxhi:#ffec27; --pxink:#1a1c2c; --pxdot:#dfe1ea;
-  --amberbg:rgba(255,236,39,.42); --amber:#7a5f00; --amberb:#5c4700; --amberline:#c2a000;
-}
 /* 零圆角 + 零过渡, 一刀切掉所有柔和感 */
 html[data-style="pixel"] *, html[data-style="pixel"] *::before, html[data-style="pixel"] *::after {
   border-radius:0 !important; transition:none !important;
@@ -1546,7 +1581,7 @@ html[data-style="pixel"] .tab.active { background:var(--pxhi); color:var(--pxink
 /* 筛选胶囊: 选中 = 像素红, hover 换像素蓝 */
 html[data-style="pixel"] .chip { border:2px solid var(--line); background:var(--chipbg); font-weight:600; }
 html[data-style="pixel"] .chip:hover { border-color:var(--blue); color:var(--text); }
-html[data-style="pixel"] .chip.on { background:var(--accent); border-color:var(--pxshadow); color:#fff; box-shadow:2px 2px 0 var(--pxshadow); }
+html[data-style="pixel"] .chip.on { background:var(--accent-text); border-color:var(--pxshadow); color:var(--panel); box-shadow:2px 2px 0 var(--pxshadow); }
 /* 存储条: 加粗成血条 (HP bar) */
 html[data-style="pixel"] .storbar { height:9px; border:2px solid var(--line); background:var(--panel2); margin-right:26px; }
 html[data-style="pixel"] .storbar i { border-radius:0 !important; }
@@ -1556,7 +1591,7 @@ html[data-style="pixel"] .ninput, html[data-style="pixel"] .dpick,
 html[data-style="pixel"] .fm-dest-input, html[data-style="pixel"] select {
   border:2px solid var(--line) !important; background:var(--panel2) !important; color:var(--text) !important;
 }
-html[data-style="pixel"] .toast { background:var(--accent); color:#fff; box-shadow:4px 4px 0 var(--pxshadow); }
+html[data-style="pixel"] .toast { box-shadow:4px 4px 0 var(--pxshadow); }
 /* 风格选择卡: 选中 = 黄底 + 硬阴影, 勾选角标变方块 */
 html[data-style="pixel"] .stylepick button { border:2px solid var(--line); background:var(--panel2); }
 html[data-style="pixel"] .stylepick button.on { background:var(--pxhi); color:var(--pxink); border-color:var(--pxink); box-shadow:3px 3px 0 var(--pxshadow); }
@@ -1658,8 +1693,8 @@ body.watching { overflow:hidden; }
 /* Shared shell for the library, player and settings. Custom skins may override it. */
 :root { --app-header:64px; }
 body { font-size:14px; --control-font-size:13px; --control-radius:6px;
-  --success-text:#81dbae; --warning-text:#ffcf78; --danger-text:#ffa6a6; }
-html[data-theme="light"] body { --success-text:#176342; --warning-text:#774900; --danger-text:#9f3039; }
+  --success-text:#81dbae; --warning-text:#ffcf78; }
+html[data-theme="light"] body { --success-text:#176342; --warning-text:#774900; }
 button,input,select { font:inherit; }
 button:focus-visible,input:focus-visible,select:focus-visible,[role="button"]:focus-visible,summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 .app-header { height:var(--app-header); box-sizing:border-box; flex-wrap:nowrap; gap:16px; padding:0 28px; z-index:220; background:var(--headbg); box-shadow:none; border-bottom:1px solid var(--line); }
@@ -1672,11 +1707,11 @@ button:focus-visible,input:focus-visible,select:focus-visible,[role="button"]:fo
 #livetxt { overflow:hidden; text-overflow:ellipsis; }
 .app-header .tabs { order:1; align-self:stretch; align-items:stretch; margin:0 auto; gap:14px; background:none; border:0; padding:0; border-radius:0; flex:0 1 auto; min-width:0; }
 .app-header .tab { padding:0 8px; min-height:44px; background:transparent; color:var(--text); border:0; border-bottom:3px solid transparent; border-radius:0; box-shadow:none; font-size:14px; white-space:nowrap; }
-html[data-theme] .app-header .tab.active { background:transparent; color:var(--accent); border-bottom-color:var(--accent); font-weight:600; box-shadow:none; }
+html[data-theme] .app-header .tab.active { background:transparent; color:var(--accent-text); border-bottom-color:var(--accent); font-weight:600; box-shadow:none; }
 body.settings-open .app-header .tab.active { color:var(--text); border-bottom-color:transparent; }
 .app-header .tn { display:none; }
 .app-header #theme,.app-header #gear { order:3; height:44px; min-width:36px; width:auto; display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:0 6px; margin:0; border:0; border-radius:0; color:var(--text); background:transparent; }
-.app-header #gear[aria-expanded="true"] { color:var(--accent); border-bottom:3px solid var(--accent); }
+.app-header #gear[aria-expanded="true"] { color:var(--accent-text); border-bottom:3px solid var(--accent); }
 .app-header .ic { width:19px; height:19px; }
 .library-page { max-width:1440px; margin:auto; padding:26px 32px 40px; }
 body.watching .library-page,body.settings-open .library-page { visibility:hidden; }
@@ -1688,7 +1723,7 @@ body.watching .library-page,body.settings-open .library-page { visibility:hidden
 .storrow { font-size:13px; gap:12px; }
 .storval { font-variant-numeric:tabular-nums; }
 .storbar { height:3px; margin:7px 0 0; background:var(--line); }
-.filter-reset,#library-retry { color:var(--accent); background:none; border:0; padding:4px 0; min-height:36px; cursor:pointer; }
+.filter-reset,#library-retry { color:var(--accent-text); background:none; border:0; padding:4px 0; min-height:36px; cursor:pointer; }
 .storextra { width:100%; margin:0; padding-top:14px; border-top:1px solid var(--line); }
 .stortog { right:7px; top:16px; }
 .library-toolbar { display:flex; align-items:center; gap:12px; margin-bottom:18px; }
@@ -1723,7 +1758,7 @@ body.watching .library-page,body.settings-open .library-page { visibility:hidden
 .player .cambar button { border:1px solid var(--line); border-radius:0; margin-left:-1px; min-height:36px; padding:4px 18px; background:var(--panel); color:var(--text); }
 .player .cambar button:first-child { border-radius:6px 0 0 6px; margin-left:0; }
 .player .cambar button:last-child { border-radius:0 6px 6px 0; }
-.player .cambar button.on { color:var(--accent); background:var(--selected); border-color:var(--accent); z-index:1; }
+.player .cambar button.on { color:var(--accent-text); background:var(--selected); border-color:var(--accent); z-index:1; }
 .player .transport { padding:0 0 12px; }
 .clockline output { font-size:17px; font-weight:500; font-style:normal; }
 .playtools { grid-template-columns:1fr auto auto; gap:12px; }
@@ -1732,7 +1767,7 @@ body.watching .library-page,body.settings-open .library-page { visibility:hidden
 .playtools .viewtools { grid-column:3; grid-row:1; }
 .playtools button { background:var(--panel); border:1px solid var(--line); min-height:36px; }
 .shuttle #ppbtn { border-radius:6px; background:var(--accent); color:white; border:0; width:40px; height:36px; }
-.playtools .qsel .qbtn { background:var(--panel); color:var(--accent); border:1px solid var(--line); border-radius:6px; }
+.playtools .qsel .qbtn { background:var(--panel); color:var(--accent-text); border:1px solid var(--line); border-radius:6px; }
 .playtools .qmenu { right:0; left:auto; border-radius:6px; }
 .player .tpanel { padding:14px 18px; border:1px solid var(--line); border-radius:8px; background:var(--panel); }
 .player .tp-spd { font-size:32px; }
@@ -1888,9 +1923,10 @@ body.settings-open { overflow:hidden; }
   .settings-content { display:none; padding:16px 12px 32px; }
   .panel.settings-detail .settings-nav { display:none; }
   .panel.settings-detail .settings-content { display:block; }
-  .settings-back { display:block; border:0; background:transparent; color:var(--accent); min-height:44px; padding:0; margin-bottom:8px; }
+  .settings-back { display:block; border:0; background:transparent; color:var(--accent-text); min-height:44px; padding:0; margin-bottom:8px; }
   .settings-content > h2 { font-size:20px; }
   .panel .stabs .stab { min-height:48px; }
+  .storage-row + #storage-budget { margin:0 0 4px; }
   .storage-columns { gap:14px; margin-top:14px; }
   .storage-quota,#storage-usage { padding:16px 12px; }
   #storage-plan { padding:14px 12px; }
@@ -1935,7 +1971,7 @@ body.settings-open { overflow:hidden; }
 }
 .system-status { order:2; display:flex; align-items:center; gap:12px; color:var(--muted); font-size:12px; white-space:nowrap; font-variant-numeric:tabular-nums; }
 .system-status strong { color:var(--text); font-weight:500; }
-.system-status .hot { color:var(--danger); }
+.system-status .hot { color:var(--danger-text); }
 .player-actions { display:flex; gap:4px; flex:none; }
 .player-actions button { display:inline-flex; align-items:center; justify-content:center; width:40px; height:36px; padding:0; background:var(--panel); border:1px solid var(--line); border-radius:6px; color:var(--muted); cursor:pointer; }
 .player-actions button:disabled { opacity:.5; cursor:default; }
@@ -2188,20 +2224,20 @@ body.settings-open { overflow:hidden; }
         <div><i class="storage-free-color"></i>未分配<output data-storage-value="free"></output></div>
       </div>
     </div>
-    <div class="hint" id="storage-budget" role="status"></div>
+    <div id="storage-budget-home"><div class="hint" id="storage-budget" role="status"></div></div>
     <div class="storage-columns"><section class="storage-quota"><h3>容量设置</h3>
-    <div class="storage-row"><label for="storage-archive">盒子归档总上限</label><input class="ninput" id="storage-archive" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="归档总上限说明" aria-expanded="false" aria-controls="storage-tip" data-help="archive">?</button></div>
-    <div class="storage-nested"><div class="storage-row"><label for="storage-drive">其中：行车记录上限</label><input class="ninput" id="storage-drive" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="行车记录上限说明" aria-expanded="false" aria-controls="storage-tip" data-help="drive">?</button></div></div>
-    <div class="storage-row"><label for="storage-reserve">安全预留（清理目标）</label><input class="ninput" id="storage-reserve" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="安全预留空间说明" aria-expanded="false" aria-controls="storage-tip" data-help="reserve">?</button></div>
+    <div class="storage-row"><label for="storage-archive">盒子归档总上限</label><input class="ninput" id="storage-archive" type="number" aria-describedby="storage-budget" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="归档总上限说明" aria-expanded="false" aria-controls="storage-tip" data-help="archive">?</button></div>
+    <div class="storage-nested"><div class="storage-row"><label for="storage-drive">其中：行车记录上限</label><input class="ninput" id="storage-drive" type="number" aria-describedby="storage-budget" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="行车记录上限说明" aria-expanded="false" aria-controls="storage-tip" data-help="drive">?</button></div></div>
+    <div class="storage-row"><label for="storage-reserve">安全预留（清理目标）</label><input class="ninput" id="storage-reserve" type="number" aria-describedby="storage-budget" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="安全预留空间说明" aria-expanded="false" aria-controls="storage-tip" data-help="reserve">?</button></div>
     <details class="storage-advanced"><summary>高级保护</summary>
-      <div class="storage-row"><label for="storage-minimum">暂停同步保护线</label><input class="ninput" id="storage-minimum" type="number" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="暂停同步保护线说明" aria-expanded="false" aria-controls="storage-tip" data-help="minimum">?</button></div>
+      <div class="storage-row"><label for="storage-minimum">暂停同步保护线</label><input class="ninput" id="storage-minimum" type="number" aria-describedby="storage-budget" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="暂停同步保护线说明" aria-expanded="false" aria-controls="storage-tip" data-help="minimum">?</button></div>
     </details>
     <div class="updbtns"><button class="mini primary" id="storage-save" onclick="storageSave()" disabled>保存归档设置</button><button class="mini" onclick="storageLoad()">重新加载</button></div>
     <div id="storage-quota-status"><div class="hint" id="storage-msg" role="status" aria-live="polite"></div></div>
     </section><details class="storage-advanced" id="storage-usage" open><summary>实际用量 · 已用／上限</summary>
       <div class="storage-usage"><div class="usage-row"><span>车机 U 盘</span><output id="storage-used-usb">—</output><meter id="storage-meter-usb" min="0" max="100" value="0" aria-label="车机 U 盘用量"></meter></div><div class="usage-row"><span>盒子归档</span><output id="storage-used-archive">—</output><meter id="storage-meter-archive" min="0" max="100" value="0" aria-label="盒子归档用量"></meter></div><div class="usage-row nested"><span>其中：行车记录</span><output id="storage-used-drive">—</output><meter id="storage-meter-drive" min="0" max="100" value="0" aria-label="行车记录用量"></meter></div><div class="usage-row free"><span>存储卡当前空闲</span><output id="storage-used-free">—</output></div></div>
     </details></div>
-    <section class="storage-danger"><h3>调整车机 U 盘容量</h3><div class="storage-row"><label for="storage-usb">车机 U 盘容量</label><input class="ninput" id="storage-usb" type="number" min="1" max="128" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="车机 U 盘容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="usb">?</button></div>
+    <section class="storage-danger"><h3>调整车机 U 盘容量</h3><div class="storage-row"><label for="storage-usb">车机 U 盘容量</label><input class="ninput" id="storage-usb" type="number" aria-describedby="storage-budget" min="1" max="128" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="车机 U 盘容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="usb">?</button></div>
     <div class="hint">调整会清空车机 U 盘全部内容，盒子归档保留。</div><button class="mini" id="storage-resize" onclick="storageResize()" disabled>调整 U 盘容量</button><div id="storage-resize-status"></div></section>
   </div>
   <div id="tab-brand" style="display:none">
@@ -2465,7 +2501,7 @@ function setLang(code) {
   localStorage.setItem('tsf_lang', code);
   applyLang();
   updateRecordingActions();
-  const th = localStorage.getItem('tsf_theme') || 'auto';
+  const th = themeMode;
   const b = document.getElementById('theme');
   if (b) b.title = t('主题') + ': ' + t(th === 'auto' ? '自动' : th === 'light' ? '浅色' : '深色');
   if (typeof data !== 'undefined' && data && document.getElementById('tabs')) { try { load(); } catch (e) {} }
@@ -2473,29 +2509,16 @@ function setLang(code) {
 
 /* ---------- 主题: 自动(跟系统) / 浅色 / 深色, 手动循环切换并记住 ---------- */
 const THEME_ICONS = { auto: 'i-theme', light: 'i-sun', dark: 'i-moon' };
-const THEME_NEXT = { auto: 'light', light: 'dark', dark: 'auto' };
-function applyTheme(mode) {
-  let eff = mode;
-  if (mode === 'auto') {
-    eff = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-  }
-  document.documentElement.dataset.theme = eff;
+function updateThemeButton() {
+  const mode = themeMode;
   const b = document.getElementById('theme');
   if (b) { b.innerHTML = '<svg class="ic"><use href="#' + (THEME_ICONS[mode] || 'i-theme') + '"/></svg>';
     b.title = t('主题') + ': ' + t(mode === 'auto' ? '自动' : mode === 'light' ? '浅色' : '深色'); }
 }
-function cycleTheme() {
-  const cur = localStorage.getItem('tsf_theme') || 'auto';
-  const nxt = THEME_NEXT[cur] || 'auto';
-  localStorage.setItem('tsf_theme', nxt);
-  applyTheme(nxt);
-}
-applyTheme(localStorage.getItem('tsf_theme') || 'auto');
+updateThemeButton();
 /* ---------- 可选界面风格: 默认 / Apple / Claude / 像素 ----------
    只切换 html[data-style], 配色与圆角交给 CSS; 选择存本地并同步到服务端,
    换手机/浏览器也能保持一致。和深/浅色主题互不影响 */
-const STYLE_KEY = 'tsf_style';
-const STYLE_LIST = ['default', 'apple', 'claude', 'pixel'];
 function applyStyle(s) {
   if (STYLE_LIST.indexOf(s) < 0) s = 'default';
   if (s === 'default') delete document.documentElement.dataset.style;
@@ -2512,23 +2535,13 @@ function setStyle(s) {
       body: JSON.stringify({ style: s }) }).catch(() => {});
   } catch (e) {}
 }
-applyStyle(localStorage.getItem(STYLE_KEY) || 'default');
-/* 本地没选过时跟随服务端保存的风格 (在别的设备上设过) */
-(function () {
-  try { if (localStorage.getItem(STYLE_KEY)) return; } catch (e) { return; }
-  fetch('/api/settings', { cache: 'no-store' }).then(r => r.json()).then(j => {
-    if (j && j.ui_style) applyStyle(j.ui_style);
-  }).catch(() => {});
-})();
+applyStyle(initialStyle);
 function toggleStor() {
   const c = document.getElementById('storcard'), b = document.getElementById('stortog');
   if (!c || !b) return;
   const open = c.classList.toggle('open');
   b.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
-if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-  if ((localStorage.getItem('tsf_theme') || 'auto') === 'auto') applyTheme('auto');
-});
 /* 清晰度偏好按播放入口保存。 */
 const Q_LIST = [['orig', '原画'], ['720p', '720p'], ['480p', '480p'], ['360p', '360p']];
 const localAddress = /^(localhost$|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$)/i.test(location.hostname);
@@ -5007,8 +5020,8 @@ function stab(which) {
   if (which === 'auth') pwLoad();
   if (which === 'wraps') refreshWraps();
   if (which === 'brand') refreshBrand();
-  if (which === 'skin') { applyStyle(localStorage.getItem(STYLE_KEY) || 'default'); refreshSkins(); }
-  if (which === 'storage') storageLoad();
+  if (which === 'skin') refreshSkins();
+  if (which === 'storage') { positionStorageBudget(null); storageLoad(); }
 }
 
 const STORAGE_HELP = {
@@ -5106,7 +5119,27 @@ function storageRenderUsage() {
   }
   document.getElementById('storage-used-free').textContent = (disk.free_bytes / 1073741824).toFixed(1) + ' GiB';
 }
-document.querySelectorAll('#tab-storage input').forEach(input => input.addEventListener('input', storageRenderAllocation));
+const mobileStorage = matchMedia('(max-width:600px)');
+function positionStorageBudget(field) {
+  const budget = document.getElementById('storage-budget');
+  if (mobileStorage.matches && field && field.matches('#tab-storage .storage-row input')) {
+    const row = field.closest('.storage-row');
+    if (row.nextElementSibling !== budget) row.after(budget);
+  } else {
+    const home = document.getElementById('storage-budget-home');
+    if (budget.parentNode !== home) home.appendChild(budget);
+  }
+}
+document.querySelectorAll('#tab-storage input').forEach(input => {
+  input.addEventListener('focus', () => positionStorageBudget(input));
+  input.addEventListener('input', storageRenderAllocation);
+});
+const repositionBudget = () => positionStorageBudget(document.activeElement);
+if (mobileStorage.addEventListener) mobileStorage.addEventListener('change', repositionBudget);
+else mobileStorage.addListener(repositionBudget);
+document.querySelector('#storage-minimum').closest('details').addEventListener('toggle', event => {
+  if (!event.target.open && event.target.contains(document.getElementById('storage-budget'))) positionStorageBudget(null);
+});
 async function storageLoad() {
   const request = ++storageRequest;
   clearTimeout(storageTimer);
@@ -11013,28 +11046,27 @@ def fail_check(ip, inc):
 LOGIN_HTML = """<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>__L_LOGIN__ · __L_BRAND__</title>
+""" + THEME_HEAD + """
 <style>
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
- background:#0d1219;color:#e8eef4;font:15px/1.5 -apple-system,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;
- padding:24px}
-.card{width:100%;max-width:340px;background:#161d26;border:1px solid #232c36;border-radius:18px;
- padding:26px 22px 22px;box-shadow:0 18px 50px rgba(0,0,0,.45)}
+ background:var(--bg);color:var(--text);font:15px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;padding:24px}
+.card{width:100%;max-width:340px;background:var(--panel);border:1px solid var(--line);border-radius:12px;
+ padding:26px 22px 22px;box-shadow:var(--shadow)}
 .logo{display:flex;align-items:center;gap:10px;margin-bottom:18px}
-.dot{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#10b981,#059669);
- display:flex;align-items:center;justify-content:center;font-size:17px}
-img.dot{object-fit:cover;padding:0;background:none;border-radius:50%}
+.dot{width:34px;height:34px;object-fit:cover;border-radius:50%}
 h1{font-size:16px;margin:0;font-weight:600;letter-spacing:.2px}
-p.sub{margin:2px 0 0;font-size:12px;color:#7d8894}
-label{display:block;font-size:12px;color:#97a3af;margin:12px 0 6px}
-input{width:100%;padding:11px 12px;border-radius:11px;border:1px solid #2b3540;background:#0f151d;
- color:#e8eef4;font-size:15px;outline:none}
-input:focus{border-color:#10b981;box-shadow:0 0 0 3px rgba(16,185,129,.15)}
-button{width:100%;margin-top:18px;padding:12px;border:0;border-radius:11px;cursor:pointer;
- background:#10b981;color:#fff;font-size:15px;font-weight:600}
-button:active{background:#0ea472}
-.err{margin-top:12px;font-size:13px;color:#f87171;min-height:18px}
-.foot{margin-top:16px;font-size:11px;color:#5f6b78;text-align:center}
+p.sub{margin:2px 0 0;font-size:12px;color:var(--muted)}
+label{display:block;font-size:12px;color:var(--muted);margin:12px 0 6px}
+input{width:100%;padding:11px 12px;border-radius:6px;border:1px solid var(--muted2);background:var(--panel2);
+ color:var(--text);font:inherit}
+input:focus-visible,button:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
+button{width:100%;margin-top:18px;padding:12px;border:0;border-radius:6px;cursor:pointer;
+ background:var(--accent-text);color:var(--panel);font:inherit;font-weight:600}
+button:active{background:var(--text)}
+html[data-style="pixel"] :is(.card,input,button){border-radius:0}
+.err{margin-top:12px;font-size:13px;color:var(--danger-text);min-height:18px}
+.foot{margin-top:16px;font-size:11px;color:var(--muted2);text-align:center}
 </style></head><body>
 <form class="card" method="post" action="/login">
   <div class="logo"><img class="dot" src="/api/brand/logo" alt="">
@@ -11166,7 +11198,8 @@ class Handler(BaseHTTPRequestHandler):
         lang = lang_from_accept(self.headers.get("Accept-Language") or "", "zh")
         days = str(max(1, AUTH_TTL // 86400))
         foot = tr("仅限本人访问", lang) + " · " + tr("登录状态保留", lang) + " " + days + " " + tr("天", lang)
-        html = (LOGIN_HTML.replace("__USER__", AUTH_USER)
+        html = (LOGIN_HTML.replace("__DEVICE_STYLE__", load_settings()["ui_style"])
+                .replace("__USER__", AUTH_USER)
                 .replace("__NEXT__", nxt.replace('"', "&quot;"))
                 .replace("__MSG__", tr(msg, lang))
                 .replace("__L_BRAND__", (brand_name() or BRAND_NAME_DEFAULT)
@@ -11446,7 +11479,8 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             # 二维码 URL 带内容版本号: 换码后旧图缓存立即失效, 避免浏览器显示未裁剪的旧二维码
             sponsor_ver = hashlib.md5(b"".join(SPONSOR_BYTES[k] for k in sorted(SPONSOR_BYTES))).hexdigest()[:10]
-            html = (HTML.replace("__CAT_NAMES__", json.dumps(CAT_NAMES, ensure_ascii=False))
+            html = (HTML.replace("__DEVICE_STYLE__", load_settings()["ui_style"])
+                    .replace("__CAT_NAMES__", json.dumps(CAT_NAMES, ensure_ascii=False))
                     .replace("__I18N__", I18N_JS).replace("__LANGS__", LANG_JS)
                     .replace("__APP_VER__", VIEWER_BUILD)
                     .replace("__SPONSOR_VER__", sponsor_ver))

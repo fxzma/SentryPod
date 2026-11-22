@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
-from theme_controls import check_theme_controls
+from theme_controls import check_theme_controls, check_theme_before_body
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -67,6 +67,11 @@ def main(chrome, output):
                 page.locator('[name=u]').fill('admin')
                 page.locator('[name=p]').fill('isolated-storage-test')
                 page.locator('button[type=submit]').click()
+                viewer.save_settings({'ui_style': 'apple'})
+                try:
+                    check_theme_before_body(browser, page.context.storage_state(), base)
+                finally:
+                    viewer.save_settings({'ui_style': 'default'})
                 page.locator('#gear').click()
                 page.locator('#st-storage').click()
                 expect(page.locator('#storage-archive')).to_have_value('34')
@@ -168,6 +173,14 @@ def main(chrome, output):
                 mobile.locator('#gear').click()
                 mobile.locator('#st-storage').click()
                 expect(mobile.locator('#storage-save')).to_be_enabled()
+                for field in ('archive', 'drive', 'reserve', 'usb'):
+                    control = mobile.locator('#storage-' + field)
+                    control.focus()
+                    expect(control).to_have_attribute('aria-describedby', 'storage-budget')
+                    expect(mobile.locator('.storage-row:focus-within + #storage-budget')).to_be_visible()
+                mobile.set_viewport_size({'width': 1024, 'height': 844})
+                expect(mobile.locator('#storage-budget-home > #storage-budget')).to_be_visible()
+                mobile.set_viewport_size({'width': 390, 'height': 844})
                 mobile_help = mobile.locator('[data-help=drive]')
                 assert mobile_help.bounding_box()['width'] >= 44
                 assert mobile_help.bounding_box()['height'] >= 44
