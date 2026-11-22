@@ -199,7 +199,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.7"
+APP_VERSION = "26.0.8"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -4364,9 +4364,7 @@ function startLivePreview() {
   const all = preferred === 'all' || preferred === '__all';
   const camera = files.find(v => v.cam === preferred) || files.find(v => v.cam === 'front') || files[0];
   camSel = all ? 'all' : camera.cam;
-  const start = 45;
-  const playable = all ? files.some(v => videoDuration(v) > start) : videoDuration(camera) > start;
-  showClip(ix, playable ? start : 0);
+  showClip(ix, 0);
 }
 
 function backToLatest() {

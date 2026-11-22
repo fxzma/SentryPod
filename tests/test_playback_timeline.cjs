@@ -60,10 +60,10 @@ function liveEntry(durations, preferred) {
   ctx.preferredCamera = preferred;
   return vm.runInContext('startLivePreview(); opened',ctx);
 }
-assert.equal(liveEntry({front:60},null),'1/45/front');
+assert.equal(liveEntry({front:60},null),'1/0/front');
 assert.equal(liveEntry({front:45,back:60},'front'),'1/0/front');
 assert.equal(liveEntry({front:12},'all'),'1/0/all');
 assert.equal(liveEntry({front:0},null),'1/0/front');
-assert.equal(liveEntry({front:23,back:60},'all'),'1/45/all');
-assert.equal(liveEntry({back:58},'front'),'1/45/back');
+assert.equal(liveEntry({front:23,back:60},'all'),'1/0/all');
+assert.equal(liveEntry({back:58},'front'),'1/0/back');
 console.log('PASS: full tails, overlap, real gaps and missing cameras');

@@ -626,7 +626,7 @@ def check(root, sample, ffmpeg, chrome, mbps, native_hls, entry, quality, viewer
             page.wait_for_function(f"activeVideos()[0]?.videoHeight==={height} && activeVideos()[0].currentTime>.2")
             if entry == 'live':
                 page.wait_for_function('window.firstLiveTime !== undefined')
-                assert page.evaluate('curClipIx === curClips.length - 1 && firstLiveTime >= 45 && firstLiveTime < 46')
+                assert page.evaluate('curClipIx === curClips.length - 1 && firstLiveTime >= 0 && firstLiveTime < 1')
             page.get_by_role('button', name='全览', exact=True).click()
             page.wait_for_function(f"activeVideos().length===4 && activeVideos().every(v=>v.videoHeight==={height}&&!v.paused)")
             drag_timeline(page, 78)
