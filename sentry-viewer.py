@@ -129,46 +129,55 @@ for language, labels in {
         "可分配总量": "Zuweisbare Gesamtkapazität", "未分配余额": "Noch nicht zugewiesen",
         "正在加载录像": "Aufnahmen werden geladen", "录像加载失败": "Aufnahmen konnten nicht geladen werden",
         "重试": "Erneut versuchen", "存储用量详情": "Details zur Speicherbelegung",
+        "U盘根目录": "Stammverzeichnis des USB-Laufwerks",
     },
     "en": {
         "可分配总量": "Total allocatable space", "未分配余额": "Unallocated space",
         "正在加载录像": "Loading recordings", "录像加载失败": "Could not load recordings",
         "重试": "Retry", "存储用量详情": "Storage usage details",
+        "U盘根目录": "USB drive root",
     },
     "es": {
         "可分配总量": "Espacio total asignable", "未分配余额": "Espacio sin asignar",
         "正在加载录像": "Cargando grabaciones", "录像加载失败": "No se pudieron cargar las grabaciones",
         "重试": "Reintentar", "存储用量详情": "Detalles del uso de almacenamiento",
+        "U盘根目录": "Raíz de la unidad USB",
     },
     "fr": {
         "可分配总量": "Espace total allouable", "未分配余额": "Espace non alloué",
         "正在加载录像": "Chargement des enregistrements", "录像加载失败": "Impossible de charger les enregistrements",
         "重试": "Réessayer", "存储用量详情": "Détails de l’utilisation du stockage",
+        "U盘根目录": "Racine du lecteur USB",
     },
     "it": {
         "可分配总量": "Spazio totale assegnabile", "未分配余额": "Spazio non assegnato",
         "正在加载录像": "Caricamento delle registrazioni", "录像加载失败": "Impossibile caricare le registrazioni",
         "重试": "Riprova", "存储用量详情": "Dettagli sull’utilizzo dello spazio",
+        "U盘根目录": "Directory principale dell’unità USB",
     },
     "ja": {
         "可分配总量": "割り当て可能な総容量", "未分配余额": "未割り当て容量",
         "正在加载录像": "録画を読み込み中", "录像加载失败": "録画を読み込めませんでした",
         "重试": "再試行", "存储用量详情": "ストレージ使用量の詳細",
+        "U盘根目录": "USB ドライブのルート",
     },
     "ko": {
         "可分配总量": "할당 가능한 총 용량", "未分配余额": "미할당 용량",
         "正在加载录像": "녹화 영상 불러오는 중", "录像加载失败": "녹화 영상을 불러올 수 없습니다",
         "重试": "다시 시도", "存储用量详情": "저장 공간 사용량 상세 정보",
+        "U盘根目录": "USB 드라이브 최상위 폴더",
     },
     "nl": {
         "可分配总量": "Totaal toewijsbare ruimte", "未分配余额": "Niet-toegewezen ruimte",
         "正在加载录像": "Opnamen laden", "录像加载失败": "Kan de opnamen niet laden",
         "重试": "Opnieuw proberen", "存储用量详情": "Details van het opslaggebruik",
+        "U盘根目录": "Hoofdmap van het USB-station",
     },
     "ru": {
         "可分配总量": "Всего доступно для распределения", "未分配余额": "Нераспределённое место",
         "正在加载录像": "Загрузка записей", "录像加载失败": "Не удалось загрузить записи",
         "重试": "Повторить", "存储用量详情": "Сведения об использовании хранилища",
+        "U盘根目录": "Корень USB-накопителя",
     },
 }.items():
     LANG_TABLE[language].update(labels)
@@ -183,7 +192,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.3"
+APP_VERSION = "26.0.4"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -891,20 +900,22 @@ HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>哨兵一剪梅</title>
 <style id="base">
-:root {
+:root, .stylepick [data-style="default"]:not(.on) .sw {
   color-scheme: dark;
-  --bg:#0e1216; --headbg:#171d24; --panel:#1c232c; --panel2:#232b35; --chipbg:#1e252e;
-  --line:#232b34; --line2:#2a333d; --text:#e8eaed; --muted:#98a4b0; --muted2:#8b96a3;
-  --accent:#e8443f; --blue:#2f6ee0; --shadow:0 4px 14px #00000055; --headline:#ffffff0d;
+  --bg:#151d25; --headbg:#1b2630; --panel:#1b2630; --panel2:#243340; --chipbg:#243340;
+  --line:#344653; --line2:#2a3b48; --text:#e5edf3; --muted:#a4b5c2; --muted2:#6d8292;
+  --accent:#1598ba; --accent-text:#70c6dd; --blue:#53b3d2; --selected:#173d4c; --danger:#db6565;
+  --shadow:none; --headline:#ffffff0d;
   /* 播放器子页面专用 */
   --stage:#0d1117;                        /* 视频区域始终深色, 两种主题都不变 */
   --amberbg:rgba(245,158,11,.14); --amber:#eab063; --amberb:#f7c67e; --amberline:rgba(245,158,11,.22);
 }
-html[data-theme="light"] {
+html[data-theme="light"], html[data-theme="light"] .stylepick [data-style="default"]:not(.on) .sw {
   color-scheme: light;
-  --bg:#f2f4f7; --headbg:#ffffff; --panel:#ffffff; --panel2:#eef1f5; --chipbg:#ffffff;
-  --line:#e4e8ee; --line2:#d9dfe6; --text:#17191c; --muted:#5c6773; --muted2:#78838f;
-  --accent:#e8443f; --blue:#2f6ee0; --shadow:0 2px 10px #0f172a14; --headline:#0f172a0d;
+  --bg:#f4f8fb; --headbg:#fff; --panel:#fff; --panel2:#edf4f8; --chipbg:#edf4f8;
+  --line:#dce5eb; --line2:#e8eef2; --text:#1e2933; --muted:#617384; --muted2:#9baab5;
+  --accent:#087fa1; --accent-text:#086782; --blue:#087fa1; --selected:#e6f3f8; --danger:#b33b3b;
+  --shadow:none; --headline:#0f172a0d;
   --amberbg:rgba(245,158,11,.16); --amber:#9a5b00; --amberb:#875000; --amberline:rgba(245,158,11,.34);
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -1210,8 +1221,8 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .langgrid button { padding:10px 6px; border-radius:10px; background:var(--panel2); border:1px solid var(--line2);
   color:var(--text); font-size:13px; cursor:pointer; text-align:center; line-height:1.35; }
 .langgrid button .code { display:block; font-size:10.5px; color:var(--muted2); margin-top:2px; letter-spacing:.5px; }
-.langgrid button.on { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent) inset; color:var(--accent); }
-.langgrid button.on .code { color:var(--accent); opacity:.8; }
+.langgrid button.on { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent) inset; color:var(--accent-text); }
+.langgrid button.on .code { color:inherit; }
 .hint { font-size:11.5px; color:var(--muted2); line-height:1.6; margin-bottom:10px; }
 /* 飞书推送 */
 .ninput { display:block; width:100%; box-sizing:border-box; margin-bottom:8px; padding:9px 11px; border-radius:9px;
@@ -1258,8 +1269,7 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 select.ninput { cursor:pointer; }
 .eyebar { display:flex; align-items:center; gap:8px; margin:0 0 8px; }
 .eyebar .lbl { flex:1; font-size:11.5px; color:var(--muted2); }
-.eyebar .mini { flex:0 0 auto; padding:6px 12px; border-radius:8px; background:var(--panel2);
-  border:1px solid var(--line2); color:var(--text); font-size:12px; cursor:pointer; }
+.eyebar .mini { flex:0 0 auto; }
 .eyebar .mini:hover { border-color:var(--accent); }
 .hint2 { font-size:11.5px; color:var(--muted2); }
 /* 系统更新 (OTA) */
@@ -1274,35 +1284,39 @@ select.ninput { cursor:pointer; }
 .updauto span { flex:1; }
 .updauto input[type=checkbox] { width:18px; height:18px; margin:0; accent-color:var(--accent); cursor:pointer; }
 .updbtns { display:flex; gap:8px; margin:10px 0 8px; }
-.updbtns .mini { flex:1; padding:9px 0; border-radius:9px; background:var(--panel2); border:none; color:var(--text); font-size:13px; cursor:pointer; }
+.updbtns .mini { flex:1; }
 .updbtns .mini.logout { background:transparent; border:1px solid var(--accent); color:var(--accent); }
 .updbtns .mini.primary { background:var(--accent); color:#fff; }
 .updbtns .mini:disabled { opacity:.45; cursor:default; }
 #gear { position:relative; }
 #gear.hasupd::after { content:''; position:absolute; top:4px; right:4px; width:7px; height:7px; border-radius:50%; background:var(--accent); box-shadow:0 0 0 2px var(--headbg); }
-.upbtn { display:block; width:100%; padding:10px; border:1px dashed var(--line2); border-radius:10px; color:var(--muted); text-align:center; cursor:pointer; font-size:13px; margin-bottom:12px; background:var(--panel2); }
+.upbtn { display:block; width:100%; text-align:center; margin-bottom:12px; }
 .upbtn:hover { border-color:var(--accent); color:var(--text); }
 .item { display:flex; align-items:center; gap:10px; background:var(--panel2); border-radius:10px; padding:9px 12px; margin-bottom:8px; font-size:13px; }
 .item .n { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.item button { background:var(--panel2); border:1px solid var(--line2); color:var(--muted); border-radius:7px; padding:5px 10px; font-size:12px; cursor:pointer; }
-.item button.danger:hover { background:var(--accent); border-color:var(--accent); color:#fff; }
-.item button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+.item button { background:var(--panel2); border:1px solid var(--line2); color:var(--text); border-radius:var(--control-radius); padding:5px 10px; font-size:var(--control-font-size); cursor:pointer; }
+.item button.danger { color:var(--danger-text); }
+.item button.danger:hover { background:var(--danger-text); border-color:var(--danger-text); color:var(--panel); }
 /* 文件管理器: 多选与批量操作 */
 .item .fm-chk { width:17px; height:17px; flex:0 0 auto; accent-color:var(--accent); cursor:pointer; }
 .item.fm-sel { box-shadow:inset 0 0 0 1px var(--accent); }
 .item .fm-mini { padding:7px 10px; min-height:32px; min-width:32px; }
 .fm-bar { background:var(--panel2); border:1px solid var(--line2); border-radius:10px; padding:10px; margin-bottom:10px; }
 .fm-bar .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
-.fm-bar button { background:var(--panel2); border:1px solid var(--line2); color:var(--text); border-radius:8px; padding:7px 10px; font-size:12px; cursor:pointer; }
-.fm-bar button:hover { border-color:var(--accent); color:var(--accent); }
-.fm-bar button.fm-danger { color:var(--accent); border-color:var(--accent); }
-.fm-bar button.fm-go { background:var(--accent); border-color:var(--accent); color:#fff; }
-.fm-bar button.fm-go:hover { color:#fff; }
-.fm-bar .fm-dest-input { flex:1; min-width:130px; background:var(--bg); border:1px solid var(--line2); border-radius:8px; color:var(--text); padding:7px 9px; font-size:12px; outline:none; }
-.fm-count { font-size:12px; color:var(--muted); }
+.fm-bar button { background:var(--panel2); border:1px solid var(--line2); color:var(--text); border-radius:var(--control-radius); padding:7px 10px; font-size:var(--control-font-size); cursor:pointer; }
+.fm-bar button:hover { border-color:var(--accent-text); color:var(--accent-text); }
+.fm-bar button.fm-danger { color:var(--danger-text); border-color:var(--danger-text); }
+.fm-bar .fm-dest-input { flex:1; min-width:130px; margin:0; }
+.file-jump { display:flex; gap:8px; margin-bottom:10px; }
+.file-jump .ninput { flex:1; min-width:0; margin:0; }
+#crumb { color:var(--muted); font-size:12px; margin-bottom:8px; line-height:1.8; }
+#crumb a,.item .folder-link { color:var(--accent-text); text-decoration:underline; cursor:pointer; }
+#dir-nav :is(a,button,input):focus-visible,.usb-management button:focus-visible { outline:2px solid var(--accent-text); outline-offset:2px; }
+#dir-nav input::placeholder { color:var(--muted); opacity:1; }
+.fm-count { font-size:12px; color:var(--text); }
 .fm-purge { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:0 0 10px; }
-.fm-purge button { background:transparent; border:1px solid var(--accent); color:var(--accent); border-radius:8px; padding:8px 12px; font-size:12.5px; cursor:pointer; white-space:nowrap; }
-.fm-purge button:hover { background:var(--accent); color:#fff; }
+.fm-purge button { background:var(--panel); border:1px solid var(--danger-text); color:var(--danger-text); border-radius:var(--control-radius); padding:8px 12px; font-size:var(--control-font-size); cursor:pointer; white-space:nowrap; }
+.fm-purge button:hover { background:var(--danger-text); color:var(--panel); }
 .fm-purge .hint { flex:1; min-width:170px; margin:0; }
 /* 赞助 / 交流加群: 位于所有设置子页签之外, 切到任何子菜单都常驻可见 */
 .support-box { margin-top:16px; border-top:1px solid var(--line2); padding-top:12px; }
@@ -1314,7 +1328,15 @@ select.ninput { cursor:pointer; }
 .support-qrs figure { margin:0; flex:1 1 120px; min-width:0; max-width:150px; text-align:center; }
 .support-qrs img { width:100%; aspect-ratio:1; object-fit:contain; border-radius:8px; border:1px solid var(--line2); background:#fff; display:block; }
 .support-qrs figcaption { font-size:10.5px; color:var(--muted); margin-top:5px; line-height:1.4; }
-.item .tag { font-size:10.5px; color:#4cc38a; }
+.item .tag { font-size:10.5px; color:var(--success-text); }
+#file-list .tag { color:var(--text); }
+.usb-management { background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:10px 12px; font-size:var(--control-font-size); line-height:1.6; color:var(--warning-text); }
+.usb-management.attached { color:var(--success-text); }
+.usb-management small { color:var(--text); }
+.usb-management button { margin-top:6px; }
+#wraps-grid .wrap-file { width:110px; text-align:center; }
+#wraps-grid img { width:100px; height:68px; object-fit:contain; background:var(--panel2); border:1px solid var(--line); border-radius:8px; cursor:pointer; }
+#wraps-grid .wrap-name { color:var(--text); font-size:12px; margin:4px 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:var(--accent); color:#fff; padding:9px 20px; border-radius:20px; font-size:13px; z-index:300; display:none; }
 .expp { display:none; position:fixed; right:14px; bottom:70px; width:min(320px,92vw); background:var(--panel); border:1px solid var(--line2); border-radius:14px; padding:14px; z-index:150; box-shadow:0 10px 30px #00000060; }
 .expp.open { display:block; }
@@ -1322,9 +1344,17 @@ select.ninput { cursor:pointer; }
 .expp .expt .x { margin-left:auto; background:none; border:none; color:var(--muted); font-size:17px; cursor:pointer; }
 .expitem { display:flex; align-items:center; gap:8px; padding:7px 4px; font-size:13px; color:var(--text); cursor:pointer; }
 .expitem input { accent-color:var(--accent); width:16px; height:16px; }
+.expp .export-note { display:block; color:var(--muted); font-size:12px; margin-top:2px; }
+.expp .hint,.stbox .sthint { color:var(--muted); }
+#expfont-txt { font-size:12px; line-height:1.5; color:var(--muted); }
+.status-success,.panel .hint.status-success { color:var(--success-text); }
+.status-danger { color:var(--danger-text); }
+.status-warning,.panel .hint.status-warning,#expfont-txt.status-warning { color:var(--warning-text); }
+#expq-row > span { flex:0 0 auto; color:var(--text); cursor:default; }
 .expr { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
-.expr .mini { flex:1 1 30%; padding:7px 0; border-radius:9px; background:var(--panel2); border:none; color:var(--text); font-size:12.5px; cursor:pointer; }
-.expr .mini.primary { background:var(--accent); color:#fff; }
+.expp .mini { border-radius:var(--control-radius); background:var(--panel2); border:1px solid var(--line); padding:7px 10px; color:var(--text); font-size:var(--control-font-size); cursor:pointer; }
+.expr .mini { flex:1 1 30%; padding-inline:0; }
+.expr .mini.primary,.expp .qbtn.on { background:var(--accent-text); border-color:var(--accent-text); color:var(--panel); }
 .stitch { display:none; position:fixed; inset:0; background:rgba(0,0,0,.72); z-index:260; align-items:center; justify-content:center; }
 .stitch.open { display:flex; }
 .stbox { width:min(340px,88vw); background:var(--panel); border-radius:16px; padding:20px 20px 16px; box-shadow:0 12px 40px #000c; text-align:center; }
@@ -1366,25 +1396,29 @@ body.livemode #grid, body.livemode #empty { display:none !important; }
 /* ===== 可选界面风格: 默认 / Apple / Claude / 像素 =====
    只覆盖颜色、圆角、阴影与少量排版, 不改布局与 DOM, 与深/浅色主题正交。
    放在基础样式之后, 保证同名选择器 (如 .tab.active) 能盖过默认规则。 */
-html[data-style="apple"] {
+html[data-style="apple"], .stylepick [data-style="apple"]:not(.on) .sw {
   --bg:#f5f5f7; --headbg:rgba(255,255,255,.78); --panel:#ffffff; --panel2:#f0f0f2; --chipbg:#ffffff;
   --line:#e6e6eb; --line2:#d6d6dc; --text:#1d1d1f; --muted:#6e6e73; --muted2:#86868b;
   --accent:#ff3b30; --blue:#0071e3; --shadow:0 1px 2px #00000008, 0 10px 28px #0000000f; --headline:#00000000;
+  --accent-text:#a7302c; --selected:#fceae9;
 }
-html[data-style="apple"][data-theme="dark"] {
+html[data-style="apple"][data-theme="dark"], html[data-theme="dark"] .stylepick [data-style="apple"]:not(.on) .sw {
   --bg:#000000; --headbg:rgba(28,28,30,.78); --panel:#1c1c1e; --panel2:#2c2c2e; --chipbg:#1c1c1e;
   --line:#2c2c2e; --line2:#3a3a3c; --text:#f5f5f7; --muted:#a1a1a6; --muted2:#8e8e93;
   --accent:#ff453a; --blue:#0a84ff; --shadow:0 10px 28px #00000066; --headline:#ffffff00;
+  --accent-text:#ff9b92; --selected:#39282b;
 }
-html[data-style="claude"] {
+html[data-style="claude"], .stylepick [data-style="claude"]:not(.on) .sw {
   --bg:#faf9f5; --headbg:rgba(250,249,245,.86); --panel:#ffffff; --panel2:#f2efe7; --chipbg:#fffdf8;
   --line:#e8e3d7; --line2:#ddd6c8; --text:#1f1e1d; --muted:#6b6862; --muted2:#8a857c;
   --accent:#c96442; --blue:#b8563a; --shadow:0 1px 0 #00000006; --headline:#00000000;
+  --accent-text:#954127; --selected:#f6e9df;
 }
-html[data-style="claude"][data-theme="dark"] {
+html[data-style="claude"][data-theme="dark"], html[data-theme="dark"] .stylepick [data-style="claude"]:not(.on) .sw {
   --bg:#1f1e1d; --headbg:rgba(31,30,29,.86); --panel:#262521; --panel2:#302e29; --chipbg:#262521;
   --line:#35322c; --line2:#423e36; --text:#f0eee6; --muted:#a8a49a; --muted2:#8f8b81;
   --accent:#d97757; --blue:#d97757; --shadow:none; --headline:#ffffff00;
+  --accent-text:#efa88d; --selected:#3d3029;
 }
 html[data-style="apple"] header,
 html[data-style="claude"] header {
@@ -1409,7 +1443,7 @@ html[data-style="apple"][data-theme="dark"] .tab { background:#1c1c1e; color:#a1
 html[data-style="apple"][data-theme="dark"] .tab.active { background:#3a3a3c; color:#fff;
   box-shadow:0 1px 3px #00000066; }
 html[data-style="apple"] .panel { border-radius:20px; box-shadow:0 24px 80px #00000033; }
-html[data-style="apple"] .upbtn { border-radius:14px; }
+html[data-style="apple"] body { --control-radius:14px; }
 html[data-style="claude"] header h1 { font-weight:600; letter-spacing:.1px; }
 html[data-style="claude"] .card { border-radius:14px; box-shadow:none; border-color:var(--line); }
 html[data-style="claude"] .card:hover { transform:none; box-shadow:0 2px 10px #00000009; }
@@ -1419,7 +1453,7 @@ html[data-style="claude"] .chip { border-radius:11px; }
 html[data-style="claude"] .chip.on { border-color:var(--blue); }
 html[data-style="claude"] .tab { border-radius:10px; }
 html[data-style="claude"] .panel { border-radius:16px; border:1px solid var(--line); box-shadow:0 20px 60px #00000026; }
-html[data-style="claude"] .upbtn { border-radius:11px; }
+html[data-style="claude"] body { --control-radius:11px; }
 html[data-style="claude"] .storbar { border-radius:3px; }
 html[data-style="claude"] .toast { border-radius:12px; }
 /* 界面风格选择卡 (设置 → 网页背景 顶部) */
@@ -1434,6 +1468,8 @@ html[data-style="claude"] .toast { border-radius:12px; }
   text-align:center; font-weight:700; }
 .stylepick .sw { display:flex; gap:3px; margin-bottom:7px; }
 .stylepick .sw i { display:block; height:16px; flex:1; border-radius:4px; border:1px solid #00000012; }
+.stylepick .sw i:first-child { background:var(--bg); }
+.stylepick .sw i:last-child { background:var(--accent); }
 @media (max-width:520px){ .stylepick { grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
   .stylepick button { padding:8px 7px; font-size:12px; } }
 /* 标题与图标 (设置 → 品牌) */
@@ -1449,28 +1485,28 @@ html[data-style="claude"] .toast { border-radius:12px; }
 .brandrow button { flex:0 0 auto; padding:0 20px; border-radius:9px; border:1px solid var(--accent);
   background:var(--accent); color:#fff; font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap; }
 .brandrow button:hover { filter:brightness(1.07); }
-.brandreset { padding:9px 14px; border-radius:9px; border:1px solid var(--line2); background:var(--panel2);
-  color:var(--muted); font-size:12.5px; cursor:pointer; }
-.brandreset:hover { border-color:var(--accent); color:var(--accent); }
+.panel .brandreset:hover { border-color:var(--accent-text); color:var(--accent-text); }
 html[data-style="pixel"] .brandbox .blogo { border-radius:0; box-shadow:none; border:2px solid var(--line); }
 /* ===== 像素艺术风 (Pixel Art) =====
    参考 StyleKit pixel-art: 零圆角 / 2px 硬边框 / 4px 硬偏移阴影 / 8-bit 调色板。
    灵魂是「没有过渡」—— 像素游戏是状态机不是动画引擎, hover 直接换色、按下真的陷进去,
    所以这里统一 transition:none, 用调色板替换代替淡入淡出。 */
-html[data-style="pixel"] {
+html[data-style="pixel"], .stylepick [data-style="pixel"]:not(.on) .sw {
   color-scheme: dark;
   --bg:#1a1c2c; --headbg:#1a1c2c; --panel:#242947; --panel2:#2d3355; --chipbg:#242947;
   --line:#414a78; --line2:#525c8f; --text:#f2f3f7; --muted:#a6abcc; --muted2:#8f95bb;
   --accent:#ff004d; --blue:#29adff; --shadow:4px 4px 0 #0a0b12; --headline:#00000000;
+  --accent-text:#ff87aa; --selected:#382736;
   --pxshadow:#0a0b12; --pxhi:#ffec27; --pxink:#1a1c2c; --pxdot:#2b3152;
   --amberbg:rgba(255,236,39,.16); --amber:#ffec27; --amberb:#ffec27; --amberline:#ffec27;
 }
 /* 浅色: 纸白面板 + 深靛硬边框, 像 8-bit 游戏说明书; 蓝在浅底上要压深一档才够对比 */
-html[data-style="pixel"][data-theme="light"] {
+html[data-style="pixel"][data-theme="light"], html[data-theme="light"] .stylepick [data-style="pixel"]:not(.on) .sw {
   color-scheme: light;
   --bg:#f4f4f4; --headbg:#ffffff; --panel:#ffffff; --panel2:#f2f2f4; --chipbg:#ffffff;
   --line:#1a1c2c; --line2:#1a1c2c; --text:#1a1c2c; --muted:#5c6284; --muted2:#767c9c;
   --accent:#ff004d; --blue:#0074c9; --shadow:4px 4px 0 #1a1c2c; --headline:#00000000;
+  --accent-text:#b00043; --selected:#f8e7ed;
   --pxshadow:#1a1c2c; --pxhi:#ffec27; --pxink:#1a1c2c; --pxdot:#dfe1ea;
   --amberbg:rgba(255,236,39,.42); --amber:#7a5f00; --amberb:#5c4700; --amberline:#c2a000;
 }
@@ -1620,9 +1656,10 @@ body.watching { overflow:hidden; }
   .transport { padding:0; } .clockline output { font-size:15px; }
 }
 /* Shared shell for the library, player and settings. Custom skins may override it. */
-:root { --app-header:64px; --accent:#1598ba; --blue:#53b3d2; --bg:#151d25; --headbg:#1b2630; --panel:#1b2630; --panel2:#243340; --chipbg:#243340; --line:#344653; --line2:#2a3b48; --text:#e5edf3; --muted:#a4b5c2; --muted2:#6d8292; --shadow:none; --selected:#173d4c; --danger:#db6565; }
-html[data-theme="light"] { --bg:#f4f8fb; --headbg:#fff; --panel:#fff; --panel2:#edf4f8; --chipbg:#edf4f8; --line:#dce5eb; --line2:#e8eef2; --text:#1e2933; --muted:#617384; --muted2:#9baab5; --accent:#087fa1; --blue:#087fa1; --shadow:none; --selected:#e6f3f8; --danger:#b33b3b; }
-body { font-size:14px; }
+:root { --app-header:64px; }
+body { font-size:14px; --control-font-size:13px; --control-radius:6px;
+  --success-text:#81dbae; --warning-text:#ffcf78; --danger-text:#ffa6a6; }
+html[data-theme="light"] body { --success-text:#176342; --warning-text:#774900; --danger-text:#9f3039; }
 button,input,select { font:inherit; }
 button:focus-visible,input:focus-visible,select:focus-visible,[role="button"]:focus-visible,summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 .app-header { height:var(--app-header); box-sizing:border-box; flex-wrap:nowrap; gap:16px; padding:0 28px; z-index:220; background:var(--headbg); box-shadow:none; border-bottom:1px solid var(--line); }
@@ -1725,15 +1762,16 @@ body.settings-open { overflow:hidden; }
 .stabs h3:first-child { margin-top:0; }
 .panel .stabs .stab { display:flex; align-items:center; justify-content:flex-start; gap:9px; min-height:40px; padding:8px 12px; border:0; border-left:3px solid transparent; border-radius:4px; background:transparent; color:var(--text); font-size:14px; text-align:left; }
 .panel .stabs .stab .ic { width:16px; height:16px; color:var(--muted); }
-.panel .stabs .stab.active { color:var(--accent); background:var(--selected); border-left-color:var(--accent); }
+.panel .stabs .stab.active { color:var(--accent-text); background:var(--selected); border-left-color:var(--accent); }
 .settings-content { flex:1; min-width:0; overflow:auto; padding:28px clamp(20px,3vw,48px) 40px; }
 .settings-content > h2 { font-size:23px; margin:0 0 12px; }
 .settings-content > div[id^="tab-"] { max-width:1200px; }
 .settings-content h3 { font-size:17px; margin:0 0 18px; }
 .settings-back { display:none; }
 .panel .ninput,.panel select,.panel input:not([type="checkbox"]):not([type="file"]):not([type="radio"]):not([type="range"]) { border:1px solid var(--line); border-radius:5px; background:var(--panel); color:var(--text); min-height:36px; padding:6px 10px; box-sizing:border-box; max-width:100%; }
-.panel .mini,.panel button.primary,.panel .upbtn { border:1px solid var(--line); border-radius:6px; min-height:36px; padding:7px 14px; background:var(--panel); color:var(--text); box-shadow:none; font-size:13px; }
-.panel .mini.primary,.panel button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+.panel .mini,.panel button.primary,.panel .upbtn { border:1px solid var(--line); border-radius:var(--control-radius); min-height:36px; padding:7px 14px; background:var(--panel); color:var(--text); box-shadow:none; font-size:var(--control-font-size); cursor:pointer; }
+.panel .mini.primary,.panel button.primary { background:var(--accent-text); border-color:var(--accent-text); color:var(--panel); }
+.panel .mini.danger { color:var(--danger-text); border-color:var(--danger-text); }
 .panel .hint { color:var(--muted); font-size:12px; line-height:1.6; }
 #storage-plan { background:var(--selected); border:1px solid var(--line); border-radius:8px; padding:18px; margin:14px 0 8px; }
 .storage-bar { height:20px; border-radius:4px; }
@@ -1975,6 +2013,7 @@ body.settings-open { overflow:hidden; }
 <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.8" cy="15.8" r="3.6"/><path d="M10.4 13.2 20 3.6"/><path d="M17.2 6.4 19.6 8.8"/><path d="M14.6 9 17 11.4"/></symbol>
 <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M3.4 12h17.2"/><path d="M12 3.4c2.5 2.6 3.6 5.5 3.6 8.6S14.5 18 12 20.6C9.5 18 8.4 15.1 8.4 12S9.5 6 12 3.4z"/></symbol>
 <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.4" y="4.4" width="17.2" height="15.2" rx="2"/><circle cx="8.6" cy="9.4" r="1.5"/><path d="m4.2 17.4 4.9-4.6a2 2 0 0 1 2.7 0l3.1 2.9 2-1.9a2 2 0 0 1 2.7 0l2.2 2.1"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5.5 5.5"/></symbol>
 <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20.2 4.2v5h-5"/></symbol>
 <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.4" y="4.2" width="17.2" height="4.2" rx="1"/><path d="M5.2 8.4v9.2a2 2 0 0 0 2 2h9.6a2 2 0 0 0 2-2V8.4"/><path d="M10.2 12.4h3.6"/></symbol>
 <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.4 7h15.2"/><path d="M9.6 7V5.3A1.3 1.3 0 0 1 10.9 4h2.2a1.3 1.3 0 0 1 1.3 1.3V7"/><path d="M6.4 7v11.7A1.6 1.6 0 0 0 8 20.3h8a1.6 1.6 0 0 0 1.6-1.6V7"/><path d="M10.4 10.8v6M13.6 10.8v6"/></symbol>
@@ -2019,7 +2058,7 @@ body.settings-open { overflow:hidden; }
   <span id="library-status-text" role="status">正在加载录像</span>
   <button type="button" id="library-retry" onclick="load()" hidden>重试</button>
 </div>
-<div class="empty" id="empty" style="display:none"><div class="big">📹</div>
+<div class="empty" id="empty" style="display:none"><div class="big"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-archive"/></svg></div>
 <div>暂无归档视频<br><small style="font-size:12px">车机录制后, 归档同步任务会自动把视频收进来 (镜像需空闲10分钟)</small></div></div>
 </main>
 
@@ -2088,10 +2127,10 @@ body.settings-open { overflow:hidden; }
   <div id="expchks"></div>
   <label class="expitem" id="expwm-row" style="border-top:1px solid var(--line2);margin-top:6px;align-items:flex-start">
     <input type="checkbox" id="expwm" style="margin-top:2px">
-    <span style="line-height:1.45">叠加行车信息水印<small style="display:block;color:#7d8894;font-size:11px;margin-top:2px">半透明单行: 时间/位置/车速/挡位/油门/刹车, 基本不挡画面</small></span>
+    <span style="line-height:1.45">叠加行车信息水印<small class="export-note">半透明单行: 时间/位置/车速/挡位/油门/刹车, 基本不挡画面</small></span>
   </label>
   <div class="expitem" id="expfont-row" style="border-top:1px solid var(--line2);margin-top:6px;flex-direction:column;align-items:stretch;gap:7px">
-    <span id="expfont-txt" style="font-size:12px;line-height:1.5;color:#7d8894">水印字体: 检查中…</span>
+    <span id="expfont-txt">水印字体: 检查中…</span>
     <div id="expfont-btns" style="display:none;gap:8px">
       <button class="mini" id="expfont-btn" onclick="installFont()">安装字体</button>
       <button class="mini" id="expfont-up" onclick="document.getElementById('fontfile').click()">上传字体</button>
@@ -2099,7 +2138,7 @@ body.settings-open { overflow:hidden; }
     <input type="file" id="fontfile" accept=".ttf,.otf,.ttc" style="display:none" onchange="uploadFont(this)">
   </div>
   <div class="expitem" id="expq-row" style="border-top:1px solid var(--line2);margin-top:6px">
-    <span style="flex:0 0 auto;color:#c6cdd4;cursor:default">下载清晰度</span>
+    <span>下载清晰度</span>
     <div class="qsel" id="expq" style="flex:1;display:flex;justify-content:flex-end"></div>
   </div>
   <div class="expr">
@@ -2176,15 +2215,15 @@ body.settings-open { overflow:hidden; }
       <button class="primary" onclick="saveBrandName()">保存</button>
     </div>
     <label class="upbtn">＋ 上传图标 (png/jpg/webp, ≤3MB)<input type="file" id="brand-file" accept=".png,.jpg,.jpeg,.webp" hidden></label>
-    <div style="margin-top:4px"><button class="brandreset" onclick="resetBrand()">恢复默认图标与名称</button></div>
+    <div style="margin-top:4px"><button class="mini brandreset" onclick="resetBrand()">恢复默认图标与名称</button></div>
   </div>
   <div id="tab-skin" style="display:none">
     <div class="hint">界面风格 · 只换配色、圆角与阴影, 不动功能; 选完即时生效并记住</div>
     <div class="stylepick" id="style-pick">
-      <button data-style="default" onclick="setStyle('default')"><span class="sw"><i style="background:#0e1216"></i><i style="background:#e8443f"></i></span>默认</button>
-      <button data-style="apple" onclick="setStyle('apple')"><span class="sw"><i style="background:#ffffff"></i><i style="background:#0071e3"></i></span>Apple</button>
-      <button data-style="claude" onclick="setStyle('claude')"><span class="sw"><i style="background:#faf9f5"></i><i style="background:#c96442"></i></span>Claude</button>
-      <button data-style="pixel" onclick="setStyle('pixel')"><span class="sw"><i style="background:#1a1c2c"></i><i style="background:#ff004d"></i></span>像素</button>
+      <button data-style="default" onclick="setStyle('default')"><span class="sw"><i></i><i></i></span>默认</button>
+      <button data-style="apple" onclick="setStyle('apple')"><span class="sw"><i></i><i></i></span>Apple</button>
+      <button data-style="claude" onclick="setStyle('claude')"><span class="sw"><i></i><i></i></span>Claude</button>
+      <button data-style="pixel" onclick="setStyle('pixel')"><span class="sw"><i></i><i></i></span>像素</button>
     </div>
     <div class="hint">上传 CSS 皮肤文件或背景图 (jpg/png/webp)。CSS 中引用图片请用 /skin-media/文件名。</div>
     <div class="hint"><code>body{background:url(/skin-media/bg.jpg) center/cover}</code></div>
@@ -2194,9 +2233,9 @@ body.settings-open { overflow:hidden; }
   <div id="tab-audio" style="display:none">
     <div class="hint">上传的音频 (wav/mp3, &lt;1MB) 会直接写入车机U盘根目录；文件名为 LockChime.wav 的即锁车音 (特斯拉只认根目录这个文件名)。文件在归档同步时写入车机U盘。</div>
     <label class="upbtn">＋ 上传音频 (wav/mp3, &lt;1MB)<input type="file" id="audio-file" accept=".wav,.mp3" hidden></label>
-    <div class="hint" style="color:#4cc38a">⏳ 待写入车机U盘:</div>
+    <div class="hint status-warning">⏳ 待写入车机U盘:</div>
     <div id="audio-list"></div>
-    <div class="hint" style="color:#4cc38a">✅ 已写入:</div>
+    <div class="hint status-success">✅ 已写入:</div>
     <div id="audio-done"></div>
   </div>
   <div id="tab-wraps" style="display:none">
@@ -2218,11 +2257,11 @@ body.settings-open { overflow:hidden; }
       <span class="hint">仅删除 TeslaCam/ 内所有视频与事件文件夹，保留目录结构；Boombox、Wraps 等其他根目录不受影响。需先连接 U 盘。</span>
     </div>
     <div id="dir-nav" style="display:none">
-      <div style="display:flex;gap:8px;margin-bottom:10px">
-        <input id="dest-dir" placeholder="/" style="flex:1;background:#161c22;border:1px solid #3a4652;border-radius:8px;color:#e8eaed;padding:8px 10px;font-size:12px;outline:none">
-        <button onclick="goDir(document.getElementById('dest-dir').value)" style="background:#e8443f;border:none;color:#fff;border-radius:8px;padding:0 14px;font-size:12px;cursor:pointer">跳转</button>
+      <div class="file-jump">
+        <input id="dest-dir" class="ninput" placeholder="/">
+        <button class="mini primary" onclick="goDir(document.getElementById('dest-dir').value)">跳转</button>
       </div>
-      <div id="crumb" style="font-size:12px;color:#5ea9ff;margin-bottom:8px;line-height:1.8"></div>
+      <div id="crumb"></div>
       <label class="upbtn" id="upbtn">＋ 上传文件到当前目录 (任意类型, ≤100MB)<input type="file" id="anyfile-file" hidden></label>
       <div id="fm-bar" class="fm-bar">
         <div class="row" style="justify-content:space-between;margin-bottom:8px">
@@ -2238,8 +2277,8 @@ body.settings-open { overflow:hidden; }
           <button onclick="fmOp('rename')"><svg class="ic"><use href="#i-pen"/></svg>重命名</button>
         </div>
         <div class="row" id="fm-dest" style="display:none;margin-top:8px">
-          <input class="fm-dest-input" id="fm-dest-input" placeholder="目标目录">
-          <button class="fm-go" onclick="fmDestGo()">执行</button>
+          <input class="ninput fm-dest-input" id="fm-dest-input" placeholder="目标目录">
+          <button class="fm-go primary" onclick="fmDestGo()">执行</button>
           <button onclick="fmDestCancel()">取消</button>
         </div>
       </div>
@@ -2383,6 +2422,7 @@ function applyLang() {
     if (!p) continue;
     const tag = p.nodeName;
     if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+    if (p.translate === false) continue;
     if (p.id === 'bname' || p.id === 'brand-prevname') continue;   // 品牌名由 applyBrand 单独管, 不参与翻译
     const cur = n.nodeValue;
     if (n[ZH_TXT] !== undefined && cur !== n[ZH_TV] && cur !== n[ZH_TXT]) n[ZH_TXT] = cur;
@@ -2394,6 +2434,10 @@ function applyLang() {
     n[ZH_TV] = n.nodeValue;
   }
   document.querySelectorAll('[placeholder],[title]').forEach(el => {
+    if (el.hasAttribute('data-file-action')) {
+      localizeFileAction(el);
+      return;
+    }
     ['placeholder', 'title'].forEach(a => {
       if (!el.hasAttribute(a)) return;
       el[ZH_ATTR] = el[ZH_ATTR] || {};
@@ -2540,6 +2584,7 @@ function reasonLabel(r) {
   return r;
 }
 const EMPTY_HTML = document.getElementById('empty').innerHTML;
+const THUMB_PLACEHOLDER = '<div class="ph"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-image"/></svg></div>';
 /* Model 3/Y (HW3) 只有 4 路: front / back / left_repeater / right_repeater
    Model S/X 与 HW4 车型才有 6 路 (含 left_pillar / right_pillar)
    页面按每个事件实际的文件数自适应, 不写死路数 */
@@ -2924,7 +2969,7 @@ function thumbErr(img) {
     setTimeout(() => { img.src = img.src.split('?')[0] + '?r=' + (n + 1); }, n ? 8000 : 2500);
     return;
   }
-  img.parentNode.innerHTML = '<div class="ph">🎞</div>';
+  img.parentNode.innerHTML = THUMB_PLACEHOLDER;
 }
 /* 日期分组小标题: 今天/昨天/M月D日 */
 function dheadLabel(d) {
@@ -2951,7 +2996,7 @@ function render(cat) {
   e.style.display = evs.length ? 'none' : 'block';
   if (!evs.length) {
     e.innerHTML = (reasonFilter !== 'all' || dateFilter !== 'all')
-      ? '<div class="big">🔍</div><div>' + t('该筛选下暂无事件') + '<br><small style="font-size:12px">' + t('换个日期或点「全部」查看本分类所有事件') + '</small></div>'
+      ? '<div class="big"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-search"/></svg></div><div>该筛选下暂无事件<br><small style="font-size:12px">换个日期或点「全部」查看本分类所有事件</small></div>'
       : EMPTY_HTML;
   }
   let prevDay = null;
@@ -2974,7 +3019,7 @@ function render(cat) {
         (vids.find(v => v.cam === 'front') || vids[0]).url.replace('/media/', '/thumb/');
       th = `<div class="thumb"><img loading="lazy" decoding="async" src="${src}" alt="" onerror="thumbErr(this)"><span class="cnum">${vids.length} ${t('路')}</span></div>`;
     } else {
-      th = `<div class="thumb"><div class="ph">🎞</div></div>`;
+      th = `<div class="thumb">${THUMB_PLACEHOLDER}</div>`;
     }
     const mm = ev.meta || {};
     /* 标题: 触发原因·触发摄像头 (哨兵), 否则分类名 */
@@ -4382,19 +4427,20 @@ let fontReady = null, fontInfo = null;
 function paintFont() {
   const txt = document.getElementById('expfont-txt'), btns = document.getElementById('expfont-btns');
   if (!txt) return;
+  txt.classList.remove('status-warning');
   if (fontReady === null) {
     txt.textContent = '水印字体: 状态未知 (不影响其它功能)';
     if (btns) btns.style.display = 'none';
     return;
   }
   if (fontReady) {
-    txt.innerHTML = '<span style="color:#34c759">✓ 水印字体已就绪</span> ' +
-      '<span style="color:#5b646d">' + ((fontInfo || {}).name || '') + ' · ' +
+    txt.innerHTML = '<span class="status-success">✓ 水印字体已就绪</span> ' +
+      '<span>' + esc((fontInfo || {}).name || '') + ' · ' +
       (Math.round(((fontInfo || {}).size || 0) / 1048576 * 10) / 10) + 'MB</span>';
     if (btns) btns.style.display = 'none';
   } else {
-    txt.innerHTML = '<span style="color:#ff453a">✕ 缺少中文字体, 水印烧不进去</span><br>' +
-      '<span style="color:#5b646d;font-size:11px">点「安装字体」自动下载 (约17MB), 也可上传本地 ttf/otf</span>';
+    txt.innerHTML = '<span class="status-danger">✕ 缺少中文字体, 水印烧不进去</span><br>' +
+      '<span>点「安装字体」自动下载 (约17MB), 也可上传本地 ttf/otf</span>';
     if (btns) btns.style.display = 'flex';
   }
 }
@@ -4423,7 +4469,8 @@ function installFont() {
   const b = document.getElementById('expfont-btn'), txt = document.getElementById('expfont-txt');
   const old = b.textContent;
   b.disabled = true; b.textContent = '下载中…';
-  txt.innerHTML = '<span style="color:#ffb340">正在从镜像下载字体 (约17MB, 可能 1~3 分钟)…</span>';
+  txt.classList.add('status-warning');
+  txt.textContent = '正在从镜像下载字体 (约17MB, 可能 1~3 分钟)…';
   fetch('/api/font/dl', { method: 'POST' }).then(r => r.json()).then(d => {
     toast(d.msg || (d.ok ? '字体已安装' : '安装失败'));
   }).catch(() => toast('安装失败: 网络不通? 试试「上传」本地字体'))
@@ -4433,7 +4480,9 @@ function uploadFont(inp) {
   const f = inp.files && inp.files[0];
   if (!f) return;
   const fd = new FormData(); fd.append('file', f);
-  document.getElementById('expfont-txt').textContent = '正在上传字体…';
+  const txt = document.getElementById('expfont-txt');
+  txt.classList.add('status-warning');
+  txt.textContent = '正在上传字体…';
   fetch('/api/font/upload', { method: 'POST', body: fd }).then(r => r.json()).then(d => {
     toast(d.msg || (d.ok ? '字体已安装' : '上传失败'));
   }).catch(() => toast('上传失败')).finally(() => { inp.value = ''; loadFontInfo(true).then(paintFont); });
@@ -5197,10 +5246,10 @@ async function ntLoad() {
     const m = document.getElementById('nt-msg');
     if (j.last && j.last.msg) {
       m.textContent = t('最近一次') + ': ' + (j.last.ok ? '✅ ' : '❌ ') + j.last.msg + ' (' + new Date(j.last.at * 1000).toLocaleString() + ')';
-      m.style.color = j.last.ok ? '#4cc38a' : 'var(--accent)';
+      m.style.color = j.last.ok ? 'var(--success-text)' : 'var(--danger-text)';
     } else if (!j.enabled) { m.textContent = t('未启用'); m.style.color = ''; }
     else if (j.dm_ready) { m.textContent = t('已启用私聊推送, 等下一个哨兵事件'); m.style.color = ''; }
-    else { m.textContent = t('已启用, 但接收人/应用凭据未配全'); m.style.color = 'var(--accent)'; }
+    else { m.textContent = t('已启用, 但接收人/应用凭据未配全'); m.style.color = 'var(--warning-text)'; }
   } catch (e) { document.getElementById('nt-msg').textContent = t('读取设置失败') + ': ' + e; }
 }
 async function ntSave() {
@@ -5229,9 +5278,9 @@ async function ntSave() {
   try {
     const j = await (await fetch('/api/notify/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
     m.textContent = (j.ok ? '✅ ' + t('已保存') : '❌ ' + j.msg) + (j.warn ? ' · ' + j.warn : '');
-    m.style.color = j.ok ? '#4cc38a' : 'var(--accent)';
+    m.style.color = j.ok ? 'var(--success-text)' : 'var(--danger-text)';
     if (j.ok) ntLoad();
-  } catch (e) { m.textContent = t('保存失败') + ': ' + e; m.style.color = 'var(--accent)'; }
+  } catch (e) { m.textContent = t('保存失败') + ': ' + e; m.style.color = 'var(--danger-text)'; }
 }
 async function ntTest() {
   const m = document.getElementById('nt-msg');
@@ -5239,8 +5288,8 @@ async function ntTest() {
   try {
     const j = await (await fetch('/api/notify/test', { method: 'POST' })).json();
     m.textContent = (j.ok ? '✅ ' : '❌ ') + j.msg;
-    m.style.color = j.ok ? '#4cc38a' : 'var(--accent)';
-  } catch (e) { m.textContent = t('发送失败') + ': ' + e; m.style.color = 'var(--accent)'; }
+    m.style.color = j.ok ? 'var(--success-text)' : 'var(--danger-text)';
+  } catch (e) { m.textContent = t('发送失败') + ': ' + e; m.style.color = 'var(--danger-text)'; }
 }
 
 function ntMediaUI() {
@@ -5262,13 +5311,13 @@ async function pwSave() {
   const o = document.getElementById('pw-old').value;
   const n = document.getElementById('pw-new').value;
   const n2 = document.getElementById('pw-new2').value;
-  if (n.length < 6) { m.textContent = t('新密码至少 6 位'); m.style.color = 'var(--accent)'; return; }
-  if (n !== n2) { m.textContent = t('两次输入的新密码不一致'); m.style.color = 'var(--accent)'; return; }
+  if (n.length < 6) { m.textContent = t('新密码至少 6 位'); m.style.color = 'var(--danger-text)'; return; }
+  if (n !== n2) { m.textContent = t('两次输入的新密码不一致'); m.style.color = 'var(--danger-text)'; return; }
   m.textContent = t('提交中…'); m.style.color = '';
   try {
     const j = await (await fetch('/api/auth/pass', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ old: o, 'new': n }) })).json();
-    if (!j.ok) { m.textContent = '❌ ' + t(j.msg); m.style.color = 'var(--accent)'; return; }
+    if (!j.ok) { m.textContent = '❌ ' + t(j.msg); m.style.color = 'var(--danger-text)'; return; }
     // 旧 cookie 已随 secret 更换失效, 用新密码立即重新登录, 保持本机不掉线
     try {
       await fetch('/login', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -5278,8 +5327,8 @@ async function pwSave() {
     document.getElementById('pw-new').value = '';
     document.getElementById('pw-new2').value = '';
     m.textContent = '✅ ' + j.msg;
-    m.style.color = '#4cc38a';
-  } catch (e) { m.textContent = t('修改失败') + ': ' + e; m.style.color = 'var(--accent)'; }
+    m.style.color = 'var(--success-text)';
+  } catch (e) { m.textContent = t('修改失败') + ': ' + e; m.style.color = 'var(--danger-text)'; }
 }
 
 /* ---------- 系统更新 (OTA) ---------- */
@@ -5669,15 +5718,7 @@ async function purgeTeslaCam() {
 /* ---------- 涂装 (Wraps) ---------- */
 let wrapAttached = false;   // 与文件管理共用同一个 U 盘管理状态
 function wrapStatusHtml(attached) {
-  if (!attached) {
-    return '<div style="background:#3a2a12;border-radius:10px;padding:10px 12px;font-size:12.5px;color:#f0b429;line-height:1.6">' +
-      '⚠ U盘当前未连接管理 (车机正常读写中)<br>' +
-      '<button onclick="wrapAttach()" style="background:#e8443f;border:none;color:#fff;border-radius:8px;padding:7px 16px;font-size:12.5px;cursor:pointer;margin-top:6px"><svg class="ic"><use href="#i-link"/></svg>连接车机U盘 (临时断开车机读取)</button></div>';
-  }
-  return '<div style="background:#1a3325;border-radius:10px;padding:10px 12px;font-size:12.5px;color:#4cc38a;line-height:1.6">' +
-    '🟢 已连接 — 上传的图片会直接写入车机U盘 Wraps/ 目录<br>' +
-    '<span style="color:#7d8894;font-size:11.5px">断开满 5 分钟无操作会自动恢复车机导出</span><br>' +
-    '<button onclick="wrapDetach()" style="background:#242c35;border:none;color:#e8eaed;border-radius:8px;padding:7px 16px;font-size:12.5px;cursor:pointer;margin-top:6px">✅ 恢复车机导出</button></div>';
+  return usbStatusHtml(attached, 'wraps');
 }
 async function wrapAttach() {
   toast('⏳ 正在连接 (车机读取将断开几秒)...');
@@ -5710,17 +5751,15 @@ async function refreshWraps() {
   if (!files.length) { grid.innerHTML = '<div class="hint">Wraps 目录为空, 上传图片即可在车机上选用</div>'; return; }
   for (const f of files) {
     const box = document.createElement('div');
-    box.style.cssText = 'width:110px;text-align:center';
+    box.className = 'wrap-file';
     const img = document.createElement('img');
     img.src = '/usbdl?path=' + encodeURIComponent('Wraps/' + f.name);
-    img.style.cssText = 'width:100px;height:68px;object-fit:contain;background:#0d1117;border-radius:8px;border:1px solid #2a3440;cursor:pointer';
     img.onclick = () => window.open('/usbdl?path=' + encodeURIComponent('Wraps/' + f.name));
     const cap = document.createElement('div');
     cap.textContent = f.name;
-    cap.style.cssText = 'font-size:11px;color:#c9d1d9;margin:4px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    cap.className = 'wrap-name';
     const btn = document.createElement('button');
-    btn.className = 'danger'; btn.textContent = t('删除');
-    btn.style.cssText = 'font-size:11px;padding:4px 12px';
+    btn.className = 'mini danger'; btn.textContent = t('删除');
     btn.onclick = async () => {
       if (!confirm(t('删除') + ' Wraps/' + f.name + ' ?')) return;
       const r = await fetch('/api/usb?path=' + encodeURIComponent('Wraps/' + f.name), { method: 'DELETE' });
@@ -5759,16 +5798,17 @@ function switchArea(a) {
   curDir = a === 'usb' ? '' : '/archive/files';
   refreshFiles();
 }
-function usbStatusHtml(attached, msg) {
+function usbStatusHtml(attached, section) {
+  const wraps = section === 'wraps';
   if (!attached) {
-    return '<div style="background:#3a2a12;border-radius:10px;padding:10px 12px;font-size:12.5px;color:#f0b429;line-height:1.6">' +
+    return '<div class="usb-management">' +
       '⚠ U盘当前未连接管理 (车机正常读写中)<br>' +
-      '<button onclick="usbAttach()" style="background:#e8443f;border:none;color:#fff;border-radius:8px;padding:7px 16px;font-size:12.5px;cursor:pointer;margin-top:6px"><svg class="ic"><use href="#i-link"/></svg>连接车机U盘 (临时断开车机读取)</button></div>';
+      '<button class="mini primary" onclick="' + (wraps ? 'wrapAttach()' : 'usbAttach()') + '"><svg class="ic"><use href="#i-link"/></svg>连接车机U盘 (临时断开车机读取)</button></div>';
   }
-  return '<div style="background:#1a3325;border-radius:10px;padding:10px 12px;font-size:12.5px;color:#4cc38a;line-height:1.6">' +
-    '🟢 已连接 — U盘已从车机临时断开, 你在网页上的改动会直接写入车机U盘<br>' +
-    '<span style="color:#7d8894;font-size:11.5px">断开满 5 分钟无操作会自动恢复车机导出</span><br>' +
-    '<button onclick="usbDetach()" style="background:#242c35;border:none;color:#e8eaed;border-radius:8px;padding:7px 16px;font-size:12.5px;cursor:pointer;margin-top:6px">✅ 恢复车机导出</button></div>';
+  return '<div class="usb-management attached">' +
+    (wraps ? '🟢 已连接 — 上传的图片会直接写入车机U盘 Wraps/ 目录' : '🟢 已连接 — U盘已从车机临时断开, 你在网页上的改动会直接写入车机U盘') + '<br>' +
+    '<small>断开满 5 分钟无操作会自动恢复车机导出</small><br>' +
+    '<button class="mini" onclick="' + (wraps ? 'wrapDetach()' : 'usbDetach()') + '">✅ 恢复车机导出</button></div>';
 }
 async function usbAttach() {
   toast('⏳ 正在连接 (车机读取将断开几秒)...');
@@ -5794,6 +5834,20 @@ function goDir(d) {
     refreshFiles(d);
   }
 }
+function localizeFileAction(button) {
+  const label = t(button.dataset.fileAction);
+  button.title = label;
+  button.setAttribute('aria-label', label);
+}
+function fileActionButton(label, icon, styleClass) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = styleClass + ' fm-mini';
+  button.dataset.fileAction = label;
+  button.innerHTML = `<svg class="ic" aria-hidden="true" focusable="false"><use href="#i-${icon}"/></svg>`;
+  localizeFileAction(button);
+  return button;
+}
 async function refreshFiles(dir) {
   const request = ++browseRequest;
   if (dir !== undefined) curDir = dir;
@@ -5808,7 +5862,7 @@ async function refreshFiles(dir) {
     j = await (await fetch('/api/usb/browse?dir=' + encodeURIComponent(curDir))).json();
     if (request !== browseRequest) return;
     statusEl.style.display = 'block';
-    statusEl.innerHTML = usbStatusHtml(j.attached, j.msg);
+    statusEl.innerHTML = usbStatusHtml(j.attached);
     usbAttached = !!j.attached;
     if (!j.attached) { nav.style.display = 'none'; list.innerHTML = ''; fmUpdate(); return; }
     nav.style.display = 'block';
@@ -5822,25 +5876,34 @@ async function refreshFiles(dir) {
   curDir = area === 'usb' ? j.dir : j.virtual_dir;
   document.getElementById('dest-dir').value = curDir;
   crumb.innerHTML = '';
-  const mkLink = (label, target, folder) => {
+  const mkLink = (label, target, usbRoot = false) => {
     const a = document.createElement('a');
-    a.textContent = label; a.href = 'javascript:void(0)';
-    a.style.cssText = 'color:' + (folder ? '#5ea9ff' : '#7d8894') + ';cursor:pointer;text-decoration:underline';
-    a.onclick = () => goDir(target);
+    a.href = '#';
+    if (usbRoot) {
+      a.innerHTML = '<svg class="ic" aria-hidden="true" focusable="false"><use href="#i-car"/></svg> ';
+      const text = document.createTextNode(t(label));
+      text[ZH_TXT] = label;
+      text[ZH_TV] = text.nodeValue;
+      a.append(text);
+    } else {
+      a.translate = false;
+      a.textContent = label;
+    }
+    a.onclick = event => { event.preventDefault(); goDir(target); };
     crumb.appendChild(a);
-    const s = document.createElement('span'); s.textContent = ' / '; s.style.color = '#3a4652';
+    const s = document.createElement('span'); s.textContent = ' / ';
     crumb.appendChild(s);
   };
   if (area === 'usb') {
-    mkLink('🚗 U盘根目录', '', true);
+    mkLink('U盘根目录', '', true);
     let acc = '';
     for (const seg of curDir.split('/').filter(Boolean)) {
       acc = acc ? acc + '/' + seg : seg;
-      mkLink(seg, acc, true);
+      mkLink(seg, acc);
     }
   } else {
     let acc = '';
-    for (const seg of curDir.split('/').filter(Boolean)) { acc += '/' + seg; mkLink(seg, acc, true); }
+    for (const seg of curDir.split('/').filter(Boolean)) { acc += '/' + seg; mkLink(seg, acc); }
   }
   list.innerHTML = '';
   let empty = true;
@@ -5854,9 +5917,11 @@ async function refreshFiles(dir) {
     empty = false;
     const full = area === 'usb' ? (curDir ? curDir + '/' + d : d) : curDir + '/' + d;
     const el = document.createElement('div'); el.className = 'item';
-    const n = document.createElement('span'); n.className = 'n';
-    n.textContent = '📁 ' + d; n.style.cssText = 'cursor:pointer;color:#5ea9ff';
-    n.onclick = () => goDir(full);
+    const n = document.createElement('a'); n.className = 'n folder-link'; n.href = '#';
+    n.translate = false;
+    n.innerHTML = '<svg class="ic" aria-hidden="true" focusable="false"><use href="#i-folder"/></svg>';
+    n.append(' ' + d);
+    n.onclick = event => { event.preventDefault(); goDir(full); };
     el.append(mkChk(full, el), n);
     list.appendChild(el);
   }
@@ -5866,8 +5931,7 @@ async function refreshFiles(dir) {
     const el = document.createElement('div'); el.className = 'item';
     const n = document.createElement('span'); n.className = 'n'; n.textContent = f.name;
     const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = fmtSize(f.size || 0);
-    const btnDl = document.createElement('button'); btnDl.className = 'primary fm-mini';
-    btnDl.textContent = '⬇'; btnDl.title = t('下载');
+    const btnDl = fileActionButton('下载', 'download', 'primary');
     btnDl.onclick = async () => {
       const url = (area === 'usb' ? '/usbdl?path=' : '/dl?path=') + encodeURIComponent(full);
       if (area !== 'usb') { location.href = url; return; }   // 归档区可能是大视频, 走浏览器流式下载
@@ -5881,8 +5945,7 @@ async function refreshFiles(dir) {
         setTimeout(() => URL.revokeObjectURL(a.href), 60000);
       } catch (e) { toast('❌ ' + t('下载失败')); }
     };
-    const btnDel = document.createElement('button'); btnDel.className = 'danger fm-mini';
-    btnDel.textContent = '✕'; btnDel.title = t('删除');
+    const btnDel = fileActionButton('删除', 'trash', 'danger');
     btnDel.onclick = () => delFile(full);
     el.append(mkChk(full, el), n, tag, btnDl, btnDel);
     list.appendChild(el);

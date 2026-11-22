@@ -59,6 +59,9 @@ def verify(base, browser):
     expect(page.locator("#tabs .active")).to_contain_text("手动保存")
     expect(page.locator("#dfilters select")).to_have_value("2026-11-20")
     expect(page.locator("#grid .card")).to_have_count(1)
+    fallback = page.locator("#grid .card .thumb svg")
+    expect(fallback).to_have_attribute("aria-hidden", "true")
+    expect(fallback.locator("use")).to_have_attribute("href", "#i-image")
     initial_live[0].fulfill(json={"running": True, "sys": {"cpu_pct": 42}})
     expect(page.locator("#sys-cpu")).to_have_text("42%")
 
@@ -70,6 +73,9 @@ def verify(base, browser):
     expect(page.locator("#library-status")).to_be_hidden()
     page.locator("#tabs [data-category=SentryClips]").click()
     expect(page.locator("#empty")).to_contain_text("暂无归档视频")
+    empty_icon = page.locator("#empty .big svg")
+    expect(empty_icon).to_have_attribute("aria-hidden", "true")
+    expect(empty_icon.locator("use")).to_have_attribute("href", "#i-archive")
     expect(page.locator("#library-status")).to_be_hidden()
     assert not errors, errors
     page.close()

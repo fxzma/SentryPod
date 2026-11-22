@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
+from theme_controls import check_theme_controls
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -35,6 +36,7 @@ def main(chrome, output):
         spec.loader.exec_module(viewer)
         viewer.live_status = lambda: {'running': True}
         viewer.ensure_dirs()
+        (Path(viewer.FILES_DIR) / 'theme-check.txt').write_text('sample', encoding='utf-8')
         viewer.storage_allocation.snapshot = lambda *args: dict(total_bytes=128 << 30,
             free_bytes=50 << 30, budget_bytes=120 << 30, usb_bytes=64 << 30,
             archive_bytes=40 << 30, drive_bytes=18 << 30, cache_gib=4)
@@ -203,8 +205,17 @@ def main(chrome, output):
                 expect(translated.locator('#storage-budget')).to_contain_text('Unallocated space')
                 for identifier,key in (('files','车机U盘'),('archive','归档区'),('skin','网页背景')):
                     expect(translated.locator('#st-'+identifier)).to_have_text(viewer.LANG_TABLE['en'][key])
+                translated.locator('#st-archive').click()
+                row = translated.locator('#file-list .item').filter(has_text='theme-check.txt')
+                for action, icon in [('下载', 'download'), ('删除', 'trash')]:
+                    control = row.get_by_role('button', name=viewer.LANG_TABLE['en'][action], exact=True)
+                    expect(control.locator('svg')).to_have_attribute('aria-hidden', 'true')
+                    expect(control.locator('use')).to_have_attribute('href', '#i-' + icon)
                 english.close()
                 touch.close()
+                page.set_viewport_size({"width": 1280, "height": 900})
+                page.goto(base)
+                check_theme_controls(page)
                 browser.close()
             print('PASS: allocation math, nested limits, actual usage, 14px help and touch targets, layout at 4 widths, save, validation, confirmation, stale revisions, request protection, USB refusal')
         finally:
