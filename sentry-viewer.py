@@ -200,7 +200,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.14"
+APP_VERSION = "26.0.15"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2014,15 +2014,16 @@ body.settings-open { overflow:hidden; }
 .system-status strong { display:inline-grid; grid-template-columns:var(--number-width) max-content; color:var(--text); font-weight:500; }
 .system-status strong > :first-child { min-width:0; text-align:right; }
 .system-status strong > :last-child { text-align:left; }
-.system-readings { --number-width:3.5ch; font-kerning:none; }
+.system-readings { --number-width:3.5ch; --fraction-width:1.5ch; --compact-digits:2.34; font-kerning:none; }
 .system-readings strong > :first-child { margin-inline-start:-.5ch; }
-.system-readings .reading-fraction:not(:empty) { display:inline-block; width:1.5ch; text-align:left; }
+.system-status .reading-fraction:not(:empty) { display:inline-block; width:var(--fraction-width); text-align:left; }
 #sys-mem { --number-width:2ch; }
-/* 三位整数借用标签后的间隙，小数部分和单位保持原位。 */
-.system-readings .three-digit { display:inline-block; margin-inline-start:-.66ch; transform:scaleX(.78); transform-origin:right; }
+/* 只收紧较长的整数，小数点和单位各自对齐。 */
+.system-status .long-integer { display:inline-block; margin-inline-start:calc((var(--compact-digits) - var(--integer-digits)) * 1ch); transform:scaleX(calc(var(--compact-digits) / var(--integer-digits))); transform-origin:right; }
+.play-traffic { --number-width:4.5ch; --fraction-width:2.5ch; --compact-digits:2.12; font-kerning:none; }
+.play-traffic > span { display:inline-flex; align-items:baseline; column-gap:.15em; }
 .play-traffic strong { column-gap:.25em; }
-.play-traffic strong > :first-child { margin-inline-start:-.7ch; }
-.play-traffic { --number-width:6ch; }
+.play-traffic strong > :first-child { margin-inline-start:-.3ch; }
 .system-status .hot { color:var(--danger-text); }
 .system-readings,.play-traffic { display:inline-flex; align-items:center; gap:10px; }
 .visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
@@ -2134,7 +2135,10 @@ body.settings-open { overflow:hidden; }
     <span>CPU <strong id="sys-cpu"><span><span>—</span><span class="reading-fraction"></span></span><span>%</span></strong></span>
     <span id="sys-memory">内存 <strong id="sys-mem"><span><span>—</span></span><span>%</span></strong></span>
   </div>
-  <div class="play-traffic"><span title="视频接收速度"><span aria-hidden="true">↓</span><span class="visually-hidden">视频接收速度</span> <strong id="play-rate"><span>0.00</span><span> MB/s</span></strong></span><span title="本次累计"><span aria-hidden="true">Σ</span><span class="visually-hidden">本次累计</span> <strong id="play-bytes"><span>0.00</span><span> GB</span></strong></span></div>
+  <div class="play-traffic">
+    <span title="视频接收速度"><span aria-hidden="true">↓</span><span class="visually-hidden">视频接收速度</span> <strong id="play-rate"><span><span>0</span><span class="reading-fraction">.00</span></span><span> MB/s</span></strong></span>
+    <span title="本次累计"><span aria-hidden="true">Σ</span><span class="visually-hidden">本次累计</span> <strong id="play-bytes"><span><span>0</span><span class="reading-fraction">.00</span></span><span> GB</span></strong></span>
+  </div>
 </div>
 <nav class="tabs" id="tabs" aria-label="录像分类"></nav><button id="theme" title="主题: 自动/浅色/深色" onclick="cycleTheme()"><svg class="ic"><use href="#i-theme"/></svg></button><button id="gear" title="设置" aria-expanded="false" aria-controls="panel"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button></header>
 <main class="library-page">
@@ -2839,30 +2843,28 @@ function storColor(pct) {
 }
 
 /* 实时同步状态 + 新片段自动出现 */
-function setMetric(id, value) {
-  byId(id).firstElementChild.textContent = value ?? '—';
-}
 function setTrafficValue(id, bytes) {
-  if (!Number.isFinite(bytes)) { setMetric(id, null); return; }
   const bytesPerUnit = id === 'play-rate' ? 1024 ** 2 : 1024 ** 3;
-  setMetric(id, (bytes / bytesPerUnit).toFixed(2));
+  setReading(id, Number.isFinite(bytes) ? bytes / bytesPerUnit : null, 2);
 }
-function setSystemReading(id, value, decimals) {
+function setReading(id, value, decimals) {
   const cell = byId(id).firstElementChild;
   const text = Number.isFinite(value) ? value.toFixed(decimals) : '—';
   if (cell.textContent === text) return;
   const [integer, fraction] = text.split('.');
-  cell.firstElementChild.textContent = integer;
-  cell.firstElementChild.classList.toggle('three-digit', integer.length === 3);
+  const whole = cell.firstElementChild;
+  whole.textContent = integer;
+  whole.classList.toggle('long-integer', integer.length > 2);
+  if (integer.length > 2) whole.style.setProperty('--integer-digits', integer.length);
   if (decimals) cell.lastElementChild.textContent = fraction ? '.' + fraction : '';
 }
 function updateSystemStatus(sys) {
   const temp = sys?.cpu_temp, cpu = sys?.cpu_pct;
-  setSystemReading('sys-temp', temp, 1);
+  setReading('sys-temp', temp, 1);
   byId('sys-temp').classList.toggle('hot', temp > 70);
-  setSystemReading('sys-cpu', cpu, 1);
+  setReading('sys-cpu', cpu, 1);
   const validMemory = sys && sys.mem_total > 0;
-  setSystemReading('sys-mem', validMemory ? sys.mem_used / sys.mem_total * 100 : null, 0);
+  setReading('sys-mem', validMemory ? sys.mem_used / sys.mem_total * 100 : null, 0);
   byId('sys-memory').title = validMemory ? Math.round(sys.mem_used / 1048576) + ' / ' + Math.round(sys.mem_total / 1048576) + ' MB' : '';
 }
 async function refreshLive() {

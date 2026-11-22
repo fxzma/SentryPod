@@ -32,6 +32,7 @@ def check_status_stability(page):
         try {
             for (const [temp,cpu,mem,rate,total] of [
                 [49.7,0.8,33,0,0], [9,3,7,0,0], [47,10,9,1.25*1024**2,0.5*1024**3],
+                [47,10,9,0.08*1024**2,0.01*1024**3], [47,10,9,10*1024**2,10*1024**3],
                 [105.5,99.9,100,999.9*1024**2,999.99*1024**3],
                 [55.6,12.5,45,943,1024], [149.9,99.9,100,1024**2-1,1024**3-1],
                 [80,100,97,1024**3-1,1024**4-1], [null,null,null,null,null]
@@ -56,7 +57,7 @@ def check_status_stability(page):
                     const gap = range.getBoundingClientRect().left-labelRight;
                     if (gap < 0)
                         throw Error('Reading overlaps label: '+field.id);
-                    if (field.closest('.system-readings') && value != null) {
+                    if (value != null) {
                         const font = parseFloat(getComputedStyle(field).fontSize);
                         const maxGap = value.split('.')[0].length === 1 ? font : font*.44;
                         if (gap > maxGap) throw Error('Excess space after label: '+field.id+' '+gap);
