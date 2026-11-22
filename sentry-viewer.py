@@ -5,6 +5,7 @@
 """
 import base64
 import glob
+import gzip
 import datetime
 import json
 import os
@@ -182,7 +183,13 @@ for language, labels in {
 }.items():
     LANG_TABLE[language].update(labels)
 # 注入页面用的 JSON (预生成, 避免每次请求都序列化)
-I18N_JS = json.dumps(LANG_TABLE, ensure_ascii=False, separators=(",", ":"))
+LANG_RETRY = {"en":"Language download failed. Please retry.", "de":"Sprachpaket konnte nicht geladen werden. Bitte erneut versuchen.",
+              "es":"No se pudo descargar el idioma. Inténtalo de nuevo.", "fr":"Échec du chargement de la langue. Réessayez.",
+              "it":"Download della lingua non riuscito. Riprova.", "ja":"言語の読み込みに失敗しました。もう一度お試しください。",
+              "ko":"언어를 불러오지 못했습니다. 다시 시도하세요.", "nl":"Taalpakket laden mislukt. Probeer het opnieuw.",
+              "ru":"Не удалось загрузить язык. Попробуйте ещё раз."}
+for language, label in LANG_RETRY.items():
+    LANG_TABLE[language]["语言包加载失败，请重试"] = label
 LANG_JS = json.dumps([[c, n] for c, n in LANG_NAMES], ensure_ascii=False, separators=(",", ":"))
 MAX_UPLOAD = 100 * 1024 * 1024  # 通用文件上传上限 100MB (皮肤/音频有自己的更小限制)
 MAX_JSON = 1024 * 1024          # 普通 JSON 接口请求体上限 1MB (文件管理/改密码/推送配置等)
@@ -192,7 +199,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.5"
+APP_VERSION = "26.0.6"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -995,7 +1002,38 @@ HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>哨兵一剪梅</title>
 """ + THEME_HEAD + r"""
+<script>
+const LANGS = __LANGS__;
+const supportedLanguage = code => LANGS.some(([c]) => c === code);
+function preferredLanguage() {
+  try {
+    const saved = (localStorage.getItem('tsf_lang') || '').trim();
+    if (supportedLanguage(saved)) return saved;
+  } catch (e) {}
+  const tag = ((navigator.languages || [])[0] || navigator.language || 'zh').toLowerCase().split('-')[0];
+  return supportedLanguage(tag) ? tag : 'en';
+}
+const languagePacks = new Map();
+function fetchLanguage(code) {
+  if (code === 'zh') return Promise.resolve({});
+  if (languagePacks.has(code)) return languagePacks.get(code);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  const pending = fetch('/i18n/' + code + '.json?v=__APP_VER__', {signal:controller.signal})
+    .then(response => {
+      if (!response.ok) throw Error(response.status);
+      return response.json();
+    }).catch(error => { languagePacks.delete(code); throw error; })
+    .finally(() => clearTimeout(timeout));
+  languagePacks.set(code, pending);
+  return pending;
+}
+const initialLanguage = preferredLanguage();
+if (initialLanguage !== 'zh') document.documentElement.classList.add('language-pending');
+const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
+</script>
 <style id="base">
+.language-pending body { visibility:hidden; }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body { background:var(--bg); color:var(--text); font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
   transition:background .25s,color .25s; }
@@ -2420,7 +2458,6 @@ body.settings-open { overflow:hidden; }
   </div>
 </div>
 
-<script>window.__I18N=__I18N__;window.__LANGS=__LANGS__;</script>
 <script>
 let data = {}, cur = null, syncTimer = null, currentCat = 'SentryClips', lastSig = '', reasonFilter = 'all', dateFilter = 'all';
 let curClips = [], curClipIx = 0, TEL = null;
@@ -2428,29 +2465,18 @@ let curClips = [], curClipIx = 0, TEL = null;
 /* ---------- 多语言 ----------
    字典以中文原文为 key; 静态文案由 applyLang() 遍历 DOM 替换, 动态文案在生成时用 t() 包一层。
    切回中文时从节点上保存的原文还原, 不会叠加翻译。 */
-const I18N = window.__I18N || {};
-const LANGS = window.__LANGS || [['zh', '中文']];
-const UI_LABEL_ALIASES = {'哨兵录像':'哨兵告警', '车机 U 盘文件':'车机U盘', '盒子归档':'归档区', '外观与背景':'网页背景'};
-let LANG = (localStorage.getItem('tsf_lang') || '').trim();
-if (!LANGS.some(l => l[0] === LANG)) {
-  const nav = String((navigator.languages && navigator.languages[0]) || navigator.language || 'zh').toLowerCase();
-  const hit = LANGS.find(l => nav === l[0] || nav.indexOf(l[0] + '-') === 0);
-  LANG = hit ? hit[0] : 'en';
-}
+let LANG = 'zh', dictionary = {}, languageRequest = 0;
 function t(s) {
   if (!s || LANG === 'zh') return s;
-  const m = I18N[LANG] || {};
-  const key = UI_LABEL_ALIASES[s] || s;
-  return m[s] || m[key] || (I18N.en || {})[key] || s;
+  return dictionary[s] || s;
 }
 function langName(code) {
   const l = LANGS.find(x => x[0] === code);
   return l ? l[1] : code;
 }
 const ZH_TXT = '__zh', ZH_TV = '__tv', ZH_ATTR = '__zha';
-function applyLang() {
-  document.documentElement.lang = (LANG === 'zh') ? 'zh-CN' : LANG;
-  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+function translateContent(root) {
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
   const nodes = [];
   while (w.nextNode()) nodes.push(w.currentNode);
   for (const n of nodes) {
@@ -2466,10 +2492,11 @@ function applyLang() {
     const raw = n[ZH_TXT], key = (raw || '').trim();
     if (!key) continue;
     const val = t(key);
-    n.nodeValue = (val === key) ? raw : raw.replace(key, val);
-    n[ZH_TV] = n.nodeValue;
+    const translated = (val === key) ? raw : raw.replace(key, val);
+    if (n.nodeValue !== translated) n.nodeValue = translated;
+    n[ZH_TV] = translated;
   }
-  document.querySelectorAll('[placeholder],[title]').forEach(el => {
+  root.querySelectorAll('[placeholder],[title]').forEach(el => {
     if (el.hasAttribute('data-file-action')) {
       localizeFileAction(el);
       return;
@@ -2484,8 +2511,11 @@ function applyLang() {
       el.setAttribute(a, val === key ? raw : raw.replace(key, val));
     });
   });
-  const g = document.getElementById('lang-grid');
-  if (g) renderLangGrid();
+}
+function applyLang() {
+  document.documentElement.lang = (LANG === 'zh') ? 'zh-CN' : LANG;
+  translateContent(document.body);
+  renderLangGrid();
   applyBrand();
 }
 function renderLangGrid() {
@@ -2495,16 +2525,23 @@ function renderLangGrid() {
     '<button class="' + (c === LANG ? 'on' : '') + '" onclick="setLang(\'' + c + '\')">' +
     n + '<span class="code">' + c.toUpperCase() + '</span></button>').join('');
 }
-function setLang(code) {
-  if (!LANGS.some(l => l[0] === code)) return;
-  LANG = code;
-  localStorage.setItem('tsf_lang', code);
+async function setLang(code) {
+  if (!supportedLanguage(code)) return;
+  const request = ++languageRequest;
+  let pack;
+  try { pack = await fetchLanguage(code); }
+  catch {
+    if (request === languageRequest) toast('语言包加载失败，请重试');
+    return;
+  }
+  if (request !== languageRequest) return;
+  LANG = code; dictionary = pack;
+  try { localStorage.setItem('tsf_lang', code); } catch (e) {}
+  recordingRows = new WeakMap();
   applyLang();
+  updateThemeButton();
   updateRecordingActions();
-  const th = themeMode;
-  const b = document.getElementById('theme');
-  if (b) b.title = t('主题') + ': ' + t(th === 'auto' ? '自动' : th === 'light' ? '浅色' : '深色');
-  if (typeof data !== 'undefined' && data && document.getElementById('tabs')) { try { load(); } catch (e) {} }
+  if (libraryReady) renderLibrary();
 }
 
 /* ---------- 主题: 自动(跟系统) / 浅色 / 深色, 手动循环切换并记住 ---------- */
@@ -2695,6 +2732,10 @@ async function load() {
   }
   libraryReady = true;
   byId('library-status').hidden = true;
+  renderLibrary();
+  openDeepLink();
+}
+function renderLibrary() {
   const tabs = document.getElementById('tabs');
   tabs.innerHTML = '';
   const liveOpen = liveMode;
@@ -2716,7 +2757,6 @@ async function load() {
   document.getElementById('stat').textContent = `${t('归档')} ${Object.values(data).reduce((a, v) => a + v.length, 0)} ${t('条')}`;
   renderQSel();
   render(currentCat);
-  openDeepLink();
 }
 
 /* 支持 ?ev=SentryClips/2026-11-04_12-30-00 直接打开某个事件 */
@@ -2902,58 +2942,70 @@ function matchReason(cat, ev) {
 }
 /* 日期和事件互相筛选，计数仍按另一项的筛选结果计算。 */
 function filterSelect(box, label, items, value, change) {
-  box.replaceChildren();
   box.className = 'filters show';
-  const select = document.createElement('select');
-  select.setAttribute('aria-label', label);
-  for (const [key, title, count] of items) {
-    const option = document.createElement('option');
-    option.value = key;
-    option.textContent = title + (count == null ? '' : ' · ' + count);
-    select.append(option);
+  let select = box.firstElementChild;
+  if (!select) {
+    select = document.createElement('select');
+    box.append(select);
   }
-  select.value = value;
+  select.setAttribute('aria-label', label);
+  let position = 0;
+  for (const [key, title, count] of items) {
+    const label = title + (count == null ? '' : ' · ' + count);
+    const option = select.options[position++];
+    if (!option) select.add(new Option(label, key));
+    else {
+      if (option.value !== key) option.value = key;
+      if (option.text !== label) option.text = label;
+    }
+  }
+  while (select.options.length > position) select.remove(select.options.length - 1);
+  if (select.value !== value) select.value = value;
   select.onchange = () => change(select.value);
-  box.append(select);
 }
 function renderFilters(cat) {
   const evs = data[cat] || [];
   const rbox = document.getElementById('filters'), dbox = document.getElementById('dfilters');
   // 只有动态生成的筛选项才可能因录像变动而消失。
   if (cat !== 'SentryClips' && reasonFilter !== 'all' && !evs.some(ev => matchReason(cat, ev))) reasonFilter = 'all';
-  const byDate = dateFilter === 'all' ? evs : evs.filter(ev => dateOf(ev) === dateFilter);
-  const byReason = reasonFilter === 'all' ? evs : evs.filter(ev => matchReason(cat, ev));
-
-  if (cat === 'SentryClips') {
-    const cnt = { all: byDate.length };
-    byDate.forEach(ev => { const t = reasonTab(reasonOf(ev)); cnt[t] = (cnt[t] || 0) + 1; });
-    filterSelect(rbox, t('原因'), SENTRY_TABS.map(([k, label]) => [k, t(label), cnt[k] || 0]), reasonFilter, setReason);
-  } else {
-    const rcnt = {};
-    byDate.forEach(ev => { const r = reasonOf(ev); rcnt[r] = (rcnt[r] || 0) + 1; });
-    const rkeys = Object.keys(rcnt).sort((a, b) => rcnt[b] - rcnt[a]);
-    if (rkeys.length < 2) { rbox.className = 'filters'; rbox.innerHTML = ''; }
-    else {
-      const items = [['all', t('全部'), byDate.length]].concat(
-        rkeys.map(k => [k, reasonLabel(k) !== k ? reasonLabel(k) : t('未标注原因'), rcnt[k]]));
-      filterSelect(rbox, t('原因'), items, reasonFilter, setReason);
-    }
-  }
-
-  const dcnt = {};
-  byReason.forEach(ev => { const d = dateOf(ev); if (d) dcnt[d] = (dcnt[d] || 0) + 1; });
   if (dateFilter !== 'all' && !/^\d{4}-\d{2}-\d{2}$/.test(dateFilter)) dateFilter = 'all';
-  const alldays = [...new Set(evs.map(dateOf).filter(Boolean))].sort().reverse();
-  let days = alldays.filter(d => dcnt[d] > 0 || d === dateFilter);
-  // 自选日期可能当天没有事件, 仍然把选中的那天显示出来, 方便点回「全部日期」
-  if (dateFilter !== 'all' && !days.includes(dateFilter)) days = [dateFilter].concat(days);
-  if (!alldays.length && dateFilter === 'all') { dbox.className = 'filters'; dbox.innerHTML = ''; return; }
-  const items = [['all', t('全部日期'), byReason.length]].concat(
-    days.map(d => [d, d.replaceAll('-', '/'), dcnt[d] || 0]), [['pick', t('选择日期…'), null]]);
-  filterSelect(dbox, t('日期'), items, dateFilter, value => {
-    if (value === 'pick') { dbox.querySelector('select').value = dateFilter; pickDate(); }
-    else setDate(value);
-  });
+  const dayCounts = new Map(), reasonCounts = new Map(), allDays = new Set(), visible = [];
+  let dateTotal = 0, reasonTotal = 0;
+  for (const ev of evs) {
+    const day = dateOf(ev);
+    if (day) allDays.add(day);
+    const dateMatches = dateFilter === 'all' || day === dateFilter;
+    if (dateMatches) {
+      const reason = cat === 'SentryClips' ? reasonTab(reasonOf(ev)) : reasonOf(ev);
+      reasonCounts.set(reason, (reasonCounts.get(reason) || 0) + 1);
+      dateTotal++;
+    }
+    if (!matchReason(cat, ev)) continue;
+    reasonTotal++;
+    if (day) dayCounts.set(day, (dayCounts.get(day) || 0) + 1);
+    if (dateMatches) visible.push([ev, day]);
+  }
+  if (cat === 'SentryClips') {
+    const items = SENTRY_TABS.map(([key, label]) => [key, t(label), key === 'all' ? dateTotal : reasonCounts.get(key) || 0]);
+    filterSelect(rbox, t('原因'), items, reasonFilter, setReason);
+  } else if (reasonCounts.size >= 2) {
+    const counts = [...reasonCounts].sort((a,b) => b[1] - a[1]);
+    const items = [['all', t('全部'), dateTotal]].concat(counts.map(([key, count]) =>
+      [key, reasonLabel(key) !== key ? reasonLabel(key) : t('未标注原因'), count]));
+    filterSelect(rbox, t('原因'), items, reasonFilter, setReason);
+  } else { rbox.className = 'filters'; rbox.replaceChildren(); }
+
+  if (allDays.size || dateFilter !== 'all') {
+    const days = [...allDays].filter(d => dayCounts.has(d) || d === dateFilter).sort().reverse();
+    if (dateFilter !== 'all' && !allDays.has(dateFilter)) days.unshift(dateFilter);
+    const items = [['all', t('全部日期'), reasonTotal]].concat(
+      days.map(d => [d, d.replaceAll('-', '/'), dayCounts.get(d) || 0]), [['pick', t('选择日期…'), null]]);
+    filterSelect(dbox, t('日期'), items, dateFilter, value => {
+      if (value === 'pick') { dbox.querySelector('select').value = dateFilter; pickDate(); }
+      else setDate(value);
+    });
+  } else { dbox.className = 'filters'; dbox.replaceChildren(); }
+  return {visible, dayCounts};
 }
 /* 原生日期选择器: 分类里只有一天时也能翻到别的日期 */
 function pickDate() {
@@ -2985,80 +3037,107 @@ function thumbErr(img) {
   img.parentNode.innerHTML = THUMB_PLACEHOLDER;
 }
 /* 日期分组小标题: 今天/昨天/M月D日 */
-function dheadLabel(d) {
-  const now = new Date(), today = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
-  const y = new Date(now.getTime() - 864e5), yd = y.getFullYear() + '-' + String(y.getMonth() + 1).padStart(2, '0') + '-' + String(y.getDate()).padStart(2, '0');
+function localDayKey(date) {
+  return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
+}
+const dayFormatters = new Map();
+function dheadLabel(d, today, yesterday) {
   const m = d.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!m) return d;
   if (d === today) return t('今天');
-  if (d === yd) return t('昨天');
+  if (d === yesterday) return t('昨天');
   if (LANG === 'zh') return (+m[2]) + '月' + (+m[3]) + '日';
-  try { return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString(LANG, { month: 'short', day: 'numeric' }); }
+  try {
+    if (!dayFormatters.has(LANG)) dayFormatters.set(LANG, new Intl.DateTimeFormat(LANG, {month:'short', day:'numeric'}));
+    return dayFormatters.get(LANG).format(new Date(+m[1], +m[2] - 1, +m[3]));
+  }
   catch (e) { return d.slice(5); }
+}
+let recordingRows = new WeakMap();
+function recordingCard(ev, cat) {
+  const card = document.createElement('div'); card.className = 'card';
+  const groups = groupVideos(ev.videos);
+  const vids = camSort(groups.length ? groups[groups.length - 1].vids : []);
+  let th;
+  if (vids.length) {
+    /* 哨兵事件: 用触发摄像头在触发那一帧当封面; 其他/回落: 前摄像头第1秒 */
+    const src = sentryThumbSrc(ev, groups) ||
+      (vids.find(v => v.cam === 'front') || vids[0]).url.replace('/media/', '/thumb/');
+    th = `<div class="thumb"><img loading="lazy" decoding="async" src="${src}" alt="" onerror="thumbErr(this)"><span class="cnum">${vids.length} ${t('路')}</span></div>`;
+  } else {
+    th = `<div class="thumb">${THUMB_PLACEHOLDER}</div>`;
+  }
+  const mm = ev.meta || {};
+  /* 标题: 触发原因·触发摄像头 (哨兵), 否则分类名 */
+  let title = t(CATS_NAME[cat] || cat);
+  if (mm.reason) {
+    title = reasonLabel(mm.reason) || mm.reason;
+    if (isSentryEv(mm) && mm.camera) {
+      const ck = CAM_IDX[+mm.camera];
+      if (ck) title += ' · ' + camLabel(ck);
+    }
+  }
+  /* 列表时间优先用 event.json 的触发时刻, 与点进去后播放器标题一致
+     (目录名是录制收尾时间, 常比触发晚几十秒) */
+  const tmTxt = evTime(ev).replace(/^\d{4}\/\d{2}\/\d{2} /, '');
+  const locationText = [mm.city, mm.street].filter(Boolean).join(' · ');
+  card.innerHTML = th + '<div class="meta"><strong class="record-time">' + esc(tmTxt) +
+    '</strong><span class="record-reason">' + esc(title) + '</span></div><span class="record-size">' +
+    esc(fmtSize(ev.size || 0)) + '</span><span class="record-cameras">' + vids.length + ' ' + t('路') +
+    '</span><span class="record-location">' + esc(locationText || '—') +
+    '</span><svg class="ic record-play" aria-hidden="true"><use href="#i-play"/></svg>';
+  card.tabIndex = 0; card.setAttribute('role', 'button');
+  card.onclick = () => openPlayer(ev);
+  card.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPlayer(ev); } };
+  return card;
 }
 function render(cat) {
   if (!libraryReady) return;
   const g = document.getElementById('grid'), e = document.getElementById('empty');
-  g.innerHTML = '';
-  renderFilters(cat);
-  let evs = data[cat] || [];
-  evs = evs.filter(ev => matchReason(cat, ev));
-  if (dateFilter !== 'all') evs = evs.filter(ev => dateOf(ev) === dateFilter);
+  const {visible, dayCounts} = renderFilters(cat);
   document.getElementById('library-title').textContent = t(CATS_NAME[cat] || cat);
-  document.getElementById('library-count').textContent = evs.length + ' ' + t('条');
-  e.style.display = evs.length ? 'none' : 'block';
-  if (!evs.length) {
+  document.getElementById('library-count').textContent = visible.length + ' ' + t('条');
+  e.style.display = visible.length ? 'none' : 'block';
+  if (!visible.length) {
     e.innerHTML = (reasonFilter !== 'all' || dateFilter !== 'all')
       ? '<div class="big"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-search"/></svg></div><div>该筛选下暂无事件<br><small style="font-size:12px">换个日期或点「全部」查看本分类所有事件</small></div>'
       : EMPTY_HTML;
+    if (LANG !== 'zh') translateContent(e);
   }
+  const rows = [];
+  const now = new Date(), today = localDayKey(now);
+  now.setDate(now.getDate() - 1);
+  const yesterday = localDayKey(now);
   let prevDay = null;
-  for (const ev of evs) {
-    const day = dateOf(ev);
-    if (day && day !== prevDay) {           // 日期分组小标题 (像官方App的"下午 14:00-17:59 · 3条")
-      const n = evs.filter(x => dateOf(x) === day).length;
-      const h = document.createElement('div'); h.className = 'dhead';
-      h.innerHTML = '<b>' + dheadLabel(day) + '</b><span class="n">' + n + ' ' + t('条') + '</span>';
-      g.appendChild(h);
+  for (const [ev, day] of visible) {
+    let row = recordingRows.get(ev);
+    if (!row) {
+      row = {card:recordingCard(ev, cat)};
+      recordingRows.set(ev, row);
+    }
+    if (day && day !== prevDay) {
+      if (!row.heading) {
+        row.heading = document.createElement('div');
+        row.heading.className = 'dhead';
+        row.heading.innerHTML = '<b></b><span class="n"></span>';
+      }
+      const title = dheadLabel(day, today, yesterday), count = dayCounts.get(day) + ' ' + t('条');
+      const heading = row.heading;
+      if (heading.firstChild.textContent !== title) heading.firstChild.textContent = title;
+      if (heading.lastChild.textContent !== count) heading.lastChild.textContent = count;
+      rows.push(heading);
       prevDay = day;
     }
-    const card = document.createElement('div'); card.className = 'card';
-    const groups = groupVideos(ev.videos);
-    const vids = camSort(groups.length ? groups[groups.length - 1].vids : []);
-    let th;
-    if (vids.length) {
-      /* 哨兵事件: 用触发摄像头在触发那一帧当封面; 其他/回落: 前摄像头第1秒 */
-      const src = sentryThumbSrc(ev, groups) ||
-        (vids.find(v => v.cam === 'front') || vids[0]).url.replace('/media/', '/thumb/');
-      th = `<div class="thumb"><img loading="lazy" decoding="async" src="${src}" alt="" onerror="thumbErr(this)"><span class="cnum">${vids.length} ${t('路')}</span></div>`;
-    } else {
-      th = `<div class="thumb">${THUMB_PLACEHOLDER}</div>`;
-    }
-    const mm = ev.meta || {};
-    /* 标题: 触发原因·触发摄像头 (哨兵), 否则分类名 */
-    let title = t(CATS_NAME[cat] || cat);
-    if (mm.reason) {
-      title = reasonLabel(mm.reason) || mm.reason;
-      if (isSentryEv(mm) && mm.camera) {
-        const ck = CAM_IDX[+mm.camera];
-        if (ck) title += ' · ' + camLabel(ck);
-      }
-    }
-    /* 列表时间优先用 event.json 的触发时刻, 与点进去后播放器标题一致
-       (目录名是录制收尾时间, 常比触发晚几十秒) */
-    const tmTxt = evTime(ev).replace(/^\d{4}\/\d{2}\/\d{2} /, '');
-    const locationText = [mm.city, mm.street].filter(Boolean).join(' · ');
-    card.innerHTML = th + '<div class="meta"><strong class="record-time">' + esc(tmTxt) +
-      '</strong><span class="record-reason">' + esc(title) + '</span></div><span class="record-size">' +
-      esc(fmtSize(ev.size || 0)) + '</span><span class="record-cameras">' + vids.length + ' ' + t('路') +
-      '</span><span class="record-location">' + esc(locationText || '—') +
-      '</span><svg class="ic record-play" aria-hidden="true"><use href="#i-play"/></svg>';
-    card.tabIndex = 0; card.setAttribute('role', 'button');
-    card.onclick = () => openPlayer(ev);
-    card.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPlayer(ev); } };
-    g.appendChild(card);
+    rows.push(row.card);
   }
-  applyLang();
+
+  const keep = new Set(rows);
+  for (const node of Array.from(g.children)) if (!keep.has(node)) node.remove();
+  let next = g.firstElementChild;
+  for (const node of rows) {
+    if (node === next) next = next.nextElementSibling;
+    else g.insertBefore(node, next);
+  }
 }
 
 const byId = id => document.getElementById(id);
@@ -6002,9 +6081,18 @@ document.getElementById('anyfile-file').onchange = async function () {
 };
 
 injectSkin();
-applyLang();
-refreshBrand();
-load();
+initialDictionary.then(pack => {
+  if (!languageRequest) {
+    LANG = pack ? initialLanguage : 'zh';
+    dictionary = pack || {};
+  }
+  applyLang();
+  updateThemeButton();
+  document.documentElement.classList.remove('language-pending');
+  if (!pack && !languageRequest) toast('语言包加载失败，请重试');
+  refreshBrand();
+  load();
+});
 // 字体状态预热: 这时还没开播放器, 连接池是空的, 一定能拿到
 loadFontInfo().then(paintFont);
 </script></body></html>"""
@@ -11082,6 +11170,57 @@ html[data-style="pixel"] :is(.card,input,button){border-radius:0}
 </form></body></html>"""
 
 
+def text_representations(body):
+    variants = {"identity": body, "gzip": gzip.compress(body, compresslevel=6, mtime=0)}
+    return {coding: (data, '"' + hashlib.sha256(data).hexdigest() + '"') for coding, data in variants.items()}
+
+
+@lru_cache(maxsize=4)
+def homepage_representations(style):
+    sponsor_ver = hashlib.md5(b"".join(SPONSOR_BYTES[k] for k in sorted(SPONSOR_BYTES))).hexdigest()[:10]
+    html = (HTML.replace("__DEVICE_STYLE__", style).replace("__CAT_NAMES__", json.dumps(CAT_NAMES, ensure_ascii=False))
+            .replace("__LANGS__", LANG_JS).replace("__APP_VER__", VIEWER_BUILD).replace("__SPONSOR_VER__", sponsor_ver))
+    return text_representations(html.encode("utf-8"))
+
+
+@lru_cache(maxsize=len(LANG_TABLE))
+def language_representations(code):
+    # Ship the selected translations with any missing English fallback entries filled in.
+    selected = LANG_TABLE[code]
+    english = LANG_TABLE["en"]
+    dictionary = english.copy()
+    dictionary.update({k: v for k, v in selected.items() if v})
+    for label, key in (("哨兵录像", "哨兵告警"), ("车机 U 盘文件", "车机U盘"),
+                       ("盒子归档", "归档区"), ("外观与背景", "网页背景")):
+        dictionary[label] = selected.get(label) or selected.get(key) or english.get(key) or label
+    return text_representations(json.dumps(dictionary, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def text_encoding(header):
+    if not header:
+        return "identity"
+    weights = {}
+    for item in header.lower().split(","):
+        coding, *params = item.strip().split(";")
+        if coding.strip() not in ("gzip", "identity", "*"):
+            continue
+        weight = 1.0
+        for param in params:
+            name, _, value = param.strip().partition("=")
+            if name.strip() == "q":
+                try:
+                    parsed = float(value)
+                    weight = parsed if 0 <= parsed <= 1 else 0
+                except ValueError:
+                    weight = 0
+        weights[coding.strip()] = weight
+    gz = weights.get("gzip", weights.get("*", 0))
+    identity = weights.get("identity", 0 if weights.get("*") == 0 else 1)
+    if gz > 0 and ("identity" not in weights or gz >= identity):
+        return "gzip"
+    return "identity" if identity > 0 else None
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = SOCK_TIMEOUT   # 慢连接/半包请求超时断开, 避免长期占用线程
 
@@ -11260,6 +11399,52 @@ class Handler(BaseHTTPRequestHandler):
             self._send(401, "unauthorized".encode(), "text/plain; charset=utf-8")
         return False
 
+    def _viewer_text(self, path):
+        if path in ("/", "/index.html"):
+            variants = homepage_representations(load_settings()["ui_style"])
+            ctype = "text/html; charset=utf-8"
+            policy = "private, no-cache"
+        elif path.startswith("/i18n/"):
+            match = re.fullmatch(r"/i18n/([a-z]{2})\.json", path)
+            if not match or match[1] not in LANG_TABLE:
+                self.send_error(404)
+                return True
+            variants = language_representations(match[1])
+            ctype = "application/json; charset=utf-8"
+            version = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("v")
+            policy = "private, max-age=31536000, immutable" if version == [VIEWER_BUILD] else "private, no-cache"
+        else:
+            return False
+        # Chrome ignores ETags on HTTP/1.0 responses. Keep this connection short,
+        # as on the other routes served by the embedded HTTP server.
+        self.protocol_version = "HTTP/1.1"
+        encoding = text_encoding(",".join(self.headers.get_all("Accept-Encoding", [])))
+        if encoding is None:
+            self.send_response(406)
+            self.send_header("Connection", "close")
+            self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+        body, etag = variants[encoding]
+        validators = ",".join(self.headers.get_all("If-None-Match", [])).split(",")
+        unchanged = any(tag.strip() in ("*", etag, "W/" + etag) for tag in validators)
+        self.send_response(304 if unchanged else 200)
+        self.send_header("Connection", "close")
+        self.send_header("Cache-Control", policy)
+        self.send_header("ETag", etag)
+        self.send_header("Vary", "Accept-Encoding")
+        if not unchanged:
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            if encoding == "gzip":
+                self.send_header("Content-Encoding", encoding)
+        self.end_headers()
+        if not unchanged and self.command != "HEAD":
+            self.wfile.write(body)
+        return True
+
     def _send(self, code, body, ctype="text/html; charset=utf-8"):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -11413,6 +11598,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._gate():
             return
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        if self._viewer_text(path):
+            return
         if path == "/dl":
             self._serve_archive_download(head_only=True)
             return
@@ -11476,16 +11663,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._gate():
             return
-        if path in ("/", "/index.html"):
-            # 二维码 URL 带内容版本号: 换码后旧图缓存立即失效, 避免浏览器显示未裁剪的旧二维码
-            sponsor_ver = hashlib.md5(b"".join(SPONSOR_BYTES[k] for k in sorted(SPONSOR_BYTES))).hexdigest()[:10]
-            html = (HTML.replace("__DEVICE_STYLE__", load_settings()["ui_style"])
-                    .replace("__CAT_NAMES__", json.dumps(CAT_NAMES, ensure_ascii=False))
-                    .replace("__I18N__", I18N_JS).replace("__LANGS__", LANG_JS)
-                    .replace("__APP_VER__", VIEWER_BUILD)
-                    .replace("__SPONSOR_VER__", sponsor_ver))
-            self._send(200, html.encode())
-        elif path.startswith("/sponsor/"):
+        if self._viewer_text(path):
+            return
+        if path.startswith("/sponsor/"):
             # 赞助/联系作者二维码: 从单文件内嵌资源按需返回, 不占首屏 HTML 体积
             # src 带 ?v=<内容hash> 时可长期强缓存; 不带版本号的旧链接一律不缓存, 防止陈旧图残留
             key = path[len("/sponsor/"):].split("?")[0]

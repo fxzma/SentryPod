@@ -14,6 +14,7 @@ from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
 from theme_controls import check_theme_controls, check_theme_before_body
+from viewer_performance_browser import verify_browser_reload, verify_language_and_rows, verify_text_cache
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -67,8 +68,14 @@ def main(chrome, output):
                 page.locator('[name=u]').fill('admin')
                 page.locator('[name=p]').fill('isolated-storage-test')
                 page.locator('button[type=submit]').click()
+                page.wait_for_url(base + '/')
+                default_tag = verify_text_cache(page.request, base)
+                verify_browser_reload(page, base)
+                verify_language_and_rows(browser, page.context.storage_state(), base)
                 viewer.save_settings({'ui_style': 'apple'})
                 try:
+                    changed = page.request.get(base + '/', headers={'Accept-Encoding':'gzip', 'If-None-Match':default_tag})
+                    assert changed.status == 200 and changed.headers['etag'] != default_tag
                     check_theme_before_body(browser, page.context.storage_state(), base)
                 finally:
                     viewer.save_settings({'ui_style': 'default'})
