@@ -200,7 +200,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.9"
+APP_VERSION = "26.0.10"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -1730,7 +1730,7 @@ body.watching { overflow:hidden; }
   .transport { padding:0; } .clockline output { font-size:15px; }
 }
 /* Shared shell for the library, player and settings. Custom skins may override it. */
-:root { --app-header:64px; }
+:root { --app-header:64px; --status-strip:28px; }
 body { font-size:14px; --control-font-size:13px; --control-radius:6px;
   --success-text:#81dbae; --warning-text:#ffcf78; }
 html[data-theme="light"] body { --success-text:#176342; --warning-text:#774900; }
@@ -1882,8 +1882,10 @@ body.settings-open { overflow:hidden; }
 .support-box > summary { color:var(--muted); font-size:13px; cursor:pointer; }
 .support-sec { margin-top:18px; }
 .storage-tip { z-index:240; }
-:root:fullscreen .app-header,body:has(.player.expanded) .app-header { display:none; }
-:root:fullscreen .player,.player.expanded { top:0; height:100%; }
+:is(:root:fullscreen,body:has(.player.expanded)) .app-header { position:fixed; inset:0 0 auto; height:var(--status-strip); justify-content:center; align-content:center; }
+:is(:root:fullscreen,body:has(.player.expanded)) .app-header > :is(h1,#stat,#tabs,#theme,#gear) { display:none; }
+:is(:root:fullscreen,body:has(.player.expanded)) .system-status { flex:0 1 auto; height:auto; flex-flow:row wrap; align-items:center; justify-content:center; gap:2px 12px; }
+:root:fullscreen .player,.player.expanded { top:var(--status-strip); height:calc(100% - var(--status-strip)); }
 @media (max-width:1199px) {
   .app-header { padding-inline:18px; gap:10px; }
   .app-header .tabs { gap:6px; }
@@ -2011,7 +2013,8 @@ body.settings-open { overflow:hidden; }
 .system-status { order:2; display:flex; align-items:center; gap:12px; color:var(--muted); font-size:12px; white-space:nowrap; font-variant-numeric:tabular-nums; }
 .system-status strong { color:var(--text); font-weight:500; }
 .system-status .hot { color:var(--danger-text); }
-.play-traffic { display:flex; flex-wrap:wrap; justify-content:flex-end; column-gap:12px; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+.system-readings,.play-traffic { display:inline-flex; align-items:center; gap:10px; }
+.visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .player-actions { display:flex; gap:4px; flex:none; }
 .player-actions button { display:inline-flex; align-items:center; justify-content:center; width:40px; height:36px; padding:0; background:var(--panel); border:1px solid var(--line); border-radius:6px; color:var(--muted); cursor:pointer; }
 .player-actions button:disabled { opacity:.5; cursor:default; }
@@ -2020,17 +2023,21 @@ body.settings-open { overflow:hidden; }
 .player-actions .ic { width:20px; height:20px; }
 @media (min-width:1000px) { .app-header { gap:12px; } .app-header h1 { flex-basis:170px; } .app-header .tabs { gap:4px; } }
 @media (max-width:1199px) and (min-width:1000px) { .system-status { gap:6px; font-size:11px; } .app-header h1 { flex-basis:140px; font-size:16px; } }
+@media (min-width:601px) and (max-width:1299px) { .system-status { flex-direction:column; align-items:flex-start; gap:2px; } }
 @media (max-width:999px) { .system-status { order:0; } }
 @media (max-width:600px) {
   :root { --app-header:132px; }
   .app-header { --app-header:132px; height:132px; }
-  .system-status { order:1; flex:1 0 100%; height:28px; justify-content:flex-end; gap:16px; }
+  .system-status { order:1; flex:1 0 100%; height:28px; justify-content:flex-start; gap:14px; }
   .player .ptop { flex-wrap:nowrap; }
   .player .ptitle { min-width:0; }
   .player-actions { gap:3px; }
   .player-actions button { height:44px; min-height:44px; }
 }
 @media (max-width:380px) {
+  :root { --app-header:144px; --status-strip:40px; }
+  .app-header { --app-header:144px; height:144px; }
+  .system-status { height:40px; flex-direction:column; align-items:flex-start; justify-content:center; gap:2px; }
   .playtools { gap:3px; }
   .shuttle #skip-back,.shuttle #skip-next { width:30px; padding:0; }
   .shuttle #ppbtn { width:36px; }
@@ -2040,9 +2047,9 @@ body.settings-open { overflow:hidden; }
   .viewtools #screenbtn { width:32px; }
 }
 @media (orientation:landscape) and (max-height:550px) {
-  :root { --app-header:76px; }
-  .app-header { --app-header:76px; height:76px; flex-wrap:wrap; row-gap:0; }
-  .system-status { order:4; flex:1 0 100%; height:28px; justify-content:flex-end; }
+  :root { --app-header:calc(48px + var(--status-strip)); }
+  .app-header { height:calc(48px + var(--status-strip)); flex-wrap:wrap; row-gap:0; }
+  .system-status { order:4; flex:1 0 100%; height:var(--status-strip); flex-flow:row wrap; align-items:center; justify-content:flex-end; gap:2px 14px; }
   .app-header .tabs { flex:1; }
   .player .ptop { flex-wrap:nowrap; }
   .player .ptitle { flex:1; }
@@ -2105,7 +2112,10 @@ body.settings-open { overflow:hidden; }
 <symbol id="i-brand" viewBox="0 0 24 24"><path d="M12 3.6l2.35 4.05 4.55.7-3.3 3.2.8 4.55L12 13.95 7.6 16.1l.8-4.55-3.3-3.2 4.55-.7z"/></symbol>
 </defs></svg>
 <header class="app-header"><h1><img class="blogo" id="blogo" src="/api/brand/logo" alt=""><span id="bname">哨兵一剪梅</span></h1><span class="sub" id="stat"></span>
-<div class="system-status" aria-label="系统状态"><span>温度 <strong id="sys-temp">—</strong></span><span>CPU <strong id="sys-cpu">—</strong></span><span id="sys-memory">内存 <strong id="sys-mem">—</strong></span></div>
+<div class="system-status" aria-label="系统状态">
+  <div class="system-readings"><span>温度 <strong id="sys-temp">—</strong></span><span>CPU <strong id="sys-cpu">—</strong></span><span id="sys-memory">内存 <strong id="sys-mem">—</strong></span></div>
+  <div class="play-traffic"><span title="视频接收速度"><span aria-hidden="true">↓</span><span class="visually-hidden">视频接收速度</span> <strong id="play-rate">0 B/s</strong></span><span title="本次累计"><span aria-hidden="true">Σ</span><span class="visually-hidden">本次累计</span> <strong id="play-bytes">0 B</strong></span></div>
+</div>
 <nav class="tabs" id="tabs" aria-label="录像分类"></nav><button id="theme" title="主题: 自动/浅色/深色" onclick="cycleTheme()"><svg class="ic"><use href="#i-theme"/></svg></button><button id="gear" title="设置" aria-expanded="false" aria-controls="panel"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button></header>
 <main class="library-page">
 <nav class="storwrap status-only" id="storwrap">
@@ -2184,7 +2194,6 @@ body.settings-open { overflow:hidden; }
         </div>
         <div class="viewtools"><button id="spdbtn" onclick="cycleSpeed()">1×</button><button id="screenbtn" aria-label="全屏" title="全屏"><svg class="ic" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button></div>
       </div>
-      <div class="play-traffic"><span>视频流量 <strong id="play-rate">—</strong></span><span>本次累计 <strong id="play-bytes">—</strong></span></div>
       <div id="livep" class="watch-live" hidden>
         <span id="lv-status"></span><button id="lv-back" onclick="backToLatest()">回到最新</button>
         <select id="lv-iv" aria-label="检查间隔" onchange="liveRestart()"><option value="3">3 秒</option><option value="15">15 秒</option><option value="30">30 秒</option><option value="60">1 分钟</option><option value="0">仅手动</option></select>
@@ -5057,6 +5066,7 @@ function closePlayer() {
   closeExport(); closeQ();
   if (!byId('player').classList.contains('open')) return;
   watchId = ''; trafficSample = null;
+  byId('play-rate').textContent = '0 B/s'; byId('play-bytes').textContent = '0 B';
   if (document.fullscreenElement === document.documentElement) document.exitFullscreen().catch(() => {});
   closePlayback(); liveMode = false;
   byId('vgrid').replaceChildren();
@@ -11269,11 +11279,11 @@ def language_representations(code):
     english = LANG_TABLE["en"]
     dictionary = english.copy()
     dictionary.update({k: v for k, v in selected.items() if v})
-    dictionary["视频流量"], dictionary["本次累计"] = {
-        "en": ("Video transfer", "Session total"), "de": ("Videodaten", "Sitzung gesamt"),
-        "fr": ("Débit vidéo", "Total de la session"), "it": ("Traffico video", "Totale sessione"),
-        "es": ("Tráfico de vídeo", "Total de la sesión"), "nl": ("Videoverkeer", "Sessietotaal"),
-        "ru": ("Видеотрафик", "Всего за сеанс"), "ja": ("動画の通信速度", "今回の通信量"),
+    dictionary["视频接收速度"], dictionary["本次累计"] = {
+        "en": ("Video receive rate", "Session total"), "de": ("Videoempfangsrate", "Sitzung gesamt"),
+        "fr": ("Débit vidéo", "Total de la session"), "it": ("Velocità di ricezione video", "Totale sessione"),
+        "es": ("Velocidad de recepción de vídeo", "Total de la sesión"), "nl": ("Video-ontvangstsnelheid", "Sessietotaal"),
+        "ru": ("Скорость приёма видео", "Всего за сеанс"), "ja": ("動画の通信速度", "今回の通信量"),
         "ko": ("동영상 전송 속도", "세션 합계"),
     }[code]
     for label, key in (("哨兵录像", "哨兵告警"), ("车机 U 盘文件", "车机U盘"),

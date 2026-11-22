@@ -58,9 +58,14 @@ def main(CHROME, FFMPEG, ROOT):
                 page.goto(base)
                 expect(page.locator('#sys-temp')).to_have_text('47°C')
                 expect(page.locator('#sys-mem')).to_have_text('50%')
+                meter=page.locator('.app-header .system-status .play-traffic')
+                expect(meter.locator('[aria-hidden="true"]')).to_have_text(['↓','Σ'])
+                expect(meter.locator('#play-rate')).to_have_text('0 B/s')
+                expect(meter.locator('#play-bytes')).to_have_text('0 B')
                 assert page.locator('text=查看存储').count()==0
                 assert page.locator('text=行驶归档').count()==0
-                for width,height in ((320,800),(390,844),(768,1024),(1024,800),(1440,1000),(844,390)):
+                page.evaluate("byId('play-rate').textContent='999.9 MB/s'; byId('play-bytes').textContent='999.99 GB'")
+                for width,height in ((320,800),(375,812),(380,840),(381,840),(390,844),(430,932),(601,960),(768,1024),(1024,800),(1440,1000),(568,320),(844,390)):
                     page.set_viewport_size(dict(width=width,height=height))
                     page.wait_for_timeout(120)
                     bounds=page.locator('.app-header').evaluate('''el=>({width:innerWidth,scroll:el.scrollWidth,rects:[...el.querySelectorAll('.system-status,.tabs,#theme,#gear')].map(e=>{const r=e.getBoundingClientRect();return [e.className||e.id,r.x,r.y,r.right,r.bottom]})})''')
@@ -68,6 +73,13 @@ def main(CHROME, FFMPEG, ROOT):
                     header_bottom=page.locator('.app-header').evaluate('el=>el.getBoundingClientRect().bottom')
                     for name,x,y,right,bottom in bounds['rects']:
                         assert x>=0 and right<=width+1 and bottom<=header_bottom+1,(width,bounds)
+                    items=page.locator('.system-readings > span,.play-traffic > span,#tabs,#theme,#gear').evaluate_all(
+                        'nodes=>nodes.map(el=>el.getBoundingClientRect().toJSON())')
+                    for i,rect in enumerate(items):
+                        assert rect['width']>0 and rect['left']>=0 and rect['right']<=width+1 and rect['bottom']<=header_bottom+1,(width,rect)
+                        for other in items[:i]:
+                            assert (min(rect['right'],other['right'])-max(rect['left'],other['left'])<=1 or
+                                    min(rect['bottom'],other['bottom'])-max(rect['top'],other['top'])<=1),(width,rect,other)
                     page.screenshot(path=str(ROOT/f'local-home-{width}.png'))
                     report.append(dict(width=width,height=height,header=bounds))
                 page.set_viewport_size(dict(width=390,height=844))
@@ -164,7 +176,7 @@ def main(CHROME, FFMPEG, ROOT):
                 assert not errors,errors
                 browser.close()
             (ROOT/'local-report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
-            print('PASS local UI: six viewport sizes, all archive management actions and source validation')
+            print('PASS local UI: responsive header, archive management actions and source validation')
         finally:
             server.shutdown();server.server_close()
 
