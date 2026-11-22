@@ -124,6 +124,54 @@ for language, recent_label in (
     ("ru", "Последний час"),
 ):
     LANG_TABLE[language].update({"最近1小时": recent_label})
+for language, labels in {
+    "de": {
+        "可分配总量": "Zuweisbare Gesamtkapazität", "未分配余额": "Noch nicht zugewiesen",
+        "正在加载录像": "Aufnahmen werden geladen", "录像加载失败": "Aufnahmen konnten nicht geladen werden",
+        "重试": "Erneut versuchen", "存储用量详情": "Details zur Speicherbelegung",
+    },
+    "en": {
+        "可分配总量": "Total allocatable space", "未分配余额": "Unallocated space",
+        "正在加载录像": "Loading recordings", "录像加载失败": "Could not load recordings",
+        "重试": "Retry", "存储用量详情": "Storage usage details",
+    },
+    "es": {
+        "可分配总量": "Espacio total asignable", "未分配余额": "Espacio sin asignar",
+        "正在加载录像": "Cargando grabaciones", "录像加载失败": "No se pudieron cargar las grabaciones",
+        "重试": "Reintentar", "存储用量详情": "Detalles del uso de almacenamiento",
+    },
+    "fr": {
+        "可分配总量": "Espace total allouable", "未分配余额": "Espace non alloué",
+        "正在加载录像": "Chargement des enregistrements", "录像加载失败": "Impossible de charger les enregistrements",
+        "重试": "Réessayer", "存储用量详情": "Détails de l’utilisation du stockage",
+    },
+    "it": {
+        "可分配总量": "Spazio totale assegnabile", "未分配余额": "Spazio non assegnato",
+        "正在加载录像": "Caricamento delle registrazioni", "录像加载失败": "Impossibile caricare le registrazioni",
+        "重试": "Riprova", "存储用量详情": "Dettagli sull’utilizzo dello spazio",
+    },
+    "ja": {
+        "可分配总量": "割り当て可能な総容量", "未分配余额": "未割り当て容量",
+        "正在加载录像": "録画を読み込み中", "录像加载失败": "録画を読み込めませんでした",
+        "重试": "再試行", "存储用量详情": "ストレージ使用量の詳細",
+    },
+    "ko": {
+        "可分配总量": "할당 가능한 총 용량", "未分配余额": "미할당 용량",
+        "正在加载录像": "녹화 영상 불러오는 중", "录像加载失败": "녹화 영상을 불러올 수 없습니다",
+        "重试": "다시 시도", "存储用量详情": "저장 공간 사용량 상세 정보",
+    },
+    "nl": {
+        "可分配总量": "Totaal toewijsbare ruimte", "未分配余额": "Niet-toegewezen ruimte",
+        "正在加载录像": "Opnamen laden", "录像加载失败": "Kan de opnamen niet laden",
+        "重试": "Opnieuw proberen", "存储用量详情": "Details van het opslaggebruik",
+    },
+    "ru": {
+        "可分配总量": "Всего доступно для распределения", "未分配余额": "Нераспределённое место",
+        "正在加载录像": "Загрузка записей", "录像加载失败": "Не удалось загрузить записи",
+        "重试": "Повторить", "存储用量详情": "Сведения об использовании хранилища",
+    },
+}.items():
+    LANG_TABLE[language].update(labels)
 # 注入页面用的 JSON (预生成, 避免每次请求都序列化)
 I18N_JS = json.dumps(LANG_TABLE, ensure_ascii=False, separators=(",", ":"))
 LANG_JS = json.dumps([[c, n] for c, n in LANG_NAMES], ensure_ascii=False, separators=(",", ":"))
@@ -135,7 +183,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.2"
+APP_VERSION = "26.0.3"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -1603,7 +1651,7 @@ body.watching .library-page,body.settings-open .library-page { visibility:hidden
 .storrow { font-size:13px; gap:12px; }
 .storval { font-variant-numeric:tabular-nums; }
 .storbar { height:3px; margin:7px 0 0; background:var(--line); }
-.filter-reset { color:var(--accent); background:none; border:0; padding:4px 0; min-height:36px; cursor:pointer; }
+.filter-reset,#library-retry { color:var(--accent); background:none; border:0; padding:4px 0; min-height:36px; cursor:pointer; }
 .storextra { width:100%; margin:0; padding-top:14px; border-top:1px solid var(--line); }
 .stortog { right:7px; top:16px; }
 .library-toolbar { display:flex; align-items:center; gap:12px; margin-bottom:18px; }
@@ -1759,16 +1807,21 @@ body.settings-open { overflow:hidden; }
   .app-header .tab { font-size:12px; min-width:0; }
   .app-header #gear span { display:none; }
   .library-page { padding:16px 12px 28px; }
-  .storwrap { margin-bottom:20px; }
-  .storcard { gap:12px; padding:12px 36px 12px 12px; }
-  .storcard #live { flex-basis:100%; max-width:none; }
-  .storage-brief { width:100%; }
-  .stortog { top:8px; }
+  .storwrap { margin-bottom:12px; }
+  .storcard { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 12px; padding:8px 44px 8px 10px; }
+  .storcard #live { grid-column:1 / -1; justify-self:start; min-width:0; max-width:100%; }
+  .storage-brief { width:auto; }
+  .storcard .storrow { flex-wrap:wrap; justify-content:flex-start; gap:1px 6px; margin:0; }
+  .storcard .storval { white-space:normal; overflow-wrap:anywhere; }
+  .storcard:not(.open) .storage-brief .storbar { display:none; }
+  .storcard .storextra { grid-column:1 / -1; padding-top:6px; }
+  .storcard .storbar { margin-right:0; }
+  .stortog { top:0; right:0; bottom:auto; width:44px; height:44px; }
   .library-toolbar h2 { font-size:20px; }
   .library-filters { gap:8px; flex-wrap:wrap; }
   .library-filters .filters.show { display:block; flex:1; min-width:0; }
   .filters select { min-height:44px; width:100%; padding:0 8px; font-size:12px; max-width:none; }
-  .filter-reset { min-height:44px; font-size:12px; }
+  .filter-reset,#library-retry { min-height:44px; font-size:12px; }
   #grid .dhead { padding:9px 12px; }
   #grid .card { grid-template-columns:100px minmax(0,1fr) 18px; padding:12px; gap:12px; }
   #grid .thumb { width:100px; height:66px; }
@@ -1944,15 +1997,15 @@ body.settings-open { overflow:hidden; }
   <div class="storcard" id="storcard">
 <span id="live" title="车机在线只读同步状态" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:4px 10px;white-space:nowrap"><span id="livedot" style="width:7px;height:7px;border-radius:50%;background:#5f6b76"></span><span id="livetxt">同步状态</span></span>
 <div class="storage-brief"><div class="storrow"><span class="storlab">车机 U 盘</span><span class="storval" id="storvusb"></span></div>
-<div class="storbar"><i id="storvusbbar"></i></div>
+<div class="storbar" id="storage-usb-bar"><i id="storvusbbar"></i></div>
 </div><div class="storage-brief"><div class="storrow"><span class="storlab">盒子归档</span><span class="storval" id="storarc"></span></div>
-<div class="storbar"><i id="storarcbar"></i></div>
+<div class="storbar" id="storage-archive-bar"><i id="storarcbar"></i></div>
 </div>
 <div class="storextra" id="storextra">
 <div class="storrow"><span class="storlab">总占用</span><span class="storval" id="stortot"></span></div>
 <div class="storbar"><i id="stortotbar"></i></div>
 </div>
-<button class="stortog" id="stortog" onclick="toggleStor()" title="展开总占用" aria-expanded="false" aria-controls="storextra"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+<button type="button" class="stortog" id="stortog" onclick="toggleStor()" title="存储用量详情" aria-expanded="false" aria-controls="storage-usb-bar storage-archive-bar storextra"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </div>
 </nav>
 <div class="library-toolbar"><h2 id="library-title">录像</h2><span id="library-count"></span><div class="library-filters">
@@ -1962,6 +2015,10 @@ body.settings-open { overflow:hidden; }
 </div></div>
 <input type="date" id="dpick" class="dpick" onchange="if(this.value) setDate(this.value)">
 <div class="grid-wrap" id="grid"></div>
+<div class="empty" id="library-status">
+  <span id="library-status-text" role="status">正在加载录像</span>
+  <button type="button" id="library-retry" onclick="load()" hidden>重试</button>
+</div>
 <div class="empty" id="empty" style="display:none"><div class="big">📹</div>
 <div>暂无归档视频<br><small style="font-size:12px">车机录制后, 归档同步任务会自动把视频收进来 (镜像需空闲10分钟)</small></div></div>
 </main>
@@ -2080,7 +2137,7 @@ body.settings-open { overflow:hidden; }
     <div class="hint">容量单位：GiB</div>
     <div id="storage-plan" hidden>
       <div class="storage-total-row"><span>存储卡实际容量</span><output id="storage-total">—</output><span>GiB</span><button class="storage-help" type="button" aria-label="存储卡实际容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="total">?</button></div>
-      <div class="storage-summary"><span>分配预览</span><span>可分配 <output id="storage-available">—</output> GiB</span></div>
+      <div class="storage-summary"><span>分配预览</span><span>可分配总量 <output id="storage-available">—</output> GiB</span></div>
       <div class="storage-bar" id="storage-bar" role="img" aria-label="容量分配">
         <span class="storage-usb-color" data-storage-segment="usb"></span><span class="storage-archive-color" data-storage-segment="archive"></span><span class="storage-reserve-color" data-storage-segment="reserve"></span><span class="storage-cache-color" data-storage-segment="cache"></span><span class="storage-free-color" data-storage-segment="free"></span>
       </div>
@@ -2419,13 +2476,10 @@ applyStyle(localStorage.getItem(STYLE_KEY) || 'default');
     if (j && j.ui_style) applyStyle(j.ui_style);
   }).catch(() => {});
 })();
-/* ---------- 存储卡展开/收起 ----------
-   默认只显示「虚拟U盘」一行; 点卡片右下角小箭头才展开「归档区 / 总占用」 */
 function toggleStor() {
   const c = document.getElementById('storcard'), b = document.getElementById('stortog');
   if (!c || !b) return;
   const open = c.classList.toggle('open');
-  b.title = open ? '收起归档区、总占用与系统状态' : '展开归档区、总占用与系统状态';
   b.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
@@ -2557,8 +2611,32 @@ function gridDims(n) {
   return [c, Math.ceil(n / c)];
 }
 
+let libraryReady = false, libraryLoadPending = false;
 async function load() {
-  data = await (await fetch('/api/events')).json();
+  if (libraryLoadPending) return;
+  libraryLoadPending = true;
+  if (!libraryReady) {
+    byId('library-status-text').textContent = t('正在加载录像');
+    byId('library-retry').hidden = true;
+  }
+  try {
+    const response = await fetch('/api/events');
+    if (!response.ok) throw Error(response.status);
+    const events = await response.json();
+    if (!events || !Array.isArray(events[currentCat])) throw Error('Invalid event list');
+    lastSig = sigOf(events);
+    data = events;
+  } catch {
+    if (!libraryReady) {
+      byId('library-status-text').textContent = t('录像加载失败');
+      byId('library-retry').hidden = false;
+    }
+    return;
+  } finally {
+    libraryLoadPending = false;
+  }
+  libraryReady = true;
+  byId('library-status').hidden = true;
   const tabs = document.getElementById('tabs');
   tabs.innerHTML = '';
   const liveOpen = liveMode;
@@ -2578,7 +2656,6 @@ async function load() {
   lv.onclick = () => { closePanel(); document.querySelectorAll('.tab').forEach(x => x.classList.remove('active')); lv.classList.add('active'); openLive(); };
   tabs.appendChild(lv);
   document.getElementById('stat').textContent = `${t('归档')} ${Object.values(data).reduce((a, v) => a + v.length, 0)} ${t('条')}`;
-  lastSig = sigOf(data);
   renderQSel();
   render(currentCat);
   openDeepLink();
@@ -2642,6 +2719,7 @@ function updateSystemStatus(sys) {
   byId('sys-memory').title = validMemory ? Math.round(sys.mem_used / 1048576) + ' / ' + Math.round(sys.mem_total / 1048576) + ' MB' : '';
 }
 async function refreshLive() {
+  const refreshEvents = libraryReady && !libraryLoadPending;
   let live = null;
   try { live = await (await fetch('/api/live')).json(); } catch (e) { updateSystemStatus(null); return; }
   updateSystemStatus(live.sys);
@@ -2686,10 +2764,13 @@ async function refreshLive() {
     tset('stortot', dk.disk_used, dk.disk_total, 'stortotbar');
   }
   // 实时预览单独检查 RecentClips，避免全量归档请求与视频争用连接。
-  if (liveMode) return;
+  if (!refreshEvents || liveMode || libraryLoadPending) return;
   // 事件有变化时无缝重绘 (不打断播放器)
   try {
-    const d = await (await fetch('/api/events')).json();
+    const response = await fetch('/api/events');
+    if (!response.ok) return;
+    const d = await response.json();
+    if (!d || !Array.isArray(d[currentCat])) return;
     const s = sigOf(d);
     if (s !== lastSig) {
       lastSig = s; data = d;
@@ -2858,6 +2939,7 @@ function dheadLabel(d) {
   catch (e) { return d.slice(5); }
 }
 function render(cat) {
+  if (!libraryReady) return;
   const g = document.getElementById('grid'), e = document.getElementById('empty');
   g.innerHTML = '';
   renderFilters(cat);
@@ -4962,7 +5044,7 @@ function storageRenderAllocation() {
   else if (values.minimum > values.reserve) message = '暂停同步保护线不能高于安全预留';
   else if (allocated > budget) message = '超过可分配容量 ' + (allocated - budget).toFixed(1) + ' GiB';
   budgetText.dataset.error = String(Boolean(message));
-  budgetText.textContent = message || '还可分配 ' + values.free.toFixed(1) + ' GiB';
+  budgetText.textContent = message || t('未分配余额') + ' ' + values.free.toFixed(1) + ' GiB';
 }
 function storageRenderUsage() {
   const {disk, values, usb_gib} = storageData;
