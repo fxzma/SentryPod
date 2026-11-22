@@ -612,6 +612,11 @@ def check(root, sample, ffmpeg, chrome, mbps, native_hls, entry, quality, viewer
             requests, errors = [], []
             page.on('request', lambda r: requests.append(r.url))
             page.on('pageerror', lambda e: errors.append(str(e)))
+            if entry == 'live':
+                page.add_init_script("""document.addEventListener('playing', event => {
+                    if (event.target.matches('#vgrid video') && window.firstLiveTime === undefined)
+                        window.firstLiveTime = event.target.currentTime;
+                }, true)""")
             page.goto(base)
             if entry == 'live':
                 page.locator('#tab-live').click()
@@ -619,6 +624,9 @@ def check(root, sample, ffmpeg, chrome, mbps, native_hls, entry, quality, viewer
                 page.locator(f'#tabs [data-category="{category}"]').click()
                 page.locator('#grid .card').first.click()
             page.wait_for_function(f"activeVideos()[0]?.videoHeight==={height} && activeVideos()[0].currentTime>.2")
+            if entry == 'live':
+                page.wait_for_function('window.firstLiveTime !== undefined')
+                assert page.evaluate('curClipIx === curClips.length - 1 && firstLiveTime >= 45 && firstLiveTime < 46')
             page.get_by_role('button', name='全览', exact=True).click()
             page.wait_for_function(f"activeVideos().length===4 && activeVideos().every(v=>v.videoHeight==={height}&&!v.paused)")
             drag_timeline(page, 78)

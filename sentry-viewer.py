@@ -199,7 +199,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.6"
+APP_VERSION = "26.0.7"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -3434,17 +3434,21 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
       return false;
     }
     updateCameras();
-    const initial = live ? curClips[curClips.length - 1] : curClips.find(c => c.event.name === (clipName || ev.name)) || curClips[0];
-    const stamp = live ? '' : (ev.meta || {}).timestamp;
-    const seconds = stamp && clipEpoch(String(stamp).replace('T', '_').slice(0, 19).replace(/:(\d\d)/g, '-$1')) / 1000;
-    const matches = seconds ? curClips.filter(c => seconds >= c.sourceStart && seconds < c.sourceStart + c.length) : [];
-    triggerSource = matches.length === 1 ? {key:matches[0].key, offset:seconds-matches[0].sourceStart} : null;
-    triggerTime = matches.length === 1 ? matches[0].start + seconds - matches[0].sourceStart : null;
-    const target = locateWall(triggerTime === null ? initial.start : triggerTime - 5);
-    const preferred = camera || (live && localStorage.getItem('tsflivecam')) || triggerCam(ev);
-    camSel = preferred === '__all' || preferred === 'all' ? 'all'
-      : allCameras.includes(preferred) ? preferred : (curClips[target.ix].vids.find(v => v.cam === 'front') || curClips[target.ix].vids[0]).cam;
-    showClip(target.ix, target.offset);
+    if (live) {
+      startLivePreview();
+    } else {
+      const initial = curClips.find(c => c.event.name === (clipName || ev.name)) || curClips[0];
+      const stamp = (ev.meta || {}).timestamp;
+      const seconds = stamp && clipEpoch(String(stamp).replace('T', '_').slice(0, 19).replace(/:(\d\d)/g, '-$1')) / 1000;
+      const matches = seconds ? curClips.filter(c => seconds >= c.sourceStart && seconds < c.sourceStart + c.length) : [];
+      triggerSource = matches.length === 1 ? {key:matches[0].key, offset:seconds-matches[0].sourceStart} : null;
+      triggerTime = matches.length === 1 ? matches[0].start + seconds - matches[0].sourceStart : null;
+      const target = locateWall(triggerTime === null ? initial.start : triggerTime - 5);
+      const preferred = camera || triggerCam(ev);
+      camSel = preferred === '__all' || preferred === 'all' ? 'all'
+        : allCameras.includes(preferred) ? preferred : (curClips[target.ix].vids.find(v => v.cam === 'front') || curClips[target.ix].vids[0]).cam;
+      showClip(target.ix, target.offset);
+    }
     loadGapEvidence();
     syncTimer = setInterval(tick, 100);
     return true;
@@ -4354,6 +4358,17 @@ function openLive() {
   openPlayer(null, true);
 }
 
+function startLivePreview() {
+  const ix = curClips.length - 1, files = curClips[ix].vids;
+  const preferred = localStorage.getItem('tsflivecam');
+  const all = preferred === 'all' || preferred === '__all';
+  const camera = files.find(v => v.cam === preferred) || files.find(v => v.cam === 'front') || files[0];
+  camSel = all ? 'all' : camera.cam;
+  const start = 45;
+  const playable = all ? files.some(v => videoDuration(v) > start) : videoDuration(camera) > start;
+  showClip(ix, playable ? start : 0);
+}
+
 function backToLatest() {
   if (!curClips.length) { liveTick(); return; }
   followLatest = true; wantedPlay = true;
@@ -4414,8 +4429,7 @@ async function liveTick(force = true) {
     showLibrary(cur);
     if (!curClips.length) {
       curClips = groups; updateCameras();
-      if (!allCameras.includes(camSel) && camSel !== 'all') camSel = allCameras[0];
-      showClip(groups.length - 1, 0);
+      startLivePreview();
       syncTimer = setInterval(tick, 100);
       return;
     }
