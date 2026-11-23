@@ -200,7 +200,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.17"
+APP_VERSION = "26.0.18"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -1155,8 +1155,6 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
   .pscroll { padding:2px 8px 10px; gap:8px; }
   .tpanel { padding:10px 12px 8px; }
   .tp-spd { font-size:26px; }
-  .tp-date { font-size:12px; } .tp-loc { font-size:11.5px; }
-  .tp-tag { height:20px; font-size:11px; padding:0 8px; }
   .tp-gear { width:22px; height:22px; font-size:12px; }
   .tp-sig svg { width:20px; height:20px; }
   .tp-c { width:28px; height:28px; } .tp-c.st svg { width:16px; height:16px; }
@@ -1206,28 +1204,9 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .pscroll > * { flex:0 0 auto; }
 .vwrap { position:relative; border-radius:14px; overflow:hidden; max-width:980px; width:100%; margin:0 auto; background:var(--stage); }
 /* 行车遥测面板 (视频上方, Tesla App 样式, 不遮挡画面) */
-.tpanel { display:none; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px 18px 10px; max-width:980px; width:100%; margin:0 auto; }
-.tpanel.show { display:block; }
-.tpanel.folded .tp-rows { display:none; }
-/* 无遥测事件(哨兵/停车): 顶部只保留 时间 + 城市·位置 一行, 不留空白块 */
-.tpanel.plain { padding:12px 18px; }
-.tpanel.plain .tp-mid,
-.tpanel.plain .tp-fold,
-.tpanel.plain .tp-rows,
-.tpanel.plain .tp-tr { display:none; }
-.infocard.plain .ic-time { display:none; }
-.infocard.plain .ic-badge { margin-left:0; }
-.tp-top { display:flex; justify-content:space-between; align-items:center; }
-.tp-l { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; }
-.tp-date { font-size:13.5px; color:var(--text); font-variant-numeric:tabular-nums; }
-.tp-loc { font-size:12.5px; color:var(--muted); }
-/* 哨兵/纪念事件: 触发画面摄像头 (来自 event.json 的 camera 字段) */
-.tp-tag { display:none; align-items:center; gap:4px; height:22px; padding:0 9px; border-radius:11px;
-  background:var(--amberbg); color:var(--amber); font-size:11.5px; font-weight:600;
-  border:1px solid var(--amberline); white-space:nowrap; align-self:center; }
-.tp-tag.show { display:inline-flex; }
-.tp-tag b { color:var(--amberb); font-weight:800; font-variant-numeric:tabular-nums; }
-.tp-tr { display:flex; align-items:center; gap:6px; }
+.tpanel { display:none; position:relative; box-sizing:border-box; height:56px; align-items:center; gap:10px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:3px 10px; max-width:1200px; width:100%; margin:0 auto; }
+.tpanel.show { display:grid; grid-template-columns:auto auto auto auto auto auto 1fr auto; }
+.tp-tr { display:flex; align-items:center; gap:5px; }
 /* 转向灯: 矢量箭头(圆角方块底 + 白色箭头), 不用 ⬅➡ emoji —— emoji 是彩色字形,
    不认 CSS color, 点亮时颜色不会变, 看起来永远像"静止的图标" */
 .tp-sig { display:inline-flex; align-items:center; color:var(--muted2); line-height:1; opacity:.5; }
@@ -1235,33 +1214,44 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .tp-sig.on { color:#f59e0b; opacity:1; animation:tpBlink 1.15s steps(1,end) infinite; }
 @keyframes tpBlink { 0%, 52% { opacity:1 } 53%, 100% { opacity:.18 } }
 @media (prefers-reduced-motion: reduce) { .tp-sig.on { animation:none } }
-.tp-gear { background:#34c759; color:#fff; font-weight:800; font-size:14px; width:26px; height:26px;
+.tp-gear { background:#34c759; color:#fff; font-weight:800; font-size:12px; width:25px; height:25px;
   border-radius:50%; display:inline-flex; align-items:center; justify-content:center; }
-.tp-mid { display:flex; align-items:center; margin-top:8px; }
-.tp-spd { font-size:34px; font-weight:800; color:var(--text); line-height:1.1; font-variant-numeric:tabular-nums; }
-.tp-unit { font-size:13px; color:var(--muted); font-weight:600; margin-left:6px; }
-.tp-badges { display:flex; align-items:center; gap:10px; margin-left:auto; }
-.tp-c { width:34px; height:34px; border-radius:50%; display:inline-flex; align-items:center;
+.tp-speed-group { display:flex; align-items:baseline; gap:4px; }
+.tp-spd { display:inline-block; min-width:3ch; text-align:right; font-size:22px; font-weight:800; color:var(--text); line-height:1.1; font-variant-numeric:tabular-nums; }
+.tp-unit { font-size:11px; color:var(--muted); font-weight:600; }
+.tp-c { width:50px; height:34px; border-radius:17px; display:inline-flex; align-items:center; gap:3px;
   justify-content:center; font-size:11.5px; font-weight:700; flex:none; }
 .tp-c.t { background:var(--panel2); color:var(--text); font-size:15px; }
-.tp-badge { display:inline-flex; align-items:center; gap:5px; height:30px; padding:0 11px 0 8px;
+.tp-badge { display:inline-flex; align-items:center; gap:4px; height:28px; padding:0 7px;
   border-radius:15px; font-size:12.5px; font-weight:700; font-variant-numeric:tabular-nums; flex:none; }
 .tp-badge svg { width:16px; height:16px; flex:none; }
+#tp-thr-n { display:inline-block; width:4ch; text-align:right; }
+#tp-brk-n { display:inline-block; min-width:2em; text-align:center; }
+#tp-sig-n { display:inline-block; width:1em; text-align:center; }
 .tp-badge.thr { background:#1f7ae0; color:#fff; }
 .tp-badge.brk { background:var(--panel2); color:var(--muted); }
 .tp-badge.brk.on { background:#ff453a; color:#fff; box-shadow:0 0 9px #ff453a66; }
 .tp-c.st { background:var(--panel2); color:var(--muted); }
-.tp-c.st svg { width:20px; height:20px; transition:transform .18s ease-out; }
+.tp-c.st svg { width:20px; height:20px; flex:none; transition:transform .18s ease-out; }
+.tp-c.st b { min-width:2ch; font-size:9px; text-align:center; }
 /* 自动驾驶状态直接挂在方向盘这颗图标上 (AP/EAP/FSD 共用):
    启动时蓝色 (与车机上 AP 图标同色), 未启动时灰底, 不再额外占一个 "AP" 徽标 */
 .tp-c.st.ap-on { background:linear-gradient(135deg,#2f7cf6,#1d5fd0); color:#fff;
   box-shadow:0 0 10px #2f7cf655; }
-.tp-fold { display:block; margin:8px 0 0 auto; background:none; border:none; color:var(--muted);
-  font-size:12px; cursor:pointer; padding:4px 2px; }
+.tp-fold { display:block; min-height:36px; background:var(--panel2); border:1px solid var(--line); border-radius:6px; color:var(--text);
+  grid-column:8; font-size:12px; cursor:pointer; padding:6px 9px; }
 .tp-rows { border-top:1px solid var(--line); margin-top:2px; padding-top:8px; display:grid;
   grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:1px 20px; }
 .tp-rows div { color:var(--text); font-size:13px; padding:3px 0; font-variant-numeric:tabular-nums; }
 .tp-rows .k { color:var(--muted); margin-right:9px; }
+.tp-details-shade { display:none; position:fixed; inset:0; z-index:10020; background:#0009; }
+.tp-details-shade.open { display:block; }
+.tp-details { position:fixed; z-index:10021; display:none; left:50%; top:50%; transform:translate(-50%,-50%); width:min(560px,calc(100vw - 32px)); max-height:min(70vh,520px); overflow:auto; box-sizing:border-box; padding:18px; border:1px solid var(--line); border-radius:12px; background:var(--panel); box-shadow:0 18px 55px #0008; }
+.tp-details.open { display:block; }
+.tp-details-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
+.tp-details-head h2 { margin:0; font-size:16px; }
+.tp-details-close { min-height:36px; padding:0 10px; border:1px solid var(--line); border-radius:6px; background:var(--panel2); color:var(--text); cursor:pointer; }
+.tp-details .tp-rows { margin:0; }
 .vgrid { display:grid; gap:3px; background:var(--stage); }
 .vcell { position:relative; overflow:hidden; background:var(--stage); cursor:zoom-in; aspect-ratio:16/9; }
 .vcell.focused { grid-column:1/-1; grid-row:1/-1; cursor:zoom-out; }
@@ -1663,8 +1653,6 @@ body.watching { overflow:hidden; }
 @keyframes show-buffering { from { visibility:hidden; } to { visibility:visible; } }
 .player .cload button { pointer-events:auto; padding:6px; }
 .player .vcell canvas.hold { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none; }
-.player .tpanel.plain #tp-date { display:none; }
-.player .tpanel.plain:has(.tp-loc:empty):not(:has(.tp-tag.show)) { display:none; }
 .player .cambar { order:1; justify-content:flex-start; flex-wrap:nowrap; overflow-x:auto; padding:2px 0; }
 .player .cambar button { white-space:nowrap; border-radius:6px; padding:7px 13px; min-height:38px; }
 .player .cambar button.on { background:var(--text); color:var(--bg); border-color:var(--text); }
@@ -1808,12 +1796,11 @@ body.watching .library-page,body.settings-open .library-page { visibility:hidden
 .shuttle #ppbtn { border-radius:6px; background:var(--accent); color:white; border:0; width:40px; height:36px; }
 .playtools .qsel .qbtn { background:var(--panel); color:var(--accent-text); border:1px solid var(--line); border-radius:6px; }
 .playtools .qmenu { right:0; left:auto; border-radius:6px; }
-.player .tpanel { padding:14px 18px; border:1px solid var(--line); border-radius:8px; background:var(--panel); }
-.player .tp-spd { font-size:32px; }
-.player .tp-badge { border-radius:5px; padding:5px 8px; font-size:13px; }
-.player .tp-gear { width:25px; height:25px; font-size:15px; }
-.player .tp-date { font-size:13px; }
-.player .tp-fold { padding:5px 0 0; }
+.player .tpanel { height:56px; padding:6px 12px; border:1px solid var(--line); border-radius:8px; background:var(--panel); }
+.player .tp-spd { font-size:22px; }
+.player .tp-badge { border-radius:5px; padding:0 7px; font-size:12px; }
+.player .tp-gear { width:25px; height:25px; font-size:12px; }
+.player .tp-fold { padding:6px 9px; }
 .watch-list { width:248px; padding:20px 12px; }
 .watch-list h2 { margin:0 10px 14px; font-size:16px; }
 #watch-items { overflow:auto; }
@@ -1957,9 +1944,21 @@ body.settings-open { overflow:hidden; }
   .playtools .viewtools { gap:3px; }
   .shuttle #ppbtn { width:44px; height:44px; }
   .viewtools #screenbtn { width:44px; padding:0; }
-  .player .tpanel { padding:12px; }
-  .player .tp-spd { font-size:28px; }
-  .player .tp-badge { font-size:12px; padding:4px 6px; }
+  .player .tpanel { height:76px; padding:1px 7px; gap:1px 5px; grid-template-columns:auto auto auto auto 1fr; grid-template-areas:"speed gear signals signals signals" "brake throttle steer steer details"; }
+  .player .tp-speed-group { grid-area:speed; }
+  .player .tp-gear { grid-area:gear; }
+  .player .tp-tr { grid-area:signals; }
+  .player #tp-brk { grid-area:brake; }
+  .player #tp-thr { grid-area:throttle; }
+  .player #tp-st { grid-area:steer; }
+  .player .tp-fold { grid-area:details; }
+  .player .tp-spd { font-size:20px; }
+  .player .tp-badge { font-size:11px; padding:0 5px; }
+  .player .tp-badge svg { width:14px; height:14px; }
+  .player .tp-c.st { width:50px; height:34px; }
+  .player .tp-fold { min-height:44px; padding:5px 7px; font-size:11px; }
+  .tp-details-close { min-height:44px; min-width:44px; }
+  .tp-details { left:0; right:0; top:auto; bottom:0; transform:none; width:100%; max-height:70vh; padding:18px 14px max(18px,env(safe-area-inset-bottom)); border-radius:14px 14px 0 0; }
   .settings-nav { width:100%; border:0; box-sizing:border-box; padding:18px 12px; }
   .settings-content { display:none; padding:16px 12px 32px; }
   .panel.settings-detail .settings-nav { display:none; }
@@ -2184,21 +2183,21 @@ body.settings-open { overflow:hidden; }
   </div>
   <div class="pscroll">
     <div class="tpanel" id="tpanel">
-        <div class="tp-top">
-          <span class="tp-l"><span class="tp-date" id="tp-date">—</span><span class="tp-loc" id="tp-loc"></span><span class="tp-tag" id="tp-tag"></span></span>
-          <span class="tp-tr"><span class="tp-sig" id="tp-bl" title="左转向灯"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="0.9" y="0.9" width="22.2" height="22.2" rx="6.2" fill="currentColor"/><path d="M17 12H8.2M12.2 7.3 7.5 12l4.7 4.7" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="tp-sig" id="tp-br" title="右转向灯"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="0.9" y="0.9" width="22.2" height="22.2" rx="6.2" fill="currentColor"/><path d="M7 12h8.8M11.8 7.3 16.5 12l-4.7 4.7" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="tp-gear" id="tp-gear">D</span></span>
-        </div>
-        <div class="tp-mid">
-          <span class="tp-spd" id="tp-spd">0</span><span class="tp-unit">km/h</span>
-          <span class="tp-badges">
-            <span class="tp-badge brk" id="tp-brk" title="刹车 (数据源只有踩下/未踩, 无踏板开度)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="7.6"/><circle cx="12" cy="12" r="2.5"/><path d="M17.4 6.6l2.7-2.7"/></svg><b>刹车</b></span>
-            <span class="tp-badge thr" id="tp-thr" title="油门"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M9.4 3.6h5.2a1.7 1.7 0 0 1 1.68 1.93l-1.35 12.3a1.8 1.8 0 0 1-1.79 1.6h-2.28a1.8 1.8 0 0 1-1.79-1.6L7.72 5.53A1.7 1.7 0 0 1 9.4 3.6z"/><path d="M8.6 15.1h6.8"/></svg><b id="tp-thr-n">0%</b></span>
-            <span class="tp-c st" id="tp-st" title="方向盘角度"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.6"/><path d="M3.2 10.5h6M14.8 10.5h6M12 14.6V21"/></svg></span>
-          </span>
-        </div>
-        <button class="tp-fold" id="tp-fold" onclick="toggleTelRows()">收起详细数据 ⌃</button>
-        <div class="tp-rows" id="tp-rows"></div>
+        <span class="tp-speed-group">
+          <span class="tp-spd" id="tp-spd">—</span><span class="tp-unit">km/h</span>
+        </span>
+        <span class="tp-gear" id="tp-gear">—</span>
+        <span class="tp-tr"><span class="tp-sig" id="tp-bl" title="左转向灯"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="0.9" y="0.9" width="22.2" height="22.2" rx="6.2" fill="currentColor"/><path d="M17 12H8.2M12.2 7.3 7.5 12l4.7 4.7" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="tp-sig" id="tp-br" title="右转向灯"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="0.9" y="0.9" width="22.2" height="22.2" rx="6.2" fill="currentColor"/><path d="M7 12h8.8M11.8 7.3 16.5 12l-4.7 4.7" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span id="tp-sig-n">—</span></span>
+        <span class="tp-badge brk" id="tp-brk" title="刹车"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="7.6"/><circle cx="12" cy="12" r="2.5"/><path d="M17.4 6.6l2.7-2.7"/></svg><b id="tp-brk-n">—</b></span>
+        <span class="tp-badge thr" id="tp-thr" title="油门"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M9.4 3.6h5.2a1.7 1.7 0 0 1 1.68 1.93l-1.35 12.3a1.8 1.8 0 0 1-1.79 1.6h-2.28a1.8 1.8 0 0 1-1.79-1.6L7.72 5.53A1.7 1.7 0 0 1 9.4 3.6z"/><path d="M8.6 15.1h6.8"/></svg><b id="tp-thr-n">—</b></span>
+        <span class="tp-c st" id="tp-st" title="方向盘角度"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.6"/><path d="M3.2 10.5h6M14.8 10.5h6M12 14.6V21"/></svg><b id="tp-ap-n">—</b></span>
+        <button class="tp-fold" id="tp-fold" type="button" aria-controls="tp-details" aria-expanded="false" onclick="toggleTelRows()">详情</button>
     </div>
+    <div class="tp-details-shade" id="tp-details-shade" onclick="closeTelDetails()"></div>
+    <section class="tp-details" id="tp-details" role="dialog" aria-modal="true" aria-labelledby="tp-details-title" tabindex="-1">
+      <div class="tp-details-head"><h2 id="tp-details-title">详情</h2><button class="tp-details-close" id="tp-details-close" type="button" onclick="closeTelDetails()">关闭</button></div>
+      <div class="tp-rows" id="tp-rows"></div>
+    </section>
     <div class="vwrap">
       <button type="button" class="startmask" id="startmask">▶ 轻触开始同步播放</button>
       <div class="vgrid" id="vgrid"></div>
@@ -3369,7 +3368,11 @@ function layoutPlayer() {
   const limit = landscapePhone ? Math.max(100, innerHeight - top - telemetryHeight - 22) :
     immersive ? Math.max(160, available) : Math.max(160, Math.min(innerHeight * .58, available));
   grid.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0,1fr))';
-  grid.style.gridAutoRows = Math.max(1, Math.min(width / cols * ratio, limit / rows)) + 'px';
+  const rowGaps = Math.max(0, rows - 1) * 3;
+  const rowHeight = rows === 2
+    ? (Math.min(width / cols * ratio * rows, limit) - rowGaps) / rows
+    : Math.min(width / cols * ratio, Math.max(1, limit - rowGaps) / rows);
+  grid.style.gridAutoRows = Math.max(1, rowHeight) + 'px';
 }
 
 function toggleLibrary(show) {
@@ -3505,6 +3508,8 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
   liveMode = live;
   followLatest = live;
   libraryCat = live ? 'RecentClips' : currentCat;
+  byId('tpanel').classList.toggle('show', libraryCat !== 'SentryClips');
+  resetHud();
   playerRecording = ev ? {cat:libraryCat, name:ev.name, clips:ev.clips || [ev.name], locked:!!ev.locked, lock_unknown:!!ev.lock_unknown, label:evTime(ev)} : null;
   updateRecordingActions();
   curQ = localStorage.getItem(live ? 'tsfliveq' : 'tsfq3') || (live && localStorage.getItem('tsfq3')) || defaultQuality;
@@ -4104,7 +4109,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false) {
   renderInfo();
   drawTimeline();
   updateControls();
-  const metaFile = group.vids.find(v => v.cam === camSel) || group.vids[0];
+  const metaFile = group.vids.find(v => v.cam === 'front') || group.vids[0];
   loadTelemetry(metaFile.url, cur.meta);
   byId('startmask').classList.remove('show');
 }
@@ -4222,65 +4227,76 @@ function timelineGapAt(clientX) {
 }
 
 /* ---------- 行车遥测面板 (SEI, 视频上方) ---------- */
-let telT0 = null, TEL_META = {};
+let telT0 = null, TEL_META = {}, TEL_KEY = '', telRequestId = 0;
+function renderTelDetails(frame, telemetry) {
+  const md = TEL_META || {};
+  const timestamp = frame && telT0 ? fmtTelDate(new Date(telT0.getTime() + frame[0] * 1000))
+    : md.timestamp ? String(md.timestamp).replace('T', ' ').replace(/Z$/, '')
+    : (telT0 ? fmtTelDate(telT0) : '—');
+  const location = [md.city, md.street].filter(Boolean).join(' · ') || '—';
+  const coordinates = md.est_lat != null && md.est_lon != null ? md.est_lat + ', ' + md.est_lon : '—';
+  const apNames = {1:'FSD', 2:'AP', 3:'TACC'};
+  const rows = [
+    [t('时间'), timestamp], [t('位置'), location], [t('坐标'), coordinates],
+    [t('触发原因'), md.reason ? (reasonLabel(md.reason) || t('未知')) : '—'],
+    [t('触发画面'), md.camera && isSentryEv(md) ? (CAM_IDX[+md.camera] ? camLabel(CAM_IDX[+md.camera]) : t('摄像头')) + ' #' + md.camera : '—'],
+    [t('车速'), frame ? Math.max(0, Math.round(frame[2])) + ' km/h' : '—'],
+    [t('挡位'), frame ? frame[1] : '—'],
+    [t('刹车'), frame ? (frame[5] ? t('踩下') : t('未踩')) : '—'],
+    [t('油门'), frame ? frame[3] + '%' : '—'],
+    [t('方向盘角度'), frame ? frame[4] + '°' : '—'],
+    [t('自动驾驶'), frame ? (frame[7] ? (apNames[frame[7] | 0] || 'AP') : t('未启动')) : '—'],
+    [t('横向加速度 Ax'), frame ? frame[11].toFixed(2) + ' m/s²' : '—'],
+    [t('前后加速度 Ay'), frame ? frame[12].toFixed(2) + ' m/s²' : '—'],
+    [t('垂直加速度 Az'), frame ? frame[13].toFixed(2) + ' m/s²' : '—'],
+    [t('刹车占比'), telemetry ? telemetry.brake_ratio + '%' : '—'],
+    [t('遥测'), telemetry ? 'SEI · ' + telemetry.count + ' 帧 @ ' + telemetry.fps + 'fps' : '—']
+  ];
+  const container = byId('tp-rows');
+  container.replaceChildren(...rows.map(([label, value]) => {
+    const row = document.createElement('div'), name = document.createElement('span');
+    name.className = 'k'; name.textContent = label; row.append(name, document.createTextNode(String(value)));
+    return row;
+  }));
+}
+function resetHud() {
+  const q = id => document.getElementById(id);
+  TEL = null; telT0 = null;
+  q('tp-spd').textContent = '—'; q('tp-gear').textContent = '—';
+  q('tp-thr-n').textContent = '—'; q('tp-brk-n').textContent = '—';
+  q('tp-sig-n').textContent = '—'; q('tp-ap-n').textContent = '—';
+  q('tp-brk').classList.remove('on');
+  q('tp-bl').classList.remove('on'); q('tp-br').classList.remove('on');
+  q('tp-st').classList.remove('ap-on');
+  q('tp-st').title = '—'; q('tp-st').querySelector('svg').style.transform = '';
+  renderTelDetails(null, null);
+}
 function loadTelemetry(url, meta) {
-  const generation = renderId;
-  TEL = null;
+  const current = currentClip();
+  const source = current?.vids.find(v => v.cam === 'front') || current?.vids[0];
+  const key = [libraryCat, current?.key || '', source?.url || '', source?.revision || '', cur?.trip || cur?.name || ''].join('|');
+  if (key === TEL_KEY) return;
+  TEL_KEY = key;
+  const requestId = ++telRequestId;
   TEL_META = meta || {};
-  const p = document.getElementById('tpanel'), card = document.getElementById('infocard');
-  p.classList.remove('show', 'plain');
-  if (card) card.classList.remove('plain');
-  p.classList.add('folded');   // 详细数据默认折叠
-  document.getElementById('tp-fold').textContent = '展开详细数据 ⌄';
-  document.getElementById('tp-loc').textContent =
-    [TEL_META.city, TEL_META.street].filter(Boolean).join(' · ');
-  // 触发画面摄像头: 只有哨兵事件显示 (手动保存等也会带无意义的 camera:"0")
-  const camTag = document.getElementById('tp-tag');
-  if (TEL_META.camera && isSentryEv(TEL_META)) {
-    const cn = CAM_IDX[+TEL_META.camera];
-    camTag.innerHTML = '触发画面 <b>' + (cn ? camLabel(cn) : '摄像头') + ' #' + TEL_META.camera + '</b>';
-    camTag.classList.add('show');
-  } else {
-    camTag.classList.remove('show');
-    camTag.innerHTML = '';
-  }
-  telT0 = null;
+  const p = document.getElementById('tpanel');
+  const enabled = libraryCat !== 'SentryClips';
+  p.classList.toggle('show', enabled);
+  if (!byId('tp-details').classList.contains('open')) byId('tp-fold').setAttribute('aria-expanded', 'false');
+  resetHud();
+  layoutPlayer();
   if (!url) return;
   const m = url.split('/').pop().match(/(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})/);
   if (m) telT0 = new Date(+m[1], +m[2]-1, +m[3], +m[4], +m[5], +m[6]);
-  // 顶部时间: 优先 event.json 的 timestamp, 否则退回片段文件名里的时间
-  const ts = String(TEL_META.timestamp || '').replace('T', ' ').replace(/\.\d+/, '').replace(/Z$/, '').slice(0, 19);
-  document.getElementById('tp-date').textContent = ts || (telT0 ? fmtTelDate(telT0) : '—');
-  const fp = url.replace('/media/', '/archive/');
-  fetch('/api/telemetry?path=' + encodeURIComponent(fp))
+  renderTelDetails(null, null);
+  fetch('/api/telemetry?path=' + encodeURIComponent(url.replace('/media/', '/archive/')))
     .then(r => r.json())
     .then(d => {
-      if (generation !== renderId) return;
-      if (!d.ok || !d.frames || !d.frames.length) { showPlainPanel(); return; }
+      if (requestId !== telRequestId || key !== TEL_KEY) return;
+      if (!d.ok || !d.frames || !d.frames.length) return;
       TEL = d;
-      p.classList.add('show');
-      renderHud(d.frames[0]);
-      layoutPlayer();
-      // 事件信息已搬到上方遥测面板, 下方卡片去掉重复项
-      ['time', 'city', 'street', 'coord', 'camera'].forEach(k => {
-        const el = document.querySelector('#ic-rows > div[data-k="' + k + '"]');
-        if (el) el.remove();
-      });
-      document.getElementById('ic-rows').insertAdjacentHTML('beforeend',
-        '<div><span class="ick">刹车占比</span>' + d.brake_ratio + '%</div>' +
-        '<div><span class="ick">遥测</span>SEI 元数据 · ' + d.count + ' 帧 @ ' + d.fps + 'fps</div>');
-    }).catch(() => { if (generation === renderId) showPlainPanel(); });
-}
-/* 哨兵/停车片段没有 SEI 遥测: 顶部仍然显示 时间 + 城市·位置, 只是不带车速/挡位 */
-function showPlainPanel() {
-  const p = document.getElementById('tpanel'), card = document.getElementById('infocard');
-  p.classList.add('show', 'plain');
-  if (card) card.classList.add('plain');
-  ['time', 'city', 'street', 'camera'].forEach(k => {
-    const el = document.querySelector('#ic-rows > div[data-k="' + k + '"]');
-    if (el) el.remove();
-  });
-  layoutPlayer();
+      updateHud(playbackOffset());
+    }).catch(() => {});
 }
 function fmtTelDate(dt) {
   const z = n => (n < 10 ? '0' : '') + n;
@@ -4292,33 +4308,35 @@ function renderHud(f) {
   const q = id => document.getElementById(id);
   q('tp-gear').textContent = f[1];
   q('tp-spd').textContent = Math.max(0, Math.round(f[2]));   // 停车时 SEI 可能给微负值
-  q('tp-date').textContent = telT0 ? fmtTelDate(new Date(telT0.getTime() + f[0]*1000)) : '—';
   q('tp-thr-n').textContent = f[3] + '%';
+  q('tp-brk-n').textContent = f[5] ? t('踩下') : t('未踩');
   q('tp-brk').classList.toggle('on', !!f[5]);   // 刹车只有布尔量, 不给百分比
   // 转向灯: HUD 由 CSS 的 tpBlink 动画负责闪 (.on 只表示"打了哪边的灯")
   q('tp-bl').classList.toggle('on', f[6] === 1);
   q('tp-br').classList.toggle('on', f[6] === 2);
+  q('tp-sig-n').textContent = f[6] === 1 ? '左' : f[6] === 2 ? '右' : '—';
   const apNames = { 1: 'FSD', 2: 'AP', 3: 'TACC' };
   // 自动驾驶状态就挂在方向盘那颗图标上 (AP/EAP/FSD 共用同一个方向盘, 不再单独占一个 "AP" 徽标);
   // 启动时橙红渐变, 未启动时灰底, 图标本身按方向盘角度旋转
   const apv = f[7] | 0, st = q('tp-st');
   st.classList.toggle('ap-on', !!apv);
-  st.title = '方向盘角度 ' + f[4] + '° · ' + (apv ? ((apNames[apv] || 'AP') + ' 已启动') : '自动驾驶未启动');
+  q('tp-ap-n').textContent = apv ? (apNames[apv] || 'AP') : t('关');
+  st.title = t('方向盘角度') + ' ' + f[4] + '° · ' + (apv ? ((apNames[apv] || 'AP') + ' ' + t('已启动')) : t('自动驾驶未启动'));
   const ang = Math.max(-400, Math.min(400, Number(f[4]) || 0));
   st.querySelector('svg').style.transform = 'rotate(' + ang + 'deg)';
-  const md = TEL_META || {};
-  q('tp-rows').innerHTML =
-    (md.est_lat && md.est_lon ? '<div><span class="k">坐标</span>' + md.est_lat + ', ' + md.est_lon + '</div>' : '') +
-    '<div><span class="k">方向盘角度</span>' + f[4] + '°</div>' +
-    '<div><span class="k">横向加速度 Ax</span>' + f[11].toFixed(2) + ' m/s²</div>' +
-    '<div><span class="k">前后加速度 Ay</span>' + f[12].toFixed(2) + ' m/s²</div>' +
-    '<div><span class="k">垂直加速度 Az</span>' + f[13].toFixed(2) + ' m/s²</div>';
+  if (byId('tp-details').classList.contains('open')) renderTelDetails(f, TEL);
 }
 function toggleTelRows() {
-  const p = document.getElementById('tpanel'), b = document.getElementById('tp-fold');
-  p.classList.toggle('folded');
-  b.textContent = p.classList.contains('folded') ? '展开详细数据 ⌄' : '收起详细数据 ⌃';
-  layoutPlayer();
+  const details = byId('tp-details'), b = byId('tp-fold');
+  if (details.classList.contains('open')) { closeTelDetails(); return; }
+  renderTelDetails(TEL && TEL.frames.length ? telFrameAt(playbackOffset()) : null, TEL);
+  details.classList.add('open'); byId('tp-details-shade').classList.add('open');
+  b.setAttribute('aria-expanded', 'true'); byId('tp-details-close').focus();
+}
+function closeTelDetails() {
+  byId('tp-details').classList.remove('open'); byId('tp-details-shade').classList.remove('open');
+  byId('tp-fold').setAttribute('aria-expanded', 'false');
+  if (byId('player').classList.contains('open')) byId('tp-fold').focus();
 }
 
 /* ---------- 导出视频水印 (与遥测面板同款) ---------- */
@@ -5116,7 +5134,7 @@ function fmtSec(x) {
 }
 
 function closePlayback() {
-  ++sessionId; ++renderId;
+  ++sessionId; ++renderId; ++telRequestId; TEL_KEY = ''; TEL_META = {};
   releaseDemand();
   if (liveStream) liveStream.close();
   liveStream = null; liveDirty = false; liveSignature = '';
@@ -5135,7 +5153,8 @@ function closePlayback() {
   seekPointerStart = null; byId('seek').removeAttribute('title');
   byId('cambar').replaceChildren(); byId('track-bands').replaceChildren();
   byId('ic-rows').replaceChildren(); byId('ic-rows').classList.remove('open');
-  byId('tpanel').classList.remove('show'); byId('clipbar').replaceChildren();
+  closeTelDetails();
+  byId('tpanel').classList.remove('show'); resetHud(); byId('clipbar').replaceChildren();
   byId('ptime').textContent = '--:--:--'; byId('track-end').textContent = '';
   byId('ic-fold').textContent = '片段详情';
   byId('startmask').classList.remove('show');
@@ -5215,7 +5234,15 @@ byId('screenbtn').onclick = async () => {
   player.classList.toggle('expanded'); layoutPlayer();
 };
 document.addEventListener('keydown', e => {
+  if (byId('tp-details').classList.contains('open') && e.key === 'Tab') {
+    const buttons = [...byId('tp-details').querySelectorAll('button:not([disabled])')];
+    const first = buttons[0], last = buttons[buttons.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    return;
+  }
   if (e.key !== 'Escape') return;
+  if (byId('tp-details').classList.contains('open')) { closeTelDetails(); return; }
   if (storageHelpButton) { const button = storageHelpButton; storageHelpClose(); button.focus(); return; }
   if (byId('expp').classList.contains('open')) { closeExport(); return; }
   if (document.fullscreenElement) return;
