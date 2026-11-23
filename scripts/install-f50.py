@@ -23,7 +23,7 @@ APP = '/opt/tesla-sentry'
 CONF = '/etc/tesla-sentry.conf'
 SERVICES = ('tsf-mount', 'tesla-gadget', 'tesla-live', 'tesla-viewer')
 SCRIPTS = ('mkexfat.py', 'tesla-gadget.sh', 'tesla-img.sh', 'tesla-sync.sh',
-           'usb-selfheal.sh', 'tsf-check.sh', 'tsf-storage.sh', 'tsf-maintenance.sh')
+           'usb-selfheal.sh', 'tsf-check.sh', 'tsf-storage.sh', 'tsf-maintenance.sh', 'ffmpeg-system.py')
 GIB = 1 << 30
 MARKER = 'installation.json'
 
@@ -43,8 +43,6 @@ def arguments(argv=None):
     parser.add_argument('--archive-gb', type=int, default=34)
     parser.add_argument('--drive-gb', type=int, default=12)
     parser.add_argument('--port', type=int, default=8080)
-    parser.add_argument('--ffmpeg')
-    parser.add_argument('--ffprobe')
     return parser.parse_args(argv)
 
 
@@ -87,7 +85,7 @@ class Installer:
             return {}
         manifest = json.loads((self.runtime / 'manifest.json').read_text(encoding='utf-8'))
         files = manifest['files']
-        required = {'bin/python3', 'bin/ffmpeg', 'bin/ffprobe', 'bin/losetup', 'bin/blkid',
+        required = {'bin/python3', 'bin/losetup', 'bin/blkid',
                     'bin/flock', 'bin/mount', 'bin/umount', 'bin/readlink', 'bin/setsid',
                     'fonts/NotoSansSC.ttf', 'certs/cacert.pem', 'lib/ld-musl-aarch64.so.1'}
         if manifest.get('platform') != 'aarch64-linux-musl' or not required.issubset(files):
@@ -165,6 +163,7 @@ class Installer:
             except (OSError, ValueError, KeyError):
                 matches = False
             if matches:
+                run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--verify-installed'], timeout=120)
                 return True
             raise InstallError('已有安装与当前代码或参数不同；本脚本仅用于全新安装，不覆盖现有安装')
         targets = [APP, CONF, self.data_home] + ['/etc/init.d/' + name for name in SERVICES]
@@ -175,9 +174,12 @@ class Installer:
 
     def options_record(self):
         options = {key: getattr(self.args, key) for key in
-                   ('data_mount', 'size_gb', 'archive_gb', 'drive_gb', 'port', 'ffmpeg', 'ffprobe')}
+                   ('data_mount', 'size_gb', 'archive_gb', 'drive_gb', 'port')}
         if self.runtime:
             options['runtime'] = hashlib.sha256((self.runtime / 'manifest.json').read_bytes()).hexdigest()
+        media_manifest = self.source / 'media/manifest.json'
+        if media_manifest.is_file():
+            options['media'] = hashlib.sha256(media_manifest.read_bytes()).hexdigest()
         return options
 
     def configuration(self):
@@ -193,7 +195,7 @@ class Installer:
                         TSF_PORT=self.args.port, TSF_IDLE=600, TSF_USB_TIMEOUT=300,
                         TSF_LOSETUP=self.device['losetup'], TSF_GADGET=self.device['gadget'],
                         TSF_GADGET_CONFIG=self.device['gadget_config'], TSF_UDC=self.device['udc'],
-                        TSF_FFMPEG=self.device['ffmpeg'], TSF_FFPROBE=self.device['ffprobe'],
+                        TSF_FFMPEG='/usr/bin/ffmpeg', TSF_FFPROBE='/usr/bin/ffprobe',
                         TSF_USB_LOCK='/tmp/tsf-usb.lock', TSF_RECENT_ROLL_MIN=60,
                         TSF_RECENT_KEEP_MIN=60, TSF_BOX_KEEP_DAYS=14, TSF_BOX_MAX_GB=12,
                         TSF_DRIVE_MAX_GB=self.args.drive_gb, TSF_ARCHIVE_TOTAL_GB=self.args.archive_gb,
@@ -203,10 +205,9 @@ class Installer:
         if self.runtime:
             runtime = APP + '/runtime'
             settings.update(TSF_PYTHON=runtime + '/bin/python3', TSF_FONTS=runtime + '/fonts')
-            for key in ('TSF_FFMPEG', 'TSF_FFPROBE', 'TSF_LOSETUP'):
-                name = Path(settings[key]).name
-                if str(settings[key]) == str(self.runtime / 'bin' / name):
-                    settings[key] = runtime + '/bin/' + name
+            name = Path(settings['TSF_LOSETUP']).name
+            if str(settings['TSF_LOSETUP']) == str(self.runtime / 'bin' / name):
+                settings['TSF_LOSETUP'] = runtime + '/bin/' + name
             settings['PATH'] = runtime + '/bin:/usr/sbin:/usr/bin:/sbin:/bin'
         return ''.join('%s=%s\n' % item for item in settings.items())
 
@@ -224,7 +225,7 @@ class Installer:
                 '*/10 * * * * ' + prefix + 'tsf-maintenance.sh audio >/dev/null 2>&1\n' +
                 end + '\n')
 
-    def preflight(self):
+    def preflight(self, install_media=False):
         self.validate_options()
         if platform.system() != 'Linux' or platform.machine() not in ('aarch64', 'arm64'):
             raise InstallError('安装目标须为 ARM64 Linux F50；本机测试请运行 tests/test_install_f50.py')
@@ -299,21 +300,8 @@ class Installer:
             raise InstallError('没有可用 loop 设备')
         self.device = dict(uuid=uuid, gadget='/' + gadget.relative_to(self.root).as_posix(),
                            gadget_config=configs[0], udc=udc, losetup=losetup, loop=loop)
-        for name in ('ffmpeg', 'ffprobe'):
-            binary = getattr(self.args, name) or self.tool(name)
-            if not binary and self.path('/opt/mu300/ffmpeg/' + name).is_file():
-                binary = '/opt/mu300/ffmpeg/' + name
-            if not binary or not re.fullmatch(r'/[A-Za-z0-9_./-]+', binary):
-                raise InstallError('缺少 %s；可用 --%s 指定绝对路径' % (name, name))
-            run([binary, '-version'])
-            self.device[name] = binary
-        filters = run([self.device['ffmpeg'], '-hide_banner', '-filters'])
-        for required in ('scale', 'pad', 'fps', 'xstack', 'setsar', 'subtitles'):
-            if not re.search(r'\s' + required + r'\s', filters):
-                raise InstallError('FFmpeg 缺少滤镜：' + required)
-        run([self.device['ffmpeg'], '-v', 'error', '-f', 'lavfi', '-i',
-             'color=size=64x64:rate=1', '-frames:v', '1', '-c:v', 'libx264',
-             '-f', 'null', '-'])
+        if not install_media:
+            run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--bundle-check'], timeout=120)
         with socket.socket() as probe:
             try:
                 probe.bind(('0.0.0.0', self.args.port))
@@ -325,7 +313,7 @@ class Installer:
         return True
 
     def install(self):
-        if not self.preflight():
+        if not self.preflight(install_media=True):
             print('相同版本已安装，未改动配置、凭据、录像或服务。')
             return False
         lock = self.path('/tmp/tsf-install.lock')
@@ -345,6 +333,7 @@ class Installer:
             # Recheck under the install lock before publishing any files.
             if self.existing_install():
                 return False
+            run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--install'], timeout=420)
             app_stage = Path(tempfile.mkdtemp(prefix='.tsf-app-', dir=self.path('/opt')))
             stages.append(app_stage)
             data_stage = Path(tempfile.mkdtemp(prefix='.tsf-data-', dir=self.path(self.args.data_mount)))

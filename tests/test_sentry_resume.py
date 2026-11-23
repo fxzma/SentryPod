@@ -13,11 +13,12 @@ from unittest.mock import Mock, patch
 
 
 def load_viewer(folder):
-    with patch.dict(os.environ, TSF_CACHE=folder, TSF_FFMPEG=sys.executable):
+    with patch.dict(os.environ, TSF_CACHE=folder):
         spec = importlib.util.spec_from_file_location("viewer", Path(__file__).resolve().parents[1] / "sentry-viewer.py")
         viewer = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {"fcntl": types.ModuleType("fcntl")} if os.name == "nt" else {}):
             spec.loader.exec_module(viewer)
+    viewer.FFMPEG_BIN = sys.executable
     return viewer
 
 

@@ -113,13 +113,13 @@ else
     bad "python3" "未安装"
 fi
 
-if command -v ffmpeg >/dev/null 2>&1; then
-    ok "ffmpeg" "$(ffmpeg -version 2>/dev/null | head -1 | cut -c1-40)"
-elif [ -x /opt/mu300/ffmpeg/ffmpeg ]; then
-    ok "ffmpeg" "/opt/mu300/ffmpeg/ffmpeg"
-else
-    warn "ffmpeg" "未安装 — 列表缩略图缺失, 其它功能正常"
-fi
+for tool in ffmpeg ffprobe; do
+    if [ -x "/usr/bin/$tool" ] && "/usr/bin/$tool" -version >/dev/null 2>&1; then
+        ok "$tool" "/usr/bin/$tool"
+    else
+        bad "$tool" "/usr/bin/$tool 不可用"
+    fi
+done
 
 if [ -f /etc/rc.common ] && [ -x /sbin/procd ]; then
     ok "init 系统" "OpenWrt procd (install.sh 直接支持)"

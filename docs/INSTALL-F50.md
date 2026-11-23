@@ -6,7 +6,7 @@
 
 ## 1. 选择离线完整包
 
-推荐使用 `f50-offline-*.tar.gz`，包含当前源码及 `runtime/`：Python 3.13.18、标准库和配套动态库、FFmpeg/FFprobe 7.0.2 ARM64 静态构建、BusyBox、blkid、flock、Noto Sans SC 字体及公共 CA 根证书。安装不下载运行依赖，不执行 pip、apk 或 opkg。
+使用 `f50-offline-*.tar.gz`，包含当前源码、`runtime/` 和 `media/`：Python 3.13.18、标准库和配套动态库、FFmpeg/FFprobe 7.0.2 AArch64 静态构建、BusyBox、blkid、flock、Noto Sans SC 字体及公共 CA 根证书。安装不下载运行依赖，不执行 pip、apk 或 opkg。ARM64 与 AArch64 表示同一架构。
 
 把压缩包传到新设备的已挂载数据盘，在新设备 SSH 终端解压：
 
@@ -20,11 +20,13 @@ sh install.sh --apply --start
 
 请将文件名替换为实际包名。使用 tar 解包以保留执行权限；不要把包解到容量有限的 `/tmp` 或系统根分区。压缩包旁的 `.sha256` 可用 `sha256sum -c <文件名>.sha256` 校验。包内 `PACKAGE.json` 记录源码提交，`runtime/manifest.json` 记录依赖的大小、权限和 SHA-256，`runtime/licenses/` 保留来源与许可。
 
-运行环境会复制到 `/opt/tesla-sentry/runtime`，不覆盖系统 Python 和共享库。程序、子进程和服务均使用包内解释器；安装后不依赖解包目录。`--check` 会验证文件哈希、Python 子进程、磁盘工具，并实际测试四路合成、中文水印和 H.264 编码。
+Python、磁盘工具和字体复制到 `/opt/tesla-sentry/runtime`，不覆盖系统 Python 和共享库。FFmpeg、FFprobe 从 `media/` 安装到 `/usr/bin/ffmpeg`、`/usr/bin/ffprobe`；配置和程序固定使用这两个路径。脚本核对 SHA-256、AArch64 ELF、所需编解码器及滤镜，并实际执行 H.264 编码、探测和解码。替换或校验失败时恢复原文件。程序、子进程和服务使用包内解释器；安装后不依赖解包目录。
+
+`--check` 只验证包内工具；`--apply` 才替换系统视频工具。请通过本项目完整包管理这两个工具，避免 APK 更新覆盖成缺少 H.264、libx264 或字幕滤镜的构建。视频工具安装成功后，后续应用安装失败时仍保留已通过校验的工具。
 
 完整包仍要求 F50 的基础固件已提供 OpenWrt/procd、cron、ext4/exFAT、loop、configfs 和 USB Device 控制器；这些内核及板级功能不能由用户态运行包补齐。本包不包含原厂 Android 到 OpenWrt 的刷机过程，也不自动分区或格式化物理卡。
 
-仅从 GitHub 下载的源码 ZIP **不含** `runtime/`。使用源码安装时，需自行满足下面的环境要求；离线完整包已包含其中的用户态依赖。
+仅从 GitHub 下载的源码 ZIP **不含** `runtime/` 和 `media/`，不能直接完成安装。部署使用完整包；源码开发需准备同版本、已校验的运行包。
 
 ### 源码安装的运行环境
 
@@ -32,7 +34,7 @@ sh install.sh --apply --start
 - OpenWrt 的 `/etc/rc.common`、procd、cron，以及 `blkid`、`flock`、`mount`、`umount`、`readlink`、`setsid`、`losetup`。
 - 内核具备 ext4、exFAT、configfs、loop、USB mass storage；已加载对应模块或编译为内建支持。
 - 固件已经建立一个 USB Gadget 和一个 configuration；存在 USB Device 控制器。脚本保留固件的网卡、串口等功能，只增加 mass storage。多控制器设备须先由固件绑定正确控制器，安装器会记录该控制器。
-- FFmpeg 和 FFprobe 使用适配 ARM64 Linux 的可执行文件；FFmpeg 必须支持 `libx264`、`scale`、`pad`、`fps`、`xstack`、`setsar`、`subtitles`。安装检查会实际编码一帧。
+- `media/` 包含经过校验的 FFmpeg、FFprobe 和清单；FFmpeg 必须支持 H.264 解码、`libx264` 编码及 `scale`、`pad`、`fps`、`xstack`、`setsar`、`subtitles` 滤镜。
 
 先确认固件使用的包管理器与软件源：
 
@@ -43,11 +45,11 @@ command -v apk || command -v opkg
 python3 --version
 ```
 
-依赖包应从该固件匹配的软件源安装；不同固件的包名和内核版本可能不同，不混装其他版本的内核模块。系统自带的精简 FFmpeg 若没有 `libx264`，需换用具备上述能力的构建，或将经过来源与哈希校验的 ARM64 FFmpeg、FFprobe 放入单独目录，再用安装参数指定。
+基础系统依赖应来自固件匹配的软件源，不混装其他版本的内核模块。FFmpeg、FFprobe 由安装脚本统一提供，不接受自定义路径。
 
 ```sh
-/path/to/ffmpeg -hide_banner -encoders
-/path/to/ffprobe -version
+/usr/bin/ffmpeg -hide_banner -encoders
+/usr/bin/ffprobe -version
 ```
 
 USB Device 是硬件要求，普通 USB Host 接口无法通过安装软件变成车载 U 盘。参考 [Linux Gadget/configfs 文档](https://docs.kernel.org/usb/gadget_configfs.html)和 [FFmpeg libx264 文档](https://ffmpeg.org/ffmpeg-codecs.html#libx264_002c-libx264rgb)。
@@ -79,9 +81,9 @@ sh install.sh --check --size-gb 16 --archive-gb 12 --drive-gb 4
 
 镜像使用稀疏文件，但容量检查按将来写满后的空间计算。行车记录配额包含在总归档配额内。
 
-## 3. 获取完整源码（使用离线包可跳过）
+## 3. 获取源码（仅开发需要）
 
-在有此私有仓库访问权限的电脑或新设备上获取 `main`：
+在有此私有仓库访问权限的电脑上获取源码，并切换到待开发版本对应的分支或提交：
 
 ```sh
 git clone https://github.com/fxzma/f50-device-source.git
@@ -89,7 +91,7 @@ cd f50-device-source
 git rev-parse HEAD
 ```
 
-新设备不便登录 GitHub 时，可在电脑上下载该仓库的 ZIP，或用 `git archive` 导出当前提交，再通过 SCP 传入新设备并解包。不需要把 GitHub 访问令牌留在设备上。
+也可下载源码 ZIP 或用 `git archive` 导出指定提交供开发审查。设备部署使用完整安装包，不需要把 GitHub 访问令牌留在设备上。
 
 必须保留完整目录，包括 `scripts/` 和 `openwrt/init.d/`。`snapshot.json`、`openwrt/rc.local.f50`、`openwrt/crontab.f50` 是最初设备快照，**不作为新设备安装指令使用**；安装器不覆盖 `/etc/rc.local`。
 
@@ -102,13 +104,11 @@ sh install.sh --check
 sh install.sh --apply --start
 ```
 
-自定义容量、路径或工具时，两次命令应使用相同参数。例如：
+自定义容量时，两次命令应使用相同参数。例如：
 
 ```sh
-sh install.sh --check --size-gb 16 --archive-gb 12 --drive-gb 4 \
-  --ffmpeg /opt/ffmpeg/ffmpeg --ffprobe /opt/ffmpeg/ffprobe
-sh install.sh --apply --start --size-gb 16 --archive-gb 12 --drive-gb 4 \
-  --ffmpeg /opt/ffmpeg/ffmpeg --ffprobe /opt/ffmpeg/ffprobe
+sh install.sh --check --size-gb 16 --archive-gb 12 --drive-gb 4
+sh install.sh --apply --start --size-gb 16 --archive-gb 12 --drive-gb 4
 ```
 
 其他参数：`--data-mount /mnt/mmc`、`--port 8080`。安装目录固定为 `/opt/tesla-sentry`。检查过程读取设备能力并执行短暂编码探测，不挂载磁盘、不加载内核模块、不修改 USB 或服务。
@@ -119,6 +119,7 @@ sh install.sh --apply --start --size-gb 16 --archive-gb 12 --drive-gb 4 \
 | --- | --- |
 | `/opt/tesla-sentry/` | 程序、脚本、安装记录、网页登录凭据、设置 |
 | `/etc/tesla-sentry.conf` | 本设备 UUID、控制器、路径、配额和端口 |
+| `/usr/bin/ffmpeg`、`/usr/bin/ffprobe` | 随包视频工具，固定调用路径 |
 | `/mnt/mmc/tesla-sentry/teslacam.img` | 含 TeslaCam 目录的 exFAT 镜像 |
 | `/mnt/mmc/tesla-sentry/archive/` | 哨兵、手动保存、最近一小时和行车记录 |
 | `/mnt/mmc/tesla-sentry/cache/` | 缩略图、转码及遥测缓存 |
@@ -170,9 +171,9 @@ logread -e tsf-mount
 
 最后在新设备上重启，检查挂载、USB 导出、同步和网页能否恢复。`--start` 的进程与 HTTP 检查不能代替冷启动和真实车机枚举验收。
 
-离线安装支持通过 Windows 与 Linux 的 56 项 Python 回归、Linux 的 6 项 BusyBox/chroot 检查。完整包还在本机 QEMU ARM64 隔离系统实际运行，通过 Python 子进程、动态库加载、四路合成、中文水印、模块自检、exFAT 镜像创建识别、文件锁和进程会话检查。模拟环境未连接现役设备、宿主磁盘或网络。
+早期离线安装方案曾通过 Windows/Linux 回归、BusyBox/chroot 和 QEMU ARM64 检查。当前版本的实际验证范围以对应版本验收记录为准。
 
-chroot 中的存储和 USB 信息由测试模拟；尚未完成空白 F50 的物理设备验收。每次推送的结果见仓库 [Actions](https://github.com/fxzma/f50-device-source/actions/workflows/verify.yml)。包内 `scripts/check-runtime.py` 可在目标 ARM64 设备上独立验证运行环境；现役设备无需执行安装。
+chroot 中的存储和 USB 信息由测试模拟；尚未完成空白 F50 的完整安装验收。每次推送的结果见仓库 [Actions](https://github.com/fxzma/f50-device-source/actions/workflows/verify.yml)。`scripts/check-runtime.py` 检查 Python 和磁盘工具；`scripts/ffmpeg-system.py --bundle-check` 检查随包视频工具。已安装设备可运行 `/opt/tesla-sentry/ffmpeg-system.py` 检查系统视频工具，无需重装应用。
 
 安装文件发布过程中遇到可捕获的异常，会清理本次新增内容并保留原有任务；启动检查失败时保留已安装文件供排查。断电、进程被强制杀死或文件系统损坏无法保证自动清理，重新运行会拒绝覆盖残留安装。检查 `/tmp/tsf-install.lock` 前先确认没有另一安装进程，勿盲目删除安装目录或数据盘内容。
 
@@ -180,6 +181,6 @@ chroot 中的存储和 USB 信息由测试模拟；尚未完成空白 F50 的物
 
 - `已有路径`：目标并非全新安装，或上次安装中断；先核对文件与安装记录。
 - `ext4` / UUID 错误：数据卡未挂载、挂错分区或只读。服务不会退回系统盘写录像。
-- `libx264` / 滤镜失败：FFmpeg 构建不满足要求，用参数指定完整构建。
+- `libx264` / 解码器 / 滤镜失败：视频工具不满足要求，核对完整包及文件校验结果。
 - Gadget / mass storage 错误：固件 USB 环境未准备好，或已有其他 U 盘导出；安装器不自动改造该环境。
 - 启动失败：查看 `logread` 和数据盘 `logs/tesla-gadget.log`，修复后手动启动 `tsf-mount`。

@@ -367,12 +367,13 @@ def check_drive_trips(browser, base, key):
 def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
     archive = root / "archive"
     os.environ.update(TSF_ARCHIVE=str(archive), TSF_CACHE=str(root / "cache"),
-                      TSF_SETTINGS=str(root / "settings.json"), TSF_FFMPEG=ffmpeg)
+                      TSF_SETTINGS=str(root / "settings.json"))
     if os.name == "nt":
         sys.modules["fcntl"] = types.ModuleType("fcntl")  # Linux USB management is never started.
     spec = importlib.util.spec_from_file_location("viewer", viewer_path)
     viewer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(viewer)
+    viewer.FFMPEG_BIN = ffmpeg
     viewer.live_status = lambda: {"running": True}
     viewer.ensure_dirs()
     Path(viewer.RES_DIR).mkdir(parents=True, exist_ok=True)

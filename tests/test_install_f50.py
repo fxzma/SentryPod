@@ -2,6 +2,7 @@
 import importlib.util
 import hashlib
 import json
+import socket
 from pathlib import Path
 import tempfile
 import unittest
@@ -17,13 +18,24 @@ class InstallTest(unittest.TestCase):
         self.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.module)
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.args = self.module.arguments(['--size-gb', '1', '--archive-gb', '2', '--drive-gb', '1'])
+        with socket.socket() as port_probe:
+            port_probe.bind(('127.0.0.1', 0))
+            port = port_probe.getsockname()[1]
+        self.args = self.module.arguments(['--size-gb', '1', '--archive-gb', '2', '--drive-gb', '1', '--port', str(port)])
         self.installer = self.module.Installer(REPO, self.args, root=self.root)
 
     def test_default_is_check_only(self):
         args = self.module.arguments([])
         self.assertFalse(args.apply)
         self.assertFalse(args.start)
+
+    def test_custom_media_paths_are_not_install_options(self):
+        import contextlib
+        import io
+        with contextlib.redirect_stderr(io.StringIO()):
+            for option in ('--ffmpeg', '--ffprobe'):
+                with self.assertRaises(SystemExit):
+                    self.module.arguments([option, '/custom/tool'])
 
     def test_shell_metacharacters_in_paths_are_rejected(self):
         self.args.data_mount = '/mnt/card;reboot'
@@ -113,6 +125,7 @@ class InstallTest(unittest.TestCase):
         self.assertFalse(self.installer.path(self.module.APP).exists())
         self.assertEqual(self.installer.path('/etc/crontabs/root').read_bytes(), original)
         self.assertFalse(any('/etc/init.d/' in str(c) for c in self.commands))
+        self.assertFalse(any('--install' in c for c in self.commands))
 
     def test_wrong_filesystem_and_missing_card_fail_before_any_install(self):
         self.prepare_device()
@@ -135,7 +148,7 @@ class InstallTest(unittest.TestCase):
     def test_encoder_failure_is_not_ignored(self):
         self.prepare_device()
         def reject_encoder(command, **kwargs):
-            if 'libx264' in command:
+            if any(str(part).endswith('ffmpeg-system.py') for part in command):
                 raise self.module.InstallError('Unknown encoder libx264')
             return self.fake_run(command, **kwargs)
         with patch.object(self.module, 'run', side_effect=reject_encoder):
@@ -143,9 +156,25 @@ class InstallTest(unittest.TestCase):
                 self.installer.preflight()
         self.assertFalse(self.installer.path(self.module.APP).exists())
 
+    def test_media_install_failure_prevents_application_publication(self):
+        self.prepare_device()
+        def reject_media(command, **kwargs):
+            if '--install' in command:
+                raise self.module.InstallError('视频运行包校验失败：ffprobe')
+            return self.fake_run(command, **kwargs)
+        with patch.object(self.module, 'run', side_effect=reject_media):
+            with self.assertRaisesRegex(self.module.InstallError, 'ffprobe'):
+                self.installer.install()
+        self.assertFalse(self.installer.path(self.module.APP).exists())
+        self.assertFalse(self.installer.path(self.installer.data_home).exists())
+        self.assertFalse(self.installer.path('/tmp/tsf-install.lock').exists())
+
     def test_fresh_install_and_repeat_preserve_credentials_settings_and_video(self):
         self.prepare_device()
         self.assertTrue(self.installer.install())
+        media = next(i for i, c in enumerate(self.commands) if '--install' in c)
+        image = next(i for i, c in enumerate(self.commands) if any(str(p).endswith('mkexfat.py') for p in c))
+        self.assertLess(media, image)
         app = self.installer.path(self.module.APP)
         auth = (app / 'auth.conf').read_bytes()
         self.assertIn(b'user=admin', auth)
@@ -199,7 +228,7 @@ class InstallTest(unittest.TestCase):
         runtime = self.root / 'package/runtime'
         runtime.mkdir(parents=True)
         files = {}
-        for name in ('bin/python3', 'bin/ffmpeg', 'bin/ffprobe', 'bin/losetup', 'bin/blkid',
+        for name in ('bin/python3', 'bin/losetup', 'bin/blkid',
                      'bin/flock', 'bin/mount', 'bin/umount', 'bin/readlink', 'bin/setsid',
                      'fonts/NotoSansSC.ttf', 'certs/cacert.pem', 'lib/ld-musl-aarch64.so.1'):
             target = runtime / name
@@ -214,7 +243,7 @@ class InstallTest(unittest.TestCase):
     def test_corrupted_runtime_is_rejected_before_install(self):
         self.prepare_device()
         runtime = self.prepare_runtime()
-        (runtime / 'bin/ffmpeg').write_bytes(b'truncated')
+        (runtime / 'bin/python3').write_bytes(b'truncated')
         with self.assertRaisesRegex(self.module.InstallError, '校验失败'):
             self.installer.install()
         self.assertFalse(self.installer.path(self.module.APP).exists())
@@ -231,8 +260,7 @@ class InstallTest(unittest.TestCase):
         self.prepare_device()
         self.installer.preflight()
         runtime = self.prepare_runtime()
-        self.installer.device.update({name: str(runtime / 'bin' / name)
-                                      for name in ('ffmpeg', 'ffprobe', 'losetup')})
+        self.installer.device['losetup'] = str(runtime / 'bin/losetup')
         # Native ARM64 execution is covered separately; this test verifies publication.
         with patch.object(self.installer, 'preflight', return_value=True), \
                 patch.object(self.installer, 'python', return_value=self.module.sys.executable):
@@ -240,10 +268,12 @@ class InstallTest(unittest.TestCase):
         conf = self.installer.path(self.module.CONF).read_text()
         self.assertNotIn(str(runtime), conf)
         self.assertIn('TSF_PYTHON=/opt/tesla-sentry/runtime/bin/python3', conf)
-        self.assertIn('TSF_FFMPEG=/opt/tesla-sentry/runtime/bin/ffmpeg', conf)
+        self.assertIn('TSF_FFMPEG=/usr/bin/ffmpeg', conf)
+        self.assertIn('TSF_FFPROBE=/usr/bin/ffprobe', conf)
+        self.assertFalse((self.installer.path(self.module.APP) / 'runtime/bin/ffmpeg').exists())
         self.assertIn('PATH=/opt/tesla-sentry/runtime/bin:', conf)
         self.assertTrue(self.installer.existing_install())
-        (self.installer.path(self.module.APP) / 'runtime/bin/ffmpeg').write_bytes(b'broken')
+        (self.installer.path(self.module.APP) / 'runtime/bin/python3').write_bytes(b'broken')
         with self.assertRaisesRegex(self.module.InstallError, '已有安装'):
             self.installer.existing_install()
 

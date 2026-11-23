@@ -7,7 +7,7 @@ const begin = source.indexOf('function previewStream(');
 const code = source.slice(begin, source.indexOf('\n}', begin) + 2);
 
 async function player() {
-  let now = 0, tick, media;
+  let now = 0, tick, media, failures = 0;
   const requests = [], deadlines = [];
   const ranges = [];
   const buffer = {updating:false, buffered:{get length() { return ranges.length; }, start:i=>ranges[i][0], end:i=>ranges[i][1]}};
@@ -23,24 +23,52 @@ async function player() {
     setTimeout:(cb, ms)=>{ deadlines.push(ms); return deadlines.length; },clearTimeout(){},
     setInterval:cb=>{tick=cb; return 1;},clearInterval(){},
     fetch:(url,{signal})=>new Promise((resolve,reject)=>{
-      const request={url,resolve,aborted:false}; requests.push(request);
+      const request={url,resolve,reject,aborted:false}; requests.push(request);
       signal.addEventListener('abort',()=>{request.aborted=true; reject(Error('aborted'));});
     }),
     previewMime:()=>'',supportsPreviewMse:()=>true,hasPreviewLead:()=>false,
     bufferedPosition:(_v,at)=>at,PREVIEW_START_SECONDS:1.5,PREVIEW_HD_START_SECONDS:2.5,
     PREVIEW_HD_READ_AHEAD_SECONDS:12,editingSeek:false,wantedPlay:true,baseRate:1,
-    camSel:'front',overviewPosition:null,watchId:'a'.repeat(32),
+    camSel:'front',overviewPosition:null,watchId:'a'.repeat(32),onFailure:()=>{failures++;},
   });
   vm.runInContext(code,ctx);
-  vm.runInContext("previewStream(video,{url:'clip',duration:60},1,'360p',new AbortController().signal,()=>{throw Error('unexpected failure')})",ctx);
+  vm.runInContext("previewStream(video,{url:'clip',duration:60},1,'360p',new AbortController().signal,onFailure)",ctx);
   ranges.push([10,11]);
   delete video.dataset.startBuffer;
   media.open();
   const flush=async()=>{await Promise.resolve();await Promise.resolve();};
-  return {ctx,requests,deadlines,video,ranges,tick:()=>tick(),flush,clock:t=>{now=t;}};
+  return {ctx,requests,deadlines,video,ranges,tick:()=>tick(),flush,clock:t=>{now=t;},failures:()=>failures};
+}
+
+async function sourceRequest(mode) {
+  let now=0, attempts=0;
+  const start=source.indexOf('async function readySource(');
+  const sourceCode=source.slice(start,source.indexOf('\n}',start)+2);
+  const ctx=vm.createContext({AbortController,URLSearchParams,performance:{now:()=>now},
+    setTimeout:(cb,ms)=>{if(ms<=500) queueMicrotask(()=>{now+=ms;cb();});return 1;},clearTimeout(){},
+    fetch:async()=>{
+      attempts++;
+      if(mode==='unavailable') return {status:503};
+      if(attempts===1) throw vm.runInContext("new TypeError('Failed to fetch')",ctx);
+      return {status:200,ok:true,json:async()=>({state:'ready'})};
+    },watchId:'a'.repeat(32)});
+  vm.runInContext(sourceCode,ctx);
+  let value,error;
+  try {value=await vm.runInContext("readySource({url:'clip'},'720p',new AbortController().signal)",ctx);}
+  catch(e){error=e;}
+  return {value,error,attempts,elapsed:now};
 }
 
 (async()=>{
+  const sourceReset=await sourceRequest('reset');
+  assert.equal(sourceReset.error,undefined);
+  assert.equal(sourceReset.attempts,2);
+  assert.equal(sourceReset.elapsed,500);
+  assert.match(sourceReset.value,/q=720p/,'source lookup recovers without changing quality');
+  const sourceBusy=await sourceRequest('unavailable');
+  assert.match(sourceBusy.error.message,/source timeout/);
+  assert.equal(sourceBusy.elapsed,30000,'source lookup retries also have one total deadline');
+  assert.equal(sourceBusy.attempts,60);
   const p=await player();
   assert.equal(p.deadlines[0],30000);
   p.clock(29000);
@@ -53,7 +81,28 @@ async function player() {
 
   const retry=await player();
   retry.clock(24000);retry.requests[0].resolve({status:503});await retry.flush();retry.tick();
-  assert.equal(retry.deadlines[1],6000,'503 retries share one total wait budget');
+  assert.equal(retry.requests.length,1,'busy responses must back off before another request');
+  retry.clock(24500);retry.tick();
+  assert.equal(retry.deadlines[1],5500,'503 retries and backoff share one total wait budget');
+
+  const reset=await player();
+  const networkError=()=>vm.runInContext("new TypeError('Failed to fetch')",reset.ctx);
+  reset.clock(200);reset.requests[0].reject(networkError());await reset.flush();reset.tick();
+  assert.equal(reset.failures(),0,'one transport failure must not stop the player');
+  assert.equal(reset.requests.length,1,'transport retries must back off');
+  reset.clock(700);reset.tick();
+  assert.equal(reset.requests[1].url,reset.requests[0].url,'retry the same part at the same position');
+  assert.equal(reset.deadlines[1],29300);
+  reset.clock(29000);reset.requests[1].reject(networkError());await reset.flush();
+  reset.clock(29500);reset.tick();
+  assert.equal(reset.deadlines[2],500,'successive resets cannot extend the original deadline');
+  reset.clock(30001);reset.requests[2].reject(networkError());await reset.flush();
+  assert.equal(reset.failures(),1,'persistent transport failure is bounded');
+  reset.clock(31000);reset.tick();assert.equal(reset.requests.length,3);
+
+  const encoding=await player();
+  encoding.requests[0].resolve({status:422,ok:false});await encoding.flush();
+  assert.equal(encoding.failures(),1,'an encoding rejection must not be retried as a transport failure');
 
   const paused=await player();
   paused.ctx.wantedPlay=false;paused.tick();await paused.flush();

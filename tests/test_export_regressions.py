@@ -32,6 +32,8 @@ class ExportRegressionTest(unittest.TestCase):
         with patch.dict(sys.modules, {"fcntl": types.ModuleType("fcntl")} if os.name == "nt" else {}):
             spec.loader.exec_module(self.viewer)
         self.viewer.AUTH_ON = False
+        self.system_media_paths = (self.viewer.FFMPEG_BIN, self.viewer.FFPROBE_BIN)
+        self.viewer.FFMPEG_BIN = str(self.root / 'missing-ffmpeg')
 
         self.event_dir = self.archive / self.category / self.event
         self.event_dir.mkdir(parents=True)
@@ -61,6 +63,9 @@ class ExportRegressionTest(unittest.TestCase):
     @property
     def zip_url(self):
         return f"/api/export/{self.category}/{self.event}"
+
+    def test_configured_legacy_encoder_does_not_override_system_paths(self):
+        self.assertEqual(self.system_media_paths, ('/usr/bin/ffmpeg', '/usr/bin/ffprobe'))
 
     def download_path(self, clip, camera):
         return f"/archive/{self.category}/{self.event}/{clip}-{camera}.mp4"

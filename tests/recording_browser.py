@@ -97,11 +97,12 @@ def main(CHROME, FFMPEG, ROOT):
         root = Path(temporary)
         archive = root/'archive'
         os.environ.update(TSF_ARCHIVE=str(archive), TSF_CACHE=str(root/'cache'),
-            TSF_AUTH_FILE=str(root/'auth.conf'), TSF_SETTINGS=str(root/'settings.json'), TSF_FFMPEG=FFMPEG)
+            TSF_AUTH_FILE=str(root/'auth.conf'), TSF_SETTINGS=str(root/'settings.json'))
         sys.modules['fcntl'] = types.ModuleType('fcntl')
         spec = importlib.util.spec_from_file_location('viewer', REPO/'sentry-viewer.py')
         viewer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(viewer)
+        viewer.FFMPEG_BIN = FFMPEG
         viewer.ensure_dirs()
         viewer._acquire_usb_flock = lambda: True
         viewer._release_usb_flock = lambda: None

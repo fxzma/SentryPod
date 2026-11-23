@@ -200,7 +200,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.16"
+APP_VERSION = "26.0.17"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -3625,9 +3625,32 @@ async function readySource(file, quality, signal, openParts) {
   if (quality === 'orig') return file.url + '?watch=' + watchId;
   const params = new URLSearchParams({file: file.url, q: quality});
   if (openParts) params.set('parts', '1');
-  const response = await fetch('/api/playback-source?' + params, {signal, cache: 'no-store'});
-  if (!response.ok) throw Error('source');
-  const {state, seconds} = await response.json();
+  const deadline = performance.now() + 30000;
+  let info;
+  while (!signal.aborted) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw Error('source timeout');
+    const request = new AbortController();
+    const abort = () => request.abort();
+    signal.addEventListener('abort', abort, {once:true});
+    const timeout = setTimeout(abort, remaining);
+    try {
+      const response = await fetch('/api/playback-source?' + params, {signal:request.signal, cache:'no-store'});
+      if (response.status !== 503) {
+        if (!response.ok) throw Error('source');
+        info = await response.json();
+        break;
+      }
+    } catch (e) {
+      if (!(e instanceof TypeError) || request.signal.aborted || signal.aborted) throw e;
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', abort);
+    }
+    await new Promise(resolve => setTimeout(resolve, Math.min(500, Math.max(0, deadline - performance.now()))));
+  }
+  if (signal.aborted) return null;
+  const {state, seconds} = info;
   if (state === 'parts' && openParts && !signal.aborted) return openParts(seconds, quality);
   if (state === 'pending' || state === 'cooling') return null;
   if (state !== 'ready') throw Error('quality');
@@ -3647,7 +3670,7 @@ function previewStream(video, file, seconds, quality, signal, failed) {
   video.dataset.previewLead = String(quality === '720p' ? PREVIEW_HD_START_SECONDS : PREVIEW_START_SECONDS);
   const readAhead = quality === '720p' ? PREVIEW_HD_READ_AHEAD_SECONDS : 5;
   const source = new MediaSource(), url = URL.createObjectURL(source);
-  let buffer, timer, fetching = null, stopped = false;
+  let buffer, timer, fetching = null, stopped = false, retryAt = 0;
   let fetchingIndex = -1, fetchingPriority = 2, fetchingSeekRevision = 0;
   let waitingIndex = -1, waitingSeekRevision = -1, waitingSince = 0;
   let finalPartEnd = 0;
@@ -3662,7 +3685,7 @@ function previewStream(video, file, seconds, quality, signal, failed) {
   };
   signal.addEventListener('abort', stop, {once:true});
   async function fill() {
-    if (stopped || !buffer) return;
+    if (stopped || !buffer || performance.now() < retryAt) return;
     if (editingSeek) {
       waitingIndex = -1;
       if (fetching) fetching.abort();
@@ -3716,6 +3739,7 @@ function previewStream(video, file, seconds, quality, signal, failed) {
       waitingIndex = index; waitingSeekRevision = seekRevision; waitingSince = performance.now();
     }
     let timedOut = false;
+    let readingPart = true;
     const remaining = Math.max(0, 30000 - (performance.now() - waitingSince));
     const timeout = setTimeout(() => { timedOut = true; request.abort(); }, remaining);
     try {
@@ -3726,10 +3750,12 @@ function previewStream(video, file, seconds, quality, signal, failed) {
       const response = await fetch('/api/playback-preview/part.mp4?' + params, {signal:request.signal});
       if (response.status === 503) {
         if (performance.now() - waitingSince > 30000) throw Error('preview timeout');
+        retryAt = performance.now() + 500;
         return;
       }
       if (!response.ok) throw Error('preview part');
       const data = await response.arrayBuffer();
+      readingPart = false;
       if (request.signal.aborted || signal.aborted) return;
       buffer.timestampOffset = index * seconds;
       buffer.appendBuffer(data);
@@ -3747,6 +3773,13 @@ function previewStream(video, file, seconds, quality, signal, failed) {
         fill();
       }, {once:true});
     } catch (e) {
+      // A reset while changing cameras is recoverable. Keep the same part's
+      // original deadline; decoder/append errors and explicit HTTP errors fail.
+      if (readingPart && e instanceof TypeError && !request.signal.aborted && !signal.aborted &&
+          performance.now() - waitingSince < 30000) {
+        retryAt = performance.now() + 500;
+        return;
+      }
       if (request.signal.aborted && !timedOut) waitingIndex = -1;
       if ((!request.signal.aborted || timedOut) && !signal.aborted) { stop(); failed(); }
     } finally {
@@ -7691,10 +7724,8 @@ def active_skin():
 
 
 # ---------------- 多路合成导出 (ffmpeg) ----------------
-FFMPEG_BIN = os.environ.get("TSF_FFMPEG") or (
-    "/opt/mu300/ffmpeg/ffmpeg" if os.path.exists("/opt/mu300/ffmpeg/ffmpeg") else "ffmpeg")
-FFPROBE_BIN = os.environ.get("TSF_FFPROBE") or (
-    "/opt/mu300/ffmpeg/ffprobe" if os.path.exists("/opt/mu300/ffmpeg/ffprobe") else "ffprobe")
+FFMPEG_BIN = "/usr/bin/ffmpeg"
+FFPROBE_BIN = "/usr/bin/ffprobe"
 STITCH_DIR = os.environ.get("TSF_CACHE", "/opt/mu300") + "/stitch-tmp"  # 不用 /tmp: tmpfs 占内存, 大视频会挤爆 RAM
 STITCH_JOBS = {}
 STITCH_LOCK = threading.Lock()

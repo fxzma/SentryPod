@@ -57,6 +57,7 @@ def build(source, runtime, output):
     commit = git('rev-parse', 'HEAD').decode().strip()
     exported = json.loads((runtime / 'manifest.json').read_text(encoding='utf-8'))
     files = {}
+    media = {}
     for name, info in exported['files'].items():
         path = PurePosixPath(name)
         if path.is_absolute() or '..' in path.parts or '\\' in name or str(path) != name:
@@ -64,7 +65,15 @@ def build(source, runtime, output):
         data = (runtime / name).read_bytes()
         if hashlib.sha256(data).hexdigest() != info['sha256'] or len(data) != info['size']:
             raise RuntimeError('Runtime checksum mismatch: ' + name)
-        files[name] = data
+        if name in ('bin/ffmpeg', 'bin/ffprobe'):
+            media[path.name] = data
+        else:
+            files[name] = data
+    if set(media) != {'ffmpeg', 'ffprobe'}:
+        raise RuntimeError('Missing bundled FFmpeg/FFprobe')
+    media_manifest = dict(platform='aarch64-linux', version=exported['ffmpeg'], files={
+        name: dict(size=len(data), sha256=hashlib.sha256(data).hexdigest()) for name, data in media.items()})
+    media['manifest.json'] = (json.dumps(media_manifest, indent=2) + '\n').encode()
     # Supplementary files are public CA roots and upstream license/provenance texts.
     for directory in ('certs', 'licenses'):
         for path in (runtime / directory).rglob('*'):
@@ -73,7 +82,7 @@ def build(source, runtime, output):
     if 'certs/cacert.pem' not in files or 'licenses/NOTICE.md' not in files:
         raise RuntimeError('Missing CA roots or third-party notices')
     files.update(wrappers())
-    manifest = {key: exported[key] for key in ('platform', 'python', 'ffmpeg', 'dependencies')}
+    manifest = {key: exported[key] for key in ('platform', 'python', 'dependencies')}
     manifest['files'] = {}
     for name, data in sorted(files.items()):
         executable = name.startswith(('bin/', 'native/', 'lib/', 'python/bin/'))
@@ -96,6 +105,8 @@ def build(source, runtime, output):
             add(raw_name.decode('utf-8'), git('cat-file', 'blob', obj.decode()), int(mode, 8) & 0o777)
         for name, data in sorted(files.items()):
             add('runtime/' + name, data, manifest['files'].get(name, {}).get('mode', 0o644))
+        for name, data in sorted(media.items()):
+            add('media/' + name, data, 0o644 if name == 'manifest.json' else 0o755)
         add('PACKAGE.json', (json.dumps({'commit': commit, 'runtime': manifest['platform'],
              'runtime_manifest_sha256': hashlib.sha256(files['manifest.json']).hexdigest()}, indent=2) + '\n').encode(), 0o644)
     digest = hashlib.sha256(output.read_bytes()).hexdigest()
