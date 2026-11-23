@@ -200,7 +200,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.18"
+APP_VERSION = "26.0.19"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -1664,11 +1664,13 @@ body.watching { overflow:hidden; }
 #trigger-marker { background:transparent; color:var(--text); border:0; font-size:12px; min-height:32px; cursor:pointer; }
 #trigger-marker::first-letter { color:#e65050; }
 .timeline { position:relative; height:36px; display:flex; align-items:center; }
-#track-bands { position:absolute; left:8px; right:8px; height:6px; border-radius:3px; background:linear-gradient(to right,var(--play-accent) var(--played,0%),var(--muted2) var(--played,0%)); pointer-events:none; }
+#track-bands { position:absolute; z-index:0; left:8px; right:8px; height:6px; border-radius:3px; background:var(--line); pointer-events:none; }
+#track-bands::after { content:""; position:absolute; inset:0; z-index:2; border-radius:inherit; background:linear-gradient(to right,var(--play-accent) var(--played,0%),transparent var(--played,0%)); pointer-events:none; }
 #track-bands i { position:absolute; inset-block:0; }
-#track-bands .gap { min-width:1px; background:#fff; }
-#track-bands .trigger { height:13px; top:-4px; width:3px; border-radius:1px; background:#e65050; }
-#seek { position:relative; width:100%; height:36px; margin:0; cursor:pointer; appearance:none; -webkit-appearance:none; background:transparent; }
+#track-bands .buffered { z-index:1; background:var(--muted2); }
+#track-bands .gap { z-index:3; min-width:1px; background:#fff; }
+#track-bands .trigger { z-index:3; height:13px; top:-4px; width:3px; border-radius:1px; background:#e65050; }
+#seek { position:relative; z-index:1; width:100%; height:36px; margin:0; cursor:pointer; appearance:none; -webkit-appearance:none; background:transparent; }
 #seek::-webkit-slider-runnable-track { background:transparent; height:6px; }
 #seek::-moz-range-track { background:transparent; height:6px; }
 #seek::-webkit-slider-thumb { appearance:none; -webkit-appearance:none; width:16px; height:16px; border-radius:50%; background:var(--text); border:2px solid var(--bg); margin-top:-5px; }
@@ -3242,6 +3244,7 @@ let camSel = 'front', baseRate = 1, wantedPlay = false, clipOffset = 0;
 let sessionId = 0, renderId = 0, lastTick = 0, editingSeek = false;
 let seekPointerStart = null;
 let prefetch = null, triggerTime = null, triggerSource = null, libraryCat = '', listScroll = 0;
+let bufferedTimelineSignature = null;
 let liveMode = false, followLatest = false, atEnd = false;
 let overviewPosition = null;
 let clockVideo = null, videoTimes = new WeakMap();
@@ -3767,6 +3770,7 @@ function previewStream(video, file, seconds, quality, signal, failed) {
       waitingIndex = -1;
       buffer.addEventListener('updateend', () => {
         if (signal.aborted) return;
+        updateBufferedTimeline();
         const target = position(), playable = bufferedPosition(video, target);
         if (playable > target && !video.dataset.positioning) {
           video.dataset.seekTarget = String(playable);
@@ -3984,6 +3988,9 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false)
   status.classList.add('buffering');
   status.textContent = '缓冲中…';
   const signal = clipRequest.signal;
+  for (const type of ['progress', 'loadedmetadata', 'emptied', 'error']) {
+    v.addEventListener(type, updateBufferedTimeline);
+  }
   const position = () => {
     if (generation !== renderId) return;
     const length = videoDuration(v);
@@ -4029,6 +4036,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false)
   const failed = () => {
     if (generation !== renderId) return;
     v.dataset.loadFailed = '1';
+    updateBufferedTimeline();
     status.classList.remove('buffering');
     status.hidden = false;
     status.textContent = curQ === 'orig' ? '画面加载失败' : curQ + ' 暂不可用';
@@ -4191,12 +4199,75 @@ function timelineGapSummary(group) {
   return timelineGaps().find(gap => Math.abs(gap.end - group.start) < .001) || null;
 }
 
+function intersectBufferedRanges(rangeSets) {
+  if (!rangeSets.length || rangeSets.some(ranges => !ranges.length)) return [];
+  return rangeSets.slice(1).reduce((shared, ranges) => {
+    const intersections = [];
+    let left = 0, right = 0;
+    while (left < shared.length && right < ranges.length) {
+      const start = Math.max(shared[left][0], ranges[right][0]);
+      const end = Math.min(shared[left][1], ranges[right][1]);
+      if (end > start) intersections.push([start, end]);
+      if (shared[left][1] < ranges[right][1]) left += 1;
+      else right += 1;
+    }
+    return intersections;
+  }, rangeSets[0]);
+}
+
+function bufferedTimelineRanges(clips, clipIndex, camera, videos) {
+  const clip = clips[clipIndex];
+  if (!clip || !clips.length) return [];
+  const files = clip.vids.filter(file => camera === 'all' || file.cam === camera);
+  if (!files.length) return [];
+  const byCamera = new Map(videos.map(video => [video.dataset.cam, video]));
+  const rangeSets = [];
+  for (const file of files) {
+    const video = byCamera.get(file.cam);
+    if (!video || video.error || video.dataset.loadFailed) return [];
+    const ranges = [];
+    try {
+      for (let i = 0; i < video.buffered.length; ++i) {
+        const start = Math.max(0, video.buffered.start(i));
+        const end = Math.min(video.buffered.end(i), clip.length,
+          Number(file.duration) > 0 ? Number(file.duration) : Infinity);
+        if (end > start) ranges.push([start, end]);
+      }
+    } catch (e) { return []; }
+    rangeSets.push(ranges);
+  }
+  const timelineStart = clips[0].start;
+  const offset = clip.start - timelineStart;
+  return intersectBufferedRanges(rangeSets).map(([start, end]) => [offset + start, offset + end]);
+}
+
+function updateBufferedTimeline() {
+  if (!curClips.length) return;
+  const ranges = bufferedTimelineRanges(curClips, curClipIx, camSel, activeVideos());
+  const signature = ranges.map(([start, end]) => start.toFixed(3) + ':' + end.toFixed(3)).join('|');
+  if (signature === bufferedTimelineSignature) return;
+  bufferedTimelineSignature = signature;
+  const bands = byId('track-bands');
+  bands.querySelectorAll('.buffered').forEach(band => band.remove());
+  const start = curClips[0].start;
+  const last = curClips[curClips.length - 1];
+  const span = last.start + last.length - start;
+  if (!(span > 0)) return;
+  for (const [left, right] of ranges) {
+    const band = document.createElement('i');
+    band.className = 'buffered';
+    band.style.left = left / span * 100 + '%';
+    band.style.width = (right - left) / span * 100 + '%';
+    bands.append(band);
+  }
+}
+
 function drawTimeline() {
   if (!curClips.length) return;
   const start = curClips[0].start, last = curClips[curClips.length - 1];
   const span = last.start + last.length - start;
   const range = byId('seek'); range.disabled = false; range.max = span; range.removeAttribute('title');
-  const bands = byId('track-bands'); bands.replaceChildren();
+  const bands = byId('track-bands'); bands.replaceChildren(); bufferedTimelineSignature = null;
   const mark = (left, width, cls, label = '') => {
     const band = document.createElement('i'); band.className = cls;
     if (cls === 'gap') band.style.right = (start + span - left - width) / span * 100 + '%';
@@ -4217,6 +4288,7 @@ function drawTimeline() {
     mark(triggerTime, 0, 'trigger');
   }
   byId('track-end').textContent = wallLabel(last.sourceStart + last.length);
+  updateBufferedTimeline();
 }
 
 function timelineGapAt(clientX) {
@@ -4977,6 +5049,7 @@ function updateControls() {
     byId('ptime').textContent = label;
     byId('seek').setAttribute('aria-valuetext', label);
   }
+  updateBufferedTimeline();
   if (liveMode) {
     byId('lv-status').textContent = followLatest ? (atEnd ? '等待新录像' : '跟随最新') : '回看中';
     byId('lv-back').disabled = followLatest && curClipIx === curClips.length - 1;
@@ -5151,7 +5224,7 @@ function closePlayback() {
   playerRecording = null;
   updateRecordingActions();
   seekPointerStart = null; byId('seek').removeAttribute('title');
-  byId('cambar').replaceChildren(); byId('track-bands').replaceChildren();
+  byId('cambar').replaceChildren(); byId('track-bands').replaceChildren(); bufferedTimelineSignature = null;
   byId('ic-rows').replaceChildren(); byId('ic-rows').classList.remove('open');
   closeTelDetails();
   byId('tpanel').classList.remove('show'); resetHud(); byId('clipbar').replaceChildren();
