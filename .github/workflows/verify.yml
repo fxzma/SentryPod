@@ -24,6 +24,7 @@ jobs:
           node tests/test_playback_timeline.cjs
           node tests/test_telemetry_state.cjs
           node tests/test_buffered_timeline.cjs
+          node tests/test_overview_recovery.cjs
       - name: Viewer module and encoder checks
         run: |
           export TSF_CACHE="$RUNNER_TEMP/tsf-cache" TSF_ARCHIVE="$RUNNER_TEMP/tsf-archive"

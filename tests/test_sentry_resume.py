@@ -223,6 +223,74 @@ class PreviewQueueTest(unittest.TestCase):
                 self.assertEqual(background.result(timeout=3), 2 if cache_only else b"part-0")
             self.assertEqual(attempts, [0, 1, 0])
 
+    def test_streaming_part_returns_before_batch_finishes_and_yields_to_other_camera(self):
+        with tempfile.TemporaryDirectory() as folder:
+            viewer = load_viewer(folder)
+            front = Path(folder) / "2026-11-19_14-00-00-front.mp4"
+            back = Path(folder) / "2026-11-19_14-00-00-back.mp4"
+            front.write_bytes(b"front")
+            back.write_bytes(b"back")
+            part0_written = threading.Event()
+            stream_yielded = threading.Event()
+            back_started = threading.Event()
+
+            def encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+                if fp == str(front) and index == 0:
+                    Path(f"{prefix}0.{transport}").write_bytes(b"front-0")
+                    with viewer._part_ready_changed:
+                        viewer._part_ready_changed.notify_all()
+                    part0_written.set()
+                    # Keep running while idle until another camera enters the queue.
+                    deadline = viewer.time.monotonic() + 3
+                    while viewer.time.monotonic() < deadline:
+                        if not connected():
+                            stream_yielded.set()
+                            return
+                        viewer.time.sleep(0.01)
+                    return
+                if fp == str(back) and index == 0:
+                    back_started.set()
+                    Path(f"{prefix}0.{transport}").write_bytes(b"back-0")
+                    with viewer._part_ready_changed:
+                        viewer._part_ready_changed.notify_all()
+
+            with (patch.object(viewer, "preview_cores", return_value=3),
+                  patch.object(viewer, "_encode_preview_parts", side_effect=encode),
+                  ThreadPoolExecutor(max_workers=2) as pool):
+                first = pool.submit(viewer.preview_part, str(front), "480p", 0, 10, "mp4", False, lambda: True)
+                self.assertTrue(part0_written.wait(timeout=3))
+                # First HTTP caller returns immediately while the background stream is still alive.
+                self.assertEqual(first.result(timeout=2), b"front-0")
+                self.assertFalse(stream_yielded.is_set(), "idle background stream should keep encoding")
+                second = pool.submit(viewer.preview_part, str(back), "480p", 0, 10, "mp4", False, lambda: True)
+                self.assertTrue(stream_yielded.wait(timeout=3), "background stream must yield to another camera")
+                self.assertEqual(second.result(timeout=3), b"back-0")
+                self.assertTrue(back_started.is_set())
+
+    def test_big_core_rotation_excludes_little_cores_under_normal_and_thermal_modes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            viewer = load_viewer(folder)
+            seen_masks = []
+
+            def fake_popen(args, **kwargs):
+                # Pin wrapper is either ['taskset', '-c', mask, ...] or [python, '-c', script, mask, ...]
+                mask_str = args[2] if args[0] == "taskset" else args[3]
+                seen_masks.append(tuple(int(x) for x in mask_str.split(",")))
+                proc = Mock()
+                proc.poll.return_value = 0
+                proc.wait.return_value = 0
+                return proc
+
+            with (patch.object(viewer.os, "sched_getaffinity", return_value=set(range(8)), create=True),
+                  patch.object(viewer.subprocess, "Popen", side_effect=fake_popen)):
+                for cores, pref in ((3, viewer._BIG_CORE_ROTATIONS[0]), (3, viewer._BIG_CORE_ROTATIONS[1]),
+                                    (2, viewer._BIG_CORE_ROTATIONS_2[0]), (2, viewer._BIG_CORE_ROTATIONS_2[1])):
+                    with patch.object(viewer, "preview_cores", return_value=cores):
+                        self.assertTrue(viewer.run_variant(["ffmpeg", "-i", "in", "out"], lambda: True, preferred=pref))
+            self.assertEqual(seen_masks, [(4, 5, 6), (5, 6, 7), (4, 5), (6, 7)])
+            for mask in seen_masks:
+                self.assertTrue(all(cpu >= 4 for cpu in mask), f"little core leaked into mask: {mask}")
+
 
 if __name__ == "__main__":
     unittest.main()
