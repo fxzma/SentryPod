@@ -200,7 +200,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.20"
+APP_VERSION = "26.0.21"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -3603,7 +3603,7 @@ const hlsPreview = document.createElement('video').canPlayType('application/vnd.
 const PREVIEW_START_SECONDS = 1.5;
 const PREVIEW_HD_START_SECONDS = 2;
 const PREVIEW_HD_RECOVERY_SECONDS = 2;
-const PREVIEW_HD_READ_AHEAD_SECONDS = 12;
+const PREVIEW_HD_READ_AHEAD_SECONDS = 18;
 function previewMime(quality) {
   return quality === '720p' ? 'video/mp4; codecs="avc1.42C01F"' : 'video/mp4; codecs="avc1.42C01E"';
 }
@@ -3678,7 +3678,7 @@ function previewStream(video, file, seconds, quality, signal, failed) {
   video.dataset.mse = '1';
   video.dataset.startBuffer = '1';
   video.dataset.previewLead = String(quality === '720p' ? PREVIEW_HD_START_SECONDS : PREVIEW_START_SECONDS);
-  const readAhead = quality === '720p' ? PREVIEW_HD_READ_AHEAD_SECONDS : 5;
+  const readAhead = quality === '720p' ? PREVIEW_HD_READ_AHEAD_SECONDS : 20;
   const source = new MediaSource(), url = URL.createObjectURL(source);
   let buffer, timer, fetching = null, stopped = false, retryAt = 0;
   let fetchingIndex = -1, fetchingPriority = 2, fetchingSeekRevision = 0;
@@ -3719,11 +3719,13 @@ function previewStream(video, file, seconds, quality, signal, failed) {
     if (finalPartEnd && at >= finalPartEnd && buffer.buffered.length &&
         buffer.buffered.end(buffer.buffered.length - 1) >= finalPartEnd - .001) return;
     let index = indexAt(at);
+    let bufferedEnd = at;
     for (let i = 0; i < buffer.buffered.length; ++i) {
       const end = buffer.buffered.end(i);
       // The buffered end is exclusive. A paused seek onto that boundary needs
       // the next part, even when it is within the normal timestamp tolerance.
       if (buffer.buffered.start(i) > bufferedPosition(video, at) || end <= at) continue;
+      bufferedEnd = end;
       if (!wantedPlay || end - at >= readAhead * baseRate || end >= file.duration - .045) {
         waitingIndex = -1;
         if (fetching) fetching.abort();
@@ -3734,8 +3736,36 @@ function previewStream(video, file, seconds, quality, signal, failed) {
     }
     if (index >= total) return;
     const ahead = index > indexAt(at);
+    const bufferedLead = Math.max(0, bufferedEnd - at);
+    // In four-view playback, let cameras with a noticeable lead pause ordinary read-ahead so
+    // the lagging camera always gets the encoder first and the shared buffer grows evenly.
+    if (wantedPlay && camSel === 'all' && !synchronizing && ahead && bufferedLead >= 3.5 * baseRate &&
+        typeof activeVideos === 'function') {
+      const peers = activeVideos().filter(v => v !== video && v.dataset.mse && !v.ended && !v.error && !v.dataset.loadFailed && !v.dataset.outside);
+      let minPeerLead = Infinity;
+      for (const peer of peers) {
+        const pt = peer.dataset.positioning || peer.seeking ? Number(peer.dataset.seekTarget) : peer.currentTime;
+        const pDur = Number.isFinite(peer.duration) && peer.duration > 0 ? peer.duration : file.duration;
+        if (pDur - pt <= 1) continue;
+        let pEnd = pt;
+        for (let i = 0; i < peer.buffered.length; ++i) {
+          if (peer.buffered.start(i) <= bufferedPosition(peer, pt) && peer.buffered.end(i) > pt) {
+            pEnd = peer.buffered.end(i);
+            break;
+          }
+        }
+        if (pEnd >= pDur - .1) continue;
+        minPeerLead = Math.min(minPeerLead, Math.max(0, pEnd - pt));
+      }
+      if (minPeerLead < readAhead * baseRate && bufferedLead - minPeerLead >= 2 * baseRate) {
+        if (fetching && fetchingPriority >= 2) fetching.abort();
+        return;
+      }
+    }
     const recovering = !!video.dataset.startBuffer || synchronizing;
-    const prime = wantedPlay && recovering && !hasPreviewLead(video, at);
+    const lowWater = wantedPlay && camSel === 'all' && ahead && !synchronizing &&
+      bufferedLead < 3.5 * baseRate && bufferedEnd < file.duration - .5;
+    const prime = wantedPlay && ((recovering && !hasPreviewLead(video, at)) || lowWater);
     const priority = !ahead ? 0 : prime ? 1 : 2;
     const seekRevision = Number(video.dataset.seekRevision) || 0;
     if (fetching) {
@@ -3757,6 +3787,8 @@ function previewStream(video, file, seconds, quality, signal, failed) {
       params.set('ahead', ahead ? '1' : '0');
       if (prime) params.set('prime', '1');
       else params.delete('prime');
+      if (camSel === 'all' && ahead) params.set('lead', String(Math.min(999, Math.round(bufferedLead * 10))));
+      else params.delete('lead');
       const response = await fetch('/api/playback-preview/part.mp4?' + params, {signal:request.signal});
       if (response.status === 503) {
         if (performance.now() - waitingSince > 30000) throw Error('preview timeout');
@@ -10163,7 +10195,7 @@ def _preview_batch_size(quality, ahead, warm, startup_boost, cache_only=False):
         return 6 if quality == '720p' else 4
     if not ahead or startup_boost:
         return 4
-    return 8
+    return 6
 
 
 def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead, connected, warm=False,
@@ -10255,7 +10287,8 @@ def _stream_covers(stream, prefix, transport, index, priority):
     return stream["yielded"] or index == stream["start"] or priority >= stream["priority"]
 
 
-def preview_part(fp, quality, index, duration, transport, ahead, connected, warm=False, prime=False, cache_only=False):
+def preview_part(fp, quality, index, duration, transport, ahead, connected, warm=False, prime=False, cache_only=False,
+                 lead_ds=999):
     """Encode the requested time window in the same thermal and CPU slot as full previews."""
     global _active_stream
     key = os.path.basename(_variant_path(fp, quality))
@@ -10286,11 +10319,13 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
         return data
     deadline = time.monotonic() + 24
     priority = 3 if cache_only else (0 if not ahead else (1 if prime else 2))
-    ticket = (priority, object(), prefix, transport, index)
+    lead_rank = max(0, min(999, int(lead_ds))) if not cache_only else 999
+    ticket = (priority, object(), prefix, transport, index, lead_rank)
     ticket_active = True
     with _part_queue_changed:
-        # Visible frames and player read-ahead outrank cache-only work.
-        place = next((i for i, queued in enumerate(_part_waiters) if queued[0] > priority), len(_part_waiters))
+        # Visible frames outrank read-ahead; within the same priority, lowest remaining buffer goes first.
+        place = next((i for i, queued in enumerate(_part_waiters)
+                      if (queued[0], queued[5]) > (priority, lead_rank)), len(_part_waiters))
         _part_waiters.insert(place, ticket)
         _part_queue_changed.notify_all()
 
@@ -10365,6 +10400,12 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                         return True
                     head = _part_waiters[0]
                 if head[2] == prefix and head[3] == transport and index < head[4] < stream["end"]:
+                    return True
+                # Preempt an already-delivering stream only for first-frame seeks (priority == 0)
+                # or strictly higher-priority requests (e.g., low-water prime preempting ordinary read-ahead).
+                # Same-or-lower priority peers let the current 4-6s streaming batch complete so four cameras
+                # amortize FFmpeg startup cost and build real buffer ahead of the playhead.
+                if head[0] >= 1 and head[0] >= stream["priority"]:
                     return True
                 stream["cancelled"] = True
                 return False
@@ -11787,9 +11828,13 @@ class Handler(BaseHTTPRequestHandler):
         prime = transport == "mp4" and query.get("prime") == ["1"]
         cache_only = query.get("cache_only") == ["1"]
         try:
+            lead_ds = int(query.get("lead", ["999"])[0])
+        except ValueError:
+            lead_ds = 999
+        try:
             data = preview_part(fp, quality, int(index), duration, transport, ahead, connected,
                                 warm=ahead and not prime and query.get("warm") == ["1"], prime=prime,
-                                cache_only=cache_only)
+                                cache_only=cache_only, lead_ds=lead_ds)
         except (OSError, ValueError):
             return self._send(422, b"preview encoding failed", "text/plain")
         if not connected():

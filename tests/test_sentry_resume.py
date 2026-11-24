@@ -267,6 +267,82 @@ class PreviewQueueTest(unittest.TestCase):
                 self.assertEqual(second.result(timeout=3), b"back-0")
                 self.assertTrue(back_started.is_set())
 
+    def test_streaming_read_ahead_finishes_batch_before_yielding_to_same_priority_peer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            viewer = load_viewer(folder)
+            front = Path(folder) / "2026-11-19_14-00-00-front.mp4"
+            back = Path(folder) / "2026-11-19_14-00-00-back.mp4"
+            front.write_bytes(b"front")
+            back.write_bytes(b"back")
+            part0_written = threading.Event()
+            peer_queued = threading.Event()
+            batch_finished_uninterrupted = threading.Event()
+
+            def encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+                if fp == str(front) and index == 0:
+                    Path(f"{prefix}0.{transport}").write_bytes(b"front-0")
+                    with viewer._part_ready_changed:
+                        viewer._part_ready_changed.notify_all()
+                    part0_written.set()
+                    self.assertTrue(peer_queued.wait(timeout=3))
+                    # Same-priority peer read-ahead must NOT kill our streaming batch after part 0.
+                    self.assertTrue(connected(), "same-priority read-ahead prematurely killed streaming batch")
+                    Path(f"{prefix}1.{transport}").write_bytes(b"front-1")
+                    batch_finished_uninterrupted.set()
+                    return
+                if fp == str(back) and index == 0:
+                    Path(f"{prefix}0.{transport}").write_bytes(b"back-0")
+
+            with (patch.object(viewer, "preview_cores", return_value=3),
+                  patch.object(viewer, "_encode_preview_parts", side_effect=encode),
+                  ThreadPoolExecutor(max_workers=2) as pool):
+                first = pool.submit(viewer.preview_part, str(front), "480p", 0, 10, "mp4", True, lambda: True)
+                self.assertTrue(part0_written.wait(timeout=3))
+                self.assertEqual(first.result(timeout=2), b"front-0")
+                second = pool.submit(viewer.preview_part, str(back), "480p", 0, 10, "mp4", True, lambda: True)
+                with viewer._part_queue_changed:
+                    self.assertTrue(viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 1, timeout=3))
+                peer_queued.set()
+                self.assertTrue(batch_finished_uninterrupted.wait(timeout=3))
+                self.assertEqual(second.result(timeout=3), b"back-0")
+
+    def test_lowest_remaining_buffer_camera_runs_first_within_same_priority(self):
+        with tempfile.TemporaryDirectory() as folder:
+            viewer = load_viewer(folder)
+            cams = {}
+            for name in ("front", "back", "left_repeater"):
+                p = Path(folder) / f"2026-11-19_14-00-00-{name}.mp4"
+                p.write_bytes(name.encode())
+                cams[name] = str(p)
+            gate = threading.Event()
+            order = []
+
+            def encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+                cam = viewer.cam_of(os.path.basename(fp))
+                order.append(cam)
+                if cam == "front":
+                    gate.wait(timeout=3)
+                Path(f"{prefix}{index}.{transport}").write_bytes(cam.encode())
+
+            with (patch.object(viewer, "preview_cores", return_value=3),
+                  patch.object(viewer, "_encode_preview_parts", side_effect=encode),
+                  ThreadPoolExecutor(max_workers=3) as pool):
+                f1 = pool.submit(viewer.preview_part, cams["front"], "720p", 0, 10, "mp4", True, lambda: True, lead_ds=50)
+                with viewer._part_queue_changed:
+                    viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 1, timeout=3)
+                # Queue back (healthy 6.0s lead) before left_repeater (urgent 0.8s lead).
+                f2 = pool.submit(viewer.preview_part, cams["back"], "720p", 0, 10, "mp4", True, lambda: True, lead_ds=60)
+                with viewer._part_queue_changed:
+                    viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 2, timeout=3)
+                f3 = pool.submit(viewer.preview_part, cams["left_repeater"], "720p", 0, 10, "mp4", True, lambda: True, lead_ds=8)
+                with viewer._part_queue_changed:
+                    viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 3, timeout=3)
+                gate.set()
+                self.assertEqual(f1.result(timeout=3), b"front")
+                self.assertEqual(f3.result(timeout=3), b"left_repeater")
+                self.assertEqual(f2.result(timeout=3), b"back")
+            self.assertEqual(order, ["front", "left_repeater", "back"])
+
     def test_big_core_rotation_excludes_little_cores_under_normal_and_thermal_modes(self):
         with tempfile.TemporaryDirectory() as folder:
             viewer = load_viewer(folder)
