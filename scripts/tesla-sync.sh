@@ -109,10 +109,14 @@ echo "" > "$GADGET/UDC"
 sleep 1
 
 # 4. 显式 losetup + 读写挂载 (音频要写)
+OFFSET=$("${TSF_PYTHON:-python3}" -B "$TSF_DIR/exfat_volume.py" --offset "$IMG" 2>>"$LOG") || {
+    log "ERROR: cannot locate exFAT volume"
+    restore; exit 1
+}
 mkdir -p "$MNT" "$AUDIO_Q" "$AUDIO_DONE"
 LB=$($BB -f 2>/dev/null)
 [ -z "$LB" ] && LB=/dev/loop3
-if ! $BB "$LB" "$IMG" 2>>"$LOG"; then
+if ! $BB -o "$OFFSET" "$LB" "$IMG" 2>>"$LOG"; then
     log "ERROR: losetup $LB failed"
     restore; exit 1
 fi

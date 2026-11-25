@@ -38,6 +38,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import storage_allocation
 import storage_resize
+import exfat_volume
 
 # ---- 配置加载兜底 ----
 # OpenWrt procd 不会把 init.d 脚本里 export 的变量传给服务进程 (实测 /proc/PID/environ 为空),
@@ -200,7 +201,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.23"
+APP_VERSION = "26.0.24"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -465,6 +466,7 @@ def _write_each(paths, data):
 # OTA 配套脚本: (仓库相对路径, 设备文件名, 特征串, 最小字节数)
 # 旧版 OTA 只替换 sentry-viewer.py, 导致改了归档/同步脚本后老设备点"更新"永远不生效。
 OTA_SIDECARS = (
+    ("exfat_volume.py", "exfat_volume.py", b"def detect_volume", 2000),
     ("scripts/tesla-gadget.sh", "tesla-gadget.sh", b"#!/bin/sh", 200),
     ("scripts/tesla-sync.sh", "tesla-sync.sh", b"#!/bin/sh", 200),
     ("scripts/usb-selfheal.sh", "usb-selfheal.sh", b"#!/bin/sh", 200),
@@ -476,14 +478,14 @@ OTA_SIDECARS = (
 
 def _ota_sidecars(base):
     """主程序升级后顺带更新配套脚本; 返回 (已更新列表, 跳过/失败数)。
-    只覆盖设备上已存在的同名文件; 单个失败不阻断主升级。"""
+    覆盖已有配套文件，允许补齐分区定位模块; 单个失败不阻断主升级。"""
     d = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
     if not os.path.isdir(d):
         return [], len(OTA_SIDECARS)
     updated, failed = [], 0
     for rel, name, sig, minsz in OTA_SIDECARS:
         dest = os.path.join(d, name)
-        if not os.path.isfile(dest):
+        if not os.path.isfile(dest) and name != 'exfat_volume.py':
             failed += 1
             continue
         try:
@@ -491,9 +493,10 @@ def _ota_sidecars(base):
                              timeout=8, limit=512 << 10)
             if len(data) < minsz or sig not in data:
                 raise ValueError("内容校验未通过")
-            with open(dest, "rb") as f:
-                if f.read() == data:
-                    continue                      # 内容一致, 不重写也不重启
+            if os.path.isfile(dest):
+                with open(dest, "rb") as f:
+                    if f.read() == data:
+                        continue                  # 内容一致, 不重写也不重启
             tmp = dest + ".ota-tmp"
             with open(tmp, "wb") as f:
                 f.write(data)
@@ -511,7 +514,7 @@ def _ota_sidecars(base):
                 pass
             print("ota sidecar skip %s: %s" % (name, ex))
     # 在线同步脚本换了必须重启常驻进程, 否则跑的还是旧代码
-    if "tesla-live-sync.py" in updated:
+    if "tesla-live-sync.py" in updated or "exfat_volume.py" in updated:
         try:
             if os.path.isfile("/etc/init.d/tesla-live"):
                 subprocess.Popen(["/etc/init.d/tesla-live", "restart"],
@@ -6862,19 +6865,31 @@ def usb_attach():
         except OSError as ex:
             _release_usb_flock()
             return False, "创建挂载点失败: " + str(ex)
-        _gadget_rebind(False)  # 停止导出
+        if not _gadget_rebind(False):
+            _release_usb_flock()
+            return False, '无法暂停车机 U 盘访问'
         time.sleep(1)
-        r = subprocess.run([LOSETUP, LOOPDEV, IMG], capture_output=True, text=True)
-        if r.returncode != 0:
+        loop_attached = False
+        try:
+            with open(IMG, 'rb') as image:
+                volume = exfat_volume.detect_volume(image.fileno())
+            r = subprocess.run([LOSETUP, '-o', str(volume['offset']), LOOPDEV, IMG],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError('losetup 失败: ' + r.stderr.strip()[-120:])
+            loop_attached = True
+            r = subprocess.run(['mount', '-t', 'exfat', LOOPDEV, MNT], capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError('挂载失败: ' + r.stderr.strip()[-120:])
+        except (OSError, ValueError, RuntimeError) as exc:
+            if loop_attached:
+                try:
+                    subprocess.run([LOSETUP, '-d', LOOPDEV], capture_output=True)
+                except OSError:
+                    pass
             _gadget_rebind(True)
             _release_usb_flock()
-            return False, "losetup 失败: " + r.stderr.strip()[-120:]
-        r = subprocess.run(["mount", "-t", "exfat", LOOPDEV, MNT], capture_output=True, text=True)
-        if r.returncode != 0:
-            subprocess.run([LOSETUP, "-d", LOOPDEV], capture_output=True)
-            _gadget_rebind(True)
-            _release_usb_flock()
-            return False, "挂载失败: " + r.stderr.strip()[-120:]
+            return False, '读取 U 盘失败: ' + str(exc)
         usb_attached = True
         # 无操作自动恢复
         if usb_timer:
@@ -6947,9 +6962,11 @@ def _exf_collect_refs(fd):
     """只读按 exFAT 规范走一遍目录树。
     返回 (引用簇集合, 位图簇链, FAT 数组, 几何 dict)。
     任何结构异常直接抛出 —— 调用方放弃本次操作, 绝不带着疑问写盘。"""
-    vbr = os.pread(fd, 512, 0)
-    if len(vbr) < 512 or vbr[3:11] != b"EXFAT   ":
-        raise ValueError("bad VBR")
+    volume = exfat_volume.detect_volume(fd)
+    # The optional raw metadata writer has only been validated for bare volumes.
+    if volume['offset']:
+        raise ValueError('分区镜像不支持空间回收')
+    vbr = exfat_volume.read_volume(fd, volume, 512, 0)
     g = {
         "bps": 1 << vbr[108],
         "spc": 1 << vbr[109],
@@ -7748,14 +7765,18 @@ def _exfat_used(path):
     位图只覆盖簇堆, 通常几十~几百 KB, 读一次几毫秒。失败返回 None 交给上层兜底。
     """
     now = time.time()
-    if _IMG_USED_CACHE["v"] is not None and _IMG_USED_CACHE["path"] == path \
-            and now - _IMG_USED_CACHE["t"] < 60:
-        return _IMG_USED_CACHE["v"]
     v = None
     fd = None
     try:
-        fd = os.open(path, os.O_RDONLY)
-        vbr = os.pread(fd, 512, 0)
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0))
+        volume = exfat_volume.detect_volume(fd)
+        if (_IMG_USED_CACHE['v'] is not None and _IMG_USED_CACHE['path'] == path and
+                _IMG_USED_CACHE.get('identity') == volume['identity'] and
+                now - _IMG_USED_CACHE['t'] < 60):
+            return _IMG_USED_CACHE['v']
+        def read_at(size, offset):
+            return exfat_volume.read_volume(fd, volume, size, offset)
+        vbr = read_at(512, 0)
         if len(vbr) >= 512 and vbr[3:11] == b"EXFAT   ":
             bps = 1 << vbr[108]
             csize = bps << vbr[109]
@@ -7770,14 +7791,14 @@ def _exfat_used(path):
             hi = ccnt + 2
 
             def nextc(c):
-                e = os.pread(fd, 4, fat_at + c * 4)
+                e = read_at(4, fat_at + c * 4)
                 return struct.unpack("<I", e)[0] if len(e) == 4 else 0xFFFFFFFF
 
             # 根目录簇链里找 Allocation Bitmap 目录项
             bm_cl = bm_len = 0
             c, guard = root, 0
             while 2 <= c < hi and guard < 8192 and not bm_cl:
-                buf = os.pread(fd, csize, heap + (c - 2) * csize)
+                buf = read_at(csize, heap + (c - 2) * csize)
                 if not buf:
                     break
                 for i in range(0, len(buf) - 31, 32):
@@ -7798,7 +7819,7 @@ def _exfat_used(path):
                 used = 0
                 while got < need and 2 <= c < hi and guard < 65536:
                     n = min(csize, need - got)
-                    buf = os.pread(fd, n, heap + (c - 2) * csize)
+                    buf = read_at(n, heap + (c - 2) * csize)
                     if not buf:
                         break
                     for b in buf:
@@ -7820,7 +7841,7 @@ def _exfat_used(path):
                 pass
     # 只在成功时缓存, 解析失败下次再试 (可能是镜像还没建好)
     if v is not None:
-        _IMG_USED_CACHE.update(t=now, path=path, v=v)
+        _IMG_USED_CACHE.update(t=now, path=path, v=v, identity=volume['identity'])
     return v
 
 

@@ -133,7 +133,7 @@ class Installer:
 
     def payload(self):
         result = {APP + '/' + name: self.source / name
-                  for name in ('sentry-viewer.py', 'tesla-live-sync.py', 'storage_allocation.py', 'storage_resize.py')}
+                  for name in ('sentry-viewer.py', 'tesla-live-sync.py', 'storage_allocation.py', 'storage_resize.py', 'exfat_volume.py')}
         result.update({APP + '/' + name: self.source / 'scripts' / name for name in SCRIPTS})
         result.update({'/etc/init.d/' + name: self.source / 'openwrt/init.d' / name
                        for name in SERVICES})

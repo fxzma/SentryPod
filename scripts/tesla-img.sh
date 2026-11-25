@@ -51,9 +51,29 @@ attach)
     ;;
 exec)
     [ -z "$2" ] && { echo "usage: $0 exec '<cmd>'"; exit 1; }
+    # Keep explicit overrides; standalone SSH sessions may only have the bundled runtime.
+    PYTHON=${TSF_PYTHON:-$(
+        [ ! -f /etc/tesla-sentry.conf ] || . /etc/tesla-sentry.conf
+        printf '%s' "${TSF_PYTHON:-python3}"
+    )}
+    command -v "$PYTHON" >/dev/null 2>&1 || { echo 'PYTHON-NOT-FOUND'; exit 1; }
     detach
+    VOLUME_TOOL="${TSF_DIR:-$(dirname -- "$0")}/exfat_volume.py"
+    [ -f "$VOLUME_TOOL" ] || VOLUME_TOOL="$(dirname -- "$0")/../exfat_volume.py"
+    if ! OFFSET=$("$PYTHON" -B "$VOLUME_TOOL" --offset "$IMG"); then
+        # Retain this utility's legacy bare VFAT support; partitioned exFAT never falls back.
+        if [ "$(blkid -o value -s TYPE "$IMG" 2>/dev/null)" = 'vfat' ]; then
+            OFFSET=0
+        else
+            attach
+            exit 1
+        fi
+    fi
     mkdir -p "$MNT"
-    $LOSETUP "$LOOP" "$IMG" 2>/dev/null
+    if ! $LOSETUP -o "$OFFSET" "$LOOP" "$IMG" 2>/dev/null; then
+        attach
+        exit 1
+    fi
     if ! mount -t exfat -o rw "$LOOP" "$MNT" 2>/dev/null; then
         if ! mount -t vfat -o rw "$LOOP" "$MNT" 2>/dev/null; then
             echo "MOUNT-FAILED"

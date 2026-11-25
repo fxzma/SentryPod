@@ -34,6 +34,7 @@ import sys
 import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import storage_allocation
+import exfat_volume
 
 # 配置兜底: procd 不把 init.d 的 export 传给服务进程, 这里自己读 conf
 # (优先级: 显式环境变量 > /etc/tesla-sentry.conf > 代码默认值; 空值视为用默认)
@@ -178,22 +179,25 @@ class ExFat:
 
     def __init__(self, path):
         self.path = path
-        self.fd = os.open(path, os.O_RDONLY)
+        self.fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0))
         self.fd_ino = os.fstat(self.fd).st_ino
-        vbr = os.pread(self.fd, 512, 0)
-        if len(vbr) < 512 or vbr[3:11] != b"EXFAT   ":
-            raise ValueError("不是 exFAT 卷: %s" % path)
-        self.part_offset = struct.unpack_from("<Q", vbr, 64)[0]
-        self.vol_len = struct.unpack_from("<Q", vbr, 72)[0]
-        self.fat_offset = struct.unpack_from("<I", vbr, 80)[0]
-        self.fat_len = struct.unpack_from("<I", vbr, 84)[0]
-        self.heap_offset = struct.unpack_from("<I", vbr, 88)[0]
-        self.cluster_count = struct.unpack_from("<I", vbr, 92)[0]
-        self.root_cluster = struct.unpack_from("<I", vbr, 96)[0]
-        self.vol_flags = struct.unpack_from("<H", vbr, 106)[0]
-        self.bytes_per_sector = 1 << vbr[108]
-        self.cluster_size = self.bytes_per_sector << vbr[109]
-        self.num_fats = vbr[110]
+        try:
+            self.volume = exfat_volume.detect_volume(self.fd)
+        except (OSError, ValueError):
+            os.close(self.fd)
+            raise
+        geometry = self.volume
+        self.part_offset = geometry['part_offset']
+        self.vol_len = geometry['length'] // geometry['bps']
+        self.fat_offset = geometry['fat_off']
+        self.fat_len = geometry['fat_len']
+        self.heap_offset = geometry['heap_off']
+        self.cluster_count = geometry['cl_cnt']
+        self.root_cluster = geometry['root_cl']
+        self.vol_flags = geometry['flags']
+        self.bytes_per_sector = geometry['bps']
+        self.cluster_size = geometry['bps'] * geometry['spc']
+        self.num_fats = geometry['num_fats']
         # 多 FAT 时由 VolumeFlags bit0 指定活动 FAT
         self.active_fat = self.fat_offset
         if self.num_fats > 1 and (self.vol_flags & 0x1):
@@ -202,8 +206,12 @@ class ExFat:
 
     # ---------- 底层读取 ----------
     def pread(self, n, off):
-        out = os.pread(self.fd, n, off)
-        return out
+        return exfat_volume.read_volume(self.fd, self.volume, n, off)
+
+    def ensure_current(self):
+        if (os.stat(self.path).st_ino != self.fd_ino or
+                exfat_volume.detect_volume(self.fd)['identity'] != self.volume['identity']):
+            raise ValueError('exFAT 卷已变化，等待重新识别')
 
     def cluster_off(self, cluster):
         return self.heap_byte + (cluster - 2) * self.cluster_size
@@ -331,6 +339,54 @@ class ExFat:
 
 
 # ---------------- 同步逻辑 ----------------
+class VolumeMonitor:
+    """Require a stable volume identity before resuming after in-place formatting."""
+    def __init__(self, path):
+        self.path = path
+        self.current = None
+        self.pending = None
+        self.pending_since = 0
+
+    def close(self):
+        if self.current is not None:
+            self.current.close()
+            self.current = None
+        self.pending = None
+
+    def poll(self, state):
+        try:
+            candidate = ExFat(self.path)
+        except (OSError, ValueError):
+            if self.current is not None:
+                self.current.close()
+                self.current = None
+            self.pending = None
+            raise
+        identity = candidate.volume['identity']
+        key = (candidate.fd_ino, identity)
+        if self.current is not None:
+            current_key = (self.current.fd_ino, self.current.volume['identity'])
+            if key == current_key:
+                candidate.close()
+                return self.current, False
+            self.current.close()
+            self.current = None
+        now = time.monotonic()
+        if key != self.pending:
+            self.pending, self.pending_since = key, now
+        if now - self.pending_since < RECENT_STABLE_SECONDS:
+            candidate.close()
+            return None, False
+        self.current = candidate
+        self.pending = None
+        # Old directory observations must never confirm files on a newly formatted volume.
+        state.pop('__pending__', None)
+        state.pop('__failures__', None)
+        state['__volume__'] = identity
+        save_state(state)
+        return self.current, True
+
+
 def safe_dest(*parts):
     p = os.path.join(ARCHIVE, *parts)
     rp = os.path.realpath(p)
@@ -423,6 +479,7 @@ def copy_entry(exfat, entry, dest_path, require_index=False):
                 if not mp4_has_index(read_at, written):
                     raise ClipNotReady
             os.fsync(f.fileno())
+        exfat.ensure_current()
         os.replace(tmp, dest_path)
     finally:
         if os.path.exists(tmp):
@@ -730,28 +787,30 @@ def main():
     if args.interval < 1:
         ap.error("--interval must be at least 1 second")
 
-    if not os.path.exists(IMG):
-        log("镜像不存在: %s" % IMG)
-        return 1
-    try:
-        exfat = ExFat(IMG)
-    except Exception as e:
-        log("解析镜像失败: %s" % e)
-        return 1
-
-    if args.dump:
-        dump(exfat)
-        exfat.close()
+    state = load_state()
+    if args.dump or args.once:
+        try:
+            exfat = ExFat(IMG)
+        except (OSError, ValueError) as exc:
+            log('解析镜像失败: %s' % exc)
+            return 1
+        try:
+            if args.dump:
+                dump(exfat)
+            else:
+                if state.get('__volume__') != exfat.volume['identity']:
+                    state.pop('__pending__', None)
+                    state.pop('__failures__', None)
+                    state['__volume__'] = exfat.volume['identity']
+                n, b = do_sync(exfat, state)
+                log("单轮完成: %d 个新片段, %.1f MB" % (n, b / 1048576))
+        finally:
+            exfat.close()
         return 0
 
     log("在线同步启动: 行车 %d 秒（窗口内 1 秒），事件 %d 秒" % (RECENT_INTERVAL, args.interval))
-    state = load_state()
-    if args.once:
-        n, b = do_sync(exfat, state)
-        log("单轮完成: %d 个新片段, %.1f MB" % (n, b / 1048576))
-        exfat.close()
-        return 0
-
+    monitor = VolumeMonitor(IMG)
+    volume_log_at = 0
     lock_miss = 0
     free_log_at = 0
     intervals = {"RecentClips": RECENT_INTERVAL, "SentryClips": args.interval, "SavedClips": args.interval}
@@ -788,16 +847,17 @@ def main():
             # 网页正在管理U盘(已挂载)时跳过, 避免与挂载视图不一致
             if os.path.ismount(MNT):
                 continue
-            # 镜像被重建/替换时 fd 会指向旧 inode, 需要重开
             try:
-                st = os.stat(IMG)
-                if st.st_ino != exfat.fd_ino:
-                    log("镜像 inode 变化, 重新打开")
-                    exfat.close()
-                    exfat = ExFat(IMG)
+                exfat, changed = monitor.poll(state)
+                if exfat is None:
+                    continue
+                if changed:
+                    log('exFAT 卷已就绪，恢复同步')
                     recent = RecentSchedule()
-            except OSError as ex:
-                log("镜像不可读: %s" % ex)
+            except (OSError, ValueError) as ex:
+                if time.monotonic() >= volume_log_at:
+                    log('等待可读 exFAT 卷: %s' % ex)
+                    volume_log_at = time.monotonic() + 60
                 continue
             do_sync(exfat, state, cats=cats, recent=recent)
             if "RecentClips" in cats:
