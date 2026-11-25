@@ -120,5 +120,17 @@ async function sourceRequest(mode) {
   assert.equal(group.requests.length,2);
   group.ctx.overviewPosition=null;group.tick();
   assert.equal(group.requests.length,3,'ordinary read-ahead resumes after the group is ready');
+
+  // Regression: seekTarget 1 ULP below integer second (36.99999976) while part 36 ends at 36.999999
+  // must advance immediately to part 37 (ahead=0) instead of re-fetching part 36 forever.
+  const seam=await player();
+  seam.requests[0].aborted=false;
+  seam.ranges.length=0;seam.ranges.push([36,36.999999]);
+  seam.video.seeking=true;seam.video.currentTime=36.999999;
+  seam.video.dataset.seekTarget='36.99999976158142';seam.video.dataset.startBuffer='1';
+  seam.ctx.camSel='all';seam.ctx.overviewPosition=36.99999976158142;
+  seam.tick();await seam.flush();seam.tick();
+  assert.match(seam.requests[1].url,/part=37&ahead=0/,
+    'truncated part-end boundary must request next required part instead of looping on part 36');
   console.log('PASS: request budgets, seek promotion and fair four-camera recovery');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -49,6 +49,15 @@ assert.equal(vm.runInContext('bufferedPosition(preview,13)',ctx),13.01);
 assert.equal(vm.runInContext('hasBufferedTime(preview,13,14.5)',ctx),true,'tiny encoded start offset must not stall four views');
 assert.equal(vm.runInContext('hasBufferedTime(preview,16)',ctx),false,'buffer end stays exclusive');
 assert.equal(vm.runInContext('hasBufferedTime(preview,12.99)',ctx),false,'never cover an absent prior part');
+// Epoch float64 cancellation (e.g. 2026 Unix seconds ~1.795e9 -> 1 ULP = 2^-22) must snap cleanly.
+clips([[0,{front:59.5969}],[60,{front:59.5989}],[120,{front:52.8481}]]);
+assert.equal(vm.runInContext('locateWall(curClips[2].start + 42 - 5 - 2.384185791015625e-7).offset',ctx),37,
+  'sub-millisecond epoch float64 drift snaps to exact second');
+vm.runInContext(`const seam={dataset:{mse:'1'},buffered:{length:2,start:i=>i?37:36,end:i=>i?38:36.999999}};`,ctx);
+assert.equal(vm.runInContext('bufferedPosition(seam,36.99999976158142)',ctx),37,
+  'microsecond MSE boundary seam snaps to adjacent buffered range');
+assert.equal(vm.runInContext('hasBufferedTime(seam,36.99999976158142,37.5)',ctx),true,
+  'microsecond MSE seam between adjacent parts stays playable');
 vm.runInContext(`
 ${fn('startLivePreview')}
 let opened;

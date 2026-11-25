@@ -200,7 +200,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.22"
+APP_VERSION = "26.0.23"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -3305,7 +3305,9 @@ function locateWall(target) {
   const i = curClips.findIndex(c => target < c.start + c.length);
   const ix = i === -1 ? curClips.length - 1 : i;
   const c = curClips[ix];
-  return {ix, offset: Math.max(0, Math.min(target - c.start, c.length - 0.001))};
+  const raw = Math.max(0, Math.min(target - c.start, c.length - 0.001));
+  const offset = Math.round(raw * 1000) / 1000;
+  return {ix, offset: Math.max(0, Math.min(offset, c.length - 0.001))};
 }
 
 function recordingTime(position) {
@@ -3335,11 +3337,16 @@ function hasBufferedTime(video, time, through = time) {
 }
 
 function bufferedPosition(video, time) {
-  // Independently encoded previews can begin a few milliseconds after the cut.
-  // Snap only within that encoded second; never bridge a missing part.
+  // Independently encoded previews can begin a few milliseconds after the cut,
+  // and adjacent MSE ranges can leave a microsecond truncation seam (e.g. 36.999999 -> 37).
+  // Snap within that encoded second, across sub-millisecond boundary drift (<= 0.002s),
+  // or across a sub-frame seam right after an already-buffered preceding range; never bridge a missing part.
   if (video.dataset.mse) for (let i = 0; i < video.buffered.length; ++i) {
     const start = video.buffered.start(i);
-    if (start > time && start - time <= .045 && Math.floor(start) === Math.floor(time)) return start;
+    if (start > time && (
+        (start - time <= .045 && Math.floor(start) === Math.floor(time)) ||
+        start - time <= .002 ||
+        (i > 0 && start - time <= .045 && time - video.buffered.end(i - 1) <= .045))) return start;
   }
   return time;
 }
@@ -3743,25 +3750,39 @@ function previewStream(video, file, seconds, quality, signal, failed) {
     }
     if (finalPartEnd && at >= finalPartEnd && buffer.buffered.length &&
         buffer.buffered.end(buffer.buffered.length - 1) >= finalPartEnd - .001) return;
-    let index = indexAt(at);
-    let bufferedEnd = at;
+    const targetAt = bufferedPosition(video, at);
+    let index = indexAt(targetAt);
+    let bufferedEnd = targetAt;
+    let boundaryNext = -1;
     for (let i = 0; i < buffer.buffered.length; ++i) {
+      const start = buffer.buffered.start(i);
       const end = buffer.buffered.end(i);
+      // Chromium MSE can truncate a buffered part's end slightly below the next integer
+      // second (e.g. 36.999999 for part 36). If targetAt lands in that sub-frame tail
+      // (e.g. 36.99999976 from epoch float subtraction), advance to the next part instead
+      // of re-fetching the already-buffered part from HTTP cache forever.
+      if (start <= targetAt && end <= targetAt &&
+          Math.round(end / seconds) > index && (index + 1) * seconds - end <= 0.045) {
+        boundaryNext = index + 1;
+        continue;
+      }
       // The buffered end is exclusive. A paused seek onto that boundary needs
       // the next part, even when it is within the normal timestamp tolerance.
-      if (buffer.buffered.start(i) > bufferedPosition(video, at) || end <= at) continue;
+      if (start > targetAt || end <= targetAt) continue;
       bufferedEnd = end;
-      if (!wantedPlay || end - at >= readAhead * baseRate || end >= file.duration - .045) {
+      if (!wantedPlay || end - targetAt >= readAhead * baseRate || end >= file.duration - .045) {
         waitingIndex = -1;
         if (fetching) fetching.abort();
         return;
       }
       index = Math.max(index, Math.round(end / seconds));
+      boundaryNext = -1;
       break;
     }
+    if (boundaryNext >= 0) index = Math.max(index, boundaryNext);
     if (index >= total) return;
-    const ahead = index > indexAt(at);
-    const bufferedLead = Math.max(0, bufferedEnd - at);
+    const ahead = boundaryNext < 0 && index > indexAt(targetAt);
+    const bufferedLead = Math.max(0, bufferedEnd - targetAt);
     const recovering = !!video.dataset.startBuffer || synchronizing;
     // Respect ManagedMediaSource backpressure once a comfortable runway is already buffered.
     if (managed && source.streaming === false && !recovering && ahead && bufferedLead >= 3.5 * baseRate) {
