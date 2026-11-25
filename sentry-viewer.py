@@ -200,7 +200,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.21"
+APP_VERSION = "26.0.22"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2618,7 +2618,7 @@ function toggleStor() {
 }
 /* 清晰度偏好按播放入口保存。 */
 const Q_LIST = [['orig', '原画'], ['720p', '720p'], ['480p', '480p'], ['360p', '360p']];
-const localAddress = /^(localhost$|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$)/i.test(location.hostname);
+const localAddress = /^(localhost$|127\.|192\.168\.|10\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$)/i.test(location.hostname);
 const defaultQuality = localAddress ? 'orig' : '480p';
 let curQ = localStorage.getItem('tsfq3') || defaultQuality;
 /* 苹果设备: 合成改走设备端 (Safari 的 MediaRecorder 只能出 webm, 微信不认) */
@@ -2980,7 +2980,13 @@ document.addEventListener('visibilitychange', () => {
   clearTimeout(systemTimer);
   trafficSample = null;
   if (document.hidden) { if (systemRequest) systemRequest.abort(); }
-  else refreshSystemStatus();
+  else {
+    refreshSystemStatus();
+    if (curClips.length && wantedPlay && !atEnd) {
+      if (camSel !== 'all') activeVideos().forEach(v => { if (v.paused && !v.ended && !v.dataset.positioning) tryPlay(v); });
+      tick();
+    }
+  }
 });
 refreshSystemStatus();
 
@@ -3348,6 +3354,7 @@ function releaseVideo(v) {
 
 function dropPrefetch() {
   if (prefetch?.controller) prefetch.controller.abort();
+  if (prefetch?.videos) prefetch.videos.forEach(releaseVideo);
   if (prefetch && prefetch.video) releaseVideo(prefetch.video);
   prefetch = null;
 }
@@ -3608,7 +3615,9 @@ function previewMime(quality) {
   return quality === '720p' ? 'video/mp4; codecs="avc1.42C01F"' : 'video/mp4; codecs="avc1.42C01E"';
 }
 function supportsPreviewMse(quality) {
-  return window.MediaSource && MediaSource.isTypeSupported(previewMime(quality));
+  const Ctor = (typeof window !== 'undefined' && (window.MediaSource || window.ManagedMediaSource)) ||
+    (typeof MediaSource !== 'undefined' ? MediaSource : (typeof ManagedMediaSource !== 'undefined' ? ManagedMediaSource : null));
+  return !!(Ctor && typeof Ctor.isTypeSupported === 'function' && Ctor.isTypeSupported(previewMime(quality)));
 }
 function usesPreviewParts(file) {
   return curQ !== 'orig' && videoDuration(file) &&
@@ -3679,7 +3688,14 @@ function previewStream(video, file, seconds, quality, signal, failed) {
   video.dataset.startBuffer = '1';
   video.dataset.previewLead = String(quality === '720p' ? PREVIEW_HD_START_SECONDS : PREVIEW_START_SECONDS);
   const readAhead = quality === '720p' ? PREVIEW_HD_READ_AHEAD_SECONDS : 20;
-  const source = new MediaSource(), url = URL.createObjectURL(source);
+  const hasStdMse = typeof window !== 'undefined' ? !!window.MediaSource : typeof MediaSource !== 'undefined';
+  const MediaSourceCtor = (typeof window !== 'undefined' && (window.MediaSource || window.ManagedMediaSource)) ||
+    (typeof MediaSource !== 'undefined' ? MediaSource : (typeof ManagedMediaSource !== 'undefined' ? ManagedMediaSource : null));
+  const managed = !!(!hasStdMse && MediaSourceCtor);
+  // Apple WebKit ManagedMediaSource (iOS 17.1+ Edge/Safari/Chrome) silently refuses to fire
+  // sourceopen unless remote playback is disabled before attaching the object URL.
+  if (managed) video.disableRemotePlayback = true;
+  const source = new MediaSourceCtor(), url = URL.createObjectURL(source);
   let buffer, timer, fetching = null, stopped = false, retryAt = 0;
   let fetchingIndex = -1, fetchingPriority = 2, fetchingSeekRevision = 0;
   let waitingIndex = -1, waitingSeekRevision = -1, waitingSince = 0;
@@ -3709,6 +3725,15 @@ function previewStream(video, file, seconds, quality, signal, failed) {
       source.endOfStream();
     }
     const at = position();
+    // On iOS ManagedMediaSource, proactively evict far-behind played frames to stay inside mobile quota.
+    if (managed && buffer.buffered.length && at - buffer.buffered.start(0) > 25 &&
+        typeof buffer.remove === 'function') {
+      try {
+        buffer.remove(0, Math.max(0, at - 10));
+        buffer.addEventListener('updateend', () => { if (!signal.aborted) fill(); }, {once:true});
+        return;
+      } catch (e) {}
+    }
     const synchronizing = camSel === 'all' && overviewPosition !== null;
     if (wantedPlay && synchronizing && hasPreviewLead(video, at)) {
       // Let the lagging cameras finish the shared recovery before reading farther.
@@ -3737,6 +3762,12 @@ function previewStream(video, file, seconds, quality, signal, failed) {
     if (index >= total) return;
     const ahead = index > indexAt(at);
     const bufferedLead = Math.max(0, bufferedEnd - at);
+    const recovering = !!video.dataset.startBuffer || synchronizing;
+    // Respect ManagedMediaSource backpressure once a comfortable runway is already buffered.
+    if (managed && source.streaming === false && !recovering && ahead && bufferedLead >= 3.5 * baseRate) {
+      if (fetching && fetchingPriority >= 2) fetching.abort();
+      return;
+    }
     // In four-view playback, let cameras with a noticeable lead pause ordinary read-ahead so
     // the lagging camera always gets the encoder first and the shared buffer grows evenly.
     if (wantedPlay && camSel === 'all' && !synchronizing && ahead && bufferedLead >= 3.5 * baseRate &&
@@ -3754,7 +3785,7 @@ function previewStream(video, file, seconds, quality, signal, failed) {
             break;
           }
         }
-        if (pEnd >= pDur - .1) continue;
+        if (pEnd >= pDur - .5) continue;
         minPeerLead = Math.min(minPeerLead, Math.max(0, pEnd - pt));
       }
       if (minPeerLead < readAhead * baseRate && bufferedLead - minPeerLead >= 2 * baseRate) {
@@ -3762,7 +3793,6 @@ function previewStream(video, file, seconds, quality, signal, failed) {
         return;
       }
     }
-    const recovering = !!video.dataset.startBuffer || synchronizing;
     const lowWater = wantedPlay && camSel === 'all' && ahead && !synchronizing &&
       bufferedLead < 3.5 * baseRate && bufferedEnd < file.duration - .5;
     const prime = wantedPlay && ((recovering && !hasPreviewLead(video, at)) || lowWater);
@@ -3800,7 +3830,20 @@ function previewStream(video, file, seconds, quality, signal, failed) {
       readingPart = false;
       if (request.signal.aborted || signal.aborted) return;
       buffer.timestampOffset = index * seconds;
-      buffer.appendBuffer(data);
+      try {
+        buffer.appendBuffer(data);
+      } catch (appendErr) {
+        if (appendErr && appendErr.name === 'QuotaExceededError') {
+          const trimEnd = Math.max(0, position() - 6);
+          if (!buffer.updating && buffer.buffered.length && buffer.buffered.start(0) < trimEnd - 1 &&
+              typeof buffer.remove === 'function') {
+            try { buffer.remove(0, trimEnd); } catch (e) {}
+          }
+          retryAt = performance.now() + 250;
+          return;
+        }
+        throw appendErr;
+      }
       waitingIndex = -1;
       buffer.addEventListener('updateend', () => {
         if (signal.aborted) return;
@@ -3837,6 +3880,23 @@ function previewStream(video, file, seconds, quality, signal, failed) {
       source.duration = file.duration;
       video.addEventListener('seeking', fill, {signal});
       video.addEventListener('play', fill, {signal});
+      if (managed) {
+        source.addEventListener('startstreaming', () => { retryAt = 0; fill(); }, {signal});
+        source.addEventListener('endstreaming', () => {}, {signal});
+      }
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', () => {
+          if (stopped || document.hidden) return;
+          retryAt = 0;
+          if (fetching) {
+            const cur = indexAt(position());
+            if (fetchingIndex < cur || fetchingIndex > cur + Math.ceil(readAhead * baseRate / seconds) + 2) {
+              fetching.abort();
+            }
+          }
+          fill();
+        }, {signal});
+      }
       timer = setInterval(fill, 120);
       fill();
     } catch (e) { stop(); failed(); }
@@ -3861,22 +3921,29 @@ async function prepareNext() {
     return;
   }
   const remaining = currentClip().length - clipOffset;
-  if (camSel === 'all' || remaining >= Math.max(curQ === 'orig' ? 4 : 20, baseRate * 2)) return;
-  const file = files[0];
-  const slot = {file, video: null, quality: curQ};
+  if (remaining >= Math.max(curQ === 'orig' ? 15 : 20, baseRate * 6)) return;
+  const slot = {file: files[0], video: null, videos: new Map(), quality: curQ, nextKey: next.key, done: false};
   prefetch = slot;
-  updateDemand(file);
+  if (curQ !== 'orig') updateDemand(files[0]);
   try {
-    let url;
-    while (slot === prefetch && wantedPlay) {
-      url = await readySource(file, slot.quality, clipRequest.signal);
-      if (url || slot !== prefetch) break;
-      await new Promise(resolve => setTimeout(resolve, 1500));
+    for (const file of files) {
+      if (slot !== prefetch || !wantedPlay) return;
+      let url;
+      while (slot === prefetch && wantedPlay) {
+        url = await readySource(file, slot.quality, clipRequest.signal);
+        if (url || slot !== prefetch) break;
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+      if (slot !== prefetch || !url) return;
+      const v = makeVideo(); v.src = url;
+      v.load();
+      slot.videos.set(file.url, v);
+      if (file === files[0]) slot.video = v;
     }
-    if (slot !== prefetch || !url) return;
-    slot.video = makeVideo(); slot.video.src = url;
-    slot.video.load();
   } catch (e) { /* 正式切段时重试。 */ }
+  finally {
+    slot.done = true;
+  }
 }
 
 async function prepareNextParts(next, files) {
@@ -3917,13 +3984,17 @@ async function cachePreviewFiles(files, slot, offset, nextClip) {
     const end = Math.max(1, Math.ceil((file.duration - .08) / source));
     const start = Math.min(end, Math.max(1, Math.ceil(previewLeadForQuality() * baseRate / source)));
     const index = Math.floor(offset / source);
-    jobs.push({file, end, start, index});
+    jobs.push({file, end, start, index, seconds: source});
   }
   // 先给下一段的每路攒够起播缓存，再轮流补到片尾。
   for (const limit of (nextClip ? ['start', 'end'] : ['end'])) {
     while (!signal.aborted && jobs.some(job => job.index < job[limit])) {
       for (const job of jobs) {
         if (signal.aborted) return;
+        if (!nextClip) {
+          const floor = Math.floor(playbackOffset() / job.seconds);
+          if (job.index < floor) job.index = floor;
+        }
         if (job.index >= job[limit]) continue;
         const query = new URLSearchParams({file: job.file.url, q: quality, part: job.index, ahead: '1', cache_only: '1'});
         if (limit === 'start') query.set('warm', '1');
@@ -3961,10 +4032,15 @@ function syncOverview(videos) {
   // so one failed camera never permanently freezes the remaining three views.
   const playing = videos.filter(v => !v.ended && !v.dataset.outside && !v.error && !v.dataset.loadFailed);
   if (!playing.length) return true;
+  // When the browser hides the tab it suspends muted video decoding (readyState drops to 2)
+  // and throttles timers. Avoid thrashing holdOverview() while hidden so MSE read-ahead keeps
+  // running cleanly; visibilitychange will re-sync immediately on return to foreground.
+  if (typeof document !== 'undefined' && document.hidden) return overviewPosition === null;
   const times = playing.map(v => v.currentTime);
-  if (playing.some(v => v.paused || v.seeking || v.dataset.positioning || v.dataset.startBuffer ||
-      (v.readyState < 3 && v.duration - v.currentTime > .08)) ||
-      Math.max(...times) - Math.min(...times) > .15) holdOverview();
+  const needsHold = v => v.paused || v.seeking || v.dataset.positioning || v.dataset.startBuffer ||
+    (v.dataset.mse ? (v.readyState < 2 || (v.readyState < 3 && !hasPreviewLead(v)))
+      : (v.readyState < 3 && v.duration - v.currentTime > .08));
+  if (playing.some(needsHold) || Math.max(...times) - Math.min(...times) > .15) holdOverview();
   if (overviewPosition === null) return true;
   for (const v of playing) {
     const target = bufferedPosition(v, overviewPosition);
@@ -4179,8 +4255,15 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
       reusedVideos.add(last);
     }
     let prepared = null;
-    if (!reused && file && prefetch?.file?.url === file.url && prefetch.quality === curQ) {
-      prepared = prefetch.video; prefetch = null;
+    if (!reused && file && prefetch?.quality === curQ) {
+      if (prefetch.videos?.has(file.url)) {
+        prepared = prefetch.videos.get(file.url);
+        prefetch.videos.delete(file.url);
+        if (prefetch.video === prepared) prefetch.video = null;
+      } else if (prefetch.file?.url === file.url && prefetch.video) {
+        prepared = prefetch.video;
+        prefetch.video = null;
+      }
     }
     const cell = mountCell(cam, file, prepared, offset, generation, seekStartup, reused);
     const incoming = cell.querySelector('video');
@@ -4195,7 +4278,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
     }
     return cell;
   });
-  if (!continuous || prefetch?.nextKey !== group.key || prefetch.done) dropPrefetch();
+  if (!continuous || prefetch?.nextKey !== group.key || prefetch.done || prefetch?.videos) dropPrefetch();
   old.forEach(v => {
     if (reusedVideos.has(v)) return;
     v.onerror = v.onended = null;
@@ -12592,21 +12675,22 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "video/mp4")
                 self.send_header("Content-Length", str(length))
                 self.send_header("Accept-Ranges", "bytes")
+                if variant_note or "livefile" in params:
+                    self.send_header("Cache-Control", "no-store")
+                else:
+                    self.send_header("Cache-Control", "private, max-age=600")
                 if variant_note:
                     self.send_header("X-TSF-Variant", variant_note)   # 本次暂用替代档/原画, 后台正在转目标档
                 if rng:
                     self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
                 self.end_headers()
-                # 写循环必须能感知「客户端已经不要这份数据了」:
-                # 浏览器 preload=metadata 只读完 moov 就中止请求 (ERR_ABORTED), 而我们这边
-                # 还在傻写剩下的几 MB —— 线程挂死、MEDIA_SEM 名额被占光, 后面用户点播放的
-                # seek 请求全部排队等 20 秒超时 503, 四格画面就永远停在「缓冲中…」。
-                # select 探到对端 EOF/RST 立刻收摊; 5s socket 超时兜底 (公网 64KB 正常
-                # 几百毫秒就写完; 某些中转链路不转发 RST, 客户端 abort 后服务端
-                # 会一直往黑洞里写满 15 秒, 把上行占死, 后面 seek 的请求就饿着)。
-                # 超时只作用于「单次 write 卡住」, 正常下载大文件每块都很快, 不受影响。
+                # 写循环兼顾两件事:
+                # 1) select 实时检测对端 FIN/RST (客户端 seek/切视角中止连接后 <1ms 立刻释放 MEDIA_SEM);
+                # 2) 原画/成品播放时浏览器缓存满窗口或切后台会暂停读 socket 5~20s, 不再因 5s 写超时
+                #    提前切断 206 流导致 ERR_CONTENT_LENGTH_MISMATCH; 仅在连续 25s (高并发 10s) 零进展
+                #    或总时长超 300s 时才兜底回收死连接。
                 try:
-                    self.connection.settimeout(5)
+                    self.connection.settimeout(2)
                 except OSError:
                     pass
                 watch = playback_watch(params)
@@ -12614,29 +12698,48 @@ class Handler(BaseHTTPRequestHandler):
                 with open(fp, "rb") as f:
                     f.seek(start)
                     remain = length
-                    deadline = time.time() + 60
+                    now = time.monotonic()
+                    deadline = now + 300
+                    last_write = now
                     while remain > 0:
-                        try:
-                            r, _, _ = select.select([self.connection], [], [], 0)
-                            if r:
-                                if not self.connection.recv(1, socket.MSG_PEEK):
-                                    peer_dead = True     # 对端 FIN
-                                    break
-                        except (ConnectionResetError, OSError):
-                            peer_dead = True
-                            break
                         chunk = f.read(min(65536, remain))
                         if not chunk:
                             break
-                        try:
-                            self.wfile.write(chunk)
-                        except (BrokenPipeError, ConnectionResetError, socket.timeout, TimeoutError, OSError):
-                            peer_dead = True
+                        view = memoryview(chunk)
+                        sent = 0
+                        while sent < len(view):
+                            try:
+                                r, w, _ = select.select([self.connection], [self.connection], [], 1.0)
+                                if r:
+                                    if not self.connection.recv(1, socket.MSG_PEEK):
+                                        peer_dead = True     # 对端 FIN
+                                        break
+                            except (ConnectionResetError, OSError):
+                                peer_dead = True
+                                break
+                            now = time.monotonic()
+                            stall_limit = 10.0 if MEDIA_ACTIVE[0] >= 12 else 25.0
+                            if not w:
+                                if now - last_write > stall_limit or now > deadline:
+                                    peer_dead = True
+                                    break
+                                continue
+                            try:
+                                n = self.connection.send(view[sent:])
+                            except (BrokenPipeError, ConnectionResetError, socket.timeout, TimeoutError, OSError):
+                                peer_dead = True
+                                break
+                            if n <= 0:
+                                peer_dead = True
+                                break
+                            sent += n
+                            last_write = time.monotonic()
+                            if watch:
+                                playback_bytes(watch, n)
+                        if peer_dead:
                             break
-                        if watch:
-                            playback_bytes(watch, len(chunk))
-                        remain -= len(chunk)
-                        if time.time() > deadline:
+                        remain -= sent
+                        if time.monotonic() > deadline:
                             break     # 链路太慢, 交还线程给别的请求
             except (BrokenPipeError, ConnectionResetError):
                 pass

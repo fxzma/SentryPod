@@ -53,10 +53,11 @@ def check_preview_connection_retry(browser, base, quality, entry_url=None):
         if armed and query.get('cache_only') != ['1']:
             if reject_encoding:
                 return route.fulfill(status=422, content_type='text/plain', body='preview encoding failed')
-            if not dropped:
+            # Inject on a startup/needed camera part rather than a far-ahead reused camera that yields to lagging peers.
+            if not dropped and (query.get('ahead') == ['0'] or query.get('prime') == ['1']):
                 dropped.append(key)
                 return route.abort('connectionreset')
-            if key == dropped[0]:
+            if dropped and key == dropped[0]:
                 retried.append(key)
         route.continue_()
 
@@ -287,21 +288,22 @@ def check_seek_startup_buffer(browser, base, quality):
         assert 'playing' in events and 'waiting' not in events[events.index('playing') + 1:], events
 
         # Seeking while paused should show the target frame and preserve the pause state.
+        # Land beyond the 20s read-ahead window so the paused seek stays cold and only loads one part.
         page.get_by_role('button', name='暂停', exact=True).click()
-        drag_timeline(page, 87.8)
+        drag_timeline(page, 107.8)
         page.wait_for_function("""activeVideos()[0].paused && !activeVideos()[0].seeking &&
-            activeVideos()[0].readyState >= 2 && Math.abs(activeVideos()[0].currentTime - 27.8) < .35""")
+            activeVideos()[0].readyState >= 2 && Math.abs(activeVideos()[0].currentTime - 47.8) < .35""")
 
         # A paused seek exactly onto the buffered end needs the following part.
         # The previous part's final timestamp is not a decodable target frame.
         page.wait_for_function("""activeVideos()[0].buffered.length &&
-            Math.abs(activeVideos()[0].buffered.end(activeVideos()[0].buffered.length-1)-28)<.01""")
+            Math.abs(activeVideos()[0].buffered.end(activeVideos()[0].buffered.length-1)-48)<.01""")
         slider = page.locator('#seek')
-        steps = round((88 - float(slider.input_value())) / .05)
+        steps = round((108 - float(slider.input_value())) / .05)
         for _ in range(abs(steps)):
             slider.press('ArrowRight' if steps > 0 else 'ArrowLeft')
         page.wait_for_function("""activeVideos()[0].paused && activeVideos()[0].readyState>=2 &&
-            !activeVideos()[0].seeking && Math.abs(activeVideos()[0].currentTime-28)<.02""", timeout=8000)
+            !activeVideos()[0].seeking && Math.abs(activeVideos()[0].currentTime-48)<.02""", timeout=8000)
         assert not page.locator('#vgrid .cload:visible').count()
 
         # The startup threshold cannot exceed the amount of video left in a clip.

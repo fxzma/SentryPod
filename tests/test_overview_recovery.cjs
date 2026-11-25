@@ -5,7 +5,8 @@ const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '..', 'sentry-viewer.py'), 'utf8');
 
 function fn(name) {
-  const start = source.indexOf(`function ${name}(`);
+  let start = source.indexOf(`async function ${name}(`);
+  if (start < 0) start = source.indexOf(`function ${name}(`);
   assert(start >= 0, name);
   const end = source.indexOf('\n}', start) + 2;
   return source.slice(start, end);
@@ -261,4 +262,164 @@ function makeVideoStub(cam, opts = {}) {
   assert.equal(advanced, true, 'clip must advance to next minute when 3 cameras end and 1 is loadFailed');
 }
 
-console.log('PASS: overview failure isolation, single-cell retry, video reuse, and tail advance');
+// 5. Test syncOverview background-tab guard & MSE readyState=2 symmetry (prevents hold/play ping-pong).
+{
+  const played = [];
+  const ctx = vm.createContext({
+    camSel: 'all',
+    wantedPlay: true,
+    overviewPosition: null,
+    clipOffset: 12,
+    curQ: '480p',
+    PREVIEW_HD_RECOVERY_SECONDS: 2,
+    document: {hidden: true},
+    activeVideos: () => ctx._videos,
+    resetPlaybackClock() {},
+    bufferedPosition: (_v, t) => t,
+    hasPreviewLead: v => !v._needsLead,
+    previewReadyToPlay: v => v.readyState >= 2 && !v._needsLead,
+    tryPlay(v, sync) { played.push([v.dataset.cam, sync]); v.paused = false; },
+    console,
+  });
+  vm.runInContext([fn('holdOverview'), fn('syncOverview')].join('\n'), ctx);
+
+  // While tab is hidden, syncOverview must not thrash holdOverview() even if readyState drops to 2 or clocks drift.
+  ctx._videos = [
+    makeVideoStub('front', {mse: true, currentTime: 12.0, readyState: 2}),
+    makeVideoStub('back', {mse: true, currentTime: 12.4, readyState: 2}),
+  ];
+  assert.equal(vm.runInContext('syncOverview(_videos)', ctx), true,
+    'hidden tab must not enter holdOverview() thrash loop');
+  assert.equal(ctx.overviewPosition, null);
+
+  // When tab becomes visible with MSE readyState=2 and healthy preview lead (no drift), it must not hold.
+  ctx.document.hidden = false;
+  ctx._videos[1].currentTime = 12.02;
+  assert.equal(vm.runInContext('syncOverview(_videos)', ctx), true,
+    'visible MSE video at readyState=2 with sufficient preview lead must not ping-pong into holdOverview');
+  assert.equal(ctx.overviewPosition, null);
+
+  // If preview lead actually drops below threshold at readyState=2, it must hold.
+  ctx._videos[1]._needsLead = true;
+  assert.equal(vm.runInContext('syncOverview(_videos)', ctx), false,
+    'MSE video at readyState=2 without preview lead must hold overview');
+  assert.notEqual(ctx.overviewPosition, null);
+}
+
+// 6. Test iOS ManagedMediaSource support (disableRemotePlayback, startstreaming, QuotaExceededError recovery)
+//    and desktop visibilitychange wake-up in previewStream().
+{
+  let now = 1000, tickFn, media, failures = 0;
+  const requests = [], removed = [], docListeners = new Map(), mediaListeners = new Map();
+  const ranges = [[0, 30]];
+  let failQuotaOnce = true;
+  const buffer = {
+    updating: false,
+    buffered: {get length() { return ranges.length; }, start: i => ranges[i][0], end: i => ranges[i][1]},
+    appendBuffer() {
+      if (failQuotaOnce) {
+        failQuotaOnce = false;
+        const err = new Error('quota');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      ranges[0][1] += 1;
+    },
+    remove(s, e) { removed.push([s, e]); ranges[0][0] = e; },
+    addEventListener() {},
+  };
+  const video = {dataset: {}, currentTime: 26, seeking: false, disableRemotePlayback: false,
+    addEventListener() {}, buffered: buffer.buffered};
+  class FakeManagedMediaSource {
+    static isTypeSupported() { return true; }
+    constructor() { media = this; this.readyState = 'open'; this.streaming = false; }
+    addEventListener(type, cb) { mediaListeners.set(type, cb); }
+    addSourceBuffer() { return buffer; }
+  }
+  const ctx = vm.createContext({
+    AbortController, URLSearchParams, video, buffer,
+    window: {MediaSource: undefined, ManagedMediaSource: FakeManagedMediaSource},
+    document: {
+      hidden: false,
+      addEventListener(type, cb) { docListeners.set(type, cb); },
+    },
+    URL: {createObjectURL: () => 'blob:ios', revokeObjectURL() {}},
+    performance: {now: () => now},
+    setTimeout: () => 1, clearTimeout() {},
+    setInterval: cb => { tickFn = cb; return 1; }, clearInterval() {},
+    fetch: (url, {signal}) => new Promise((resolve, reject) => {
+      const req = {url, resolve, reject, aborted: false};
+      requests.push(req);
+      signal.addEventListener('abort', () => { req.aborted = true; reject(Error('aborted')); });
+    }),
+    previewMime: () => 'video/mp4; codecs="avc1.42C01E"',
+    hasPreviewLead: () => true,
+    bufferedPosition: (_v, at) => at,
+    updateBufferedTimeline() {},
+    PREVIEW_START_SECONDS: 1.5, PREVIEW_HD_START_SECONDS: 2, PREVIEW_HD_READ_AHEAD_SECONDS: 18,
+    editingSeek: false, wantedPlay: true, baseRate: 1, camSel: 'front',
+    overviewPosition: null, watchId: 'b'.repeat(32), onFailure: () => { failures++; },
+  });
+  vm.runInContext([fn('supportsPreviewMse'), fn('previewStream')].join('\n'), ctx);
+  assert.equal(vm.runInContext("supportsPreviewMse('480p')", ctx), true,
+    'iOS ManagedMediaSource must be detected as MSE-capable');
+  const url = vm.runInContext("previewStream(video,{url:'clip',duration:60},1,'480p',new AbortController().signal,onFailure)", ctx);
+  assert.equal(url, 'blob:ios');
+  assert.equal(video.disableRemotePlayback, true,
+    'ManagedMediaSource must set video.disableRemotePlayback=true before attaching blob URL');
+  delete video.dataset.startBuffer;
+  mediaListeners.get('sourceopen')();
+  // First fill prunes [0, 16] since at(26) - start(0) > 25.
+  assert.deepEqual(removed, [[0, 16]], 'ManagedMediaSource should proactively prune far-behind frames');
+  // Because media.streaming === false and bufferedLead (4s) >= 3.5s, ordinary read-ahead pauses until startstreaming.
+  tickFn();
+  assert.equal(requests.length, 0, 'ManagedMediaSource respects streaming=false once runway >= 3.5s');
+  // WebKit fires startstreaming -> immediately resumes fetching!
+  media.streaming = true;
+  mediaListeners.get('startstreaming')();
+  assert.equal(requests.length, 1, 'startstreaming must immediately resume read-ahead');
+  // Resolve with QuotaExceededError -> must evict & back off instead of failing camera.
+  requests[0].resolve({status: 200, ok: true, arrayBuffer: async () => new ArrayBuffer(16)});
+  setTimeout(() => {
+    assert.equal(failures, 0, 'QuotaExceededError must recover via eviction instead of terminal failure');
+    assert(removed.length >= 2, 'QuotaExceededError must trim played range behind playhead');
+    // Returning to foreground via visibilitychange clears retryAt backoff and fetches immediately!
+    ctx.document.hidden = false;
+    docListeners.get('visibilitychange')();
+    assert.equal(requests.length, 2, 'visibilitychange to visible must clear backoff and resume buffering');
+    console.log('PASS: overview failure isolation, single-cell retry, video reuse, tail advance, bg-tab sync, and iOS ManagedMediaSource');
+  }, 20);
+}
+
+// 7. Test 4-view orig prepareNext prefetches all 4 cameras and showClip consumes them.
+{
+  const created = [];
+  const nextVids = ['front', 'back', 'left_repeater', 'right_repeater'].map(cam => ({cam, url: `/media/DriveClips/ev/next-${cam}.mp4`, duration: 60}));
+  const ctx = vm.createContext({
+    curClips: [
+      {key: 'c0', length: 60, vids: [{cam: 'front', url: '/media/DriveClips/ev/c0-front.mp4', duration: 60}]},
+      {key: 'c1', length: 60, vids: nextVids},
+    ],
+    curClipIx: 0,
+    clipOffset: 48,
+    camSel: 'all',
+    curQ: 'orig',
+    baseRate: 1,
+    wantedPlay: true,
+    editingSeek: false,
+    prefetch: null,
+    clipRequest: new AbortController(),
+    currentClip: () => ctx.curClips[0],
+    usesPreviewParts: () => false,
+    readySource: async file => file.url + '?watch=test',
+    makeVideo() { const v = {src: '', loaded: false, load() { this.loaded = true; }}; created.push(v); return v; },
+    updateDemand() {},
+    console,
+  });
+  vm.runInContext(fn('prepareNext') + '\nprepareNext();', ctx);
+  setTimeout(() => {
+    assert.equal(created.length, 4, 'four-view orig prepareNext must prefetch all 4 cameras before clip boundary');
+    assert.equal(ctx.prefetch.videos.size, 4);
+    assert(created.every(v => v.loaded && v.src.includes('?watch=test')));
+  }, 15);
+}
