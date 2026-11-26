@@ -66,7 +66,11 @@ RECENT_SEGMENT_SECONDS = 60
 RECENT_FAST_BEFORE = 5
 RECENT_FAST_AFTER = 8
 RECENT_STABLE_SECONDS = 3
+RECENT_DIRECT_STABLE_SECONDS = 1
 RECENT_CAMERAS = ("front", "back", "left_repeater", "right_repeater")
+# Mode B (默认): RecentClips 由查看器零拷贝直读镜像, 不再重复拷贝到归档区;
+# 设为 1 可恢复旧模式 (同时拷贝 RecentClips 到归档区)。
+ARCHIVE_RECENT = os.environ.get("TSF_ARCHIVE_RECENT", "0") == "1"
 LIVE_READY_SOCKET = "/root/.tesla-live-ready.sock"
 # 与网页 U盘管理 / 定时归档 / U盘自愈共用的跨进程锁 (那边持排他, 这里持共享)
 USB_LOCK = os.environ.get("TSF_USB_LOCK", "/tmp/tsf-usb.lock")
@@ -588,6 +592,19 @@ class RecentSchedule:
         self.pending_since = {}
         self.published_group = ""
 
+    def _send_live_ready(self, group):
+        if group == "_misc" or group <= self.published_group:
+            return False
+        self.published_group = group
+        body = json.dumps({"clip": group, "ready_at": time.time()}).encode("ascii")
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+                sock.setblocking(False)
+                sock.sendto(body, LIVE_READY_SOCKET)
+        except OSError:
+            pass  # 网页的定时检查可以补上丢失的通知。
+        return True
+
     def publish_archived(self, cur, group):
         if group == "_misc" or group <= self.published_group:
             return
@@ -602,14 +619,7 @@ class RecentSchedule:
                 return
             if not same_file(dest, entry.size):
                 return
-        self.published_group = group
-        body = json.dumps({"clip": group, "ready_at": time.time()}).encode("ascii")
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
-                sock.setblocking(False)
-                sock.sendto(body, LIVE_READY_SOCKET)
-        except OSError:
-            pass  # 网页的定时检查可以补上丢失的通知。
+        self._send_live_ready(group)
 
     def window(self):
         if self.anchor is None:
@@ -654,7 +664,8 @@ class RecentSchedule:
             self.candidate = (key, now) if all(source_has_mp4_index(exfat, e) for e in entries) else None
             return
         first_seen = self.candidate[1]
-        if now - first_seen < RECENT_STABLE_SECONDS:
+        stable_need = RECENT_STABLE_SECONDS if ARCHIVE_RECENT else RECENT_DIRECT_STABLE_SECONDS
+        if now - first_seen < stable_need:
             return
         if not all(source_has_mp4_index(exfat, e) for e in entries):
             self.candidate = None
@@ -669,6 +680,8 @@ class RecentSchedule:
             group, clock(wall),
             clock(wall + RECENT_SEGMENT_SECONDS - RECENT_FAST_BEFORE),
             clock(wall + RECENT_SEGMENT_SECONDS + RECENT_FAST_AFTER)))
+        if not ARCHIVE_RECENT and self._send_live_ready(group):
+            log("实时片段就绪(直读镜像): %s" % group)
 
 
 def do_sync(exfat, state, quiet=False, cats=CATS, recent=None):
@@ -678,10 +691,11 @@ def do_sync(exfat, state, quiet=False, cats=CATS, recent=None):
     if recent_check:
         observed = time.monotonic()
         recent.observe(exfat, cur, observed)
+    copy_cats = cats if ARCHIVE_RECENT else tuple(c for c in cats if c != "RecentClips")
     pruned = load_pruned()
     # 只收滚动窗口内的 RecentClips: 以车机 U 盘上最新的片段为锚点
     cut = None
-    if ROLL_MIN > 0:
+    if ROLL_MIN > 0 and "RecentClips" in copy_cats:
         newest = None
         for (cat, ev, name) in cur:
             if cat == "RecentClips":
@@ -699,6 +713,8 @@ def do_sync(exfat, state, quiet=False, cats=CATS, recent=None):
     copied = 0
     bytes_ = 0
     for (cat, ev, name), e in cur.items():
+        if cat not in copy_cats:
+            continue
         if "%s/%s" % (cat, ev) in pruned:
             continue            # 已被盒子侧定期清理, 不再重抄
         if cut is not None and cat == "RecentClips":
@@ -808,7 +824,8 @@ def main():
             exfat.close()
         return 0
 
-    log("在线同步启动: 行车 %d 秒（窗口内 1 秒），事件 %d 秒" % (RECENT_INTERVAL, args.interval))
+    mode_desc = "行车归档" if ARCHIVE_RECENT else "行车直读镜像"
+    log("在线同步启动: %s %d 秒（窗口内 1 秒），事件归档 %d 秒" % (mode_desc, RECENT_INTERVAL, args.interval))
     monitor = VolumeMonitor(IMG)
     volume_log_at = 0
     lock_miss = 0
@@ -829,11 +846,14 @@ def main():
         refresh_storage_settings()
         free_mb = archive_free_mb()
         if free_mb < FREE_MIN_MB:
-            now = time.time()
-            if now >= free_log_at:
-                log("归档空间不足 (%s MB)，暂停本轮同步" % free_mb)
-                free_log_at = now + FREE_LOG_INTERVAL
-            continue
+            now_wall = time.time()
+            if now_wall >= free_log_at:
+                log("归档空间不足 (%s MB)，暂停事件拷贝同步" % free_mb)
+                free_log_at = now_wall + FREE_LOG_INTERVAL
+            if ARCHIVE_RECENT or "RecentClips" not in cats:
+                continue
+            # 直读模式不写归档盘, 空间不足时仍继续检测 RecentClips 就绪并推实时通知
+            cats = ("RecentClips",)
         lk = usb_shared_lock()
         if lk is None:
             # 网页正在管理U盘 / 定时归档正在挂载: 跳过本轮。

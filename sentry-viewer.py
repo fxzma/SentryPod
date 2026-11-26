@@ -39,6 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import storage_allocation
 import storage_resize
 import exfat_volume
+import image_media
 
 # ---- 配置加载兜底 ----
 # OpenWrt procd 不会把 init.d 脚本里 export 的变量传给服务进程 (实测 /proc/PID/environ 为空),
@@ -201,7 +202,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.24"
+APP_VERSION = "26.0.25"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -467,6 +468,7 @@ def _write_each(paths, data):
 # 旧版 OTA 只替换 sentry-viewer.py, 导致改了归档/同步脚本后老设备点"更新"永远不生效。
 OTA_SIDECARS = (
     ("exfat_volume.py", "exfat_volume.py", b"def detect_volume", 2000),
+    ("image_media.py", "image_media.py", b"class ImageIndex", 2000),
     ("scripts/tesla-gadget.sh", "tesla-gadget.sh", b"#!/bin/sh", 200),
     ("scripts/tesla-sync.sh", "tesla-sync.sh", b"#!/bin/sh", 200),
     ("scripts/usb-selfheal.sh", "usb-selfheal.sh", b"#!/bin/sh", 200),
@@ -478,14 +480,14 @@ OTA_SIDECARS = (
 
 def _ota_sidecars(base):
     """主程序升级后顺带更新配套脚本; 返回 (已更新列表, 跳过/失败数)。
-    覆盖已有配套文件，允许补齐分区定位模块; 单个失败不阻断主升级。"""
+    覆盖已有配套文件，允许补齐分区定位与镜像直读模块; 单个失败不阻断主升级。"""
     d = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
     if not os.path.isdir(d):
         return [], len(OTA_SIDECARS)
     updated, failed = [], 0
     for rel, name, sig, minsz in OTA_SIDECARS:
         dest = os.path.join(d, name)
-        if not os.path.isfile(dest) and name != 'exfat_volume.py':
+        if not os.path.isfile(dest) and name not in ('exfat_volume.py', 'image_media.py'):
             failed += 1
             continue
         try:
@@ -6631,13 +6633,13 @@ def list_events(category=None, event=None, durations=False, trips=False):
         locks, lock_unknown = set(), True
     for cat in ([category] if category in CATS else CATS):
         base = os.path.join(ARCHIVE, cat)
-        events = []
+        by_event = {}
         if os.path.isdir(base):
-            for name in sorted(os.listdir(base), reverse=True):
+            for name in os.listdir(base):
                 d = os.path.join(base, name)
                 if (event is not None and name != event) or not os.path.isdir(d):
                     continue
-                vids = []
+                vids = {}
                 total = 0
                 try:
                     names = sorted(os.listdir(d))
@@ -6646,16 +6648,17 @@ def list_events(category=None, event=None, durations=False, trips=False):
                 for f in names:
                     if f.lower().endswith(".mp4"):
                         cam = f.rsplit("-", 1)[-1][:-4] if "-" in f else f
-                        vids.append({"url": f"/media/{cat}/{name}/{f}", "cam": cam, "f": f})
+                        item = {"url": f"/media/{cat}/{name}/{f}", "cam": cam, "f": f}
                         try:
                             path = os.path.join(d, f)
-                            stat = os.stat(path)
-                            total += stat.st_size
+                            st = os.stat(path)
+                            total += st.st_size
                             if durations or cat == "DriveClips":
-                                vids[-1]["duration"] = movie_duration(path, stat.st_size, stat.st_mtime_ns)
-                                vids[-1]["revision"] = "%d:%d" % (stat.st_size, stat.st_mtime_ns)
+                                item["duration"] = movie_duration(path, st.st_size, st.st_mtime_ns)
+                                item["revision"] = "%d:%d" % (st.st_size, st.st_mtime_ns)
                         except OSError:
                             pass
+                        vids[f] = item
                 meta = {}
                 ej = os.path.join(d, "event.json")
                 if os.path.isfile(ej):
@@ -6664,8 +6667,34 @@ def list_events(category=None, event=None, durations=False, trips=False):
                             meta = json.load(jf)
                     except Exception:
                         meta = {}
-                events.append({"name": name, "videos": vids, "size": total, "meta": meta,
-                               "locked": cat + "/" + name in locks, "lock_unknown": lock_unknown})
+                by_event[name] = {"videos": vids, "size": total, "meta": meta}
+        if cat in image_media.CATS:
+            pruned = _pruned_events() if cat in ("SentryClips", "SavedClips") else frozenset()
+            img_events = IMAGE_INDEX.list_category(cat, event=event)
+            for name, info in img_events.items():
+                if event is not None and name != event:
+                    continue
+                if cat in ("SentryClips", "SavedClips") and ("%s/%s" % (cat, name)) in pruned:
+                    continue
+                ev = by_event.setdefault(name, {"videos": {}, "size": 0, "meta": {}})
+                for f, entry in info["videos"].items():
+                    if f in ev["videos"]:
+                        continue
+                    cam = f.rsplit("-", 1)[-1][:-4] if "-" in f else f
+                    item = {"url": entry.url, "cam": cam, "f": f}
+                    if durations or cat == "DriveClips":
+                        item["duration"] = entry.duration
+                        item["revision"] = entry.revision
+                    ev["videos"][f] = item
+                    ev["size"] += entry.size
+                if not ev["meta"] and info.get("meta"):
+                    ev["meta"] = dict(info["meta"])
+        events = []
+        for name in sorted(by_event, reverse=True):
+            ev = by_event[name]
+            vids = [ev["videos"][f] for f in sorted(ev["videos"])]
+            events.append({"name": name, "videos": vids, "size": ev["size"], "meta": ev["meta"],
+                           "locked": cat + "/" + name in locks, "lock_unknown": lock_unknown})
         if cat == "DriveClips" and trips:
             summaries = []
             for group in drive_groups(events):
@@ -6717,12 +6746,14 @@ def annotate_timeline_gaps(events, connected=lambda: True):
         if not start:
             continue
         info = None
-        name = playback_archive_name(video["url"])
-        path = safe_archive_path(name) if name else None
-        if path:
+        src = resolve_media_url(video["url"])
+        if src:
             try:
-                stat = os.stat(path)
-                info = clip_continuity(path, stat.st_size, stat.st_mtime_ns)
+                if _is_img(src):
+                    info = clip_continuity(src, src.size, src.mtime_ns)
+                else:
+                    st = os.stat(src)
+                    info = clip_continuity(src, st.st_size, st.st_mtime_ns)
             except OSError:
                 pass
         prior = previous.get(video["cam"])
@@ -6783,6 +6814,144 @@ usb_lock = threading.Lock()
 usb_attached = False
 usb_timer = None
 _usb_flock_fd = None
+
+# ---------- 零拷贝直读镜像 (Mode B): RecentClips 零拷贝 + 事件即时可播 ----------
+INTERNAL_IMG_TOKEN = os.urandom(24).hex()
+_BOUND_PORT = [PORT]
+IMAGE_INDEX = image_media.ImageIndex(
+    lambda: IMG,
+    busy_fn=lambda: storage_busy(),
+    mounted_fn=lambda: usb_attached or os.path.ismount(MNT),
+)
+_PRUNED_CACHE = {"mtime_ns": -1, "size": -1, "data": frozenset()}
+_PRUNED_CACHE_LOCK = threading.Lock()
+
+
+def _invalidate_pruned_cache():
+    with _PRUNED_CACHE_LOCK:
+        _PRUNED_CACHE["mtime_ns"] = -1
+        _PRUNED_CACHE["size"] = -1
+
+
+def _pruned_events():
+    try:
+        st = os.stat(PRUNED_FILE)
+    except OSError:
+        with _PRUNED_CACHE_LOCK:
+            _PRUNED_CACHE["mtime_ns"] = -1
+            _PRUNED_CACHE["size"] = -1
+            _PRUNED_CACHE["data"] = frozenset()
+        return frozenset()
+    with _PRUNED_CACHE_LOCK:
+        if _PRUNED_CACHE["mtime_ns"] == st.st_mtime_ns and _PRUNED_CACHE["size"] == st.st_size:
+            return _PRUNED_CACHE["data"]
+    try:
+        with open(PRUNED_FILE, encoding="utf-8", errors="ignore") as stream:
+            data = frozenset(line.strip() for line in stream if "/" in line)
+    except OSError:
+        data = frozenset()
+    with _PRUNED_CACHE_LOCK:
+        _PRUNED_CACHE["mtime_ns"] = st.st_mtime_ns
+        _PRUNED_CACHE["size"] = st.st_size
+        _PRUNED_CACHE["data"] = data
+    return data
+
+
+def _is_img(src):
+    return isinstance(src, image_media.ImageEntry)
+
+
+def _media_size(src):
+    return src.size if _is_img(src) else os.path.getsize(src)
+
+
+def _media_basename(src):
+    return src.name if _is_img(src) else os.path.basename(src)
+
+
+def _media_stat_key(src):
+    if _is_img(src):
+        return src.cache_id, src.size, src.mtime_ns, src.mtime
+    st = os.stat(src)
+    return src, st.st_size, st.st_mtime_ns, st.st_mtime
+
+
+def media_duration(src):
+    if _is_img(src):
+        return src.duration
+    st = os.stat(src)
+    return movie_duration(src, st.st_size, st.st_mtime_ns)
+
+
+def _open_media(src):
+    if _is_img(src):
+        if not IMAGE_INDEX.verify_entry(src):
+            raise FileNotFoundError("镜像卷不可用或已变更")
+        return image_media.ImageStream(src)
+    return open(src, "rb")
+
+
+def ffmpeg_input_for(src):
+    if not _is_img(src):
+        return src
+    if not IMAGE_INDEX.verify_entry(src):
+        raise FileNotFoundError("镜像卷不可用或已变更")
+    uri = src.subfile_uri()
+    if uri:
+        return uri
+    query = urllib.parse.urlencode({
+        "cat": src.cat, "ev": src.event, "f": src.name, "tok": INTERNAL_IMG_TOKEN,
+    })
+    return "http://127.0.0.1:%d/internal/img?%s" % (_BOUND_PORT[0], query)
+
+
+def playback_media_parts(url):
+    path = urllib.parse.unquote(urllib.parse.urlsplit(url or "").path)
+    parts = path.split("/")
+    if (len(parts) != 5 or parts[:2] != ["", "media"] or parts[2] not in CATS
+            or not all(safe_name(p) == p and p not in (".", "..") for p in parts[3:])
+            or not parts[-1].lower().endswith(".mp4")):
+        return None
+    return parts[2], parts[3], parts[4]
+
+
+def resolve_media_source(cat, event, filename):
+    if (cat not in CATS or safe_name(event) != event or event in (".", "..")
+            or safe_name(filename) != filename or filename in (".", "..")):
+        return None
+    fp = safe_archive_path(os.path.join(ARCHIVE, cat, event, filename))
+    if fp:
+        return fp
+    if cat in image_media.CATS:
+        if cat in ("SentryClips", "SavedClips") and ("%s/%s" % (cat, event)) in _pruned_events():
+            return None
+        entry = IMAGE_INDEX.get_file(cat, event, filename)
+        if entry is not None and IMAGE_INDEX.verify_entry(entry):
+            return entry
+    return None
+
+
+def resolve_media_url(url):
+    parts = playback_media_parts(url)
+    if not parts:
+        return None
+    return resolve_media_source(*parts)
+
+
+def resolve_archive_media(p):
+    fp = safe_archive_path(p)
+    if fp:
+        return fp
+    mapped = _map_archive((p or "").strip())
+    norm = os.path.normpath(mapped)
+    arc_norm = os.path.normpath(ARCHIVE)
+    if not norm.startswith(arc_norm + os.sep):
+        return None
+    rel = norm[len(arc_norm) + 1:].replace("\\", "/")
+    parts = rel.split("/")
+    if len(parts) == 3 and parts[0] in image_media.CATS:
+        return resolve_media_source(parts[0], parts[1], parts[2])
+    return None
 
 
 def _acquire_usb_flock(exclusive=True):
@@ -6891,6 +7060,7 @@ def usb_attach():
             _release_usb_flock()
             return False, '读取 U 盘失败: ' + str(exc)
         usb_attached = True
+        IMAGE_INDEX.invalidate()
         # 无操作自动恢复
         if usb_timer:
             usb_timer.cancel()
@@ -6923,6 +7093,7 @@ def usb_detach():
         subprocess.run([LOSETUP, "-d", LOOPDEV], capture_output=True)
         _gadget_rebind(True)
         usb_attached = False
+        IMAGE_INDEX.invalidate()
         _release_usb_flock()   # 挂载周期结束才释放, 失败路径继续持锁
         return True, "detached"
 
@@ -7233,20 +7404,25 @@ def reclaim_ghost_allocations():
 
 
 def live_latest():
-    """只读取切换预览所需的最新片段和上一组完整片段。"""
+    """只读取切换预览所需的最新片段和上一组完整片段 (合并归档与直读镜像)。"""
     base = os.path.join(ARCHIVE, "RecentClips")
+    img_recent = IMAGE_INDEX.list_category("RecentClips")
+    group_set = set(name for name in img_recent if re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}", name))
     try:
         with os.scandir(base) as dirs:
-            groups = sorted((d.name for d in dirs if d.is_dir(follow_symlinks=False)
-                             and re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}", d.name)),
-                            reverse=True)
+            for d in dirs:
+                if d.is_dir(follow_symlinks=False) and re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}", d.name):
+                    group_set.add(d.name)
     except OSError:
+        pass
+    groups = sorted(group_set, reverse=True)
+    if not groups:
         return "", 0.0, [], "", []
     first = None
     newest = 0.0
     complete = []
     for name in groups:
-        videos = []
+        vmap = {}
         modified = 0.0
         try:
             with os.scandir(os.path.join(base, name)) as files:
@@ -7261,12 +7437,20 @@ def live_latest():
                     if st.st_size <= 0:
                         continue
                     modified = max(modified, st.st_mtime)
-                    videos.append({"url": f"/media/RecentClips/{name}/{f}", "cam": cam_of(f), "f": f})
+                    vmap[f] = {"url": f"/media/RecentClips/{name}/{f}", "cam": cam_of(f), "f": f}
         except OSError:
+            pass
+        img_ev = img_recent.get(name)
+        if img_ev:
+            for f, entry in img_ev["videos"].items():
+                if f in vmap or not safe_name(f):
+                    continue
+                modified = max(modified, float(entry.mtime or 0))
+                vmap[f] = {"url": entry.url, "cam": cam_of(f), "f": f}
+        if not vmap:
             continue
-        if not videos:
-            continue
-        clip = {"name": name, "videos": sorted(videos, key=lambda v: v["f"])}
+        videos = [vmap[f] for f in sorted(vmap)]
+        clip = {"name": name, "videos": videos}
         if first is None:
             first, newest = clip, modified
         if set(CAM_ORDER4).issubset(v["cam"] for v in videos):
@@ -7334,6 +7518,20 @@ def recording_action(body):
             locked = body.get("locked")
             if not isinstance(locked, bool):
                 raise ValueError("锁定参数错误")
+            if locked and cat in ("SentryClips", "SavedClips"):
+                # 锁定仍在镜像中未归档的事件时, 先落盘到归档区确保不被车机循环覆盖
+                for item in names:
+                    evdir = os.path.join(ARCHIVE, cat, item)
+                    img_files = IMAGE_INDEX.get_event_files(cat, item)
+                    meta_entry = IMAGE_INDEX.get_event_meta_entry(cat, item)
+                    for fname, entry in img_files.items():
+                        dest = os.path.join(evdir, fname)
+                        if not os.path.isfile(dest):
+                            IMAGE_INDEX.copy_to_file(entry, dest)
+                    if meta_entry is not None:
+                        mdest = os.path.join(evdir, "event.json")
+                        if not os.path.isfile(mdest):
+                            IMAGE_INDEX.copy_to_file(meta_entry, mdest)
             locks = locks | keys if locked else locks - keys
             storage_allocation.save(sorted(locks), os.path.join(ARCHIVE, ".recording-locks.json"))
             return dict(ok=True, locked=locked, msg="已锁定" if locked else "已解锁")
@@ -7352,9 +7550,11 @@ def recording_action(body):
                         raise OSError("无法保存删除状态")
                 removing = True
                 for path in paths:
-                    shutil.rmtree(path)
+                    if os.path.isdir(path):
+                        shutil.rmtree(path)
                     done += 1
-                storage_allocation.sync_directory(os.path.join(ARCHIVE, cat))
+                if os.path.isdir(os.path.join(ARCHIVE, cat)):
+                    storage_allocation.sync_directory(os.path.join(ARCHIVE, cat))
                 return dict(ok=True, done=done, msg="已删除")
             except OSError:
                 return dict(ok=False, done=done, msg="删除未完成，请刷新后重试")
@@ -7638,15 +7838,15 @@ def _export_variant(fp, quality):
 
 
 def serve_file(self, fp, head_only=False):
-    """流式发送文件 (支持 Range / HEAD), 用于下载"""
-    fn = os.path.basename(fp)
+    """流式发送文件 (支持 Range / HEAD), 兼容归档文件与直读镜像条目"""
+    fn = _media_basename(fp)
     ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else ""
     ct = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp",
           "css": "text/css", "html": "text/html", "htm": "text/html", "txt": "text/plain",
           "json": "application/json", "pdf": "application/pdf", "svg": "image/svg+xml",
           "mp4": "video/mp4", "mp3": "audio/mpeg", "wav": "audio/wav"}.get(ext, "application/octet-stream")
     try:
-        size = os.path.getsize(fp)
+        size = _media_size(fp)
     except OSError:
         self._send(404, b"not found")
         return
@@ -7664,21 +7864,28 @@ def serve_file(self, fp, head_only=False):
     else:
         start, end = 0, size - 1
     length = max(0, end - start + 1)
-    self.send_response(206 if rb else 200)
-    self.send_header("Content-Type", ct)
-    self.send_header("Content-Length", str(length))
-    self.send_header("Accept-Ranges", "bytes")
-    self.send_header("Content-Disposition", 'attachment; filename="%s"' % urllib.parse.quote(fn))
-    if rb:
-        self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
-    self.end_headers()
-    if head_only:
-        return
-    with open(fp, "rb") as f:
-        f.seek(start)
+    stream = None
+    if not head_only:
+        try:
+            stream = _open_media(fp)
+        except OSError:
+            self._send(404, b"not found")
+            return
+    try:
+        self.send_response(206 if rb else 200)
+        self.send_header("Content-Type", ct)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Disposition", 'attachment; filename="%s"' % urllib.parse.quote(fn))
+        if rb:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        self.end_headers()
+        if head_only:
+            return
+        stream.seek(start)
         remain = length
         while remain > 0:
-            chunk = f.read(min(65536, remain))
+            chunk = stream.read(min(65536, remain))
             if not chunk:
                 break
             try:
@@ -7686,6 +7893,9 @@ def serve_file(self, fp, head_only=False):
             except (BrokenPipeError, ConnectionResetError):
                 return
             remain -= len(chunk)
+    finally:
+        if stream is not None:
+            stream.close()
 
 
 LIVE_SCRIPT = "tesla-live-sync.py"
@@ -7724,6 +7934,7 @@ def listen_live_ready():
                         continue
                 except (ValueError, TypeError, KeyError, OverflowError):
                     continue
+                IMAGE_INDEX.invalidate()
                 with _live_ready:
                     if _live_ready_notice is None or clip > _live_ready_notice[0]:
                         _live_ready_notice = (clip, ready_at)
@@ -8020,7 +8231,7 @@ def live_status():
             f.seek(max(0, st.st_size - 2048))
             lines = [l for l in f.read().decode("utf-8", "replace").splitlines() if l.strip()]
         for line in reversed(lines):
-            if "已同步" in line:
+            if "已同步" in line or "实时片段就绪" in line:
                 last = line.split("] ", 1)[-1]
                 break
         if not last and lines:
@@ -8058,10 +8269,10 @@ def thumb_file(fp, ss_t=1.0):
     """抽指定秒数那一帧并缓存在 eMMC, 返回 jpg 路径; 抽不出来返回 None。
     列表缩略图 (/thumb) 和飞书推送封面共用。"""
     try:
-        st = os.stat(fp)
+        ident, sz, _mtime_ns, mtime = _media_stat_key(fp)
     except OSError:
         return None
-    key = hashlib.md5(("%s|%d|%d|%g" % (fp, st.st_size, int(st.st_mtime), ss_t)).encode()).hexdigest()
+    key = hashlib.md5(("%s|%d|%d|%g" % (ident, sz, int(mtime), ss_t)).encode()).hexdigest()
     out = os.path.join(THUMB_DIR, key + ".jpg")
     try:                               # 0 字节是上次 ffmpeg 失败留下的残骸, 视为无效缓存
         if os.path.getsize(out) == 0:
@@ -8080,13 +8291,17 @@ def thumb_file(fp, ss_t=1.0):
     try:
         if os.path.isfile(out):
             return out
+        try:
+            inp = ffmpeg_input_for(fp)
+        except OSError:
+            return None
         # 指定秒数可能落在片段末尾之外(触发帧偏移略超时长), 逐级回落
         for ss in ("%.1f" % ss_t, "1", "0"):
             try:
                 if os.path.exists(tmp):
                     os.remove(tmp)
                 subprocess.run([FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y",
-                                "-ss", ss, "-i", fp, "-frames:v", "1",
+                                "-ss", ss, "-i", inp, "-frames:v", "1",
                                 "-vf", "scale=%d:-2" % THUMB_W, "-q:v", "7", tmp],
                                capture_output=True, timeout=30)
                 if os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
@@ -8321,6 +8536,7 @@ def storage_start_resize(body):
                         recovery = getattr(exc, 'needs_recovery', False)
                         raise
                     finally:
+                        IMAGE_INDEX.invalidate()
                         if not recovery:
                             _release_usb_flock()
                 with _storage_job_lock:
@@ -8430,8 +8646,14 @@ class DriveArchive:
         except FileNotFoundError:
             pruned = set()
         os.makedirs(retained, exist_ok=True)
-        names = sorted(n for n in os.listdir(recent)
+        img_recent = IMAGE_INDEX.list_category("RecentClips")
+        name_set = set(n for n in img_recent
                        if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", n) and _ev_dt(n))
+        if os.path.isdir(recent):
+            for n in os.listdir(recent):
+                if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", n) and _ev_dt(n):
+                    name_set.add(n)
+        names = sorted(name_set)
         previous = (None, None, None)
         seed = max((name for name in self.records if not names or name < names[0]), default=None)
         records = {seed: self.records[seed]} if seed else {}
@@ -8442,49 +8664,83 @@ class DriveArchive:
         full = False
         for name in names:
             files = [os.path.join(recent, name, "%s-%s.mp4" % (name, cam)) for cam in DRIVE_CAMERAS]
+            stats = None
+            from_image = False
             try:
-                stats = [os.stat(p) for p in files]
+                cand_stats = [os.stat(p) for p in files]
+                if all(stat.S_ISREG(st.st_mode) and st.st_size > 0 for st in cand_stats):
+                    stats = cand_stats
             except FileNotFoundError:
-                continue
-            if not all(stat.S_ISREG(st.st_mode) and st.st_size > 0 for st in stats):
-                continue
-            signature = [[st.st_mtime_ns, st.st_size] for st in stats]
+                stats = None
+            if stats is not None:
+                signature = [[st.st_mtime_ns, st.st_size] for st in stats]
+                front_src = files[0]
+                size = sum(st.st_size for st in stats)
+            else:
+                img_ev = img_recent.get(name)
+                if not img_ev:
+                    continue
+                vids = img_ev["videos"]
+                entries = [vids.get("%s-%s.mp4" % (name, cam)) for cam in DRIVE_CAMERAS]
+                if not all(e is not None and e.size > 0 for e in entries):
+                    continue
+                from_image = True
+                signature = [["img", e.vol_id, e.first_cluster, e.size, e.mtime] for e in entries]
+                front_src = entries[0]
+                size = sum(e.size for e in entries)
             cached = self.records.get(name)
             if cached and cached["files"] == signature:
                 duration, gears = cached["info"]
             else:
-                duration, gears = drive_clip_gears(files[0])
+                duration, gears = drive_clip_gears(front_src)
             start = (_ev_dt(name) - datetime.datetime(1970, 1, 1)).total_seconds()
             kind, previous = drive_classify(start, duration, gears, previous)
             records[name] = {"files": signature, "info": [duration, gears], "end": list(previous), "kind": kind}
             if (kind != "drive" or "DriveClips/" + name in pruned
                     or os.path.exists(os.path.join(retained, name))):
                 continue
-            size = sum(st.st_size for st in stats)
             if size > DRIVE_MAX_GB * (1 << 30):
                 full = True
                 continue
-            staging = tempfile.mkdtemp(dir=ARCHIVE, prefix=".drive-link-")
-            try:
-                for p in files:
-                    target = os.path.join(staging, os.path.basename(p))
-                    os.link(p, target)
-                for p, source_stat in zip(files, stats):
-                    target = os.path.join(staging, os.path.basename(p))
-                    linked_stat = os.stat(target)
-                    if (not os.path.samestat(linked_stat, source_stat)
-                            or (linked_stat.st_size, linked_stat.st_mtime_ns)
-                            != (source_stat.st_size, source_stat.st_mtime_ns)):
-                        raise OSError("行车片段正在更新")
-                fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
+            if from_image:
+                avail_mb = free_mb(ARCHIVE)
+                if 0 <= avail_mb < FREE_MIN_MB:
+                    continue
+                staging = tempfile.mkdtemp(dir=ARCHIVE, prefix=".drive-copy-")
                 try:
-                    os.fsync(fd)
+                    for entry in entries:
+                        IMAGE_INDEX.copy_to_file(entry, os.path.join(staging, entry.name))
+                    fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                    os.rename(staging, os.path.join(retained, name))
                 finally:
-                    os.close(fd)
-                os.rename(staging, os.path.join(retained, name))
-            finally:
-                if os.path.isdir(staging):
-                    shutil.rmtree(staging)
+                    if os.path.isdir(staging):
+                        shutil.rmtree(staging)
+            else:
+                staging = tempfile.mkdtemp(dir=ARCHIVE, prefix=".drive-link-")
+                try:
+                    for p in files:
+                        target = os.path.join(staging, os.path.basename(p))
+                        os.link(p, target)
+                    for p, source_stat in zip(files, stats):
+                        target = os.path.join(staging, os.path.basename(p))
+                        linked_stat = os.stat(target)
+                        if (not os.path.samestat(linked_stat, source_stat)
+                                or (linked_stat.st_size, linked_stat.st_mtime_ns)
+                                != (source_stat.st_size, source_stat.st_mtime_ns)):
+                            raise OSError("行车片段正在更新")
+                    fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                    os.rename(staging, os.path.join(retained, name))
+                finally:
+                    if os.path.isdir(staging):
+                        shutil.rmtree(staging)
             used += size
             changed = True
         if changed:
@@ -8547,11 +8803,21 @@ def roll_recent():
         dt = _ev_dt(e)
         if dt:                       # 非时间戳命名的目录一律不动
             evs.append((dt, e))
-    if len(evs) < 2:
+    if not evs:
         return 0
     evs.sort()
-    # 以"最新片段"为锚点而不是当前时间: 车休眠/哨兵关闭期间没有新片段, 就不会被误清空
-    cutoff = evs[-1][0] - datetime.timedelta(minutes=RECENT_ROLL_MIN)
+    anchor = evs[-1][0]
+    img_newest = None
+    for e in IMAGE_INDEX.list_category("RecentClips"):
+        dt = _ev_dt(e)
+        if dt and (img_newest is None or dt > img_newest):
+            img_newest = dt
+    if img_newest and img_newest > anchor:
+        anchor = img_newest
+    elif len(evs) < 2:
+        return 0
+    # 以"最新片段"(归档与镜像取新者)为锚点: 直读模式下历史遗留归档副本也能按窗口平滑清空
+    cutoff = anchor - datetime.timedelta(minutes=RECENT_ROLL_MIN)
     n = 0
     for dt, e in evs:
         if dt < cutoff:
@@ -8589,6 +8855,7 @@ def _tombstone(cat, ev):
             f.write("%s/%s\n" % (cat, ev))
             f.flush()
             os.fsync(f.fileno())
+        _invalidate_pruned_cache()
         return True
     except OSError:
         return False
@@ -9307,7 +9574,7 @@ def _wm_ass(fp, ss, dur, meta, size=(1280, 720)):
     frames = tel.get("frames") or []      # 空列表 = 该片段没有遥测, 只画时间地点
     has_tel = bool(frames)
     try:
-        t0 = datetime.datetime.strptime(os.path.basename(fp)[:19], "%Y-%m-%d_%H-%M-%S")
+        t0 = datetime.datetime.strptime(_media_basename(fp)[:19], "%Y-%m-%d_%H-%M-%S")
     except ValueError:
         t0 = None
     loc = " · ".join(x for x in (meta.get("city") or "", meta.get("street") or "") if x).strip()
@@ -9494,8 +9761,9 @@ def _wm_ass(fp, ss, dur, meta, size=(1280, 720)):
         if not narrow:
             txt(a, b, "Wm", 4, num_right + int(round(6 * s)), yc, f_unit, C_SOFT, "km/h")
 
+    ident = fp.cache_id if _is_img(fp) else fp
     p = os.path.join(RES_DIR, "wm-%s.ass" % hashlib.md5(
-        ("%s|%d|%d|%dx%d|ap10|t%d" % (fp, int(ss), dur, W, H, len(frames))).encode()).hexdigest()[:16])
+        ("%s|%d|%d|%dx%d|ap10|t%d" % (ident, int(ss), dur, W, H, len(frames))).encode()).hexdigest()[:16])
     with open(p, "w", encoding="utf-8") as fo:
         fo.write("\n".join(lines) + "\n")
     return p
@@ -9930,12 +10198,12 @@ def notify_status():
 
 
 def _variant_path(fp, qv):
-    """清晰度缓存文件路径; 源文件一变 (size/mtime) 自然换 key, 不会拿旧缓存糊弄"""
+    """清晰度缓存文件路径; 源文件一变 (size/mtime/镜像簇) 自然换 key, 不会拿旧缓存糊弄"""
     try:
-        st = os.stat(fp)
+        ident, sz, _mtime_ns, mtime = _media_stat_key(fp)
     except OSError:
         return ""
-    key = hashlib.md5(("%s|%d|%d|%s|%s" % (fp, st.st_size, st.st_mtime, qv, RES_ENC_VER)).encode()).hexdigest()
+    key = hashlib.md5(("%s|%d|%d|%s|%s" % (ident, sz, mtime, qv, RES_ENC_VER)).encode()).hexdigest()
     return os.path.join(RES_DIR, key + ".mp4")
 
 
@@ -10025,6 +10293,8 @@ def preview_memory_available():
 
 def preview_event(key):
     fp, quality = key
+    if _is_img(fp):
+        return "%s/%s" % (fp.cat, fp.event), quality
     return os.path.dirname(fp), quality
 
 
@@ -10159,13 +10429,17 @@ def get_variant(fp, qv, slot=True, wanted=None, jobs=None):
             return out
         if not preview_memory_available():
             return fp
+        try:
+            inp = ffmpeg_input_for(fp)
+        except OSError:
+            return fp
         w, h, kbps = RES_SCALE[qv]
         tmp = out + ".%d_%d.tmp" % (os.getpid(), threading.get_ident())
         # 子进程把 oom_score_adj 调回正数 (父进程是 -300 会被继承), OOM 时优先杀转码而不是主服务
         cmd = ["sh", "-c",
                'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
                FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
-               "-filter_threads", "1", "-threads", "2", "-i", fp,
+               "-filter_threads", "1", "-threads", "2", "-i", inp,
                "-vf", "scale=%d:%d,fps=24" % (w, h),
                "-c:v", "libx264", "-threads:v", "2", "-preset", "superfast",
                "-b:v", "%dk" % kbps, "-maxrate", "%dk" % (kbps * 3 // 2),
@@ -10231,7 +10505,8 @@ def live_worker():
                 delay = 5 if not retry else 1
             elif not USER_TRANS[0] and preview_cores() and Q_SEM.acquire(blocking=False):
                 try:
-                    sentry = os.path.basename(os.path.dirname(os.path.dirname(key[0]))) == 'SentryClips'
+                    sentry = (key[0].cat == 'SentryClips') if _is_img(key[0]) else (
+                        os.path.basename(os.path.dirname(os.path.dirname(key[0]))) == 'SentryClips')
                     get_variant(*key, slot=False, wanted=lambda: key in live_keys() and not USER_TRANS[0],
                                 jobs=jobs if sentry else None)
                     if key not in jobs.stopped and not _variant_ready(*key):
@@ -10272,7 +10547,7 @@ def live_demand(body):
         name = playback_archive_name(path)
         if not name:
             return None
-        fp = safe_archive_path(name)
+        fp = resolve_media_url(path)
         if not fp or qv == 'orig':
             continue
         keys.append((fp, qv))
@@ -10342,9 +10617,13 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
     threads = "3" if cores >= 3 else "2"
     use_ultrafast = fast_hd or cores <= 2
     enc_flags = ["-preset", "ultrafast", "-tune", "zerolatency"] if use_ultrafast else ["-preset", "superfast"]
+    try:
+        inp = ffmpeg_input_for(fp)
+    except OSError:
+        return
     tmp = prefix + "%d-%d-%%d.tmp" % (os.getpid(), threading.get_ident())
     cmd = ["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
-           FFMPEG_BIN, "-nostdin", "-loglevel", "error", "-ss", str(index * seconds), "-threads", threads, "-i", fp,
+           FFMPEG_BIN, "-nostdin", "-loglevel", "error", "-ss", str(index * seconds), "-threads", threads, "-i", inp,
            "-frames:v", str(max(1, math.ceil(length * 24 - .0001))), "-map", "0:v:0", "-an", "-filter_threads", "1",
            "-vf", "setpts=PTS-STARTPTS,fps=24:start_time=0," + scale + ",tpad=stop_mode=clone:stop_duration=0.1",
            "-c:v", "libx264", "-pix_fmt", "yuv420p",
@@ -10387,7 +10666,7 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
     try:
         # Rotate across the big A76 cores (4..7) so heat stays distributed across thermal zones
         # while avoiding asymmetric big+little thread stalls.
-        cam = cam_of(os.path.basename(fp))
+        cam = cam_of(_media_basename(fp))
         camera_index = CAM_ORDER6.index(cam) if cam in CAM_ORDER6 else 0
         rot_pool = _BIG_CORE_ROTATIONS if cores >= 3 else _BIG_CORE_ROTATIONS_2
         preferred = rot_pool[(index + camera_index) % len(rot_pool)]
@@ -10783,9 +11062,12 @@ def prewarm_loop():
 
 
 def probe_duration(path):
+    if _is_img(path) and path.duration:
+        return float(path.duration)
     try:
+        inp = ffmpeg_input_for(path)
         out = subprocess.run([FFPROBE_BIN, "-v", "error", "-show_entries", "format=duration",
-                              "-of", "default=nw=1:nk=1", path],
+                              "-of", "default=nw=1:nk=1", inp],
                              capture_output=True, timeout=20).stdout.decode().strip()
         return float(out)
     except Exception:
@@ -10796,9 +11078,10 @@ def probe_size(path):
     """返回视频 (宽, 高); 失败返回 None。水印 ASS 的 PlayResX/PlayResY 必须等于输出尺寸,
     否则 libass 会按 帧宽/PlayResX 压缩 x 坐标而字号不变, 元素之间会互相压叠。"""
     try:
+        inp = ffmpeg_input_for(path)
         out = subprocess.run([FFPROBE_BIN, "-v", "error", "-select_streams", "v:0",
                               "-show_entries", "stream=width,height",
-                              "-of", "csv=s=x:p=0", path],
+                              "-of", "csv=s=x:p=0", inp],
                              capture_output=True, timeout=20).stdout.decode().strip()
         w, h = out.replace("\r", "").splitlines()[0].split("x")[:2]
         return int(w), int(h)
@@ -10809,9 +11092,10 @@ def probe_size(path):
 def probe_fps(path):
     """返回视频帧率 (float); 失败返回 0。原画导出时用来保留源帧率。"""
     try:
+        inp = ffmpeg_input_for(path)
         out = subprocess.run([FFPROBE_BIN, "-v", "error", "-select_streams", "v:0",
                               "-show_entries", "stream=r_frame_rate",
-                              "-of", "default=nw=1:nk=1", path],
+                              "-of", "default=nw=1:nk=1", inp],
                              capture_output=True, timeout=20).stdout.decode().strip()
         num, _, den = out.partition("/")
         v = float(num) / (float(den) if den else 1.0)
@@ -11007,7 +11291,7 @@ def _ffrun(cmd, timeout=900):
     return p.returncode, (err or b"").decode("utf-8", "ignore")[-300:]
 
 
-def _export_worker(job_id, paths, out_path, total, wm, q="720p"):
+def _export_worker(job_id, paths, out_path, total, wm, q="720p", meta=None):
     n = len(paths)
     tmpdir = os.path.join(STITCH_DIR, "ex-" + job_id.replace("/", "_"))
     os.makedirs(tmpdir, exist_ok=True)
@@ -11069,7 +11353,7 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p"):
                 vf = ("scale=%d:%d:force_original_aspect_ratio=increase,"
                       "crop=%d:%d,setsar=1,fps=%d" % (cw, ch, cw, ch, fps))
                 code, err = _ffrun([FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
-                                    "-threads", "2", "-i", fp, "-vf", vf, "-an",
+                                    "-threads", "2", "-i", ffmpeg_input_for(fp), "-vf", vf, "-an",
                                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
                                     "-threads", "2", "-y", sp], timeout=600)
                 if code != 0 or not os.path.isfile(sp):
@@ -11078,19 +11362,20 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p"):
                 small.append(sp)
                 setpct((i + 1) / float(n) * 70)
         else:
-            small = paths
+            small = [ffmpeg_input_for(paths[0])]
 
         ass = ""
         if wm:
             try:
-                meta = {}
-                try:
-                    with open(os.path.join(os.path.dirname(paths[0]), "event.json"),
-                              encoding="utf-8", errors="ignore") as f:
-                        meta = json.load(f) or {}
-                except Exception:
-                    meta = {}
-                ass = _wm_ass(paths[0], 0, probe_duration(paths[0]) or 0, meta,
+                ev_meta = dict(meta) if isinstance(meta, dict) else {}
+                if not ev_meta and isinstance(paths[0], str):
+                    try:
+                        with open(os.path.join(os.path.dirname(paths[0]), "event.json"),
+                                  encoding="utf-8", errors="ignore") as f:
+                            ev_meta = json.load(f) or {}
+                    except Exception:
+                        ev_meta = {}
+                ass = _wm_ass(paths[0], 0, probe_duration(paths[0]) or 0, ev_meta,
                               size=(OW, OH)) or ""
             except Exception:
                 ass = ""
@@ -11182,16 +11467,24 @@ def start_export(cat, name, cams, wm=True, q="720p", files=None):
     if wm and not _wm_font():
         return None, ("设备缺少中文字体, 水印烧不进去: 请先点「安装字体」(约 17MB) 再导出, "
                       "或取消勾选水印直接导出视频")
+    if cat not in CATS or safe_name(name) != name or name in (".", ".."):
+        return None, "事件不存在"
     evdir = safe_archive_dir(os.path.join(ARCHIVE, cat, name))
-    if not evdir or not os.path.isdir(evdir):
+    avail_names = set()
+    if evdir and os.path.isdir(evdir):
+        for f in os.listdir(evdir):
+            if f.lower().endswith(".mp4") and safe_name(f) == f:
+                avail_names.add(f)
+    if cat in image_media.CATS and not (
+            cat in ("SentryClips", "SavedClips") and ("%s/%s" % (cat, name)) in _pruned_events()):
+        avail_names.update(IMAGE_INDEX.get_event_files(cat, name).keys())
+    if not avail_names:
         return None, "事件不存在"
     if isinstance(files, list) and files:
         picked = []
         for f in files:
             b = safe_name(str(f))
-            if not b or not b.lower().endswith(".mp4"):
-                continue
-            if not os.path.isfile(os.path.join(evdir, b)):
+            if not b or not b.lower().endswith(".mp4") or b not in avail_names:
                 continue
             if cams and cam_of(b) not in cams:
                 continue
@@ -11199,8 +11492,7 @@ def start_export(cat, name, cams, wm=True, q="720p", files=None):
                 picked.append(b)
         files = order_files(picked) if picked else []
     else:
-        files = [f for f in os.listdir(evdir) if f.lower().endswith(".mp4")]
-        files = latest_group(files)
+        files = latest_group(sorted(avail_names))
         if cams:
             files = [f for f in files if cam_of(f) in cams]
         files = order_files(files)
@@ -11213,7 +11505,18 @@ def start_export(cat, name, cams, wm=True, q="720p", files=None):
     avail = mem_available_mb()
     if 0 < avail < 260:
         return None, "设备可用内存不足(%dMB), 稍后再试" % avail
-    paths = [os.path.join(evdir, f) for f in files]
+    paths = [resolve_media_source(cat, name, f) for f in files]
+    if not all(paths):
+        return None, "片段已失效, 请刷新后重试"
+    meta = {}
+    if evdir and os.path.isfile(os.path.join(evdir, "event.json")):
+        try:
+            with open(os.path.join(evdir, "event.json"), encoding="utf-8", errors="ignore") as jf:
+                meta = json.load(jf) or {}
+        except Exception:
+            meta = {}
+    elif cat in image_media.CATS:
+        meta = IMAGE_INDEX.get_event_meta(cat, name)
     os.makedirs(STITCH_DIR, exist_ok=True)
     now = time.time()
     for old in os.listdir(STITCH_DIR):
@@ -11228,7 +11531,7 @@ def start_export(cat, name, cams, wm=True, q="720p", files=None):
     total = probe_duration(paths[0]) or 60
     job = {"state": "running", "pct": 0, "path": None, "size": 0,
            "name": "%s_%d路.mp4" % (name, len(files))}
-    return _queue_stitch_job(job_id, job, _export_worker, (paths, out_path, total, bool(wm), q), busy_message)
+    return _queue_stitch_job(job_id, job, _export_worker, (paths, out_path, total, bool(wm), q, meta), busy_message)
 
 
 # ---------- 行车遥测: 解码视频 SEI 里的 SeiMetadata protobuf ----------
@@ -11296,10 +11599,37 @@ def _strip_emulation(b):
 
 def _mp4_video_samples(fp, max_samples=4000, with_duration=False, with_timing=False):
     """解析 moov, 返回 [(offset, size), ...] 与 lenSize; 失败返回 None"""
-    with open(fp, "rb") as f:
-        d = f.read(4096)
+    with _open_media(fp) as f:
         f.seek(0, 2)
         fsize = f.tell()
+        pos = 0
+        moov_rng = None
+        while pos + 8 <= fsize:
+            f.seek(pos)
+            hdr = f.read(8)
+            if len(hdr) < 8:
+                break
+            size = struct.unpack(">I", hdr[:4])[0]
+            typ = hdr[4:8]
+            hsz = 8
+            if size == 1:
+                ext = f.read(8)
+                if len(ext) < 8:
+                    break
+                size = struct.unpack(">Q", ext)[0]
+                hsz = 16
+            elif size == 0:
+                size = fsize - pos
+            if size < hsz:
+                break
+            if typ == b"moov":
+                moov_rng = (pos + hsz, pos + size)
+                break
+            pos += size
+        if not moov_rng:
+            return None
+        f.seek(moov_rng[0])
+        moov = f.read(moov_rng[1] - moov_rng[0])
 
     def boxes(buf, start, end):
         out = []
@@ -11320,35 +11650,6 @@ def _mp4_video_samples(fp, max_samples=4000, with_duration=False, with_timing=Fa
             out.append((typ, i + hdr, i + size))
             i += size
         return out
-
-    # moov 可能在文件尾, 先定位
-    with open(fp, "rb") as f:
-        pos = 0
-        moov_rng = None
-        while pos + 8 <= fsize:
-            f.seek(pos)
-            hdr = f.read(8)
-            if len(hdr) < 8:
-                break
-            size = struct.unpack(">I", hdr[:4])[0]
-            typ = hdr[4:8]
-            hsz = 8
-            if size == 1:
-                size = struct.unpack(">Q", f.read(8))[0]
-                hsz = 16
-            elif size == 0:
-                size = fsize - pos
-            if size < hsz:
-                break
-            if typ == b"moov":
-                moov_rng = (pos + hsz, pos + size)
-                break
-            pos += size
-    if not moov_rng:
-        return None
-    with open(fp, "rb") as f:
-        f.seek(moov_rng[0])
-        moov = f.read(moov_rng[1] - moov_rng[0])
     mv_s, mv_e = 0, len(moov)
 
     def find1(name, s, e):
@@ -11478,7 +11779,7 @@ def clip_continuity(path, size, mtime_ns):
         if len(offsets) < 8:
             return None
         edges = []
-        with open(path, "rb") as stream:
+        with _open_media(path) as stream:
             for indexes in (range(min(32, len(offsets))), range(max(0, len(offsets) - 32), len(offsets))):
                 sequences = []
                 for index in indexes:
@@ -11532,7 +11833,7 @@ def drive_clip_gears(path):
             return duration or 60, gears
         stride = max(1, int(len(offsets) / duration / 4))
         indexes = list(range(0, len(offsets) - 1, stride)) + [len(offsets) - 1]
-        with open(path, "rb") as stream:
+        with _open_media(path) as stream:
             for i in indexes:
                 start, size = offsets[i]
                 stop = start + size
@@ -11580,14 +11881,14 @@ def parse_telemetry(fp, stride=3):
     if not r:
         return None
     offs, len_size = r
-    dur = probe_duration(fp)
+    dur = media_duration(fp) or probe_duration(fp)
     if not dur or len(offs) < 2:
         return None
     fps = len(offs) / float(dur)
-    fsize = os.path.getsize(fp)
+    fsize = _media_size(fp)
     frames = []
     gear_map = {0: "P", 1: "D", 2: "R", 3: "N"}
-    with open(fp, "rb") as f, TEL_SEM:
+    with _open_media(fp) as f, TEL_SEM:
         for k in range(0, len(offs), stride):
             o, ln = offs[k]
             if o + ln > fsize:
@@ -11639,10 +11940,10 @@ def parse_telemetry(fp, stride=3):
 def telemetry_cached(fp):
     os.makedirs(TEL_DIR, exist_ok=True)
     try:
-        st = os.stat(fp)
+        ident, sz, mtime_ns, _mtime = _media_stat_key(fp)
     except OSError:
         return None
-    key = hashlib.md5(("%s|%d|%d" % (fp, st.st_mtime_ns, st.st_size)).encode()).hexdigest()
+    key = hashlib.md5(("%s|%d|%d" % (ident, mtime_ns, sz)).encode()).hexdigest()
     cache = os.path.join(TEL_DIR, key + ".json")
     if os.path.isfile(cache):
         try:
@@ -11908,14 +12209,13 @@ class Handler(BaseHTTPRequestHandler):
         quality = query.get("q", [""])[0]
         if not name or quality not in RES_SCALE:
             return self._send(400, b"invalid preview", "text/plain")
-        fp = safe_archive_path(name)
+        fp = resolve_media_url(url)
         if not fp:
             return self._send(404, b"missing", "text/plain")
         try:
-            st = os.stat(fp)
-        except FileNotFoundError:
+            duration = media_duration(fp)
+        except OSError:
             return self._send(404, b"missing", "text/plain")
-        duration = movie_duration(fp, st.st_size, st.st_mtime_ns)
         if not duration or not 0 < duration <= 3600:
             return self._send(422, b"invalid duration", "text/plain")
         seconds = PREVIEW_PART_SECONDS
@@ -12200,9 +12500,71 @@ class Handler(BaseHTTPRequestHandler):
                 fields[nm.group(1)] = data.decode("utf-8", "replace").strip()
         return file_fn, file_data, fields
 
+    def _serve_internal_img(self, head_only=False):
+        """仅限本机回环的碎片镜像直读代理 (供 ffmpeg/ffprobe 读非连续簇文件, 不占 MEDIA_SEM)。"""
+        peer = self.client_address[0] if self.client_address else ""
+        if peer not in ("127.0.0.1", "::1"):
+            return self._send(403, b"" if head_only else b"forbidden", "text/plain")
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        tok = query.get("tok", [""])[0]
+        if not tok or not hmac.compare_digest(tok, INTERNAL_IMG_TOKEN):
+            return self._send(403, b"" if head_only else b"forbidden", "text/plain")
+        cat = query.get("cat", [""])[0]
+        ev = query.get("ev", [""])[0]
+        fn = query.get("f", [""])[0]
+        if (cat not in image_media.CATS or safe_name(ev) != ev or ev in (".", "..")
+                or safe_name(fn) != fn or fn in (".", "..")):
+            return self._send(400, b"" if head_only else b"bad request", "text/plain")
+        entry = IMAGE_INDEX.get_file(cat, ev, fn)
+        if entry is None or not IMAGE_INDEX.verify_entry(entry):
+            return self._send(404, b"" if head_only else b"not found", "text/plain")
+        size = entry.size
+        rb = _range_bounds(self.headers.get("Range"), size)
+        if rb in ("BAD", "UNSAT"):
+            self.send_response(416 if rb == "UNSAT" else 400)
+            if rb == "UNSAT":
+                self.send_header("Content-Range", "bytes */%d" % size)
+            self.send_header("Content-Length", "0")
+            self.send_header("Accept-Ranges", "bytes")
+            self.end_headers()
+            return
+        start, end = rb if rb else (0, size - 1)
+        length = max(0, end - start + 1)
+        stream = None
+        if not head_only:
+            try:
+                stream = image_media.ImageStream(entry)
+            except OSError:
+                return self._send(404, b"not found", "text/plain")
+        try:
+            self.send_response(206 if rb else 200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-store")
+            if rb:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+            self.end_headers()
+            if head_only:
+                return
+            stream.seek(start)
+            remain = length
+            while remain > 0:
+                chunk = stream.read(min(65536, remain))
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    return
+                remain -= len(chunk)
+        finally:
+            if stream is not None:
+                stream.close()
+
     def _serve_archive_download(self, head_only=False):
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-        fp = safe_archive_path(query.get("path", [""])[0])
+        fp = resolve_archive_media(query.get("path", [""])[0])
         if not fp:
             return self._send(404, b"" if head_only else b"not found", "text/plain")
         out = _export_variant(fp, query.get("q", [""])[0])
@@ -12215,18 +12577,28 @@ class Handler(BaseHTTPRequestHandler):
         if not route:
             return self._send(404, b"" if head_only else b"not found", "text/plain")
         cat, event = route.groups()
+        if cat not in CATS or safe_name(event) != event or event in (".", ".."):
+            return self._send(404, b"" if head_only else b"not found", "text/plain")
         archive_event = os.path.join(ARCHIVE, cat, event)
         evdir = safe_archive_dir(archive_event)
-        if not evdir or not os.path.isdir(evdir):
+        name_set = set()
+        if evdir and os.path.isdir(evdir):
+            try:
+                for f in os.listdir(evdir):
+                    if f.lower().endswith(".mp4") and safe_name(f) == f:
+                        name_set.add(f)
+            except FileNotFoundError:
+                pass
+        if cat in image_media.CATS and not (
+                cat in ("SentryClips", "SavedClips") and ("%s/%s" % (cat, event)) in _pruned_events()):
+            name_set.update(IMAGE_INDEX.get_event_files(cat, event).keys())
+        if not name_set:
             return self._send(404, b"" if head_only else b"not found", "text/plain")
 
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
         cams = [c.strip() for c in query.get("cams", [""])[0].split(",") if c.strip()]
         quality = query.get("q", [""])[0]
-        try:
-            filenames = sorted(f for f in os.listdir(evdir) if f.lower().endswith(".mp4"))
-        except FileNotFoundError:
-            return self._send(404, b"" if head_only else b"not found", "text/plain")
+        filenames = sorted(name_set)
         if "clip" in query:
             clip = query["clip"][0]
             filenames = [f for f in filenames if clip_key(f) == clip]
@@ -12238,7 +12610,7 @@ class Handler(BaseHTTPRequestHandler):
 
         files = []
         for name in filenames:
-            fp = safe_archive_path(os.path.join(archive_event, name))
+            fp = resolve_media_source(cat, event, name)
             if not fp:
                 return self._send(404, b"" if head_only else b"not found", "text/plain")
             out = _export_variant(fp, quality)
@@ -12258,11 +12630,23 @@ class Handler(BaseHTTPRequestHandler):
         metadata = safe_archive_path(os.path.join(archive_event, "event.json"))
         if metadata:
             files.append((metadata, event + "/event.json"))
+        elif cat in image_media.CATS:
+            meta_entry = IMAGE_INDEX.get_event_meta_entry(cat, event)
+            if meta_entry is not None and IMAGE_INDEX.verify_entry(meta_entry):
+                files.append((meta_entry, event + "/event.json"))
         with tempfile.TemporaryFile() as tmp:
             try:
                 with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as archive:
                     for fp, name in files:
-                        archive.write(fp, arcname=name)
+                        if _is_img(fp):
+                            with _open_media(fp) as src, archive.open(name, "w") as dst:
+                                while True:
+                                    chunk = src.read(262144)
+                                    if not chunk:
+                                        break
+                                    dst.write(chunk)
+                        else:
+                            archive.write(fp, arcname=name)
             except FileNotFoundError:
                 return self._send(404, b"not found", "text/plain")
             size = tmp.tell()
@@ -12287,9 +12671,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header(k, v)
             self.end_headers()
 
+        path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        if path == "/internal/img":
+            self._serve_internal_img(head_only=True)
+            return
         if not self._gate():
             return
-        path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
         if self._viewer_text(path):
             return
         if path == "/dl":
@@ -12297,8 +12684,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         m = re.match(r"^/media/([\w-]+)/([\w\-. ]+)/([\w\-. ]+)$", path)
         if m:
-            fp = os.path.normpath(os.path.join(ARCHIVE, m.group(1), m.group(2), m.group(3)))
-            if not fp.startswith(ARCHIVE) or not os.path.isfile(fp):
+            fp = resolve_media_source(m.group(1), m.group(2), m.group(3))
+            if not fp:
                 hdr_only(404)
                 return
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -12309,7 +12696,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 fp = _variant_path(fp, quality)
             try:
-                size = str(os.path.getsize(fp))
+                size = str(_media_size(fp))
             except OSError:
                 hdr_only(404)
                 return
@@ -12326,6 +12713,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        if path == "/internal/img":
+            self._serve_internal_img(head_only=False)
+            return
         if path == "/login":
             if not AUTH_ON:
                 self.send_response(302)
@@ -12480,12 +12870,13 @@ class Handler(BaseHTTPRequestHandler):
                 pass  # A seek or camera change cancels the obsolete HTTP response.
         elif path == "/api/playback-source":
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            name = playback_archive_name(query.get("file", [""])[0])
+            url = query.get("file", [""])[0]
+            name = playback_archive_name(url)
             quality = query.get("q", [""])[0]
             if not name or quality not in RES_SCALE:
                 self._json({"state": "missing"}, 400)
                 return
-            fp = safe_archive_path(name)
+            fp = resolve_media_url(url)
             if not fp:
                 self._json({"state": "missing"}, 404)
                 return
@@ -12507,8 +12898,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/telemetry":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             p = q.get("path", [""])[0]
-            fp = safe_archive_dir(p) if p else None
-            if not fp or not os.path.isfile(fp):
+            fp = resolve_archive_media(p) if p else None
+            if not fp:
                 self._json({"ok": False, "reason": "bad-path"}, 404)
                 return
             tel = telemetry_cached(fp)
@@ -12643,8 +13034,8 @@ class Handler(BaseHTTPRequestHandler):
             if not m:
                 self._send(404, b"not found")
                 return
-            fp = os.path.normpath(os.path.join(ARCHIVE, m.group(1), m.group(2), m.group(3)))
-            if not fp.startswith(ARCHIVE) or not os.path.isfile(fp):
+            fp = resolve_media_source(m.group(1), m.group(2), m.group(3))
+            if not fp:
                 self._send(404, b"not found")
                 return
             # 清晰度: ?q=360p/480p/720p 时返回按需转码的缓存副本 (失败回退原文件)
@@ -12660,7 +13051,7 @@ class Handler(BaseHTTPRequestHandler):
             elif qv in RES_SCALE and qv != "orig":
                 if _variant_ready(fp, qv):
                     fp = _variant_path(fp, qv)
-                elif "exact" in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query):
+                elif "exact" in params:
                     self._send(409, b"preview unavailable")
                     return
                 else:
@@ -12678,7 +13069,11 @@ class Handler(BaseHTTPRequestHandler):
                         variant_note = "alt:" + alt
                     else:
                         variant_note = "orig"      # 一档都没有, 才回退原画
-            size = os.path.getsize(fp)
+            try:
+                size = _media_size(fp)
+            except OSError:
+                self._send(404, b"not found")
+                return
             rng = self.headers.get("Range")
             if rng:
                 # 支持三种形式: bytes=a-b / bytes=a- / bytes=-n (尾部 n 字节)
@@ -12712,7 +13107,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(503, b"busy")
                 return
             MEDIA_ACTIVE[0] += 1
+            stream = None
             try:
+                try:
+                    stream = _open_media(fp)
+                except OSError:
+                    self._send(404, b"not found")
+                    return
                 self.send_response(206 if rng else 200)
                 self.send_header("Content-Type", "video/mp4")
                 self.send_header("Content-Length", str(length))
@@ -12737,55 +13138,56 @@ class Handler(BaseHTTPRequestHandler):
                     pass
                 watch = playback_watch(params)
                 peer_dead = False
-                with open(fp, "rb") as f:
-                    f.seek(start)
-                    remain = length
-                    now = time.monotonic()
-                    deadline = now + 300
-                    last_write = now
-                    while remain > 0:
-                        chunk = f.read(min(65536, remain))
-                        if not chunk:
-                            break
-                        view = memoryview(chunk)
-                        sent = 0
-                        while sent < len(view):
-                            try:
-                                r, w, _ = select.select([self.connection], [self.connection], [], 1.0)
-                                if r:
-                                    if not self.connection.recv(1, socket.MSG_PEEK):
-                                        peer_dead = True     # 对端 FIN
-                                        break
-                            except (ConnectionResetError, OSError):
-                                peer_dead = True
-                                break
-                            now = time.monotonic()
-                            stall_limit = 10.0 if MEDIA_ACTIVE[0] >= 12 else 25.0
-                            if not w:
-                                if now - last_write > stall_limit or now > deadline:
-                                    peer_dead = True
+                stream.seek(start)
+                remain = length
+                now = time.monotonic()
+                deadline = now + 300
+                last_write = now
+                while remain > 0:
+                    chunk = stream.read(min(65536, remain))
+                    if not chunk:
+                        break
+                    view = memoryview(chunk)
+                    sent = 0
+                    while sent < len(view):
+                        try:
+                            r, w, _ = select.select([self.connection], [self.connection], [], 1.0)
+                            if r:
+                                if not self.connection.recv(1, socket.MSG_PEEK):
+                                    peer_dead = True     # 对端 FIN
                                     break
-                                continue
-                            try:
-                                n = self.connection.send(view[sent:])
-                            except (BrokenPipeError, ConnectionResetError, socket.timeout, TimeoutError, OSError):
-                                peer_dead = True
-                                break
-                            if n <= 0:
-                                peer_dead = True
-                                break
-                            sent += n
-                            last_write = time.monotonic()
-                            if watch:
-                                playback_bytes(watch, n)
-                        if peer_dead:
+                        except (ConnectionResetError, OSError):
+                            peer_dead = True
                             break
-                        remain -= sent
-                        if time.monotonic() > deadline:
-                            break     # 链路太慢, 交还线程给别的请求
+                        now = time.monotonic()
+                        stall_limit = 10.0 if MEDIA_ACTIVE[0] >= 12 else 25.0
+                        if not w:
+                            if now - last_write > stall_limit or now > deadline:
+                                peer_dead = True
+                                break
+                            continue
+                        try:
+                            n = self.connection.send(view[sent:])
+                        except (BrokenPipeError, ConnectionResetError, socket.timeout, TimeoutError, OSError):
+                            peer_dead = True
+                            break
+                        if n <= 0:
+                            peer_dead = True
+                            break
+                        sent += n
+                        last_write = time.monotonic()
+                        if watch:
+                            playback_bytes(watch, n)
+                    if peer_dead:
+                        break
+                    remain -= sent
+                    if time.monotonic() > deadline:
+                        break     # 链路太慢, 交还线程给别的请求
             except (BrokenPipeError, ConnectionResetError):
                 pass
             finally:
+                if stream is not None:
+                    stream.close()
                 MEDIA_ACTIVE[0] = max(0, MEDIA_ACTIVE[0] - 1)
                 MEDIA_SEM.release()
 
@@ -12826,24 +13228,14 @@ class Handler(BaseHTTPRequestHandler):
             _live_ready_slots.release()
 
     def _serve_thumb(self, path):
-        """列表缩略图: 用 ffmpeg 抽指定秒数一帧 (?t=秒, 默认 1), 结果按 (路径+大小+mtime+t) 哈希缓存在 eMMC"""
+        """列表缩略图: 用 ffmpeg 抽指定秒数一帧 (?t=秒, 默认 1), 结果按 (路径/镜像标识+大小+mtime+t) 哈希缓存在 eMMC"""
         parts = path[len("/thumb/"):].split("/")
         if len(parts) != 3:
             self._send(404, b"not found")
             return
         cat, name, fn = [urllib.parse.unquote(p) for p in parts]
-        evdir = safe_archive_dir(os.path.join(ARCHIVE, cat, name))
-        fn = safe_name(fn)
-        if not evdir or not fn:
-            self._send(404, b"not found")
-            return
-        fp = os.path.join(evdir, fn)
-        if not os.path.isfile(fp):
-            self._send(404, b"not found")
-            return
-        try:
-            st = os.stat(fp)
-        except OSError:
+        fp = resolve_media_source(cat, name, fn)
+        if not fp:
             self._send(404, b"not found")
             return
         try:
@@ -12949,22 +13341,17 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(p, str):
                         skipped += 1
                         continue
-                    # 前端发来的是媒体 URL /media/{cat}/{name}/{file}, 归一映射回归档路径
-                    fp = urllib.parse.unquote(p).split("?")[0]
-                    if fp.startswith("/media/"):
-                        fp = fp[len("/media"):]          # -> /SentryClips/...
-                    fp = os.path.normpath(fp)
-                    if not fp.startswith(ARCHIVE + os.sep):
-                        fp = os.path.normpath(os.path.join(ARCHIVE, fp.lstrip("/")))
-                    if not fp.startswith(ARCHIVE + os.sep) or not fp.endswith(".mp4") \
-                            or not os.path.isfile(fp):
+                    # 前端发来的是媒体 URL /media/{cat}/{name}/{file} 或归档路径
+                    raw_p = urllib.parse.unquote(p).split("?")[0]
+                    fp = resolve_media_url(raw_p) if raw_p.startswith("/media/") else resolve_archive_media(raw_p)
+                    if not fp or not _media_basename(fp).lower().endswith(".mp4"):
                         skipped += 1
                         continue
                     # 预转白名单: 只有哨兵 / 手动保存。行车记录片段滚动淘汰, 预转的缓存
                     # 马上作废, 只会让设备持续满载转码; 在服务端兜住, 旧版页面缓存也拦得住。
                     # 注意: 只管「提前预转」, 用户真点开时 /media 的按需转码不受影响。
-                    rel = os.path.relpath(fp, ARCHIVE).replace(os.sep, "/")
-                    if not rel.startswith(("SentryClips/", "SavedClips/")):
+                    cat_name = fp.cat if _is_img(fp) else os.path.relpath(fp, ARCHIVE).replace(os.sep, "/").split("/", 1)[0]
+                    if cat_name not in ("SentryClips", "SavedClips"):
                         skipped += 1
                         continue
                     if _variant_ready(fp, qv):
@@ -13389,6 +13776,7 @@ class BoundedServer(ThreadingHTTPServer):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        _BOUND_PORT[0] = self.server_address[1]
         self._slots = threading.BoundedSemaphore(self.max_workers)
 
     def process_request(self, request, client_address):

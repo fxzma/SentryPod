@@ -1,5 +1,15 @@
 # 版本记录
 
+## 26.0.25 — 2026-11-26
+
+实现 B 形态「零拷贝直读镜像 + 后台异步事件归档」，消除最近 1 小时录像（`RecentClips`）向 TF 卡归档区的重复拷贝，并大幅降低实时预览就绪延迟：
+
+- **零拷贝直读模块**：新增 `image_media.py`，基于 `exfat_volume` 提供只读无挂载 exFAT 索引与随机流读取，兼容裸卷/MBR/GPT、自动过滤未写完片段（`vdl < size` 或缺 `moov`）、校验卷身份与 inode 变化并响应 U 盘管理/容量调整互斥。
+- **查看器全链路直读**：列表、时间轴、实时预览、`/media`（200/206 Range）、`/thumb`、分片转码预览、遥测 SEI 解析、单文件下载及 ZIP/水印导出均无缝融合归档与镜像源；连续文件走 FFmpeg `subfile:` 零拷贝，非连续碎片文件（`runs > 1`）走仅限本机回环且带随机令牌校验的 `/internal/img` 代理。
+- **同步与行车保留**：`tesla-live-sync.py` 默认不再拷贝 `RecentClips`（可用 `TSF_ARCHIVE_RECENT=1` 回退），四路 `moov` 写齐稳定 1 秒即触发实时预览通知，同时继续后台异步归档 `SentryClips`/`SavedClips`；`DriveArchive.review()` 直接从镜像解析 SEI 挡位，仅将确认的行车片段复制到 `DriveClips`；`roll_recent()` 以镜像最新片段为锚点平滑清理旧版遗留归档副本。安装包与 OTA sidecar 同步纳入 `image_media.py`。
+
+已在 F50 真机与真实 Chrome 浏览器完成验收：连续 6 个新录制分钟 1 秒级直读就绪且归档盘零拷贝写入，验证 `5.69 GiB` 偏移直读、真实 `runs=2` 碎片文件回环转码及五大入口回放全部通过。详见[验收记录](docs/VERIFY-26.0.25.md)。
+
 ## 26.0.24 — 2026-11-25
 
 修复车机格式化 U 盘后，在线同步因无法识别分区内的 exFAT 而反复退出的问题。
