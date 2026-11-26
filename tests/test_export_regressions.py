@@ -49,14 +49,25 @@ class ExportRegressionTest(unittest.TestCase):
         self.addCleanup(server_thread.join)
         self.addCleanup(self.server.shutdown)
 
-    def request(self, method, endpoint, **query):
+    def request(self, method, endpoint, body=None, headers=None, **query):
         if query:
             endpoint += "?" + urlencode(query)
         connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         try:
-            connection.request(method, endpoint)
+            connection.request(method, endpoint, body=body, headers=headers or {})
             response = connection.getresponse()
             return response.status, response.getheader("Content-Type"), response.read()
+        finally:
+            connection.close()
+
+    def request_full(self, method, endpoint, body=None, headers=None, **query):
+        if query:
+            endpoint += "?" + urlencode(query)
+        connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            connection.request(method, endpoint, body=body, headers=headers or {})
+            response = connection.getresponse()
+            return response.status, dict(response.getheaders()), response.read()
         finally:
             connection.close()
 
@@ -155,6 +166,163 @@ class ExportRegressionTest(unittest.TestCase):
         outcomes = [first_result, second_result]
         self.assertEqual(sum(job_id is not None for job_id, _ in outcomes), 1, outcomes)
         self.assertEqual(sum(job.get("state") == "running" for job in viewer.STITCH_JOBS.values()), 1)
+
+    def test_streaming_zip_head_length_matches_get_and_passes_crc(self):
+        status_h, headers_h, body_h = self.request_full("HEAD", self.zip_url, clip=self.first, cams="front,back")
+        self.assertEqual(status_h, 200)
+        self.assertEqual(body_h, b"")
+        expected_len = int(headers_h.get("Content-Length") or headers_h.get("content-length"))
+        status_g, headers_g, body_g = self.request_full("GET", self.zip_url, clip=self.first, cams="front,back")
+        self.assertEqual(status_g, 200)
+        self.assertEqual(len(body_g), expected_len)
+        self.assertEqual(int(headers_g.get("Content-Length") or headers_g.get("content-length")), len(body_g))
+        with ZipFile(io.BytesIO(body_g)) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertEqual(archive.read(f"{self.event}/{self.first}-front.mp4"),
+                             f"{self.first}-front.mp4".encode("ascii"))
+            self.assertEqual(archive.read(f"{self.event}/{self.first}-back.mp4"),
+                             f"{self.first}-back.mp4".encode("ascii"))
+
+    def test_burn_dl_supports_head_range_and_repeat_downloads(self):
+        out_file = self.root / "burned.mp4"
+        payload = b"0123456789abcdefghijklmnopqrstuvwxyz"
+        out_file.write_bytes(payload)
+        job_id = "test-job-dl"
+        with self.viewer.STITCH_LOCK:
+            self.viewer.STITCH_JOBS[job_id] = {
+                "state": "done", "pct": 100, "path": str(out_file),
+                "size": len(payload), "name": "clip_2路_30s.mp4",
+                "done_at": 1e12, "push_feishu": False,
+            }
+        try:
+            st_h, hdr_h, body_h = self.request_full("HEAD", "/api/export/burn/dl", id=job_id)
+            self.assertEqual(st_h, 200)
+            self.assertEqual(body_h, b"")
+            self.assertEqual(int(hdr_h.get("Content-Length") or hdr_h.get("content-length")), len(payload))
+            self.assertEqual((hdr_h.get("Accept-Ranges") or hdr_h.get("accept-ranges")), "bytes")
+
+            st_r, hdr_r, body_r = self.request_full(
+                "GET", "/api/export/burn/dl", headers={"Range": "bytes=4-13"}, id=job_id)
+            self.assertEqual(st_r, 206)
+            self.assertEqual(body_r, payload[4:14])
+            self.assertEqual(hdr_r.get("Content-Range") or hdr_r.get("content-range"), f"bytes 4-13/{len(payload)}")
+
+            st_1, _, body_1 = self.request_full("GET", "/api/export/burn/dl", id=job_id)
+            st_2, _, body_2 = self.request_full("GET", "/api/export/burn/dl", id=job_id)
+            self.assertEqual((st_1, body_1), (200, payload))
+            self.assertEqual((st_2, body_2), (200, payload))
+            self.assertTrue(out_file.is_file())
+        finally:
+            with self.viewer.STITCH_LOCK:
+                self.viewer.STITCH_JOBS.pop(job_id, None)
+
+    def test_cancel_export_endpoint_marks_cancelled_and_frees_slot(self):
+        import json as _json
+        job_id = "cancel-job-1"
+        cancel_ev = threading.Event()
+        with self.viewer.STITCH_LOCK:
+            self.viewer.STITCH_JOBS[job_id] = {
+                "state": "running", "pct": 25, "path": None,
+                "out_path": str(self.root / "cancel.mp4"), "size": 0,
+                "name": "x.mp4", "cancel": cancel_ev, "proc": None,
+            }
+        try:
+            st, _, raw = self.request(
+                "POST", "/api/export/cancel",
+                body=_json.dumps({"id": job_id}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            self.assertEqual(st, 200)
+            self.assertTrue(_json.loads(raw.decode("utf-8"))["ok"])
+            self.assertTrue(cancel_ev.is_set())
+            self.assertEqual(self.viewer.STITCH_JOBS[job_id]["state"], "cancelled")
+        finally:
+            with self.viewer.STITCH_LOCK:
+                self.viewer.STITCH_JOBS.pop(job_id, None)
+
+    def test_start_export_multi_segment_trim_and_duration_limit(self):
+        viewer = self.viewer
+        captured = {}
+
+        def fake_worker(job_id, paths, out_path, total, wm, q="720p", meta=None, push_info=None):
+            captured["paths"] = paths
+            captured["total"] = total
+            captured["q"] = q
+            with viewer.STITCH_LOCK:
+                viewer.STITCH_JOBS[job_id]["state"] = "done"
+
+        segs = [
+            {"cat": self.category, "event": self.event,
+             "files": [f"{self.first}-front.mp4", f"{self.first}-back.mp4"], "ss": 45, "dur": 15},
+            {"cat": self.category, "event": self.event,
+             "files": [f"{self.event}-front.mp4", f"{self.event}-back.mp4"], "ss": 0, "dur": 20},
+        ]
+        with (patch.object(viewer, "FFMPEG_BIN", sys.executable),
+              patch.object(viewer, "mem_available_mb", return_value=1024),
+              patch.object(viewer, "probe_duration", return_value=60.0),
+              patch.object(viewer, "_export_worker", side_effect=fake_worker)):
+            job_id, err = viewer.start_export(
+                self.category, self.event, ["front", "back"], wm=False, q="720p", segments=segs)
+            self.assertIsNotNone(job_id, err)
+            # Wait briefly for worker thread
+            for _ in range(50):
+                if "paths" in captured:
+                    break
+                threading.Event().wait(0.02)
+            self.assertEqual(len(captured["paths"]), 2)
+            self.assertEqual(len(captured["paths"][0]), 2)
+            self.assertAlmostEqual(captured["paths"][0][0][1], 45.0)
+            self.assertAlmostEqual(captured["paths"][0][0][2], 15.0)
+            self.assertAlmostEqual(captured["paths"][0][1][1], 0.0)
+            self.assertAlmostEqual(captured["paths"][0][1][2], 20.0)
+            self.assertAlmostEqual(captured["total"], 35.0)
+            with viewer.STITCH_LOCK:
+                viewer.STITCH_JOBS.pop(job_id, None)
+
+            # Single-segment trimmed request must also preserve ss/dur
+            captured.clear()
+            job_id2, err2 = viewer.start_export(
+                self.category, self.event, ["front"], wm=False, q="480p",
+                segments=[{"cat": self.category, "event": self.event,
+                           "files": [f"{self.first}-front.mp4"], "ss": 12, "dur": 18}])
+            self.assertIsNotNone(job_id2, err2)
+            for _ in range(50):
+                if "paths" in captured:
+                    break
+                threading.Event().wait(0.02)
+            self.assertIsInstance(captured["paths"][0], list)
+            self.assertAlmostEqual(captured["paths"][0][0][1], 12.0)
+            self.assertAlmostEqual(captured["paths"][0][0][2], 18.0)
+            with viewer.STITCH_LOCK:
+                viewer.STITCH_JOBS.pop(job_id2, None)
+
+            # Duration over EXPORT_MAX_DURATION is rejected cleanly
+            bad_id, bad_err = viewer.start_export(
+                self.category, self.event, ["front"], wm=False, q="720p",
+                segments=[
+                    {"cat": self.category, "event": self.event, "files": [f"{self.first}-front.mp4"], "ss": 0, "dur": 60},
+                    {"cat": self.category, "event": self.event, "files": [f"{self.event}-front.mp4"], "ss": 0, "dur": 60},
+                    {"cat": self.category, "event": self.event, "files": [f"{self.first}-front.mp4"], "ss": 0, "dur": 20},
+                ])
+            self.assertIsNone(bad_id)
+            self.assertIn("超过上限", bad_err)
+
+    def test_wm_ass_multi_generates_continuous_subtitles(self):
+        fp1 = str(self.event_dir / f"{self.first}-front.mp4")
+        fp2 = str(self.event_dir / f"{self.event}-front.mp4")
+        with (patch.object(self.viewer, "RES_DIR", str(self.root / "res")),
+              patch.object(self.viewer, "_wm_font", return_value="/fake/font.otf"),
+              patch.object(self.viewer, "telemetry_cached", return_value=None)):
+            ass_path = self.viewer._wm_ass_multi(
+                [(fp1, 45.0, 5.0), (fp2, 0.0, 5.0)],
+                {"city": "上海", "street": "测试路"},
+                size=(1280, 720),
+            )
+            self.assertTrue(ass_path and Path(ass_path).is_file())
+            text = Path(ass_path).read_text(encoding="utf-8")
+            self.assertIn("2026/11/19 09:00:45", text)
+            self.assertIn("2026/11/19 09:00:08", text)
+            self.assertIn("上海 · 测试路", text)
 
 
 if __name__ == "__main__":

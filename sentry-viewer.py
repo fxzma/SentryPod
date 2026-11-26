@@ -31,6 +31,7 @@ import select
 import http.client
 import ssl
 import zipfile
+import zlib
 import tempfile
 import sys
 import fcntl
@@ -202,7 +203,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.30"
+APP_VERSION = "26.0.31"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -1486,31 +1487,112 @@ select.ninput { cursor:pointer; }
 .themepick button { min-height:38px; padding:8px 10px; border-radius:10px; border:1.5px solid var(--line); background:var(--panel2); color:var(--text); font-size:13px; font-weight:500; cursor:pointer; transition:border-color .15s,background .15s; }
 .themepick button:hover { border-color:var(--muted2); }
 .themepick button.on { border-color:var(--accent); background:var(--selected); color:var(--accent-text); font-weight:600; }
-.expp { display:none; position:fixed; right:14px; bottom:70px; width:min(320px,92vw); background:var(--panel); border:1px solid var(--line2); border-radius:14px; padding:14px; z-index:150; box-shadow:0 10px 30px #00000060; }
-.expp.open { display:block; }
-.expp .expt { font-size:13.5px; font-weight:600; margin-bottom:10px; display:flex; align-items:center; }
-.expp .expt .x { margin-left:auto; background:none; border:none; color:var(--muted); font-size:17px; cursor:pointer; }
-.expitem { display:flex; align-items:center; gap:8px; padding:7px 4px; font-size:13px; color:var(--text); cursor:pointer; }
-.expitem input { accent-color:var(--accent); width:16px; height:16px; }
-.expp .export-note { display:block; color:var(--muted); font-size:12px; margin-top:2px; }
-.expp .hint,.stbox .sthint { color:var(--muted); }
-#expfont-txt { font-size:12px; line-height:1.5; color:var(--muted); }
+/* 导出面板: 与主工作区保持一致 (A1/B1 线条、圆角、分段按钮与下划线页签) */
+.expp-shade { display:none; position:fixed; inset:0; z-index:254; background:transparent; }
+.expp-shade.open { display:block; }
+.expp { display:none; position:fixed; top:calc(var(--overlay-top) + 56px); right:16px; width:min(380px,calc(100vw - 32px)); max-height:calc(100vh - var(--overlay-top) - 72px); overflow-y:auto; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:0; z-index:256; box-shadow:0 12px 32px rgba(0,0,0,.18); color:var(--text); }
+html[data-theme="dark"] .expp { box-shadow:0 16px 40px rgba(0,0,0,.48); }
+.expp.open { display:flex; flex-direction:column; }
+.expp [hidden] { display:none !important; }
+.expp .expt { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:46px; padding:0 10px 0 16px; border-bottom:1px solid var(--line); flex:none; box-sizing:border-box; }
+.exp-tabs { display:flex; align-items:stretch; gap:16px; align-self:stretch; }
+.exp-tab { display:inline-flex; align-items:center; padding:0 2px; border:0; border-bottom:2.5px solid transparent; background:transparent; color:var(--muted); font-size:13.5px; font-weight:500; cursor:pointer; white-space:nowrap; transition:color .15s,border-color .15s; }
+.exp-tab:hover { color:var(--text); }
+.exp-tab.on { color:var(--accent-text); border-bottom-color:var(--accent); font-weight:600; }
+.expp .expt .x { margin-left:auto; width:32px; height:32px; min-height:32px; border-radius:var(--control-radius); border:0; background:transparent; color:var(--muted); font-size:15px; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; }
+.expp .expt .x:hover { background:var(--panel2); color:var(--text); }
+.exp-body { padding:13px 16px 15px; display:flex; flex-direction:column; gap:12px; }
+.exp-ctx { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 10px; background:var(--panel2); border:1px solid var(--line); border-radius:var(--control-radius); font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.exp-ctx strong { color:var(--text); font-weight:600; }
+.exp-ctx-meta { display:inline-flex; align-items:center; gap:6px; flex:none; white-space:nowrap; }
+.exp-pill { display:inline-flex; align-items:center; padding:1px 6px; border-radius:4px; background:var(--selected); color:var(--accent-text); font-size:11px; font-weight:600; }
+.exp-sec { display:flex; flex-direction:column; gap:7px; }
+.exp-sec-head { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; color:var(--muted); }
+.exp-sec-title { font-weight:600; color:var(--text); font-size:12.5px; }
+.exp-sec-sub { font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.exp-links { display:inline-flex; align-items:center; gap:8px; }
+.exp-link { background:none; border:0; padding:2px 4px; color:var(--accent-text); font-size:12px; cursor:pointer; border-radius:4px; }
+.exp-link:hover { background:var(--selected); }
+.exp-cams { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+.exp-cams.cols6 { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.exp-cam { display:flex; align-items:center; justify-content:space-between; gap:6px; min-height:36px; padding:0 10px; border:1px solid var(--line); border-radius:var(--control-radius); background:var(--panel); color:var(--text); font-size:13px; cursor:pointer; text-align:left; transition:background-color .14s,border-color .14s,color .14s; }
+.exp-cam:hover { border-color:var(--muted2); }
+.exp-cam.on { background:var(--selected); border-color:var(--accent); color:var(--accent-text); font-weight:600; }
+.exp-cam-l { display:inline-flex; align-items:center; gap:6px; min-width:0; overflow:hidden; }
+.exp-cam-chk { width:14px; height:14px; border-radius:3px; border:1.5px solid var(--muted2); display:inline-flex; align-items:center; justify-content:center; flex:none; font-size:10px; line-height:1; color:transparent; transition:background-color .14s,border-color .14s,color .14s; }
+.exp-cam.on .exp-cam-chk { background:var(--accent-text); border-color:var(--accent-text); color:var(--panel); }
+.exp-cam-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.exp-trig-dot { width:6px; height:6px; border-radius:50%; background:#e65050; flex:none; }
+.exp-cam-sz { font-size:11px; color:var(--muted); font-weight:400; font-variant-numeric:tabular-nums; white-space:nowrap; flex:none; }
+.exp-cam.on .exp-cam-sz { color:var(--accent-text); opacity:.85; }
+.exp-cams.cols6 .exp-cam { padding:0 7px; font-size:12px; }
+.exp-cams.cols6 .exp-cam-sz { display:none; }
+.exp-seg { display:flex; align-items:stretch; width:100%; }
+.exp-seg button { flex:1 1 0; min-width:0; height:34px; min-height:34px; padding:0 6px; border:1px solid var(--line); border-radius:0; margin-left:-1px; background:var(--panel); color:var(--text); font-size:12.5px; cursor:pointer; white-space:nowrap; transition:background-color .14s,border-color .14s,color .14s; }
+.exp-seg button:first-child { border-radius:var(--control-radius) 0 0 var(--control-radius); margin-left:0; }
+.exp-seg button:last-child { border-radius:0 var(--control-radius) var(--control-radius) 0; }
+.exp-seg button:hover { border-color:var(--muted2); z-index:1; }
+.exp-seg button.on { background:var(--selected); border-color:var(--accent); color:var(--accent-text); font-weight:600; z-index:2; }
+.exp-custom { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:2px; }
+.exp-step-box { display:flex; flex-direction:column; gap:4px; }
+.exp-step-box > span { font-size:11.5px; color:var(--muted); }
+.exp-stepper { display:flex; align-items:stretch; height:32px; border:1px solid var(--line); border-radius:var(--control-radius); overflow:hidden; background:var(--panel); }
+.exp-stepper button { width:34px; flex:none; border:0; background:var(--panel2); color:var(--text); font-size:11.5px; font-weight:600; cursor:pointer; font-variant-numeric:tabular-nums; }
+.exp-stepper button:hover:not(:disabled) { background:var(--selected); color:var(--accent-text); }
+.exp-stepper button:disabled { opacity:.38; cursor:default; }
+.exp-stepper output { flex:1; display:flex; align-items:center; justify-content:center; font-size:12.5px; font-weight:600; font-variant-numeric:tabular-nums; border-inline:1px solid var(--line); color:var(--text); }
+.exp-wm-card { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; background:var(--panel2); border:1px solid var(--line); border-radius:var(--control-radius); cursor:pointer; }
+.exp-wm-meta { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.exp-wm-meta b { font-size:13px; font-weight:500; color:var(--text); }
+.exp-wm-meta small { font-size:11.5px; color:var(--muted); line-height:1.35; }
+.exp-wm-card input[type="checkbox"] { width:18px; height:18px; margin:0; accent-color:var(--accent); flex:none; cursor:pointer; }
+.exp-font-warn { display:flex; flex-direction:column; gap:7px; padding:8px 10px; border-radius:var(--control-radius); background:var(--amberbg); border:1px solid var(--amberline); font-size:12px; color:var(--warning-text); line-height:1.45; }
+.exp-font-warn .exp-font-btns { display:flex; gap:6px; }
+#expfont-txt { font-size:12px; line-height:1.45; color:var(--warning-text); }
 .status-success,.panel .hint.status-success { color:var(--success-text); }
 .status-danger { color:var(--danger-text); }
 .status-warning,.panel .hint.status-warning,#expfont-txt.status-warning { color:var(--warning-text); }
-#expq-row > span { flex:0 0 auto; color:var(--text); cursor:default; }
-.expr { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
-.expp .mini { border-radius:var(--control-radius); background:var(--panel2); border:1px solid var(--line); padding:7px 10px; color:var(--text); font-size:var(--control-font-size); cursor:pointer; }
-.expr .mini { flex:1 1 30%; padding-inline:0; }
-.expr .mini.primary,.expp .qbtn.on { background:var(--accent-text); border-color:var(--accent-text); color:var(--panel); }
-.stitch { display:none; position:fixed; inset:0; background:rgba(0,0,0,.72); z-index:260; align-items:center; justify-content:center; }
+.expr { display:flex; gap:8px; margin-top:2px; align-items:stretch; }
+.expp .mini { border-radius:var(--control-radius); background:var(--panel); border:1px solid var(--line); min-height:38px; padding:0 12px; color:var(--text); font-size:var(--control-font-size); font-weight:500; cursor:pointer; white-space:nowrap; transition:border-color .14s,background-color .14s,color .14s; }
+.expp .mini:hover:not(:disabled) { border-color:var(--muted2); }
+.expp .mini:disabled { opacity:.45; cursor:not-allowed; }
+.expr .mini.primary { flex:1 1 auto; background:var(--accent-text); border-color:var(--accent-text); color:var(--panel); font-weight:600; }
+.expr .mini.primary:hover:not(:disabled) { filter:brightness(1.06); }
+.expr .mini.secondary { flex:0 0 auto; background:var(--panel2); }
+.exp-font-warn .mini { min-height:30px; padding:0 10px; font-size:12px; background:var(--panel); }
+.exp-busy-note { font-size:11.5px; color:var(--warning-text); background:var(--amberbg); border:1px solid var(--amberline); border-radius:var(--control-radius); padding:6px 10px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.exp-busy-note button { background:none; border:0; color:var(--accent-text); font-size:12px; font-weight:600; cursor:pointer; padding:0; white-space:nowrap; }
+.player .ptop .pdl.on { color:var(--accent-text); }
+/* 合成进度弹窗与后台悬浮胶囊 */
+.stitch { display:none; position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:260; align-items:center; justify-content:center; padding:16px; }
 .stitch.open { display:flex; }
-.stbox { width:min(340px,88vw); background:var(--panel); border-radius:16px; padding:20px 20px 16px; box-shadow:0 12px 40px #000c; text-align:center; }
-.stt { font-size:14.5px; font-weight:600; margin-bottom:14px; }
-.stbar { height:8px; border-radius:5px; background:var(--line2); overflow:hidden; }
-.stfill { height:100%; width:0; background:linear-gradient(90deg,#3b82f6,#60a5fa); border-radius:5px; transition:width .4s; }
-.stpct { font-size:13px; color:var(--muted); margin-top:8px; }
-.sthint { font-size:11.5px; color:var(--muted2); margin-top:4px; line-height:1.5; }
+.stbox { width:min(368px,100%); background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:18px 20px 16px; box-shadow:0 16px 48px rgba(0,0,0,.35); text-align:left; color:var(--text); }
+.sthead { display:flex; align-items:baseline; justify-content:space-between; gap:10px; margin-bottom:10px; }
+.stt { font-size:14.5px; font-weight:600; color:var(--text); }
+.stpct { font-size:13.5px; font-weight:700; color:var(--accent-text); font-variant-numeric:tabular-nums; }
+.stbar { height:6px; border-radius:3px; background:var(--line); overflow:hidden; }
+.stfill { height:100%; width:0; background:var(--accent); border-radius:3px; transition:width .35s ease; }
+.sthint { font-size:12.5px; color:var(--muted); margin-top:9px; line-height:1.5; word-break:break-word; }
+.st-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; flex-wrap:wrap; }
+.st-actions button { min-height:34px; padding:0 13px; border-radius:var(--control-radius); border:1px solid var(--line); background:var(--panel2); color:var(--text); font-size:13px; font-weight:500; cursor:pointer; }
+.st-actions button:hover { border-color:var(--muted2); }
+.st-actions button.primary { background:var(--accent-text); border-color:var(--accent-text); color:var(--panel); font-weight:600; }
+.st-actions button.danger { color:var(--danger-text); border-color:var(--danger-text); background:transparent; }
+.st-actions button.danger:hover { background:var(--danger-text); color:var(--panel); }
+.exp-mini { display:none; position:fixed; right:16px; bottom:10px; z-index:245; align-items:center; gap:8px; height:40px; padding:0 8px 0 12px; background:var(--panel); border:1px solid var(--line); border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,.2); color:var(--text); font-size:12.5px; max-width:min(360px,calc(100vw - 24px)); box-sizing:border-box; }
+html[data-theme="dark"] .exp-mini { box-shadow:0 10px 30px rgba(0,0,0,.5); }
+.exp-mini.open { display:inline-flex; }
+.exp-mini-dot { width:7px; height:7px; border-radius:50%; background:var(--accent); flex:none; }
+.exp-mini.running .exp-mini-dot { animation:expPulse 1.3s ease-in-out infinite; }
+.exp-mini.done .exp-mini-dot { background:var(--success-text); }
+.exp-mini.error .exp-mini-dot { background:var(--danger-text); }
+@keyframes expPulse { 0%,100% { opacity:1; transform:scale(1); } 50% { opacity:.35; transform:scale(.82); } }
+.exp-mini-main { display:flex; align-items:baseline; gap:6px; min-width:0; cursor:pointer; }
+.exp-mini-txt { font-weight:600; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.exp-mini-sub { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.exp-mini-btn { height:26px; padding:0 9px; border-radius:var(--control-radius); border:1px solid var(--accent-text); background:var(--accent-text); color:var(--panel); font-size:12px; font-weight:600; cursor:pointer; flex:none; white-space:nowrap; }
+.exp-mini-x { width:26px; height:26px; border:0; border-radius:4px; background:transparent; color:var(--muted); cursor:pointer; font-size:14px; flex:none; display:inline-flex; align-items:center; justify-content:center; }
+.exp-mini-x:hover { background:var(--panel2); color:var(--text); }
 /* 实时预览: 与其它三个分类页签同级, 内容直接排在页签下方 (不再是全屏浮层 + 返回按钮) */
 .livep { display:none; max-width:1180px; margin:0 auto; padding:12px 16px 24px; }
 .livep.open { display:block; }
@@ -1540,7 +1622,16 @@ body.livemode #grid, body.livemode #empty { display:none !important; }
 .lvbtn.on { background:var(--accent-text); color:var(--panel); border-color:var(--accent-text); }
 .lvrow select { padding:9px 10px; border-radius:9px; border:1px solid var(--line2); background:var(--panel2); color:var(--text); font-size:13px; }
 .lvbody > .hint { margin-top:2px; margin-bottom:0; }
-@media (max-width:640px){ .expp { left:50%; right:auto; transform:translateX(-50%); bottom:78px; } }
+@media (max-width:640px){
+  .expp-shade.open { background:rgba(0,0,0,.46); }
+  .expp { left:0 !important; right:0 !important; top:auto !important; bottom:0; width:100%; max-height:84vh; border:0; border-top:1px solid var(--line); border-radius:14px 14px 0 0; box-shadow:0 -12px 36px rgba(0,0,0,.3); padding-bottom:max(8px,env(safe-area-inset-bottom)); }
+  .expp .expt { min-height:48px; }
+  .expp .expt .x { width:38px; height:38px; min-height:38px; }
+  .exp-cam { min-height:40px; }
+  .exp-seg button { height:38px; min-height:38px; }
+  .expr .mini { min-height:42px; }
+  .exp-mini { left:12px; right:12px; bottom:max(12px,env(safe-area-inset-bottom)); max-width:none; }
+}
 /* ===== 可选界面风格: 默认 / Apple / Claude / 像素 =====
    只覆盖颜色、圆角、阴影与少量排版, 不改布局与 DOM, 与深/浅色主题正交。
    放在基础样式之后, 保证同名选择器 (如 .tab.active) 能盖过默认规则。 */
@@ -1640,6 +1731,8 @@ html[data-style="pixel"] .card,
 html[data-style="pixel"] .storcard,
 html[data-style="pixel"] .panel,
 html[data-style="pixel"] .expp,
+html[data-style="pixel"] .stbox,
+html[data-style="pixel"] .exp-mini,
 html[data-style="pixel"] .upbtn { box-shadow:4px 4px 0 var(--pxshadow); }
 html[data-style="pixel"] .card:hover { transform:none; border-color:var(--accent); box-shadow:4px 4px 0 var(--accent); }
 html[data-style="pixel"] .thumb { border:2px solid var(--line); }
@@ -1755,13 +1848,14 @@ html[data-theme="dark"] .src-badge.mix { color:#f0c45d; background:rgba(204,155,
   #watch-items small { font-variant-numeric:tabular-nums; color:var(--muted); }
   #watch-items button.selected { background:var(--panel2); border-left-color:var(--play-accent); }
 }
-:root:fullscreen .player .watch-list,.player.expanded .watch-list { display:none; }
-:root:fullscreen .player .inspector,.player.expanded .inspector,
-:root:fullscreen .player .tp-details-shade,.player.expanded .tp-details-shade { display:none; }
-:root:fullscreen .player :is(.tpanel,.infocard) { display:none; }
-:root:fullscreen .player .vwrap,.player.expanded .vwrap { max-width:none; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .watch-list,.player.expanded .watch-list { display:none; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .inspector,.player.expanded .inspector,
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .tp-details-shade,.player.expanded .tp-details-shade { display:none; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop :is(.tpanel,.list-toggle,.tp-fold,.src-badge),
+.player.expanded .ptop :is(.tpanel,.list-toggle,.tp-fold,.src-badge),
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .infocard,.player.expanded .infocard,
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .clipbar,.player.expanded .clipbar { display:none !important; }
 .player .startmask { width:100%; border:0; }
-.player.expanded .tpanel,.player.expanded .infocard { display:none; }
 @media (max-width:400px) {
   .playtools { gap:3px; } .playtools button { padding:0 7px; }
   .player .pscroll { padding-inline:9px; } .player .cambar { gap:4px; }
@@ -1938,10 +2032,38 @@ body.settings-open { overflow:hidden; }
 .support-box > summary { color:var(--muted); font-size:13px; cursor:pointer; }
 .support-sec { margin-top:18px; }
 .storage-tip { z-index:240; }
-:is(:root:fullscreen,body:has(.player.expanded)) .app-header { position:fixed; inset:0 0 auto; height:auto; min-height:var(--status-strip); justify-content:center; align-content:center; }
-:is(:root:fullscreen,body:has(.player.expanded)) .app-header > :is(h1,#stat,#tabs,#theme,#gear) { display:none; }
-:is(:root:fullscreen,body:has(.player.expanded)) .system-status { flex:0 1 auto; height:auto; flex-flow:row wrap; align-items:center; justify-content:center; gap:2px 12px; }
-:root:fullscreen,:root:has(.player.expanded) { --overlay-top:var(--status-strip); }
+/* 沉浸式全屏视频播放: 纯黑满屏画面 + 半透明悬浮控条 + 静止自动隐藏 */
+:is(:root:fullscreen,:root:-webkit-full-screen,body:has(.player.expanded)) .app-header { position:fixed; inset:0 0 auto; height:auto; min-height:var(--status-strip); justify-content:center; align-content:center; background:transparent; border-bottom:0; box-shadow:none; pointer-events:none; color:rgba(243,246,250,.76); transition:opacity .25s ease; }
+:is(:root:fullscreen,:root:-webkit-full-screen,body:has(.player.expanded)) .app-header > :is(h1,#stat,#tabs,#theme,#gear) { display:none; }
+:is(:root:fullscreen,:root:-webkit-full-screen,body:has(.player.expanded)) .system-status { flex:0 1 auto; height:auto; flex-flow:row wrap; align-items:center; justify-content:center; gap:2px 12px; color:rgba(243,246,250,.82); text-shadow:0 1px 3px rgba(0,0,0,.9); }
+:is(:root:fullscreen,:root:-webkit-full-screen,body:has(.player.expanded)) .system-status * { color:rgba(243,246,250,.78); }
+:is(:root:fullscreen,:root:-webkit-full-screen),:root:has(.player.expanded) { --overlay-top:var(--status-strip); background:#000; overflow:hidden; scrollbar-gutter:auto; }
+:is(:root:fullscreen,:root:-webkit-full-screen) body,body:has(.player.expanded) { background:#000; overflow:hidden; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player,.player.expanded { top:0; left:0; right:0; bottom:0; width:100%; height:100%; background:#000; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .watch-main,.player.expanded .watch-main { position:relative; width:100%; height:100%; background:#000; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .pscroll,.player.expanded .pscroll { display:flex; position:relative; width:100%; height:100%; padding:0; gap:0; overflow:hidden; background:#000; align-items:center; justify-content:center; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .vwrap,.player.expanded .vwrap { max-width:none; width:100%; height:100%; margin:0; border-radius:0; background:#000; display:flex; align-items:center; justify-content:center; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .vgrid,.player.expanded .vgrid { width:100%; height:100%; align-content:center; background:#000; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop,.player.expanded .ptop { position:fixed; top:0; left:0; right:0; z-index:120; padding:calc(var(--status-strip) + 2px) 20px 18px; min-height:0; border-bottom:0; background:linear-gradient(to bottom,rgba(0,0,0,.78) 0%,rgba(0,0,0,.38) 68%,rgba(0,0,0,0) 100%); color:#f3f6fa; transition:opacity .25s ease; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop :is(.pback,.ptitle,.pdl),.player.expanded .ptop :is(.pback,.ptitle,.pdl) { color:#f3f6fa; text-shadow:0 1px 3px rgba(0,0,0,.75); }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .cambar button,.player.expanded .cambar button { background:rgba(20,24,30,.58); border-color:rgba(255,255,255,.22); color:#f3f6fa; backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .cambar button.on,.player.expanded .cambar button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .transport,.player.expanded .transport { position:fixed; left:0; right:0; bottom:0; z-index:120; max-width:none; width:100%; margin:0; padding:26px 24px max(14px,env(safe-area-inset-bottom)); background:linear-gradient(to top,rgba(0,0,0,.84) 0%,rgba(0,0,0,.44) 68%,rgba(0,0,0,0) 100%); color:#f3f6fa; transition:opacity .25s ease; box-sizing:border-box; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .clockline output,.player.expanded .clockline output { color:#fff; text-shadow:0 1px 3px rgba(0,0,0,.75); }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player #track-end,.player.expanded #track-end,
+:is(:root:fullscreen,:root:-webkit-full-screen) .player #trigger-marker,.player.expanded #trigger-marker { color:rgba(243,246,250,.85); text-shadow:0 1px 3px rgba(0,0,0,.75); }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player #track-bands,.player.expanded #track-bands { background:rgba(255,255,255,.28); }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player #seek::-webkit-slider-thumb,.player.expanded #seek::-webkit-slider-thumb { background:#fff; border-color:rgba(0,0,0,.5); }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player #seek::-moz-range-thumb,.player.expanded #seek::-moz-range-thumb { background:#fff; border-color:rgba(0,0,0,.5); }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .playtools button,.player.expanded .playtools button { background:rgba(20,24,30,.64); border-color:rgba(255,255,255,.22); color:#f3f6fa; backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .playtools .qsel .qbtn,.player.expanded .playtools .qsel .qbtn { background:rgba(20,24,30,.64); border-color:rgba(255,255,255,.22); color:#fff; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .shuttle #ppbtn,.player.expanded .shuttle #ppbtn { background:var(--accent); border:0; color:#fff; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .playtools .qmenu,.player.expanded .playtools .qmenu { background:rgba(20,24,30,.94); border-color:rgba(255,255,255,.18); color:#f3f6fa; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .playtools .qmenu button,.player.expanded .playtools .qmenu button { background:transparent; border:0; color:#f3f6fa; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .playtools .qmenu button.on,.player.expanded .playtools .qmenu button.on { background:rgba(255,255,255,.14); color:#fff; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player.fs-idle,.player.expanded.fs-idle { cursor:none; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player.fs-idle :is(.ptop,.transport),.player.expanded.fs-idle :is(.ptop,.transport),
+body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
 @container watch (max-width:1080px) {
   .player .ptop { padding:6px 10px; gap:6px; }
   .player .list-toggle { width:32px; height:32px; }
@@ -2404,33 +2526,92 @@ body.settings-open { overflow:hidden; }
   </aside>
 </div>
 
-<div class="expp" id="expp">
-  <div class="expt">选择要导出的画面<button class="x" onclick="closeExport()">✕</button></div>
-  <div id="expchks"></div>
-  <label class="expitem" id="expwm-row" style="border-top:1px solid var(--line2);margin-top:6px;align-items:flex-start">
-    <input type="checkbox" id="expwm" style="margin-top:2px">
-    <span style="line-height:1.45">叠加行车信息水印<small class="export-note">半透明单行: 时间/位置/车速/挡位/油门/刹车, 基本不挡画面</small></span>
-  </label>
-  <div class="expitem" id="expfont-row" style="border-top:1px solid var(--line2);margin-top:6px;flex-direction:column;align-items:stretch;gap:7px">
-    <span id="expfont-txt">水印字体: 检查中…</span>
-    <div id="expfont-btns" style="display:none;gap:8px">
-      <button class="mini" id="expfont-btn" onclick="installFont()">安装字体</button>
-      <button class="mini" id="expfont-up" onclick="document.getElementById('fontfile').click()">上传字体</button>
+<div class="expp-shade" id="expp-shade" onclick="closeExport()"></div>
+<div class="expp" id="expp" role="dialog" aria-label="下载与导出">
+  <div class="expt">
+    <div class="exp-tabs" role="tablist" aria-label="导出方式">
+      <button type="button" class="exp-tab on" id="exp-tab-raw" role="tab" aria-selected="true" onclick="setExportMode('raw')">原片直下</button>
+      <button type="button" class="exp-tab" id="exp-tab-compose" role="tab" aria-selected="false" onclick="setExportMode('compose')">合成 / 裁剪</button>
     </div>
-    <input type="file" id="fontfile" accept=".ttf,.otf,.ttc" style="display:none" onchange="uploadFont(this)">
+    <button type="button" class="x" onclick="closeExport()" aria-label="关闭导出面板">✕</button>
   </div>
-  <div class="expitem" id="expq-row" style="border-top:1px solid var(--line2);margin-top:6px">
-    <span>下载清晰度</span>
-    <div class="qsel" id="expq" style="flex:1;display:flex;justify-content:flex-end"></div>
+  <div class="exp-body">
+    <div class="exp-busy-note" id="exp-busy-note" hidden>
+      <span id="exp-busy-txt">后台有合成任务进行中</span>
+      <button type="button" onclick="restoreExportModal()">查看进度</button>
+    </div>
+    <div class="exp-ctx" id="exp-ctx">
+      <span id="exp-ctx-left">—</span>
+      <span class="exp-ctx-meta" id="exp-ctx-right"></span>
+    </div>
+    <div class="exp-sec" id="exp-range-sec" hidden>
+      <div class="exp-sec-head">
+        <span class="exp-sec-title">时间范围</span>
+        <span class="exp-sec-sub" id="exp-range-note">最长 2 分钟 · 可跨相邻片段</span>
+      </div>
+      <div class="exp-seg" id="exp-range-seg" role="group" aria-label="时间范围预设">
+        <button type="button" data-range="around30" class="on" onclick="setExportRangePreset('around30')">当前 ±15s</button>
+        <button type="button" data-range="clip" onclick="setExportRangePreset('clip')">整段 1 分钟</button>
+        <button type="button" data-range="custom" onclick="setExportRangePreset('custom')">自定义</button>
+      </div>
+      <div class="exp-custom" id="exp-custom-range" hidden>
+        <div class="exp-step-box">
+          <span>开始时刻</span>
+          <div class="exp-stepper">
+            <button type="button" id="exp-start-dec" onclick="stepExportRange('start', -5)" aria-label="开始提前5秒">−5s</button>
+            <output id="exp-start-val">--:--:--</output>
+            <button type="button" id="exp-start-inc" onclick="stepExportRange('start', 5)" aria-label="开始延后5秒">+5s</button>
+          </div>
+        </div>
+        <div class="exp-step-box">
+          <span>结束时刻</span>
+          <div class="exp-stepper">
+            <button type="button" id="exp-end-dec" onclick="stepExportRange('end', -5)" aria-label="结束提前5秒">−5s</button>
+            <output id="exp-end-val">--:--:--</output>
+            <button type="button" id="exp-end-inc" onclick="stepExportRange('end', 5)" aria-label="结束延后5秒">+5s</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="exp-sec">
+      <div class="exp-sec-head">
+        <span class="exp-sec-title">选择画面</span>
+        <div class="exp-links">
+          <button type="button" class="exp-link" id="exp-only-cur" onclick="expSelectCurrent()">仅当前</button>
+          <button type="button" class="exp-link" id="exp-toggle-all" onclick="expToggleAll()">全选</button>
+        </div>
+      </div>
+      <div class="exp-cams" id="expchks"></div>
+    </div>
+    <div class="exp-sec" id="exp-wm-sec" hidden>
+      <label class="exp-wm-card" id="expwm-row">
+        <span class="exp-wm-meta">
+          <b>叠加行车信息水印</b>
+          <small id="expwm-sub">时间、地点、车速、挡位、油门、刹车</small>
+        </span>
+        <input type="checkbox" id="expwm" checked onchange="onExportWmChange()">
+      </label>
+      <div class="exp-font-warn" id="expfont-row" hidden>
+        <span id="expfont-txt">缺少中文字体，水印无法渲染</span>
+        <div class="exp-font-btns" id="expfont-btns">
+          <button type="button" class="mini" id="expfont-btn" onclick="installFont()">安装字体 (约17MB)</button>
+          <button type="button" class="mini" id="expfont-up" onclick="document.getElementById('fontfile').click()">上传字体</button>
+        </div>
+        <input type="file" id="fontfile" accept=".ttf,.otf,.ttc" hidden onchange="uploadFont(this)">
+      </div>
+    </div>
+    <div class="exp-sec" id="expq-row">
+      <div class="exp-sec-head">
+        <span class="exp-sec-title" id="expq-label">清晰度</span>
+        <span class="exp-sec-sub" id="expq-hint">默认原画，直出不转码</span>
+      </div>
+      <div class="exp-seg" id="expq" role="group" aria-label="下载清晰度"></div>
+    </div>
+    <div class="expr" id="exp-actions">
+      <button type="button" class="mini primary" id="exp-go-primary" onclick="doExportPrimary()">下载原片 MP4</button>
+      <button type="button" class="mini secondary" id="exp-go-secondary" onclick="doExportSecondary()" hidden>打包 ZIP</button>
+    </div>
   </div>
-  <div class="expr">
-    <button class="mini" onclick="expChk(true)">全选</button>
-    <button class="mini" onclick="expChk(false)">清空</button>
-    <button class="mini" onclick="doExportZip()">打包zip</button>
-    <button class="mini" onclick="doPushFeishu()">推送飞书</button>
-    <button class="mini primary" onclick="doExport()">合成视频</button>
-  </div>
-  <div class="hint" style="margin-top:8px;margin-bottom:0">单选取原文件直接下载(加水印时走本机合成)；多选合成一个多画面视频。下载/打包按所选清晰度导出(首次需等转码)。「推送飞书」按所选画面+水印合成后发到你的飞书私聊 (需已配置推送, 首次合成约1-3分钟)。</div>
 </div>
 
 <div class="storage-tip" id="storage-tip" role="note" hidden></div>
@@ -2682,13 +2863,25 @@ body.settings-open { overflow:hidden; }
   </form>
 </dialog>
 
-<div class="stitch" id="stitch">
+<div class="stitch" id="stitch" role="dialog" aria-modal="true" aria-labelledby="st-title">
   <div class="stbox">
-    <div class="stt">正在合成多画面视频</div>
+    <div class="sthead">
+      <div class="stt" id="st-title">正在合成 MP4</div>
+      <div class="stpct" id="stpct">0%</div>
+    </div>
     <div class="stbar"><div class="stfill" id="stfill"></div></div>
-    <div class="stpct" id="stpct">0%</div>
-    <div class="sthint" id="sthint">设备正在拼接各路画面, 请勿关闭页面</div>
+    <div class="sthint" id="sthint">设备正在处理画面…</div>
+    <div class="st-actions" id="st-actions"></div>
   </div>
+</div>
+<div class="exp-mini" id="exp-mini" role="status" aria-live="polite">
+  <span class="exp-mini-dot" aria-hidden="true"></span>
+  <div class="exp-mini-main" onclick="restoreExportModal()">
+    <span class="exp-mini-txt" id="exp-mini-txt">合成中 0%</span>
+    <span class="exp-mini-sub" id="exp-mini-sub">点击查看详情</span>
+  </div>
+  <button type="button" class="exp-mini-btn" id="exp-mini-dl" onclick="triggerExportDownload()" hidden>下载</button>
+  <button type="button" class="exp-mini-x" id="exp-mini-x" onclick="dismissExportJob()" aria-label="关闭导出提示" hidden>✕</button>
 </div>
 
 <script>
@@ -3510,6 +3703,7 @@ const byId = id => document.getElementById(id);
 if (window.ResizeObserver) {
   new ResizeObserver(([entry]) => {
     document.documentElement.style.setProperty('--overlay-top', entry.target.getBoundingClientRect().height + 'px');
+    if (byId('player')?.classList.contains('open')) requestAnimationFrame(layoutPlayer);
   }).observe(document.querySelector('.app-header'), {box:'border-box'});
 }
 let camSel = 'front', baseRate = 1, wantedPlay = false, clipOffset = 0;
@@ -3632,6 +3826,12 @@ function dropPrefetch() {
   prefetch = null;
 }
 
+function fullscreenEl() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+function isImmersivePlayer() {
+  return !!(fullscreenEl() || byId('player')?.classList.contains('expanded'));
+}
 function layoutPlayer() {
   const grid = byId('vgrid'), count = grid.children.length;
   const player = byId('player');
@@ -3640,18 +3840,19 @@ function layoutPlayer() {
   player.querySelector('.list-toggle').setAttribute('aria-expanded', String(listVisible));
   if (!count) return;
   const [cols, rows] = gridDims(count);
-  const width = grid.clientWidth;
+  const immersive = isImmersivePlayer();
+  const width = immersive ? Math.max(grid.clientWidth, innerWidth) : grid.clientWidth;
   const video = grid.querySelector('video');
   const ratio = video && video.videoWidth ? video.videoHeight / video.videoWidth : 0.75;
   const landscapePhone = matchMedia('(orientation:landscape) and (max-height:550px)').matches;
-  const immersive = !!document.fullscreenElement || byId('player').classList.contains('expanded');
   const top = document.querySelector('.player .ptop').getBoundingClientRect().bottom;
   const controls = document.querySelector('.transport').offsetHeight;
   const telemetryHeight = byId('tpanel').offsetHeight;
   player.classList.toggle('has-telemetry', telemetryHeight > 0);
   const available = innerHeight - top - controls - 36;
-  const limit = landscapePhone ? Math.max(100, innerHeight - top - 16) :
-    immersive ? Math.max(160, available) : Math.max(160, Math.min(innerHeight * .8, available));
+  const limit = immersive ? Math.max(160, innerHeight) :
+    landscapePhone ? Math.max(100, innerHeight - top - 16) :
+    Math.max(160, Math.min(innerHeight * .8, available));
   grid.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0,1fr))';
   const rowGaps = Math.max(0, rows - 1) * 3;
   const rowHeight = rows === 2
@@ -5308,66 +5509,362 @@ function liveRestart() {
   }
 }
 
-/* ---------- 导出 ---------- */
-let expQ = 'orig';
-function renderExpQ() {
-  const curLabel = (Q_LIST.find(x => x[0] === expQ) || Q_LIST[0])[1];
-  document.getElementById('expq').innerHTML =
-    `<button class="qbtn ${expQ !== 'orig' ? 'on' : ''}" onclick="toggleExpQ(event)">${curLabel} ⌃</button>` +
-    '<div class="qmenu">' + Q_LIST.map(([k, label]) =>
-      `<button class="${k === expQ ? 'on' : ''}" onclick="expQ='${k}';renderExpQ();closeQ()">${label}</button>`).join('') + '</div>';
+/* ---------- 导出 (双模式: 原片直下 + 合成/裁剪) ---------- */
+let exportMode = 'raw';
+let expRawQ = 'orig', expComposeQ = '720p';
+let expSelCams = new Set();
+let expRangeMode = 'around30', expRangeStart = 0, expRangeEnd = 30;
+let feishuDmReady = null;
+let activeExportJob = null, exportPollTimer = null, exportMinimized = false;
+
+function exportTimelineBounds() {
+  if (!curClips.length) return { t0: 0, span: 0 };
+  const t0 = curClips[0].start;
+  const last = curClips[curClips.length - 1];
+  return { t0, span: Math.max(0, last.start + last.length - t0) };
 }
-function toggleExpQ(e) {
-  if (e) e.stopPropagation();
-  document.getElementById('expq').classList.toggle('open');
+function exportWallLabel(relSec) {
+  if (!curClips.length) return '--:--:--';
+  const { t0, span } = exportTimelineBounds();
+  if (relSec >= span - 0.02) {
+    const last = curClips[curClips.length - 1];
+    return wallLabel(last.sourceStart + last.length);
+  }
+  return wallLabel(recordingTime(t0 + Math.max(0, relSec)));
 }
-function openExport() {
-  if (!cur) return;
-  pauseAll();
-  const box = document.getElementById('expchks'); box.innerHTML = '';
-  camSort(curVids()).forEach(v => {
-    const lb = document.createElement('label'); lb.className = 'expitem';
-    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.value = v.cam; cb.checked = true;
-    lb.appendChild(cb);
-    lb.appendChild(document.createTextNode(camLabel(v.cam) + ' (' + v.cam + ')'));
-    box.appendChild(lb);
-  });
-  // 水印勾选: 默认勾上。没有遥测的片段(停车哨兵)也允许加, 只是水印里只有时间+地点
-  const hasTel = !!(TEL && TEL.frames && TEL.frames.length);
-  const wm = document.getElementById('expwm'), wmRow = document.getElementById('expwm-row');
-  wm.disabled = false;
-  wm.checked = true;
-  wmRow.style.opacity = '';
-  wmRow.title = hasTel ? '' : '该片段没有行车遥测 (SEI), 水印只显示时间与地点';
-  expQ = curQ;  // 默认跟随当前播放清晰度
-  renderExpQ();
-  checkFont();
-  document.getElementById('expp').classList.add('open');
+function clampExportRange(start, end) {
+  const { span } = exportTimelineBounds();
+  if (span <= 0) return [0, 0];
+  const minDur = Math.min(5, span);
+  const maxDur = Math.min(120, span);
+  let s = Math.max(0, Math.min(start, Math.max(0, span - minDur)));
+  let e = Math.max(s + minDur, Math.min(end, span));
+  if (e - s > maxDur) e = s + maxDur;
+  if (e > span) { e = span; s = Math.max(0, e - maxDur); }
+  // 限制最多跨越 3 个连续片段
+  const t0 = curClips[0].start;
+  let crossed = 0, capEnd = e;
+  for (const clip of curClips) {
+    const cs = clip.start - t0, ce = cs + clip.length;
+    if (ce <= s + 0.15 || cs >= e - 0.15) continue;
+    crossed++;
+    if (crossed === 3) { capEnd = Math.min(e, ce); break; }
+  }
+  if (capEnd < e) e = Math.max(s + minDur, capEnd);
+  return [Math.round(s * 10) / 10, Math.round(e * 10) / 10];
 }
-function closeExport() { document.getElementById('expp').classList.remove('open'); }
-/* ---- 水印字体: 设备端烧 ASS 字幕必须有中文字体, 没有就烧不出水印 (以前是静默跳过) ---- */
-let fontReady = null, fontInfo = null;
-/* 字体状态: 页面加载时预热一次, 导出面板直接用缓存值 —— 播放器开着 4~6 路视频时
-   浏览器对同域的 6 个连接会被视频占满, 面板里临时发的请求会一直排在"检查中" */
-function paintFont() {
-  const txt = document.getElementById('expfont-txt'), btns = document.getElementById('expfont-btns');
-  if (!txt) return;
-  txt.classList.remove('status-warning');
-  if (fontReady === null) {
-    txt.textContent = '水印字体: 状态未知 (不影响其它功能)';
-    if (btns) btns.style.display = 'none';
+function computeExportPreset(mode) {
+  if (!curClips.length) return [0, 0];
+  const { t0, span } = exportTimelineBounds();
+  const clip = currentClip();
+  const clipStart = clip.start - t0;
+  const clipEnd = clipStart + clip.length;
+  if (mode === 'clip') return clampExportRange(clipStart, clipEnd);
+  const nowPos = clipStart + playbackOffset();
+  const half = 15;
+  let s = nowPos - half, e = nowPos + half;
+  if (s < 0) { e = Math.min(span, e - s); s = 0; }
+  if (e > span) { s = Math.max(0, s - (e - span)); e = span; }
+  return clampExportRange(s, e);
+}
+function buildExportSegments(cams, startRel, endRel) {
+  if (!curClips.length || !cams.length) return [];
+  const t0 = curClips[0].start;
+  const segs = [];
+  for (const clip of curClips) {
+    const cs = clip.start - t0, ce = cs + clip.length;
+    const a = Math.max(startRel, cs), b = Math.min(endRel, ce);
+    if (b - a <= 0.2) continue;
+    const matched = clip.vids.filter(v => cams.includes(v.cam));
+    if (!matched.length) continue;
+    const parts = (matched[0].url || '').replace(/^\/media\//, '').split('/');
+    const segCat = parts[0] || libraryCat;
+    const segEv = parts[1] || (clip.event && clip.event.name) || '';
+    const files = matched.map(v => v.f || v.url.split('/').pop()).filter(Boolean);
+    if (!segEv || !files.length) continue;
+    segs.push({
+      cat: segCat, event: segEv, files,
+      ss: Math.round(Math.max(0, a - cs) * 100) / 100,
+      dur: Math.round((b - a) * 100) / 100,
+      key: clip.key
+    });
+    if (segs.length >= 3) break;
+  }
+  return segs;
+}
+function loadFeishuReady(force) {
+  if (!force && feishuDmReady !== null) return Promise.resolve(feishuDmReady);
+  return fetch('/api/notify', { cache: 'no-store' })
+    .then(r => r.json())
+    .then(j => { feishuDmReady = !!(j && j.dm_ready); return feishuDmReady; })
+    .catch(() => feishuDmReady);
+}
+function positionExportPopover() {
+  const box = byId('expp');
+  if (!box) return;
+  if (matchMedia('(max-width:640px)').matches) {
+    box.style.top = '';
+    box.style.right = '';
     return;
   }
-  if (fontReady) {
-    txt.innerHTML = '<span class="status-success">✓ 水印字体已就绪</span> ' +
-      '<span>' + esc((fontInfo || {}).name || '') + ' · ' +
-      (Math.round(((fontInfo || {}).size || 0) / 1048576 * 10) / 10) + 'MB</span>';
-    if (btns) btns.style.display = 'none';
-  } else {
-    txt.innerHTML = '<span class="status-danger">✕ 缺少中文字体, 水印烧不进去</span><br>' +
-      '<span>点「安装字体」自动下载 (约17MB), 也可上传本地 ttf/otf</span>';
-    if (btns) btns.style.display = 'flex';
+  const btn = document.querySelector('.player .ptop .pdl');
+  if (!btn) return;
+  const rect = btn.getBoundingClientRect();
+  if (rect.width > 0 && rect.bottom > 0) {
+    const right = Math.max(12, Math.round(window.innerWidth - rect.right));
+    const top = Math.max(12, Math.min(Math.round(rect.bottom + 8), Math.max(60, window.innerHeight - 240)));
+    box.style.right = right + 'px';
+    box.style.top = top + 'px';
   }
+}
+function activeExportQ() {
+  return exportMode === 'raw' ? expRawQ : expComposeQ;
+}
+function setExportQ(q) {
+  if (exportMode === 'raw') expRawQ = q;
+  else expComposeQ = q;
+  renderExportPanel();
+}
+function setExportMode(mode) {
+  exportMode = mode === 'compose' ? 'compose' : 'raw';
+  renderExportPanel();
+}
+function setExportRangePreset(mode) {
+  expRangeMode = mode;
+  if (mode === 'around30' || mode === 'clip') {
+    [expRangeStart, expRangeEnd] = computeExportPreset(mode);
+  }
+  renderExportPanel();
+}
+function stepExportRange(which, delta) {
+  expRangeMode = 'custom';
+  const { span } = exportTimelineBounds();
+  const minDur = Math.min(5, span);
+  const maxDur = Math.min(120, span);
+  let s = expRangeStart, e = expRangeEnd;
+  if (which === 'start') {
+    s = Math.max(0, Math.min(e - minDur, s + delta));
+    if (e - s > maxDur) e = s + maxDur;
+  } else {
+    e = Math.min(span, Math.max(s + minDur, e + delta));
+    if (e - s > maxDur) s = e - maxDur;
+  }
+  [expRangeStart, expRangeEnd] = clampExportRange(s, e);
+  renderExportPanel();
+}
+function expToggleCam(cam) {
+  if (expSelCams.has(cam)) expSelCams.delete(cam);
+  else expSelCams.add(cam);
+  renderExportPanel();
+}
+function expSelectCurrent() {
+  const vids = camSort(curVids());
+  if (!vids.length) return;
+  expSelCams.clear();
+  if (camSel !== 'all' && vids.some(v => v.cam === camSel)) expSelCams.add(camSel);
+  else vids.forEach(v => expSelCams.add(v.cam));
+  renderExportPanel();
+}
+function expToggleAll() {
+  const vids = camSort(curVids());
+  const allOn = vids.length > 0 && vids.every(v => expSelCams.has(v.cam));
+  expSelCams.clear();
+  if (!allOn) vids.forEach(v => expSelCams.add(v.cam));
+  renderExportPanel();
+}
+function expChk(on) {
+  const vids = camSort(curVids());
+  expSelCams.clear();
+  if (on) vids.forEach(v => expSelCams.add(v.cam));
+  renderExportPanel();
+}
+function onExportWmChange() {
+  paintFont();
+  renderExportPanel();
+}
+function renderExportPanel() {
+  if (!cur || !curClips.length) return;
+  const isCompose = exportMode === 'compose';
+  const tabRaw = byId('exp-tab-raw'), tabComp = byId('exp-tab-compose');
+  tabRaw.classList.toggle('on', !isCompose);
+  tabRaw.setAttribute('aria-selected', String(!isCompose));
+  tabComp.classList.toggle('on', isCompose);
+  tabComp.setAttribute('aria-selected', String(isCompose));
+
+  // 后台任务提示条
+  const busyNote = byId('exp-busy-note');
+  if (busyNote) {
+    const running = !!(activeExportJob && activeExportJob.state === 'running');
+    busyNote.hidden = !running;
+    if (running) byId('exp-busy-txt').textContent = '后台合成中 ' + (activeExportJob.pct || 0) + '%';
+  }
+
+  // 时间范围区 (仅合成/裁剪显示)
+  byId('exp-range-sec').hidden = !isCompose;
+  byId('exp-wm-sec').hidden = !isCompose;
+
+  const vids = camSort(curVids());
+  const selVids = vids.filter(v => expSelCams.has(v.cam));
+  const selCams = selVids.map(v => v.cam);
+  const clip = currentClip();
+  const srcInfo = clipSourceInfo();
+
+  // 顶部上下文条
+  const ctxL = byId('exp-ctx-left'), ctxR = byId('exp-ctx-right');
+  const segs = isCompose ? buildExportSegments(selCams.length ? selCams : vids.map(v => v.cam), expRangeStart, expRangeEnd) : [];
+  const durSec = isCompose ? Math.max(1, Math.round(expRangeEnd - expRangeStart)) : Math.max(1, Math.round(clip.length || 60));
+  if (!isCompose) {
+    ctxL.innerHTML = '当前片段 · <strong>' + esc(wallLabel(clip.sourceStart)) + '</strong>';
+    ctxR.innerHTML = '<span>约 ' + durSec + ' 秒</span>' + (srcInfo ? '<span class="exp-pill">' + esc(srcInfo.label) + '</span>' : '');
+  } else {
+    ctxL.innerHTML = '输出时段 · <strong>' + esc(exportWallLabel(expRangeStart)) + ' – ' + esc(exportWallLabel(expRangeEnd)) + '</strong>';
+    ctxR.innerHTML = '<span>共 ' + durSec + ' 秒</span>' + (segs.length > 1 ? '<span class="exp-pill">跨 ' + segs.length + ' 段</span>' : '');
+  }
+
+  // 时间范围按钮 + 自定义步进
+  if (isCompose) {
+    byId('exp-range-seg').querySelectorAll('button').forEach(b => {
+      b.classList.toggle('on', b.dataset.range === expRangeMode);
+    });
+    const customBox = byId('exp-custom-range');
+    customBox.hidden = expRangeMode !== 'custom';
+    if (expRangeMode === 'custom') {
+      const { span } = exportTimelineBounds();
+      byId('exp-start-val').textContent = exportWallLabel(expRangeStart);
+      byId('exp-end-val').textContent = exportWallLabel(expRangeEnd);
+      byId('exp-start-dec').disabled = expRangeStart <= 0.1;
+      byId('exp-start-inc').disabled = expRangeEnd - expRangeStart <= 5.1;
+      byId('exp-end-dec').disabled = expRangeEnd - expRangeStart <= 5.1;
+      byId('exp-end-inc').disabled = expRangeEnd >= span - 0.1 || expRangeEnd - expRangeStart >= 119.9;
+    }
+    const hasTel = !!(TEL && TEL.frames && TEL.frames.length);
+    byId('expwm-sub').textContent = hasTel
+      ? '时间、地点、车速、挡位、油门、刹车'
+      : '时间与地点（当前片段无行车遥测）';
+    paintFont();
+  }
+
+  // 镜头选择网格 (纯中文 + 触发红点 + 原片体积)
+  const trig = triggerCam(cur);
+  const onlyCurBtn = byId('exp-only-cur');
+  if (onlyCurBtn) onlyCurBtn.hidden = !(camSel !== 'all' && vids.length > 1);
+  const toggleAllBtn = byId('exp-toggle-all');
+  const allOn = vids.length > 0 && selVids.length === vids.length;
+  if (toggleAllBtn) toggleAllBtn.textContent = allOn ? '清空' : '全选';
+  const box = byId('expchks');
+  box.className = 'exp-cams' + (vids.length > 4 ? ' cols6' : '');
+  box.replaceChildren(...vids.map(v => {
+    const on = expSelCams.has(v.cam);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'exp-cam' + (on ? ' on' : '');
+    btn.dataset.cam = v.cam;
+    btn.setAttribute('role', 'checkbox');
+    btn.setAttribute('aria-checked', String(on));
+    const szTxt = (!isCompose && v.size > 0) ? fmtSize(v.size) : '';
+    btn.innerHTML =
+      '<span class="exp-cam-l">' +
+        '<span class="exp-cam-chk" aria-hidden="true">' + (on ? '✓' : '') + '</span>' +
+        '<span class="exp-cam-name">' + esc(camLabel(v.cam)) + '</span>' +
+        (trig === v.cam ? '<span class="exp-trig-dot" title="触发画面"></span>' : '') +
+      '</span>' +
+      (szTxt ? '<span class="exp-cam-sz">' + esc(szTxt) + '</span>' : '');
+    btn.onclick = () => expToggleCam(v.cam);
+    return btn;
+  }));
+
+  // 清晰度分段条
+  const curExpQ = activeExportQ();
+  const qBox = byId('expq');
+  qBox.innerHTML = Q_LIST.map(([k, label]) =>
+    `<button type="button" data-q="${k}" class="${k === curExpQ ? 'on' : ''}" onclick="setExportQ('${k}')">${label}</button>`
+  ).join('');
+  byId('expq-label').textContent = isCompose ? '输出清晰度' : '下载清晰度';
+  if (!isCompose) {
+    byId('expq-hint').textContent = curExpQ === 'orig' ? '原画直出，秒下不转码' : '使用已缓存画质，未缓存时需等待';
+  } else {
+    const mbps = ({ orig: 0.36, '720p': 0.18, '480p': 0.10, '360p': 0.06 })[curExpQ] || 0.18;
+    const estMb = Math.max(0.5, durSec * mbps).toFixed(1);
+    byId('expq-hint').textContent = '预计约 ' + estMb + ' MB · 标准 H.264 MP4';
+  }
+
+  // 底部动态主/次按钮
+  const pBtn = byId('exp-go-primary'), sBtn = byId('exp-go-secondary');
+  const totalBytes = selVids.reduce((acc, v) => acc + (Number(v.size) || 0), 0);
+  const szPart = (curExpQ === 'orig' && totalBytes > 0) ? '（' + fmtSize(totalBytes) + '）' : '';
+  if (!selVids.length) {
+    pBtn.disabled = true;
+    pBtn.textContent = '请先选择画面';
+    sBtn.hidden = true;
+  } else if (!isCompose) {
+    pBtn.disabled = false;
+    if (selVids.length === 1) {
+      pBtn.textContent = (curExpQ === 'orig' ? '下载原片 MP4' : '下载 ' + curExpQ + ' MP4') + szPart;
+      sBtn.hidden = false;
+      sBtn.textContent = '打包 ZIP';
+      sBtn.disabled = false;
+    } else {
+      const meta = selVids.length + ' 路' + (curExpQ === 'orig' && totalBytes > 0 ? ' · ' + fmtSize(totalBytes) : '');
+      pBtn.textContent = '打包下载 ZIP（' + meta + '）';
+      sBtn.hidden = true;
+    }
+  } else {
+    pBtn.disabled = false;
+    pBtn.textContent = '合成并下载 MP4（' + selVids.length + ' 路 · ' + durSec + ' 秒）';
+    sBtn.hidden = feishuDmReady !== true;
+    sBtn.textContent = '推送飞书';
+    sBtn.disabled = false;
+  }
+}
+
+function openExport() {
+  if (!cur || !curClips.length) return;
+  const box = byId('expp');
+  if (box.classList.contains('open')) { closeExport(); return; }
+  pauseAll();
+  exportMode = 'raw';
+  expRawQ = 'orig';
+  expComposeQ = '720p';
+  expRangeMode = 'around30';
+  [expRangeStart, expRangeEnd] = computeExportPreset('around30');
+  const vids = camSort(curVids());
+  expSelCams = new Set(
+    camSel !== 'all' && vids.some(v => v.cam === camSel)
+      ? [camSel]
+      : vids.map(v => v.cam)
+  );
+  byId('expwm').checked = true;
+  renderExportPanel();
+  positionExportPopover();
+  byId('expp-shade').classList.add('open');
+  box.classList.add('open');
+  const pdl = document.querySelector('.player .ptop .pdl');
+  if (pdl) pdl.classList.add('on');
+  checkFont();
+  if (feishuDmReady === null) loadFeishuReady().then(() => { if (box.classList.contains('open')) renderExportPanel(); });
+}
+function closeExport() {
+  byId('expp').classList.remove('open');
+  const shade = byId('expp-shade');
+  if (shade) shade.classList.remove('open');
+  const pdl = document.querySelector('.player .ptop .pdl');
+  if (pdl) pdl.classList.remove('on');
+}
+window.addEventListener('resize', () => {
+  if (byId('expp') && byId('expp').classList.contains('open')) positionExportPopover();
+});
+
+/* ---- 水印字体: 仅勾选水印且缺少字体时才显示提醒 ---- */
+let fontReady = null, fontInfo = null;
+function paintFont() {
+  const row = byId('expfont-row'), txt = byId('expfont-txt'), btns = byId('expfont-btns');
+  if (!row || !txt) return;
+  const wmOn = !!(byId('expwm') && byId('expwm').checked);
+  const needWarn = exportMode === 'compose' && wmOn && fontReady === false;
+  row.hidden = !needWarn;
+  if (!needWarn) return;
+  txt.textContent = '设备缺少中文字体，水印无法渲染。可一键安装或上传本地 ttf/otf：';
+  if (btns) btns.style.display = 'flex';
 }
 function loadFontInfo(force) {
   if (!force && fontInfo !== null) return Promise.resolve(fontInfo);
@@ -5380,7 +5877,7 @@ function loadFontInfo(force) {
       fontReady = fontInfo ? !!fontInfo.ok : null;
       res(fontInfo);
     };
-    const tm = setTimeout(() => fin(null), 3000);   // 连接被视频占满时别一直卡住
+    const tm = setTimeout(() => fin(null), 3000);
     fetch('/api/font', { cache: 'no-store' }).then(r => r.json())
       .then(d => { clearTimeout(tm); fin(d); })
       .catch(() => { clearTimeout(tm); fin(null); });
@@ -5391,31 +5888,29 @@ function checkFont() {
   if (fontInfo === null) loadFontInfo().then(paintFont);
 }
 function installFont() {
-  const b = document.getElementById('expfont-btn'), txt = document.getElementById('expfont-txt');
+  const b = byId('expfont-btn'), txt = byId('expfont-txt');
   const old = b.textContent;
   b.disabled = true; b.textContent = '下载中…';
-  txt.classList.add('status-warning');
-  txt.textContent = '正在从镜像下载字体 (约17MB, 可能 1~3 分钟)…';
+  txt.textContent = '正在从镜像下载字体 (约17MB，可能 1~3 分钟)…';
   fetch('/api/font/dl', { method: 'POST' }).then(r => r.json()).then(d => {
     toast(d.msg || (d.ok ? '字体已安装' : '安装失败'));
-  }).catch(() => toast('安装失败: 网络不通? 试试「上传」本地字体'))
+  }).catch(() => toast('安装失败: 网络不通？可上传本地字体'))
     .finally(() => { b.disabled = false; b.textContent = old; loadFontInfo(true).then(paintFont); });
 }
 function uploadFont(inp) {
   const f = inp.files && inp.files[0];
   if (!f) return;
   const fd = new FormData(); fd.append('file', f);
-  const txt = document.getElementById('expfont-txt');
-  txt.classList.add('status-warning');
+  const txt = byId('expfont-txt');
   txt.textContent = '正在上传字体…';
   fetch('/api/font/upload', { method: 'POST', body: fd }).then(r => r.json()).then(d => {
     toast(d.msg || (d.ok ? '字体已安装' : '上传失败'));
   }).catch(() => toast('上传失败')).finally(() => { inp.value = ''; loadFontInfo(true).then(paintFont); });
 }
-function expChk(on) { [...document.querySelectorAll('#expchks input')].forEach(c => c.checked = on); }
+
 async function downloadExport(url) {
   try {
-    const response = await fetch(url, {method: 'HEAD', cache: 'no-store'});
+    const response = await fetch(url, { method: 'HEAD', cache: 'no-store' });
     if (!response.ok) {
       toast(response.status === 503 ? '所选画质暂不可用' : '下载失败');
       return;
@@ -5425,209 +5920,267 @@ async function downloadExport(url) {
     toast('下载失败');
   }
 }
-function doExport() {
-  if (!cur) return;
-  const sel = [...document.querySelectorAll('#expchks input:checked')].map(c => c.value);
-  if (!sel.length) { toast('请至少选择一路'); return; }
-  const wm = document.getElementById('expwm').checked;
-  // 设备端烧水印必须有中文字体, 缺了就明确拦住 (别静默给一段没有水印的视频)
-  if (wm && fontReady === false) {
-    toast('设备缺少中文字体, 水印烧不进去: 请先点「安装字体」');
-    return;
-  }
-  closeExport();
-  if (sel.length === 1 && !wm) {
-    const v = curVids().find(x => x.cam === sel[0]);
-    if (v) {
-      const query = new URLSearchParams({path: v.url.replace(/^\/media\//, '/archive/'), q: expQ});
+function selectedExportCams() {
+  return camSort(curVids()).filter(v => expSelCams.has(v.cam)).map(v => v.cam);
+}
+function doExportPrimary() {
+  if (exportMode === 'raw') {
+    const sel = selectedExportCams();
+    if (!sel.length) { toast('请至少选择一路'); return; }
+    if (sel.length === 1) {
+      const v = curVids().find(x => x.cam === sel[0]);
+      if (!v) return;
+      closeExport();
+      const query = new URLSearchParams({ path: v.url.replace(/^\/media\//, '/archive/'), q: expRawQ });
       downloadExport('/dl?' + query);
+    } else {
+      doExportZip();
     }
-    return;
+  } else {
+    doComposeExport(false);
   }
-  // 带水印/多路一律交给设备端 ffmpeg: 直接出标准 H.264 mp4,
-  // 浏览器 canvas 合成只能出 webm (微信发不出去), iOS 上还会被截断
-  startServerExport(sel, wm);
 }
-/* 设备端合成导出: 输出标准 H.264 mp4 (带 faststart), 微信/相册都能直接发 */
-function startServerExport(sel, wm) {
-  const parts = ((curVids()[0] || {}).url || '').replace(/^\/media\//, '').split('/');
-  const cat = parts[0] || '', name = parts[1] || '';
-  if (!name) { toast('取不到当前事件信息, 请刷新重试'); return; }
-  /* 只导出用户当前正在看的这一分钟, 把真实文件名告诉设备端 */
-  const files = curVids()
-    .filter(v => sel.indexOf(v.cam) >= 0)
-    .map(v => v.f || v.url.split('/').pop())
-    .filter(Boolean);
-  const st = document.getElementById('stitch');
-  const fill = document.getElementById('stfill'), pct = document.getElementById('stpct'),
-        hint = document.getElementById('sthint');
-  fill.style.width = '0%'; pct.textContent = '0%';
-  hint.textContent = '正在设备上合成 mp4 (约 1~3 分钟, 请保持页面打开)…';
-  st.classList.add('open');
-  fetch('/api/export/burn', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cat: cat, name: name, cams: sel, wm: !!wm, files: files,
-                           q: ({ 'orig': 'orig', '720p': '720p', '480p': '480p', '360p': '360p' })[expQ] || '720p' })
-  }).then(r => r.json()).then(d => {
-    if (!d.ok) { stitchFail(d.error || '导出失败'); return; }
-    pollExport(d.id);
-  }).catch(e => stitchFail('导出失败: ' + e));
+function doExportSecondary() {
+  if (exportMode === 'raw') doExportZip();
+  else doComposeExport(true);
 }
-function pollExport(id) {
-  fetch('/api/stitch/status?id=' + encodeURIComponent(id)).then(r => r.json()).then(d => {
-    if (d.state === 'error') { stitchFail(d.err || '导出失败'); return; }
-    const pct = d.pct || 0;
-    document.getElementById('stfill').style.width = pct + '%';
-    document.getElementById('stpct').textContent = pct + '%';
-    if (d.state === 'done') {
-      document.getElementById('sthint').textContent = '合成完成, 开始下载…';
-      location.href = '/api/export/burn/dl?id=' + encodeURIComponent(id);
-      setTimeout(() => document.getElementById('stitch').classList.remove('open'), 2500);
-      return;
-    }
-    setTimeout(() => pollExport(id), 1000);
-  }).catch(() => setTimeout(() => pollExport(id), 1500));
-}
-function doPushFeishu() {
-  if (!cur) return;
-  const sel = [...document.querySelectorAll('#expchks input:checked')].map(c => c.value);
-  if (!sel.length) { toast('请至少选择一路'); return; }
-  const telOk = !!(TEL && TEL.frames && TEL.frames.length);
-  const wm = document.getElementById('expwm').checked && telOk;
-  closeExport();
-  const parts = ((curVids()[0] || {}).url || '').replace(/^\/media\//, '').split('/');
-  const cat = parts[0] || '', name = parts[1] || '';
-  if (!name) { toast('取不到当前事件信息, 请刷新重试'); return; }
-  startLocalStitch(sel, document.getElementById('stitch'), wm, { cat: cat, name: name, q: expQ });
-}
-function uploadPushVideo(blob, push) {
-  const fill = document.getElementById('stfill'), pct = document.getElementById('stpct'),
-        hint = document.getElementById('sthint');
-  fill.style.width = '60%'; pct.textContent = '';
-  hint.textContent = '已上传到设备, 正在转码并推送飞书 (约1-3分钟, 请保持页面打开)…';
-  fetch('/api/push/upload?cat=' + encodeURIComponent(push.cat) + '&name=' + encodeURIComponent(push.name) +
-        '&q=' + encodeURIComponent(push.q),
-        { method: 'POST', body: blob, headers: { 'Content-Type': blob.type || 'video/webm' } })
-    .then(r => r.json()).then(d => {
-      if (d.ok) {
-        fill.style.width = '100%'; pct.textContent = '100%';
-        hint.textContent = '✅ ' + d.msg;
-        setTimeout(() => document.getElementById('stitch').classList.remove('open'), 6000);
-      } else stitchFail(d.msg || d.error || '推送失败');
-    })
-    .catch(e => stitchFail('推送失败: ' + e));
-}
-/* 浏览器本机合成: 设备端 ffmpeg 多路 1080p 会触发内核重启, 改由电脑实时录制合成 */
-let recBusy = false;
-function startLocalStitch(sel, st, wm, push) {
-  if (recBusy) { toast('已有合成在进行'); return; }
-  const vids = camSort(curVids()).filter(v => sel.includes(v.cam));
-  if (!vids.length) { toast('请至少选择一路'); return; }
-  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
-    toast('此浏览器不支持本机合成, 请使用打包下载'); return;
-  }
-  const fill = document.getElementById('stfill'), pct = document.getElementById('stpct'),
-        hint = document.getElementById('sthint');
-  fill.style.width = '0%'; pct.textContent = '0%';
-  hint.textContent = '正在本机合成 ' + vids.length + ' 路画面 (实时录制, 约 1 分钟), 请保持页面前台';
-  st.classList.add('open');
-  recBusy = true;
-  const n = vids.length;
-  let cols, CW, CH;
-  if (n === 1) { cols = 1; CW = 1280; CH = 960; }        // 单路保持 4:3 原比例
-  else { cols = n <= 4 ? 2 : 3; CW = 640; CH = 360; }
-  const canvas = document.createElement('canvas');
-  canvas.width = cols * CW; canvas.height = Math.ceil(n / cols) * CH;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  const els = vids.map(v => {
-    const el = document.createElement('video');
-    el.muted = true; el.defaultMuted = true; el.preload = 'auto';
-    el.setAttribute('muted', ''); el.setAttribute('playsinline', '');
-    el.setAttribute('webkit-playsinline', ''); el.setAttribute('x5-playsinline', '');
-    el.src = v.url;
-    return el;
-  });
-  const cleanup = () => {
-    els.forEach(e => { try { e.pause(); e.removeAttribute('src'); e.load(); } catch (err) {} });
-    recBusy = false;
-  };
-  Promise.all(els.map(el => new Promise(res => {
-    if (el.readyState >= 2) return res();
-    el.addEventListener('loadeddata', res, { once: true });
-    el.addEventListener('error', () => { toast('有画面加载失败, 请重试'); res(); }, { once: true });
-    setTimeout(res, 30000);
-  }))).then(() => {
-    let mime = '';
-    // 优先录 mp4 (微信/相册直接可发), 浏览器不支持再退 webm
-    for (const m of ['video/mp4;codecs=avc1.42E01E', 'video/mp4',
-                     'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']) {
-      if (MediaRecorder.isTypeSupported(m)) { mime = m; break; }
-    }
-    if (!mime) { cleanup(); st.classList.remove('open'); toast('此浏览器不支持本机合成'); return; }
-    const ext = mime.indexOf('mp4') >= 0 ? 'mp4' : 'webm';
-    const dur = Math.max(1, ...els.map(e => isFinite(e.duration) ? e.duration : 0));
-    const chunks = [];
-    const rec = new MediaRecorder(canvas.captureStream(30), { mimeType: mime, videoBitsPerSecond: 5000000 });
-    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
-    rec.onerror = () => { cleanup(); st.classList.remove('open'); toast('录制失败, 请重试'); };
-    rec.onstop = () => {
-      cleanup();
-      const blob = new Blob(chunks, { type: mime.split(';')[0] });
-      if (push) { uploadPushVideo(blob, push); return; }
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = (cur ? cur.name : 'teslacam') + '_' + sel.length + '路.' + ext;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-      hint.textContent = t('合成完成') + ', ' + t('已开始下载');
-      pct.textContent = '100%'; fill.style.width = '100%';
-      setTimeout(() => st.classList.remove('open'), 2500);
-    };
-    els.forEach(e => { try { e.currentTime = 0; e.play().catch(() => {}); } catch (err) {} });
-    rec.start(1000);
-    const t0 = performance.now();
-    (function draw() {
-      const t = (performance.now() - t0) / 1000;
-      els.forEach((e, i) => {
-        try { ctx.drawImage(e, (i % cols) * CW, Math.floor(i / cols) * CH, CW, CH); } catch (err) {}
-      });
-      if (wm) drawWm(ctx, t, canvas.width);
-      const p = Math.min(99, Math.round(t / dur * 100));
-      fill.style.width = p + '%'; pct.textContent = p + '%';
-      const allDone = els.every(e => e.ended || (isFinite(e.duration) && e.currentTime >= e.duration - 0.05));
-      if (t >= dur + 0.8 || allDone) { try { rec.stop(); } catch (err) {} return; }
-      requestAnimationFrame(draw);
-    })();
-  });
-}
-function pollStitch(id) {
-  fetch('/api/stitch/status?id=' + encodeURIComponent(id)).then(r => r.json()).then(d => {
-    if (d.state === 'error') { stitchFail(d.err || t('合成失败')); return; }
-    const pct = d.pct || 0;
-    document.getElementById('stfill').style.width = pct + '%';
-    document.getElementById('stpct').textContent = pct + '%';
-    if (d.state === 'done') {
-      document.getElementById('sthint').textContent = '合成完成, 开始下载…';
-      location.href = '/api/stitch/dl?id=' + encodeURIComponent(id);
-      setTimeout(() => document.getElementById('stitch').classList.remove('open'), 2500);
-      return;
-    }
-    setTimeout(() => pollStitch(id), 800);
-  }).catch(() => setTimeout(() => pollStitch(id), 1500));
-}
-function stitchFail(msg) {
-  document.getElementById('sthint').textContent = t('合成失败') + ': ' + msg;
-  document.getElementById('stpct').textContent = '';
-  setTimeout(() => document.getElementById('stitch').classList.remove('open'), 5000);
-}
+function doExport() { doExportPrimary(); }
 function doExportZip() {
   if (!cur) return;
-  const sel = [...document.querySelectorAll('#expchks input:checked')].map(c => c.value);
+  const sel = selectedExportCams();
   if (!sel.length) { toast('请至少选择一路'); return; }
-  const query = new URLSearchParams({cams: sel.join(','), clip: currentClip().key, q: expQ});
+  const query = new URLSearchParams({ cams: sel.join(','), clip: currentClip().key, q: expRawQ });
   closeExport();
   downloadExport('/api/export/' + encodeURIComponent(libraryCat) + '/' + encodeURIComponent(cur.name) + '?' + query);
+}
+function doPushFeishu() { doComposeExport(true); }
+
+function doComposeExport(pushFeishu = false) {
+  if (!cur || !curClips.length) return;
+  const sel = selectedExportCams();
+  if (!sel.length) { toast('请至少选择一路'); return; }
+  const wm = !!(byId('expwm') && byId('expwm').checked);
+  if (wm && fontReady === false) {
+    toast('设备缺少中文字体，水印无法渲染：请先安装字体或关闭水印');
+    return;
+  }
+  const segs = buildExportSegments(sel, expRangeStart, expRangeEnd);
+  if (!segs.length) { toast('所选时间段内没有可用片段'); return; }
+  const first = segs[0];
+  closeExport();
+  activeExportJob = {
+    id: '', state: 'running', pct: 0, pushFeishu: !!pushFeishu,
+    stage: pushFeishu ? '准备合成并推送飞书…' : '准备合成 MP4…',
+    size: 0, msg: '', err: '', hasFile: false, autoTriggered: false
+  };
+  exportMinimized = false;
+  renderExportProgress();
+  const payload = {
+    cat: first.cat, name: first.event, cams: sel, wm,
+    q: expComposeQ || '720p',
+    files: first.files,
+    segments: segs.map(({ cat, event, files, ss, dur }) => ({ cat, event, files, ss, dur })),
+    push_feishu: !!pushFeishu
+  };
+  fetch('/api/export/burn', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }).then(r => r.json()).then(d => {
+    if (!d.ok || !d.id) {
+      if (activeExportJob) {
+        activeExportJob.state = 'error';
+        activeExportJob.err = d.error || '无法创建合成任务';
+        renderExportProgress();
+      }
+      return;
+    }
+    if (!activeExportJob) return;
+    activeExportJob.id = d.id;
+    pollExport(d.id);
+  }).catch(e => {
+    if (activeExportJob) {
+      activeExportJob.state = 'error';
+      activeExportJob.err = '提交失败: ' + e;
+      renderExportProgress();
+    }
+  });
+}
+
+function pollExport(id) {
+  clearTimeout(exportPollTimer);
+  fetch('/api/stitch/status?id=' + encodeURIComponent(id), { cache: 'no-store' })
+    .then(r => r.json())
+    .then(d => {
+      if (!activeExportJob || activeExportJob.id !== id) return;
+      activeExportJob.state = d.state || 'running';
+      activeExportJob.pct = Number(d.pct) || 0;
+      activeExportJob.stage = d.stage || activeExportJob.stage;
+      activeExportJob.size = Number(d.size) || 0;
+      activeExportJob.msg = d.msg || '';
+      activeExportJob.err = d.err || '';
+      activeExportJob.hasFile = !!d.has_file;
+      if (d.state === 'cancelled') {
+        activeExportJob = null;
+        exportMinimized = false;
+        renderExportProgress();
+        return;
+      }
+      if (d.state === 'done') {
+        activeExportJob.pct = 100;
+        renderExportProgress();
+        if (activeExportJob.pushFeishu) {
+          toast('✅ ' + (activeExportJob.msg || '已推送到飞书私聊'), 'success');
+        } else if (!activeExportJob.autoTriggered) {
+          activeExportJob.autoTriggered = true;
+          triggerExportDownload();
+          if (exportMinimized) toast('✅ 合成完成，已开始下载', 'success');
+        }
+        return;
+      }
+      if (d.state === 'error') {
+        renderExportProgress();
+        if (exportMinimized) toast('❌ ' + (activeExportJob.err || '合成失败'), 'error');
+        return;
+      }
+      renderExportProgress();
+      exportPollTimer = setTimeout(() => pollExport(id), 900);
+    })
+    .catch(() => {
+      if (activeExportJob && activeExportJob.id === id && activeExportJob.state === 'running') {
+        exportPollTimer = setTimeout(() => pollExport(id), 1500);
+      }
+    });
+}
+
+function triggerExportDownload() {
+  if (!activeExportJob || !activeExportJob.id) return;
+  location.href = '/api/export/burn/dl?id=' + encodeURIComponent(activeExportJob.id);
+}
+function minimizeExport() {
+  if (!activeExportJob) return;
+  exportMinimized = true;
+  renderExportProgress();
+}
+function restoreExportModal() {
+  if (!activeExportJob) return;
+  closeExport();
+  exportMinimized = false;
+  renderExportProgress();
+}
+function dismissExportJob() {
+  clearTimeout(exportPollTimer);
+  activeExportJob = null;
+  exportMinimized = false;
+  renderExportProgress();
+}
+async function cancelExport() {
+  if (!activeExportJob) return;
+  const id = activeExportJob.id;
+  clearTimeout(exportPollTimer);
+  activeExportJob = null;
+  exportMinimized = false;
+  renderExportProgress();
+  if (id) {
+    try {
+      await fetch('/api/export/cancel', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id })
+      });
+    } catch (e) {}
+  }
+  toast('已取消合成');
+}
+function renderExportProgress() {
+  const modal = byId('stitch'), mini = byId('exp-mini');
+  if (!activeExportJob) {
+    modal.classList.remove('open');
+    mini.classList.remove('open', 'running', 'done', 'error');
+    const act = byId('st-actions');
+    if (act) { act.dataset.sig = ''; act.replaceChildren(); }
+    if (byId('expp') && byId('expp').classList.contains('open')) renderExportPanel();
+    return;
+  }
+  const j = activeExportJob;
+  const szTxt = j.size > 0 ? '（' + fmtSize(j.size) + '）' : '';
+  const titleMap = {
+    running: j.pushFeishu ? '正在合成并推送飞书' : '正在合成 MP4',
+    done: j.pushFeishu ? '飞书推送完成' : 'MP4 合成完成',
+    error: j.pushFeishu ? '推送失败' : '合成失败'
+  };
+  byId('st-title').textContent = titleMap[j.state] || '正在合成 MP4';
+  byId('stpct').textContent = j.state === 'error' ? '' : (j.pct + '%');
+  byId('stfill').style.width = (j.state === 'done' ? 100 : j.pct) + '%';
+  if (j.state === 'running') {
+    byId('sthint').textContent = j.stage || '设备正在处理画面，可切到后台继续观看';
+  } else if (j.state === 'done') {
+    byId('sthint').textContent = j.pushFeishu
+      ? (j.msg || '已发送到飞书私聊')
+      : ('已准备好下载' + szTxt + '，15 分钟内可随时重新下载');
+  } else {
+    byId('sthint').textContent = j.err || '导出失败，请稍后重试';
+  }
+  const actions = byId('st-actions');
+  const actionsSig = [j.state, !!j.pushFeishu, !!j.hasFile, szTxt].join('|');
+  if (actions.dataset.sig !== actionsSig) {
+    actions.dataset.sig = actionsSig;
+    actions.replaceChildren();
+    const addBtn = (label, cls, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      if (cls) b.className = cls;
+      b.onclick = fn;
+      actions.append(b);
+    };
+    if (j.state === 'running') {
+      addBtn('后台等待', '', minimizeExport);
+      addBtn('取消合成', 'danger', cancelExport);
+    } else if (j.state === 'done') {
+      if (j.pushFeishu) {
+        if (j.hasFile) addBtn('下载本地副本' + szTxt, '', triggerExportDownload);
+        addBtn('完成', 'primary', dismissExportJob);
+      } else {
+        addBtn('关闭', '', dismissExportJob);
+        addBtn('重新下载 MP4' + szTxt, 'primary', triggerExportDownload);
+      }
+    } else {
+      if (j.hasFile) addBtn('直接下载本地' + szTxt, 'primary', triggerExportDownload);
+      addBtn('关闭', j.hasFile ? '' : 'primary', dismissExportJob);
+    }
+  }
+
+  modal.classList.toggle('open', !exportMinimized);
+  mini.classList.toggle('open', exportMinimized);
+  mini.classList.toggle('running', j.state === 'running');
+  mini.classList.toggle('done', j.state === 'done');
+  mini.classList.toggle('error', j.state === 'error');
+  const miniTxt = byId('exp-mini-txt'), miniSub = byId('exp-mini-sub'),
+        miniDl = byId('exp-mini-dl'), miniX = byId('exp-mini-x');
+  if (j.state === 'running') {
+    miniTxt.textContent = (j.pushFeishu ? '推送中 ' : '合成中 ') + j.pct + '%';
+    miniSub.textContent = j.stage || '点击查看进度';
+    miniDl.hidden = true;
+    miniX.hidden = true;
+  } else if (j.state === 'done') {
+    miniTxt.textContent = j.pushFeishu ? '已推送到飞书' : ('合成完成' + szTxt);
+    miniSub.textContent = j.pushFeishu ? (j.msg || '点击查看详情') : '点击下载按钮保存 MP4';
+    miniDl.hidden = !j.hasFile;
+    miniDl.textContent = '下载 MP4';
+    miniX.hidden = false;
+  } else {
+    miniTxt.textContent = '合成失败';
+    miniSub.textContent = j.err || '点击查看原因';
+    miniDl.hidden = !j.hasFile;
+    miniDl.textContent = '下载本地';
+    miniX.hidden = false;
+  }
+  if (byId('expp') && byId('expp').classList.contains('open')) {
+    const busyNote = byId('exp-busy-note');
+    if (busyNote) {
+      busyNote.hidden = j.state !== 'running';
+      if (j.state === 'running') byId('exp-busy-txt').textContent = '后台合成中 ' + (j.pct || 0) + '%';
+    }
+  }
 }
 function updateControls() {
   const playing = wantedPlay && !atEnd;
@@ -5785,6 +6338,7 @@ function playAll() {
   if (!curClips.length) { updateControls(); return; }
   if (atEnd) { showClip(liveMode && followLatest ? curClips.length - 1 : 0, 0); return; }
   activeVideos().forEach(tryPlay); updateControls();
+  if (isImmersivePlayer()) bumpFullscreenControls();
 }
 
 function pauseAll() {
@@ -5798,6 +6352,7 @@ function pauseAll() {
     if (v.dataset.startBuffer && v.readyState >= 2 && !v.seeking) v.parentElement.querySelector('.cload').hidden = true;
   });
   updateControls();
+  if (isImmersivePlayer()) bumpFullscreenControls();
 }
 
 function toggleSpeed(e) {
@@ -5860,10 +6415,11 @@ function closePlayer() {
   if (!byId('player').classList.contains('open')) return;
   watchId = ''; trafficSample = null;
   setTrafficValue('play-rate', 0); setTrafficValue('play-bytes', 0);
-  if (document.fullscreenElement === document.documentElement) document.exitFullscreen().catch(() => {});
+  if (fullscreenEl()) (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch?.(() => {});
   closePlayback(); liveMode = false;
   byId('vgrid').replaceChildren();
-  byId('player').classList.remove('open', 'expanded', 'library-open', 'live-mode', 'inspector-open');
+  byId('player').classList.remove('open', 'expanded', 'fs-idle', 'library-open', 'live-mode', 'inspector-open');
+  clearTimeout(fsIdleTimer); updateFullscreenButton();
   byId('livep').hidden = true;
   byId('player').classList.remove('has-live-bar');
   document.body.classList.remove('watching');
@@ -5918,16 +6474,84 @@ byId('seek').onchange = function() {
   finishSeek();
 };
 byId('seek').onblur = finishSeek;
-document.addEventListener('fullscreenchange', () => requestAnimationFrame(layoutPlayer));
-byId('screenbtn').onclick = async () => {
-  const player = byId('player');
-  if (document.fullscreenElement) { await document.exitFullscreen(); return; }
-  const root = document.documentElement;
-  if (root.requestFullscreen) {
-    try { await root.requestFullscreen(); return; } catch (e) {}
+let fsIdleTimer = null;
+function updateFullscreenButton() {
+  const btn = byId('screenbtn');
+  if (!btn) return;
+  const on = isImmersivePlayer();
+  const label = t(on ? '退出全屏' : '全屏');
+  btn.setAttribute('aria-label', label);
+  btn.title = label;
+  const path = btn.querySelector('svg path');
+  if (path) {
+    path.setAttribute('d', on
+      ? 'M9 9H4V4m11 5h5V4M4 15h5v5m11-5h-5v5'
+      : 'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5');
   }
-  player.classList.toggle('expanded'); layoutPlayer();
-};
+}
+function bumpFullscreenControls() {
+  const player = byId('player');
+  if (!player) return;
+  clearTimeout(fsIdleTimer);
+  player.classList.remove('fs-idle');
+  if (!isImmersivePlayer()) return;
+  fsIdleTimer = setTimeout(() => {
+    const busyMenu = byId('expp')?.classList.contains('open') ||
+      byId('qsel')?.classList.contains('open') || byId('spdsel')?.classList.contains('open');
+    if (isImmersivePlayer() && wantedPlay && !atEnd && !editingSeek && !busyMenu) {
+      player.classList.add('fs-idle');
+    }
+  }, 2800);
+}
+function onFullscreenSync() {
+  if (!isImmersivePlayer()) {
+    clearTimeout(fsIdleTimer);
+    byId('player')?.classList.remove('fs-idle');
+  } else {
+    bumpFullscreenControls();
+  }
+  updateFullscreenButton();
+  layoutPlayer();
+  requestAnimationFrame(layoutPlayer);
+  setTimeout(layoutPlayer, 120);
+}
+async function toggleFullscreen() {
+  const player = byId('player');
+  const fsEl = fullscreenEl();
+  if (fsEl) {
+    try {
+      const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+      if (exitFn) await exitFn.call(document);
+    } catch (e) {}
+    player.classList.remove('expanded');
+    onFullscreenSync();
+    return;
+  }
+  if (player.classList.contains('expanded')) {
+    player.classList.remove('expanded');
+    onFullscreenSync();
+    return;
+  }
+  const root = document.documentElement;
+  const reqFn = root.requestFullscreen || root.webkitRequestFullscreen;
+  if (reqFn) {
+    try {
+      await reqFn.call(root);
+      if (fullscreenEl()) { onFullscreenSync(); return; }
+    } catch (e) {}
+  }
+  player.classList.add('expanded');
+  onFullscreenSync();
+}
+document.addEventListener('fullscreenchange', onFullscreenSync);
+document.addEventListener('webkitfullscreenchange', onFullscreenSync);
+byId('screenbtn').onclick = toggleFullscreen;
+byId('player').addEventListener('pointermove', () => { if (isImmersivePlayer()) bumpFullscreenControls(); });
+byId('player').addEventListener('pointerdown', () => { if (isImmersivePlayer()) bumpFullscreenControls(); });
+byId('vgrid').addEventListener('dblclick', e => {
+  if (e.target.closest('button')) return;
+  toggleFullscreen();
+});
 document.addEventListener('keydown', e => {
   if (byId('tp-details').classList.contains('open') && e.key === 'Tab' && matchMedia('(max-width:999px)').matches) {
     const buttons = [...byId('tp-details').querySelectorAll('button:not([disabled])')];
@@ -5937,11 +6561,16 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key !== 'Escape') return;
+  if (byId('stitch')?.classList.contains('open')) {
+    if (activeExportJob && activeExportJob.state === 'running') minimizeExport();
+    else dismissExportJob();
+    return;
+  }
   if (byId('tp-details').classList.contains('open')) { closeTelDetails(); return; }
   if (storageHelpButton) { const button = storageHelpButton; storageHelpClose(); button.focus(); return; }
   if (byId('expp').classList.contains('open')) { closeExport(); return; }
-  if (document.fullscreenElement) return;
-  if (byId('player').classList.contains('expanded')) { byId('player').classList.remove('expanded'); layoutPlayer(); return; }
+  if (fullscreenEl()) return;
+  if (byId('player').classList.contains('expanded')) { byId('player').classList.remove('expanded'); onFullscreenSync(); return; }
   closePlayer(); closePanel();
 });
 
@@ -6369,7 +6998,7 @@ async function ntSave() {
     const j = await (await fetch('/api/notify/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
     m.textContent = (j.ok ? '✅ ' + t('已保存') : '❌ ' + j.msg) + (j.warn ? ' · ' + j.warn : '');
     m.style.color = j.ok ? 'var(--success-text)' : 'var(--danger-text)';
-    if (j.ok) ntLoad();
+    if (j.ok) { ntLoad(); loadFeishuReady(true); }
   } catch (e) { m.textContent = t('保存失败') + ': ' + e; m.style.color = 'var(--danger-text)'; }
 }
 async function ntTest() {
@@ -7089,8 +7718,9 @@ initialDictionary.then(pack => {
   refreshBrand();
   load();
 });
-// 字体状态预热: 这时还没开播放器, 连接池是空的, 一定能拿到
+// 字体与飞书私聊状态预热: 播放器未打开时连接池空闲, 可立即拿到缓存值
 loadFontInfo().then(paintFont);
+loadFeishuReady();
 </script></body></html>"""
 
 
@@ -7200,6 +7830,7 @@ def list_events(category=None, event=None, durations=False, trips=False):
                             if durations or cat == "DriveClips":
                                 item["duration"] = movie_duration(path, st.st_size, st.st_mtime_ns)
                                 item["revision"] = "%d:%d" % (st.st_size, st.st_mtime_ns)
+                                item["size"] = st.st_size
                         except OSError:
                             pass
                         vids[f] = item
@@ -7229,6 +7860,7 @@ def list_events(category=None, event=None, durations=False, trips=False):
                     if durations or cat == "DriveClips":
                         item["duration"] = entry.duration
                         item["revision"] = entry.revision
+                        item["size"] = entry.size
                     ev["videos"][f] = item
                     ev["size"] += entry.size
                 if not ev["meta"] and info.get("meta"):
@@ -10131,48 +10763,72 @@ def _ass_wheel(cx, cy, r, seg=16):
 
 
 def _wm_ass(fp, ss, dur, meta, size=(1280, 720)):
-    """生成与网页播放器同款的行车信息水印 ASS 字幕 (导出视频用):
-    顶部淡色窄条 + 左侧「日期时间 城市·街道」+ 右侧「AP 方向盘 / 车速 km/h / 转向灯 / 挡位 / 刹车 / 油门」。
-    与前端 drawWm() 一一对应, 只是全部改成矢量色块 + 文字。
-    片段没有行车遥测 (停车哨兵录的片段不写 SEI) 时退化成「时间 + 地点」,
-    不再直接返回 None —— 否则用户勾了水印却拿到一段没有水印的视频。无字体时才返回 None。"""
-    if not _wm_font():
+    """生成与网页播放器同款的行车信息水印 ASS 字幕 (单片段入口, 复用多片段引擎)。"""
+    return _wm_ass_multi([(fp, ss, dur)], meta, size=size)
+
+
+def _wm_ass_multi(segments, meta, size=(1280, 720)):
+    """生成跨 1~N 个相邻片段连续拼接的行车信息水印 ASS 字幕:
+    segments: [(fp, ss, dur), ...], 按输出时间轴依次衔接。
+    无中文字体时返回 None; 片段无 SEI 遥测时退化为「时间 + 地点」。"""
+    if not _wm_font() or not segments:
         return None
-    tel = telemetry_cached(fp) or {}
-    frames = tel.get("frames") or []      # 空列表 = 该片段没有遥测, 只画时间地点
-    has_tel = bool(frames)
-    try:
-        t0 = datetime.datetime.strptime(_media_basename(fp)[:19], "%Y-%m-%d_%H-%M-%S")
-    except ValueError:
-        t0 = None
+    meta = meta or {}
     loc = " · ".join(x for x in (meta.get("city") or "", meta.get("street") or "") if x).strip()
-    dur = int(dur)
-    if dur < 1:
+
+    def _fr_at(frames, ct):
+        lo, hi, ans = 0, len(frames) - 1, frames[0]
+        while lo <= hi:
+            mid = (lo + hi) >> 1
+            if frames[mid][0] <= ct:
+                ans = frames[mid]
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return ans
+
+    # 为每个输入片段预加载 SEI 与基准时间, 再按输出整秒逐秒采样
+    seg_info = []
+    total_dur_f = 0.0
+    sig_parts = []
+    for fp, ss, seg_dur in segments:
+        seg_dur = max(0.0, float(seg_dur or 0.0))
+        if seg_dur < 0.05:
+            continue
+        ss = max(0.0, float(ss or 0.0))
+        tel = telemetry_cached(fp) or {}
+        frames = tel.get("frames") or []
+        try:
+            t0 = datetime.datetime.strptime(_media_basename(fp)[:19], "%Y-%m-%d_%H-%M-%S")
+        except ValueError:
+            t0 = None
+        seg_info.append((total_dur_f, total_dur_f + seg_dur, ss, t0, frames))
+        ident = fp.cache_id if _is_img(fp) else fp
+        sig_parts.append("%s|%.2f|%.2f|t%d" % (ident, ss, seg_dur, len(frames)))
+        total_dur_f += seg_dur
+
+    dur = int(math.ceil(total_dur_f))
+    if dur < 1 or not seg_info:
         return None
     W, H = size if size else (1280, 720)
     W, H = max(320, int(W)), max(240, int(H))
-    # 水印大小跟画面高度走 (同样高度下观感一致, 4:3 的 960x720 也不会显得过小);
-    # 极窄画面再用宽度兜底, 免得右侧元素挤出画外
     s = min(H / 720.0, W / 900.0)
-    # 360p 这种超小画布: 字号给一个下限, 并去掉 km/h 与转向三角腾位置,
-    # 否则 8px 的中文会被压成一团黑点; 480p 空间够, 仍保留完整元素
     narrow = W < 560
     if narrow:
         s = max(s, 0.72)
 
     pad = int(round(14 * s))
-    bh = int(round(46 * s))                  # 顶部窄条高度
+    bh = int(round(46 * s))
     yc = bh // 2
     f_date, f_loc = max(9, int(round(14 * s))), max(8, int(round(13 * s)))
-    f_pill = max(9, int(round(12 * s)))      # 胶囊字号
-    f_num = max(12, int(round(22 * s)))      # 车速
-    f_unit = max(9, int(round(11 * s)))      # km/h
-    f_gear = max(9, int(round(14 * s)))      # 挡位字母
-    ph = int(round(24 * s))                  # 胶囊高
-    ppad = int(round(18 * s))                # 胶囊左右内边距
+    f_pill = max(9, int(round(12 * s)))
+    f_num = max(12, int(round(22 * s)))
+    f_unit = max(9, int(round(11 * s)))
+    f_gear = max(9, int(round(14 * s)))
+    ph = int(round(24 * s))
+    ppad = int(round(18 * s))
     gap8, gap12 = int(round(8 * s)), int(round(12 * s))
 
-    # ---- 右侧槽位从右往左一次算好, 每秒复用 (数字变宽只往左长, 不挤动别人) ----
     x = W - pad
     thr_w = max(ph * 2, int(round(_wm_tw("100%", f_pill) + ppad)))
     thr_x = x - thr_w
@@ -10180,34 +10836,32 @@ def _wm_ass(fp, ss, dur, meta, size=(1280, 720)):
     brk_w = max(ph * 2, int(round(_wm_tw("刹车", f_pill) + ppad)))
     brk_x = x - brk_w
     x = brk_x - gap12
-    gr = int(round(13 * s))                  # 挡位圆半径
+    gr = int(round(13 * s))
     gear_cx = x - gr
     x = gear_cx - gr - int(round(10 * s))
     tri = int(round(9 * s))
     if not narrow:
-        rtri_x = x - tri                     # 右转向灯 (尖朝右)
+        rtri_x = x - tri
         x = rtri_x - int(round(7 * s))
-        ltri_x = x - tri                     # 左转向灯 (尖朝左)
+        ltri_x = x - tri
         x = ltri_x - gap12
-    unit_w = int(round(_wm_tw("km/h", f_unit) * 1.06)) + 2   # 略放大: km/h 用左锚, 尾部留白更安全
+    unit_w = int(round(_wm_tw("km/h", f_unit) * 1.06)) + 2
     if not narrow:
         x -= unit_w + int(round(6 * s))
-    num_right = x                            # 车速右对齐线 = km/h 左锚基准
-    R = int(round(11 * s))                   # AP 方向盘半径
-    wheel_gap = int(round(9 * s))            # 方向盘与车速之间的间距
+    num_right = x
+    R = int(round(11 * s))
+    wheel_gap = int(round(9 * s))
     x -= int(round(_wm_tw("000", f_num))) + wheel_gap + R * 2
 
     C_WHITE, C_SOFT = "&H00FFFFFF&", "&H00F8F3EE&"
     C_THR, C_BRK, C_BRK_OFF = "&H00E07A1F&", "&H003A45FF&", "&H00322820&"
     C_GEAR, C_TRI_ON, C_TRI_OFF = "&H0059C734&", "&H000B9EF5&", "&H005F544A&"
-    # AP 蓝 = 车机上自动驾驶图标的蓝 (#2f7cf6), ASS 用 BGR
     C_AP_ON, C_AP_OFF, C_AP_GLY = "&H00F67C2F&", "&H00382E26&", "&H00D6CCC3&"
 
     def esc(v):
         return str(v).replace("\\", "").replace("{", "").replace("}", "").replace("\n", " ")
 
     def ts(n):
-        # 百分秒精度: 转向灯闪烁要切 0.4s 片段, 整秒精度会把整段闪成一片
         n = max(0.0, float(n))
         return "%d:%02d:%05.2f" % (int(n // 3600), int(n % 3600 // 60), n % 60)
 
@@ -10218,7 +10872,6 @@ def _wm_ass(fp, ss, dur, meta, size=(1280, 720)):
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding",
-        # Wm: 带描边投影的文字; WmP: 胶囊/圆里的字 (无描边); WmV: 纯矢量色块
         "Style: Wm,Noto Sans SC,%d,&H00FFFFFF,&H00FFFFFF,&H78000000,&H60000000,1,0,0,0,100,100,0,0,1,1,1,7,0,0,0,1" % f_date,
         "Style: WmP,Noto Sans SC,%d,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1" % f_pill,
         "Style: WmV,Noto Sans SC,%d,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1" % f_pill,
@@ -10235,27 +10888,26 @@ def _wm_ass(fp, ss, dur, meta, size=(1280, 720)):
                      % (ts(a), ts(b), style, an, int(px), int(py), fs, color, esc(s_text)))
 
     def txt_raw(a, b, an, px, py, fs, body):
-        """body 里允许内联标签 (一行里混字号/颜色), 交给 libass 自己排版"""
         lines.append("Dialogue: 2,%s,%s,Wm,,0,0,0,,{\\an%d\\pos(%d,%d)\\fs%d}%s"
                      % (ts(a), ts(b), an, int(px), int(py), fs, body))
 
-    # 顶部窄条: 与原版一致的 rgba(13,18,26,.15)
     lines.append("Dialogue: 0,0:00:00.00,%s,,WmV,0,0,0,,{\\an7\\pos(0,0)\\bord0\\shad0"
                  "\\1c&H1A120D&\\alpha&HD9&\\p1}%s{\\p0}"
                  % (ts(dur), _ass_pts([(0, 0), (W, 0), (W, bh), (0, bh)])))
 
-    def fr_at(ct):
-        lo, hi, ans = 0, len(frames) - 1, frames[0]
-        while lo <= hi:
-            mid = (lo + hi) >> 1
-            if frames[mid][0] <= ct:
-                ans = frames[mid]
-                lo = mid + 1
-            else:
-                hi = mid - 1
-        return ans
+    def sample_at(sec):
+        chosen = seg_info[-1]
+        for s_item in seg_info:
+            if sec < s_item[1] - 1e-6:
+                chosen = s_item
+                break
+        o0, _o1, ss, t0, frames = chosen
+        local_t = ss + max(0.0, sec - o0)
+        dt = (t0 + datetime.timedelta(seconds=local_t)) if t0 is not None else None
+        frame = _fr_at(frames, local_t) if frames else None
+        return dt, frame
 
-    fr = [fr_at(ss + n) for n in range(dur)] if has_tel else []
+    samples = [sample_at(n) for n in range(dur)]
 
     def spans(keyf):
         i = 0
@@ -10268,8 +10920,6 @@ def _wm_ass(fp, ss, dur, meta, size=(1280, 720)):
             i = j + 1
 
     def blink(a, b, period=0.4):
-        """打灯时真正的闪烁: 按绝对时间的 0.4s 网格交替亮/灭, 只产出"亮"的时间片。
-        相位按片段内秒数对齐, 和网页 HUD / canvas 水印用的是同一套节拍。"""
         k = int(math.floor(a / period))
         cur = float(a)
         while cur < b - 1e-6:
@@ -10279,13 +10929,9 @@ def _wm_ass(fp, ss, dur, meta, size=(1280, 720)):
             cur = nxt
             k += 1
 
-    # ---- 左: 日期时间 + 城市·街道 合成一行 (由 libass 顺序排版, 不依赖宽度估算) ----
     for n in range(dur):
-        if t0 is not None:
-            dt = t0 + datetime.timedelta(seconds=ss + n)
-            date_s = dt.strftime("%m/%d %H:%M:%S" if narrow else "%Y/%m/%d %H:%M:%S")
-        else:
-            date_s = ""
+        dt = samples[n][0]
+        date_s = dt.strftime("%m/%d %H:%M:%S" if narrow else "%Y/%m/%d %H:%M:%S") if dt is not None else ""
         seg = []
         if date_s:
             seg.append("{\\1c%s}%s" % (C_WHITE, esc(date_s)))
@@ -10294,9 +10940,11 @@ def _wm_ass(fp, ss, dur, meta, size=(1280, 720)):
         if seg:
             txt_raw(n, n + 1, 4, pad, yc, f_date, "  ".join(seg))
 
-    # ---- 右: 油门 / 刹车 / 挡位 / 转向灯 (状态相同的连续秒合并, 减小字幕体积) ----
-    for a, b, k in (spans(lambda n: (int(round(fr[n][3])), bool(fr[n][5]), fr[n][1], fr[n][6]))
-                    if has_tel else ()):
+    for a, b, k in spans(lambda n: (
+            (int(round(samples[n][1][3])), bool(samples[n][1][5]), samples[n][1][1], samples[n][1][6])
+            if samples[n][1] is not None else None)):
+        if k is None:
+            continue
         thr, brk, gear, turn = k
         shape(a, b, C_THR, _ass_rrect(thr_x, yc - ph / 2.0, thr_w, ph, ph / 2.0))
         txt(a, b, "WmP", 5, thr_x + thr_w / 2.0, yc, f_pill, C_WHITE, "%d%%" % thr)
@@ -10308,7 +10956,6 @@ def _wm_ass(fp, ss, dur, meta, size=(1280, 720)):
         if not narrow:
             rt_path = _ass_pts([(rtri_x, yc - tri * 0.62), (rtri_x, yc + tri * 0.62), (rtri_x + tri, yc)])
             lt_path = _ass_pts([(ltri_x + tri, yc - tri * 0.62), (ltri_x + tri, yc + tri * 0.62), (ltri_x, yc)])
-            # 底色常亮 (不打灯就是这颗暗灰三角), 亮色再按闪烁相位叠上去
             shape(a, b, C_TRI_OFF, rt_path)
             shape(a, b, C_TRI_OFF, lt_path)
             if turn in (1, 2):
@@ -10316,22 +10963,23 @@ def _wm_ass(fp, ss, dur, meta, size=(1280, 720)):
                 for ga, gb in blink(a, b):
                     shape(ga, gb, C_TRI_ON, pth, layer=2)
 
-    # ---- 右: AP 方向盘 + 车速 (按"车速 + AP 状态"分组; 数字变宽时方向盘跟着左移, 与网页一致) ----
-    for a, b, k in (spans(lambda n: (max(0, int(round(fr[n][2]))), int(fr[n][7] or 0) in (1, 2, 3)))
-                    if has_tel else ()):
+    for a, b, k in spans(lambda n: (
+            (max(0, int(round(samples[n][1][2]))), int(samples[n][1][7] or 0) in (1, 2, 3))
+            if samples[n][1] is not None else None)):
+        if k is None:
+            continue
         sp, on = k
-        nw = _wm_tw(str(sp), f_num) * 1.04 + 1          # 宁大勿小: 估大只会让方向盘偏左一点
+        nw = _wm_tw(str(sp), f_num) * 1.04 + 1
         disc, glyph = _ass_wheel(num_right - nw - wheel_gap - R, yc, R)
         shape(a, b, C_AP_ON if on else C_AP_OFF, disc, "&H00&" if on else "&H61&")
         shape(a, b, C_WHITE if on else C_AP_GLY, glyph, layer=2)
-        # 数字右锚(6) / km/h 左锚(4): 位数变化只往左长, 两个元素永远不会互相压叠
         txt(a, b, "Wm", 6, num_right, yc, f_num, C_WHITE, str(sp))
         if not narrow:
             txt(a, b, "Wm", 4, num_right + int(round(6 * s)), yc, f_unit, C_SOFT, "km/h")
 
-    ident = fp.cache_id if _is_img(fp) else fp
+    os.makedirs(RES_DIR, exist_ok=True)
     p = os.path.join(RES_DIR, "wm-%s.ass" % hashlib.md5(
-        ("%s|%d|%d|%dx%d|ap10|t%d" % (ident, int(ss), dur, W, H, len(frames))).encode()).hexdigest()[:16])
+        ("%s|%dx%d|ap11" % (";".join(sig_parts), W, H)).encode()).hexdigest()[:16])
     with open(p, "w", encoding="utf-8") as fo:
         fo.write("\n".join(lines) + "\n")
     return p
@@ -10516,18 +11164,24 @@ def _feishu_send_media(conf, file_key, image_key=""):
     return True
 
 
-def _feishu_card(conf, cat, name, img_key=None, test=False):
+def _feishu_card(conf, cat, name, img_key=None, test=False, meta_override=None, cam_count=None):
     """拼一张飞书卡片 (标题/时间/位置/原因/镜头/封面/查看按钮)"""
     d = os.path.join(ARCHIVE, cat, name)
-    meta = {}
-    try:
-        with open(os.path.join(d, "event.json"), encoding="utf-8", errors="ignore") as f:
-            meta = json.load(f) or {}
-    except Exception:
-        pass
+    meta = dict(meta_override) if isinstance(meta_override, dict) else {}
+    if not meta:
+        try:
+            with open(os.path.join(d, "event.json"), encoding="utf-8", errors="ignore") as f:
+                meta = json.load(f) or {}
+        except Exception:
+            if cat in image_media.CATS:
+                meta = IMAGE_INDEX.get_event_meta(cat, name) or {}
     cat_name, color, detail = _reason_info(meta.get("reason"))
     if cat == "SavedClips" and not str(meta.get("reason", "")).startswith("sentry_"):
         cat_name, color = "手动保存", "grey"
+    elif cat == "DriveClips":
+        cat_name, color = "行车记录", "blue"
+    elif cat == "RecentClips":
+        cat_name, color = "最近 1 小时", "blue"
     cam = CAM_NUM.get(int(meta["camera"])) if str(meta.get("camera", "")).strip().isdigit() else None
     when = str(meta.get("timestamp") or name)[:19].replace("T", " ").replace("_", " ")
     try:
@@ -10536,7 +11190,7 @@ def _feishu_card(conf, cat, name, img_key=None, test=False):
     except Exception:
         pass
     loc = " ".join(x for x in (meta.get("city") or "", meta.get("street") or "") if x).strip() or "位置未知"
-    nclip = len(_ev_files(d))
+    nclip = cam_count if cam_count is not None else len(_ev_files(d))
     title = ("🧪 [测试] " if test else "🚨 ") + cat_name + (" · " + cam if cam else "")
     fields = [("时间", when), ("位置", loc), ("触发原因", detail)]
     if cam:
@@ -11838,17 +12492,96 @@ def start_stitch(cat, name, cams):
 EXPORT_Q = {"720p": 720, "480p": 480, "360p": 360, "orig": 0}
 
 
-def _ffrun(cmd, timeout=900):
+EXPORT_RETENTION_SECONDS = 900  # 合成产物保留 15 分钟, 支持 iOS/Safari Range 重试与重复下载
+EXPORT_MAX_DURATION = 125       # 单次合成最长约 2 分钟 (防小盒子过热或长时间占满 CPU)
+
+
+def _prune_export_jobs():
+    """清理超过 15 分钟或超出最新 3 份的已完成导出产物, 防止占用缓存盘。"""
+    now = time.time()
+    to_unlink = []
+    with STITCH_LOCK:
+        done_ids = []
+        for jid, job in list(STITCH_JOBS.items()):
+            st = job.get("state")
+            if st == "running":
+                continue
+            done_at = job.get("done_at") or job.get("started_at") or 0
+            if now - done_at > EXPORT_RETENTION_SECONDS:
+                p = job.get("path")
+                if p:
+                    to_unlink.append(p)
+                STITCH_JOBS.pop(jid, None)
+            elif st == "done" and job.get("path"):
+                done_ids.append((done_at, jid))
+        done_ids.sort(reverse=True)
+        for _t, jid in done_ids[3:]:
+            job = STITCH_JOBS.pop(jid, None)
+            if job and job.get("path"):
+                to_unlink.append(job["path"])
+    for p in to_unlink:
+        try:
+            if os.path.isfile(p):
+                os.unlink(p)
+        except OSError:
+            pass
+
+
+def cancel_export(job_id):
+    """取消正在进行的导出/合成任务并立即终止 FFmpeg 子进程。"""
+    proc = None
+    out_path = None
+    with STITCH_LOCK:
+        job = STITCH_JOBS.get(job_id)
+        if not job:
+            return False, "任务不存在"
+        ev = job.get("cancel")
+        if ev is not None:
+            ev.set()
+        proc = job.get("proc")
+        if job.get("state") == "running":
+            job["state"] = "cancelled"
+            job["stage"] = "已取消"
+            job["done_at"] = time.time()
+            out_path = job.get("out_path")
+    if proc is not None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    if out_path:
+        try:
+            if os.path.isfile(out_path):
+                os.unlink(out_path)
+        except OSError:
+            pass
+    return True, "已取消合成"
+
+
+def _ffrun(cmd, timeout=900, job_id=None, cancel_ev=None):
+    if cancel_ev is not None and cancel_ev.is_set():
+        return -2, "已取消"
     try:
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except Exception as ex:
         return -1, str(ex)
+    if job_id:
+        with STITCH_LOCK:
+            job = STITCH_JOBS.get(job_id)
+            if job:
+                job["proc"] = p
     try:
         with open("/proc/%d/oom_score_adj" % p.pid, "w") as f:
             f.write("800")            # 内存吃紧时先杀 ffmpeg, 保住主服务
     except OSError:
         pass
     try:
+        if cancel_ev is not None and cancel_ev.is_set():
+            try:
+                p.kill()
+            except OSError:
+                pass
+            return -2, "已取消"
         out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         try:
@@ -11856,49 +12589,87 @@ def _ffrun(cmd, timeout=900):
         except OSError:
             pass
         return -1, "转码超时"
+    finally:
+        if job_id:
+            with STITCH_LOCK:
+                job = STITCH_JOBS.get(job_id)
+                if job and job.get("proc") is p:
+                    job["proc"] = None
+    if cancel_ev is not None and cancel_ev.is_set():
+        return -2, "已取消"
     return p.returncode, (err or b"").decode("utf-8", "ignore")[-300:]
 
 
-def _export_worker(job_id, paths, out_path, total, wm, q="720p", meta=None):
-    n = len(paths)
+def _export_worker(job_id, paths, out_path, total, wm, q="720p", meta=None, push_info=None):
+    # 兼容旧调用 (paths 为 [fp, ...]) 和新多段裁切调用 (paths 为 [[(fp, ss, dur), ...], ...])
+    if paths and not isinstance(paths[0], (list, tuple)):
+        cam_segs = [[(fp, 0.0, float(total or 0.0))] for fp in paths]
+    else:
+        cam_segs = [list(segs) for segs in paths]
+    n = len(cam_segs)
     tmpdir = os.path.join(STITCH_DIR, "ex-" + job_id.replace("/", "_"))
     os.makedirs(tmpdir, exist_ok=True)
+    with STITCH_LOCK:
+        job = STITCH_JOBS.get(job_id)
+        cancel_ev = job.get("cancel") if job else None
 
-    def setpct(v):
+    def is_cancelled():
+        return bool(cancel_ev is not None and cancel_ev.is_set())
+
+    def setpct(v, stage=None):
         with STITCH_LOCK:
             job = STITCH_JOBS.get(job_id)
-            if job:
+            if job and job.get("state") == "running":
                 job["pct"] = max(0, min(99, int(v)))
+                if stage is not None:
+                    job["stage"] = stage
 
     def fail(msg):
         with STITCH_LOCK:
             job = STITCH_JOBS.get(job_id)
-            if job:
+            if job and job.get("state") != "cancelled":
                 job["state"] = "error"
                 job["err"] = (msg or "ffmpeg 失败")[:300]
+                job["done_at"] = time.time()
+
+    def build_trim_inputs(segs, vf_per_seg):
+        """构造单路 1~N 段裁切拼接的 ffmpeg 输入参数与 filter_complex 片段。"""
+        in_args = []
+        fc_parts = []
+        for idx, (fp, ss, seg_dur) in enumerate(segs):
+            if ss > 0.02:
+                in_args += ["-ss", "%.3f" % ss]
+            if seg_dur > 0.05:
+                in_args += ["-t", "%.3f" % seg_dur]
+            in_args += ["-i", ffmpeg_input_for(fp)]
+            fc_parts.append("[%d:v]%s,setpts=PTS-STARTPTS[s%d]" % (idx, vf_per_seg, idx))
+        if len(segs) == 1:
+            return in_args, fc_parts, "[s0]"
+        fc_parts.append("".join("[s%d]" % idx for idx in range(len(segs))) +
+                        "concat=n=%d:v=1:a=0[vcat]" % len(segs))
+        return in_args, fc_parts, "[vcat]"
 
     try:
-        # 画面尺寸: 单路保持源比例; 多路也按源画面比例取格子, 不留黑边
-        # (以前多路固定 1280x720 再把 4:3 的源 pad 进 16:9 格子, 每格左右各 12.5% 黑边)
-        sw, sh = probe_size(paths[0]) or (1280, 960)
+        if is_cancelled() or not cam_segs or not cam_segs[0]:
+            return
+        first_fp = cam_segs[0][0][0]
+        sw, sh = probe_size(first_fp) or (1280, 960)
         sw, sh = max(2, int(sw)), max(2, int(sh))
         target = EXPORT_Q.get(q, 720)                 # 0 = 原画
         fps = 15
         if q == "orig":
-            # 原画保留源帧率 (车机大多是 36fps, 封顶 30: 再高只会拖慢编码, 肉眼看不出)
-            fps = max(15, min(30, int(round(probe_fps(paths[0])) or 15)))
-        cell = []                                     # 每路的目标格子 (w, h)
-        pos = []                                      # 每路在画布里的左上角
+            fps = max(15, min(30, int(round(probe_fps(first_fp)) or 15)))
+        cell = []
+        pos = []
         if n == 1:
             OH = target or sh
             OH -= OH % 2
             OW = max(2, int(round(sw * float(OH) / sh / 2.0)) * 2)
         else:
             cols, rows = 2, (n + 1) // 2
-            base = target or min(960, sh)             # 多路"原画"封顶 960: 4 路同时解 1080p 会吃满内存
+            base = target or min(960, sh)
             CH = max(2, (base // rows) - (base // rows) % 2)
             CW = max(2, int(round(sw * float(CH) / sh / 2.0)) * 2)
-            # 画布像素兜底 (1.4MP): 2 路时 1920x720 已经够大, 再多只会拖慢编码
             px = CW * cols * CH * rows
             if px > 1400000:
                 k = math.sqrt(1400000.0 / px)
@@ -11908,58 +12679,71 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p", meta=None):
             cell = [(CW, CH)] * n
             pos = [((i % 2) * CW, (i // 2) * CH) for i in range(n)]
             if n == 3:
-                # 3 路: 第三路铺满下面一整行, 不留一块黑格子
                 cell[2] = (CW * 2, CH)
                 pos[2] = (0, CH)
 
-        # 第一步: 逐路降采样 (顺序执行, 峰值只有 1 路 1080p 解码)
+        enc_cap = 86 if push_info else 99
+        step1_cap = 62 if push_info else 70
+
+        # 第一步: 多路时逐路降采样+裁切拼接 (峰值仅 1 路解码, 保护内存与温控)
         small = []
         if n > 1:
-            for i, fp in enumerate(paths):
+            for i, segs in enumerate(cam_segs):
+                if is_cancelled():
+                    return
+                setpct(i / float(n) * step1_cap, "正在处理第 %d/%d 路画面…" % (i + 1, n))
                 sp = os.path.join(tmpdir, "c%d.mp4" % i)
                 cw, ch = cell[i] if i < len(cell) else (CW, CH)
                 vf = ("scale=%d:%d:force_original_aspect_ratio=increase,"
                       "crop=%d:%d,setsar=1,fps=%d" % (cw, ch, cw, ch, fps))
-                code, err = _ffrun([FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
-                                    "-threads", "2", "-i", ffmpeg_input_for(fp), "-vf", vf, "-an",
-                                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
-                                    "-threads", "2", "-y", sp], timeout=600)
+                in_args, fc_parts, out_pad = build_trim_inputs(segs, vf)
+                cmd_one = ([FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2"]
+                           + in_args + ["-filter_complex", ";".join(fc_parts), "-map", out_pad, "-an",
+                                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
+                                        "-threads", "2", "-y", sp])
+                code, err = _ffrun(cmd_one, timeout=600, job_id=job_id, cancel_ev=cancel_ev)
+                if is_cancelled():
+                    return
                 if code != 0 or not os.path.isfile(sp):
                     fail(err or ("第 %d 路降采样失败" % (i + 1)))
                     return
                 small.append(sp)
-                setpct((i + 1) / float(n) * 70)
-        else:
-            small = [ffmpeg_input_for(paths[0])]
+                setpct((i + 1) / float(n) * step1_cap)
+
+        if is_cancelled():
+            return
 
         ass = ""
         if wm:
             try:
                 ev_meta = dict(meta) if isinstance(meta, dict) else {}
-                if not ev_meta and isinstance(paths[0], str):
+                if not ev_meta and isinstance(first_fp, str):
                     try:
-                        with open(os.path.join(os.path.dirname(paths[0]), "event.json"),
+                        with open(os.path.join(os.path.dirname(first_fp), "event.json"),
                                   encoding="utf-8", errors="ignore") as f:
                             ev_meta = json.load(f) or {}
                     except Exception:
                         ev_meta = {}
-                ass = _wm_ass(paths[0], 0, probe_duration(paths[0]) or 0, ev_meta,
-                              size=(OW, OH)) or ""
+                wm_segs = [(fp, ss, seg_dur if seg_dur > 0 else (probe_duration(fp) or 0))
+                           for fp, ss, seg_dur in cam_segs[0]]
+                ass = _wm_ass_multi(wm_segs, ev_meta, size=(OW, OH)) or ""
             except Exception:
                 ass = ""
         if wm and not ass:
-            # 勾了水印却没生成字幕: 宁可报错, 也不要给用户一段没有水印的视频
             fail("水印生成失败 (设备缺少中文字体?) — 请点「安装字体」后重试")
             return
 
+        setpct(step1_cap if n > 1 else 5, "正在编码输出 MP4…")
         cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "1"]
-        for f in small:
-            cmd += ["-i", f]
         fc = []
         if n == 1:
-            fc.append("[0:v]scale=%d:%d,setsar=1,fps=%d[v0]" % (OW, OH, fps))
-            last = "[v0]"
+            vf_one = "scale=%d:%d,setsar=1,fps=%d" % (OW, OH, fps)
+            in_args, fc_parts, last = build_trim_inputs(cam_segs[0], vf_one)
+            cmd += in_args
+            fc += fc_parts
         else:
+            for f in small:
+                cmd += ["-i", f]
             for i in range(n):
                 fc.append("[%d:v]setsar=1[v%d]" % (i, i))
             cells = "|".join("%d_%d" % (pos[i][0], pos[i][1]) for i in range(n))
@@ -11971,49 +12755,112 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p", meta=None):
                                                     _font_dir().replace("'", ""))
             fc.append("%s%s[vout]" % (last, sub))
             last = "[vout]"
-        cmd += ["-filter_complex", ";".join(fc), "-map", last, "-map", "0:a?",
+        cmd += ["-filter_complex", ";".join(fc), "-map", last, "-an",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-pix_fmt", "yuv420p",
-                "-threads", "2", "-c:a", "aac", "-b:a", "96k",
-                "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out_path]
+                "-threads", "2", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out_path]
         env = dict(os.environ)
         if ass:
             fcnf = _wm_fontconf()
             if fcnf:
                 env["FONTCONFIG_FILE"] = fcnf
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        with STITCH_LOCK:
+            job = STITCH_JOBS.get(job_id)
+            if job:
+                job["proc"] = p
         try:
             with open("/proc/%d/oom_score_adj" % p.pid, "w") as f:
                 f.write("800")
         except OSError:
             pass
+        base_pct = step1_cap if n > 1 else 5
+        span_pct = max(1, enc_cap - base_pct)
         deadline = time.time() + max(600, (total or 60) * 40)
-        for raw in p.stdout:
-            line = raw.decode("utf-8", "ignore").strip()
-            if line.startswith("out_time_us=") and total:
-                try:
-                    done = int(line.split("=", 1)[1]) / 1000000.0
-                    setpct(70 + min(29, done / float(total) * 29))
-                except ValueError:
-                    pass
-            if time.time() > deadline:
-                try:
-                    p.kill()
-                except OSError:
-                    pass
-                break
-        err = p.stderr.read().decode("utf-8", "ignore")
-        code = p.wait()
-        if code == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+        try:
+            for raw in p.stdout:
+                if is_cancelled():
+                    try:
+                        p.kill()
+                    except OSError:
+                        pass
+                    break
+                line = raw.decode("utf-8", "ignore").strip()
+                if line.startswith("out_time_us=") and total:
+                    try:
+                        done = int(line.split("=", 1)[1]) / 1000000.0
+                        setpct(base_pct + min(span_pct, done / float(total) * span_pct))
+                    except ValueError:
+                        pass
+                if time.time() > deadline:
+                    try:
+                        p.kill()
+                    except OSError:
+                        pass
+                    break
+            err = p.stderr.read().decode("utf-8", "ignore")
+            code = p.wait()
+        finally:
             with STITCH_LOCK:
                 job = STITCH_JOBS.get(job_id)
-                if job:
-                    job["state"] = "done"
-                    job["pct"] = 100
-                    job["path"] = out_path
-                    job["size"] = os.path.getsize(out_path)
-        else:
+                if job and job.get("proc") is p:
+                    job["proc"] = None
+        if is_cancelled():
+            try:
+                if os.path.isfile(out_path):
+                    os.unlink(out_path)
+            except OSError:
+                pass
+            return
+        if not (code == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 0):
             tail = [x for x in (err or "").strip().splitlines() if x.strip()]
             fail(tail[-1] if tail else ("ffmpeg 退出码 %d" % code))
+            return
+
+        out_size = os.path.getsize(out_path)
+        done_msg = ""
+        if push_info:
+            setpct(90, "合成完成，正在推送到飞书私聊…")
+            conf = notify_conf()
+            mb = out_size / 1048576.0
+            if not _dm_ready(conf):
+                fail("飞书私聊未就绪：请在「设置 → 推送」配好 App ID/Secret 与接收人")
+                return
+            if mb > 29.5:
+                with STITCH_LOCK:
+                    job = STITCH_JOBS.get(job_id)
+                    if job:
+                        job["path"] = out_path
+                        job["size"] = out_size
+                fail("合成视频 %.1fMB 超过飞书 30MB 上限，请缩短时间段或降低清晰度（可点下方直接下载本地）" % mb)
+                return
+            try:
+                fk = _feishu_upload_file(conf, out_path, max(1, int(round(total or 30))))
+                _feishu_send_media(conf, fk)
+                try:
+                    _feishu_send_dm(conf, _feishu_card(conf, push_info["cat"], push_info["name"],
+                                                       img_key=None, meta_override=meta, cam_count=n))
+                except Exception:
+                    pass
+                done_msg = "已推送 %.0f 秒视频 (%.1fMB) 到飞书私聊" % (max(1, round(total or 0)), mb)
+            except Exception as ex:
+                with STITCH_LOCK:
+                    job = STITCH_JOBS.get(job_id)
+                    if job:
+                        job["path"] = out_path
+                        job["size"] = out_size
+                fail("飞书推送失败: %s" % str(ex)[:160])
+                return
+
+        with STITCH_LOCK:
+            job = STITCH_JOBS.get(job_id)
+            if job and job.get("state") != "cancelled":
+                job["state"] = "done"
+                job["pct"] = 100
+                job["path"] = out_path
+                job["size"] = out_size
+                job["stage"] = "已完成"
+                job["msg"] = done_msg
+                job["done_at"] = time.time()
     except Exception as ex:
         fail(str(ex))
     finally:
@@ -12025,66 +12872,124 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p", meta=None):
             pass
 
 
-def start_export(cat, name, cams, wm=True, q="720p", files=None):
-    """创建"服务端带水印导出"任务, 返回 (job_id, 错误)
-    files: 前端指定要导出的具体片段文件名 (用户正在看的那一分钟),
-           不传则退回"最新一组"的行为。"""
+def start_export(cat, name, cams, wm=True, q="720p", files=None, segments=None,
+                 ss=None, dur=None, push_feishu=False):
+    """创建「服务端合成/裁剪/带水印/推飞书」任务, 返回 (job_id, 错误)。
+    支持单段 (cat, name, files, ss, dur) 及跨相邻多段 segments=[{cat, event, files, ss, dur}, ...]。"""
+    _prune_export_jobs()
     if not os.path.isfile(FFMPEG_BIN):
         return None, "设备上没有 ffmpeg, 无法生成 mp4"
-    # 字体缺失时绝不静默出无水印视频 (2.8.18 之前就是这样: 用户勾了水印拿到一段干干净净的片子)
     if wm and not _wm_font():
         return None, ("设备缺少中文字体, 水印烧不进去: 请先点「安装字体」(约 17MB) 再导出, "
                       "或取消勾选水印直接导出视频")
-    if cat not in CATS or safe_name(name) != name or name in (".", ".."):
-        return None, "事件不存在"
-    evdir = safe_archive_dir(os.path.join(ARCHIVE, cat, name))
-    avail_names = set()
-    if evdir and os.path.isdir(evdir):
-        for f in os.listdir(evdir):
-            if f.lower().endswith(".mp4") and safe_name(f) == f:
-                avail_names.add(f)
-    if cat in image_media.CATS and not (
-            cat in ("SentryClips", "SavedClips") and ("%s/%s" % (cat, name)) in _pruned_events()):
-        avail_names.update(IMAGE_INDEX.get_event_files(cat, name).keys())
-    if not avail_names:
-        return None, "事件不存在"
-    if isinstance(files, list) and files:
-        picked = []
-        for f in files:
-            b = safe_name(str(f))
-            if not b or not b.lower().endswith(".mp4") or b not in avail_names:
-                continue
-            if cams and cam_of(b) not in cams:
-                continue
-            if b not in picked:
-                picked.append(b)
-        files = order_files(picked) if picked else []
+    if push_feishu and not _dm_ready(notify_conf()):
+        return None, "飞书私聊未就绪: 请先在「设置 → 推送」配置 App ID/Secret 和接收人"
+
+    def _resolve_seg_files(s_cat, s_event, s_files, s_cams):
+        if s_cat not in CATS or safe_name(s_event) != s_event or s_event in (".", ".."):
+            return None, None, "事件不存在"
+        evdir = safe_archive_dir(os.path.join(ARCHIVE, s_cat, s_event))
+        avail_names = set()
+        if evdir and os.path.isdir(evdir):
+            for f in os.listdir(evdir):
+                if f.lower().endswith(".mp4") and safe_name(f) == f:
+                    avail_names.add(f)
+        if s_cat in image_media.CATS and not (
+                s_cat in ("SentryClips", "SavedClips") and ("%s/%s" % (s_cat, s_event)) in _pruned_events()):
+            avail_names.update(IMAGE_INDEX.get_event_files(s_cat, s_event).keys())
+        if not avail_names:
+            return None, None, "事件不存在"
+        if isinstance(s_files, list) and s_files:
+            picked = []
+            for f in s_files:
+                b = safe_name(str(f))
+                if not b or not b.lower().endswith(".mp4") or b not in avail_names:
+                    continue
+                if s_cams and cam_of(b) not in s_cams:
+                    continue
+                if b not in picked:
+                    picked.append(b)
+            chosen = order_files(picked) if picked else []
+        else:
+            chosen = latest_group(sorted(avail_names))
+            if s_cams:
+                chosen = [f for f in chosen if cam_of(f) in s_cams]
+            chosen = order_files(chosen)
+        if not chosen:
+            return None, None, "没有可导出的片段"
+        ev_meta = {}
+        if evdir and os.path.isfile(os.path.join(evdir, "event.json")):
+            try:
+                with open(os.path.join(evdir, "event.json"), encoding="utf-8", errors="ignore") as jf:
+                    ev_meta = json.load(jf) or {}
+            except Exception:
+                ev_meta = {}
+        elif s_cat in image_media.CATS:
+            ev_meta = IMAGE_INDEX.get_event_meta(s_cat, s_event) or {}
+        return chosen, ev_meta, ""
+
+    raw_segs = []
+    if isinstance(segments, list) and segments:
+        if len(segments) > 3:
+            return None, "单次最多拼接 3 个连续片段 (约 2 分钟以内)"
+        raw_segs = segments
     else:
-        files = latest_group(sorted(avail_names))
-        if cams:
-            files = [f for f in files if cam_of(f) in cams]
-        files = order_files(files)
-    if not files:
+        raw_segs = [{"cat": cat, "event": name, "files": files, "ss": ss, "dur": dur}]
+
+    meta = {}
+    per_cam = {}  # cam -> [(fp, ss, dur), ...]
+    total = 0.0
+    first_cat, first_name = cat, name
+    for idx, seg in enumerate(raw_segs):
+        if not isinstance(seg, dict):
+            return None, "片段参数错误"
+        s_cat = str(seg.get("cat") or cat or "")
+        s_ev = str(seg.get("event") or seg.get("name") or name or "")
+        if idx == 0:
+            first_cat, first_name = s_cat, s_ev
+        chosen, ev_meta, err = _resolve_seg_files(s_cat, s_ev, seg.get("files"), cams)
+        if err:
+            return None, err
+        if not meta and ev_meta:
+            meta = ev_meta
+        seg_paths = [(cam_of(f), resolve_media_source(s_cat, s_ev, f)) for f in chosen]
+        if not all(p for _, p in seg_paths):
+            return None, "片段已失效, 请刷新后重试"
+        try:
+            s_ss = max(0.0, float(seg.get("ss") or 0.0))
+        except (TypeError, ValueError):
+            s_ss = 0.0
+        raw_dur = seg.get("dur")
+        clip_len = probe_duration(seg_paths[0][1]) or 60.0
+        if raw_dur is not None and raw_dur != "":
+            try:
+                s_dur = max(0.5, float(raw_dur))
+            except (TypeError, ValueError):
+                s_dur = max(1.0, clip_len - s_ss)
+        else:
+            s_dur = max(1.0, clip_len - s_ss)
+        if clip_len > 0:
+            s_ss = min(s_ss, max(0.0, clip_len - 0.5))
+            s_dur = min(s_dur, max(0.5, clip_len - s_ss))
+        total += s_dur
+        for c_name, fp in seg_paths:
+            per_cam.setdefault(c_name, []).append((fp, s_ss, s_dur))
+
+    if total > EXPORT_MAX_DURATION:
+        return None, "导出时长 %.0f 秒超过上限 (%d 秒), 请缩短时间范围" % (total, EXPORT_MAX_DURATION)
+    cam_order = CAM_ORDER6 if len(per_cam) >= 6 else CAM_ORDER4
+    ordered_cams = sorted(per_cam.keys(), key=lambda c: (cam_order.index(c) if c in cam_order else 99, c))
+    cam_segs = [per_cam[c] for c in ordered_cams]
+    if not cam_segs:
         return None, "没有可导出的片段"
-    busy_message = "已有导出/合成任务在进行, 请等它完成"
+
+    busy_message = "已有导出/合成任务在进行, 请等它完成或先取消"
     with STITCH_LOCK:
         if any(j.get("state") == "running" for j in STITCH_JOBS.values()):
             return None, busy_message
     avail = mem_available_mb()
     if 0 < avail < 260:
         return None, "设备可用内存不足(%dMB), 稍后再试" % avail
-    paths = [resolve_media_source(cat, name, f) for f in files]
-    if not all(paths):
-        return None, "片段已失效, 请刷新后重试"
-    meta = {}
-    if evdir and os.path.isfile(os.path.join(evdir, "event.json")):
-        try:
-            with open(os.path.join(evdir, "event.json"), encoding="utf-8", errors="ignore") as jf:
-                meta = json.load(jf) or {}
-        except Exception:
-            meta = {}
-    elif cat in image_media.CATS:
-        meta = IMAGE_INDEX.get_event_meta(cat, name)
     os.makedirs(STITCH_DIR, exist_ok=True)
     now = time.time()
     for old in os.listdir(STITCH_DIR):
@@ -12094,12 +12999,25 @@ def start_export(cat, name, cams, wm=True, q="720p", files=None):
                 os.unlink(p)
         except OSError:
             pass
-    job_id = "%s-ex%d" % (name.replace(":", "-"), int(now * 1000) % 1000000)
+    job_id = "%s-ex%d" % (first_name.replace(":", "-"), int(now * 1000) % 1000000)
     out_path = os.path.join(STITCH_DIR, job_id + ".mp4")
-    total = probe_duration(paths[0]) or 60
-    job = {"state": "running", "pct": 0, "path": None, "size": 0,
-           "name": "%s_%d路.mp4" % (name, len(files))}
-    return _queue_stitch_job(job_id, job, _export_worker, (paths, out_path, total, bool(wm), q, meta), busy_message)
+    trimmed = bool(
+        len(raw_segs) > 1 or ss or dur or any(
+            (seg.get("ss") or 0) > 0.02 or (seg.get("dur") is not None and seg.get("dur") != "")
+            for seg in raw_segs
+        )
+    )
+    dur_tag = "_%ds" % int(round(total)) if trimmed else ""
+    job = {
+        "state": "running", "pct": 0, "path": None, "out_path": out_path, "size": 0,
+        "name": "%s_%d路%s.mp4" % (first_name, len(cam_segs), dur_tag),
+        "stage": "准备合成…", "msg": "", "push_feishu": bool(push_feishu),
+        "started_at": now, "done_at": 0, "cancel": threading.Event(), "proc": None,
+    }
+    push_info = {"cat": first_cat, "name": first_name} if push_feishu else None
+    worker_paths = [segs[0][0] for segs in cam_segs] if not trimmed else cam_segs
+    return _queue_stitch_job(job_id, job, _export_worker,
+                             (worker_paths, out_path, total, bool(wm), q, meta, push_info), busy_message)
 
 
 # ---------- 行车遥测: 解码视频 SEI 里的 SeiMetadata protobuf ----------
@@ -13197,12 +14115,6 @@ class Handler(BaseHTTPRequestHandler):
 
         suffix = "_" + "-".join(cams) if cams and len(cams) < 6 else ""
         attachment = 'attachment; filename="%s"' % urllib.parse.quote(event + suffix + ".zip")
-        if head_only:
-            self.send_response(200)
-            self.send_header("Content-Type", "application/zip")
-            self.send_header("Content-Disposition", attachment)
-            self.end_headers()
-            return
 
         metadata = safe_archive_path(os.path.join(archive_event, "event.json"))
         if metadata:
@@ -13211,32 +14123,73 @@ class Handler(BaseHTTPRequestHandler):
             meta_entry = IMAGE_INDEX.get_event_meta_entry(cat, event)
             if meta_entry is not None and IMAGE_INDEX.verify_entry(meta_entry):
                 files.append((meta_entry, event + "/event.json"))
-        with tempfile.TemporaryFile() as tmp:
-            try:
-                with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as archive:
-                    for fp, name in files:
-                        if _is_img(fp):
-                            with _open_media(fp) as src, archive.open(name, "w") as dst:
-                                while True:
-                                    chunk = src.read(262144)
-                                    if not chunk:
-                                        break
-                                    dst.write(chunk)
-                        else:
-                            archive.write(fp, arcname=name)
-            except FileNotFoundError:
-                return self._send(404, b"not found", "text/plain")
-            size = tmp.tell()
-            tmp.seek(0)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/zip")
-            self.send_header("Content-Length", str(size))
-            self.send_header("Content-Disposition", attachment)
-            self.end_headers()
-            try:
-                shutil.copyfileobj(tmp, self.wfile, length=262144)
-            except ConnectionError:
-                return
+
+        # 流式 ZIP_STORED (data descriptor + 预计算精确 Content-Length): 零 /tmp 内存盘占用, 首字节即发
+        entries = []
+        total_size = 22  # End of central directory
+        try:
+            for fp, arcname in files:
+                nb = arcname.encode("utf-8")
+                sz = _media_size(fp)
+                try:
+                    mtime = (fp.mtime_ns / 1e9) if _is_img(fp) else os.path.getmtime(fp)
+                    lt = time.localtime(mtime)
+                    dos_time = (lt.tm_hour << 11) | (lt.tm_min << 5) | (lt.tm_sec // 2)
+                    dos_date = ((max(1980, lt.tm_year) - 1980) << 9) | (lt.tm_mon << 5) | lt.tm_mday
+                except (OSError, ValueError):
+                    dos_time, dos_date = 0, 0x0021
+                entries.append((fp, nb, sz, dos_time, dos_date))
+                total_size += (30 + len(nb)) + sz + 16 + (46 + len(nb))
+        except OSError:
+            return self._send(404, b"" if head_only else b"not found", "text/plain")
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Length", str(total_size))
+        self.send_header("Content-Disposition", attachment)
+        self.end_headers()
+        if head_only:
+            return
+
+        cd_records = []
+        offset = 0
+        try:
+            for fp, nb, sz, dos_time, dos_date in entries:
+                local_hdr = struct.pack("<IHHHHHIIIHH", 0x04034b50, 20, 0x0808, 0,
+                                        dos_time, dos_date, 0, 0, 0, len(nb), 0) + nb
+                self.wfile.write(local_hdr)
+                local_off = offset
+                offset += len(local_hdr)
+                crc = 0
+                remain = sz
+                with _open_media(fp) as src:
+                    while remain > 0:
+                        chunk = src.read(min(262144, remain))
+                        if not chunk:
+                            break
+                        crc = zlib.crc32(chunk, crc)
+                        self.wfile.write(chunk)
+                        remain -= len(chunk)
+                if remain > 0:
+                    return
+                offset += sz
+                crc &= 0xFFFFFFFF
+                desc = struct.pack("<IIII", 0x08074b50, crc, sz, sz)
+                self.wfile.write(desc)
+                offset += len(desc)
+                cd_records.append(struct.pack("<IHHHHHHIIIHHHHHII", 0x02014b50, 20, 20, 0x0808, 0,
+                                              dos_time, dos_date, crc, sz, sz, len(nb), 0, 0, 0, 0, 0,
+                                              local_off) + nb)
+            cd_offset = offset
+            cd_size = 0
+            for rec in cd_records:
+                self.wfile.write(rec)
+                cd_size += len(rec)
+            eocd = struct.pack("<IHHHHIIH", 0x06054b50, 0, 0, len(cd_records), len(cd_records),
+                               cd_size, cd_offset, 0)
+            self.wfile.write(eocd)
+        except (BrokenPipeError, ConnectionResetError, ConnectionError, OSError):
+            return
 
     def do_HEAD(self):
         """只回头部: iOS/安卓下载器在真正下载前常先 HEAD 探大小, 不支持会退化成"边播边存"的残缺文件"""
@@ -13282,7 +14235,24 @@ class Handler(BaseHTTPRequestHandler):
                            ("Accept-Ranges", "bytes"), ("X-TSF-Source", src_tag)])
             return
         if path == "/api/export/burn/dl":
-            hdr_only(200, [("Content-Type", "video/mp4"), ("Accept-Ranges", "bytes")])
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            jid = q.get("id", [""])[0]
+            with STITCH_LOCK:
+                job = dict(STITCH_JOBS.get(jid) or {})
+            fp = job.get("path") or ""
+            if not job or not fp or not os.path.isfile(fp):
+                hdr_only(404)
+                return
+            try:
+                size = str(os.path.getsize(fp))
+            except OSError:
+                hdr_only(404)
+                return
+            fname = job.get("name") or "teslacam.mp4"
+            hdr_only(200, [("Content-Type", "video/mp4"), ("Content-Length", size),
+                           ("Accept-Ranges", "bytes"),
+                           ("Content-Disposition", 'attachment; filename="teslacam.mp4"; filename*=UTF-8\'\'%s'
+                            % urllib.parse.quote(fname))])
             return
         if path.startswith("/api/export/"):
             self._serve_zip_download(path, head_only=True)
@@ -13341,13 +14311,21 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         elif path == "/api/stitch/status":
+            _prune_export_jobs()
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            job = STITCH_JOBS.get(q.get("id", [""])[0])
+            jid = q.get("id", [""])[0]
+            with STITCH_LOCK:
+                job = dict(STITCH_JOBS.get(jid) or {}) if jid else {}
             if not job:
                 self._json({"state": "error", "err": "任务不存在或已过期"}, 404)
                 return
-            self._json({"state": job["state"], "pct": job.get("pct", 0),
-                        "err": job.get("err", ""), "size": job.get("size", 0)})
+            self._json({
+                "state": job["state"], "pct": job.get("pct", 0),
+                "err": job.get("err", ""), "size": job.get("size", 0),
+                "stage": job.get("stage", ""), "msg": job.get("msg", ""),
+                "name": job.get("name", ""), "push_feishu": bool(job.get("push_feishu")),
+                "has_file": bool(job.get("path") and os.path.isfile(job.get("path") or "")),
+            })
         elif path == "/api/stitch/dl":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             jid = q.get("id", [""])[0]
@@ -13378,21 +14356,35 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/export/burn/dl":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             jid = q.get("id", [""])[0]
-            job = STITCH_JOBS.get(jid)
-            if not job or job.get("state") != "done" or not os.path.isfile(job.get("path") or ""):
+            with STITCH_LOCK:
+                job = dict(STITCH_JOBS.get(jid) or {})
+            fp = job.get("path") or ""
+            if not job or not fp or not os.path.isfile(fp):
                 self._send(404, b"not ready")
                 return
-            fp = job["path"]
             fname = job.get("name") or "teslacam.mp4"
             try:
                 size = os.path.getsize(fp)
             except OSError:
                 self._send(404, b"gone")
                 return
-            self.send_response(200)
+            rb = _range_bounds(self.headers.get("Range"), size)
+            if rb in ("BAD", "UNSAT"):
+                self.send_response(416 if rb == "UNSAT" else 400)
+                if rb == "UNSAT":
+                    self.send_header("Content-Range", "bytes */%d" % size)
+                self.send_header("Content-Length", "0")
+                self.send_header("Accept-Ranges", "bytes")
+                self.end_headers()
+                return
+            start, end = rb if rb else (0, size - 1)
+            length = max(0, end - start + 1)
+            self.send_response(206 if rb else 200)
             self.send_header("Content-Type", "video/mp4")
-            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Length", str(length))
             self.send_header("Accept-Ranges", "bytes")
+            if rb:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
             # ASCII 兜底文件名 + UTF-8 原名: iOS 下载器对百分号编码的中文名会显示成乱码
             self.send_header("Content-Disposition",
                              'attachment; filename="teslacam.mp4"; filename*=UTF-8\'\'%s'
@@ -13400,19 +14392,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             try:
                 with open(fp, "rb") as f:
-                    while True:
-                        chunk = f.read(262144)
+                    f.seek(start)
+                    remain = length
+                    while remain > 0:
+                        chunk = f.read(min(262144, remain))
                         if not chunk:
                             break
                         self.wfile.write(chunk)
-            except (BrokenPipeError, ConnectionResetError):
+                        remain -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, OSError):
                 return
-            with STITCH_LOCK:
-                STITCH_JOBS.pop(jid, None)
-            try:
-                os.unlink(fp)
-            except OSError:
-                pass
         elif path == "/api/timeline":
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             cat = query.get("cat", [""])[0]
@@ -14130,11 +15119,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             jid, err = start_export(body.get("cat") or "", body.get("name") or "",
                                     body.get("cams") or [], body.get("wm", True),
-                                    body.get("q") or "720p", body.get("files"))
+                                    body.get("q") or "720p", body.get("files"),
+                                    segments=body.get("segments"), ss=body.get("ss"), dur=body.get("dur"),
+                                    push_feishu=bool(body.get("push_feishu")))
             if not jid:
                 self._json({"ok": False, "error": err}, 400)
                 return
             self._json({"ok": True, "id": jid})
+            return
+        if path == "/api/export/cancel":
+            body = self._read_json()
+            jid = body.get("id") if isinstance(body, dict) else ""
+            ok, msg = cancel_export(str(jid or ""))
+            self._json({"ok": ok, "msg": msg}, 200 if ok else 404)
             return
         if path == "/api/stitch":
             body = self._read_json()

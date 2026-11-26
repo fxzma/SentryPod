@@ -117,8 +117,10 @@ def check_review_fixes(browser, base, key):
 
     def zip_current_clip():
         open_export()
+        # Default selection is the watched camera; selecting all enables multi-cam ZIP.
+        page.locator("#exp-toggle-all").click()
         with page.expect_download() as downloaded:
-            page.locator("#expp").get_by_role("button", name="打包zip").click()
+            page.locator("#exp-go-primary").click()
         with zipfile.ZipFile(downloaded.value.path()) as archive:
             clips = sorted(Path(name).name for name in archive.namelist() if name.endswith(".mp4"))
         assert clips == [f"{key(0)}-{cam}.mp4" for cam in ("back", "front", "left_repeater", "right_repeater")], clips
@@ -171,12 +173,11 @@ def check_review_fixes(browser, base, key):
 
     def quality_failure_message():
         open_export()
-        page.locator("#expq .qbtn").click()
-        page.locator("#expq .qmenu").get_by_role("button", name="480p", exact=True).click()
+        page.locator('#expq button[data-q="480p"]').click()
         response = lambda route: route.fulfill(status=503, body="")
         page.route("**/api/export/**", response)
         try:
-            page.locator("#expp").get_by_role("button", name="打包zip").click()
+            page.locator("#exp-go-secondary").click()
             expect(page.locator("#toast")).to_contain_text("所选画质暂不可用", timeout=1500)
             expect(page.locator("#player")).to_be_visible()
         finally:
@@ -348,7 +349,7 @@ def check_drive_trips(browser, base, key):
         # Export must continue using the active minute's physical folder.
         page.locator(".pdl").click()
         with page.expect_download() as downloaded:
-            page.locator("#expp").get_by_role("button", name="打包zip").click()
+            page.locator("#exp-go-secondary").click()
         with zipfile.ZipFile(downloaded.value.path()) as archive:
             assert archive.namelist() == [f"{key(3)}/{key(3)}-front.mp4"]
         # Previously shared minute links still land on that minute in its trip.
