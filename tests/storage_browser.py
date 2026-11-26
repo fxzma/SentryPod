@@ -88,24 +88,24 @@ def main(chrome, output):
                 expect(page.locator('#policy-sentry')).to_be_checked()
                 expect(page.locator('#policy-saved')).to_be_checked()
                 expect(page.locator('#policy-recent')).not_to_be_checked()
-                expect(page.locator('.storage-summary')).to_contain_text('可分配总量 120.0 GiB')
-                expect(page.locator('#storage-budget')).to_have_text('未分配余额 8.0 GiB')
+                expect(page.locator('.storage-summary')).to_contain_text('可分配总量 120.0 GB')
+                expect(page.locator('#storage-budget')).to_have_text('未分配余额 8.0 GB')
                 page.locator('#storage-drive').fill('20')
-                expect(page.locator('#storage-budget')).to_have_text('未分配余额 8.0 GiB')
+                expect(page.locator('#storage-budget')).to_have_text('未分配余额 8.0 GB')
                 page.locator('.storage-advanced').filter(has=page.locator('#storage-minimum')).locator('summary').click()
                 page.locator('#storage-minimum').fill('6')
-                expect(page.locator('#storage-budget')).to_have_text('未分配余额 8.0 GiB')
+                expect(page.locator('#storage-budget')).to_have_text('未分配余额 8.0 GB')
                 page.locator('#storage-usb').fill('65')
-                expect(page.locator('#storage-budget')).to_have_text('未分配余额 7.0 GiB')
-                expect(page.locator('#storage-used-usb')).to_have_text('3.0 / 64 GiB')
-                expect(page.locator('#storage-used-drive')).to_have_text('18.0 / 12 GiB')
+                expect(page.locator('#storage-budget')).to_have_text('未分配余额 7.0 GB')
+                expect(page.locator('#storage-used-usb')).to_have_text('3.0 / 64 GB')
+                expect(page.locator('#storage-used-drive')).to_have_text('18.0 / 12 GB')
                 page.locator('#storage-archive').fill('60')
-                expect(page.locator('#storage-budget')).to_contain_text('超过可分配容量 19.0 GiB')
+                expect(page.locator('#storage-budget')).to_contain_text('超过可分配容量 19.0 GB')
                 page.locator('#storage-archive').fill('')
                 expect(page.locator('#storage-plan')).to_be_hidden()
                 expect(page.locator('#storage-budget')).to_contain_text('请输入有效的整数容量')
                 page.get_by_role('button', name='重新加载', exact=True).click()
-                expect(page.locator('#storage-budget')).to_have_text('未分配余额 8.0 GiB')
+                expect(page.locator('#storage-budget')).to_have_text('未分配余额 8.0 GB')
                 page.locator('.storage-advanced').filter(has=page.locator('#storage-minimum')).locator('summary').click()
                 assert page.locator('.storage-nested #storage-drive').count() == 1
                 for width in (1440, 1024, 768, 320):
@@ -141,12 +141,14 @@ def main(chrome, output):
                 page.locator('#storage-save').click()
                 expect(page.locator('#storage-msg')).to_contain_text('不能超过归档总容量')
                 page.locator('#storage-drive').fill('10')
-                page.once('dialog', lambda dialog: dialog.dismiss())
                 page.locator('#storage-save').click()
+                expect(page.locator('#app-dialog')).to_be_visible()
+                page.locator('#app-dialog-cancel').click()
                 expect(page.locator('#storage-msg')).to_have_text('已取消')
                 assert json.loads((root / 'storage.json').read_text())['drive_gib'] == 14
-                page.once('dialog', lambda dialog: dialog.accept())
                 page.locator('#storage-save').click()
+                expect(page.locator('#app-dialog')).to_be_visible()
+                page.locator('#app-dialog-ok').click()
                 expect(page.locator('#storage-msg')).to_have_text('归档设置已保存')
                 assert json.loads((root / 'storage.json').read_text())['drive_gib'] == 10
                 # A stale browser cannot overwrite a newer saved configuration.
@@ -163,20 +165,22 @@ def main(chrome, output):
                 resize_requests = []
                 page.on('request', lambda request: resize_requests.append(request.post_data_json)
                         if request.url.endswith('/api/storage/resize') else None)
-                def check_resize_dialog(dialog, accept=False):
-                    assert '清空车机 U 盘中的全部录像和其他文件' in dialog.message
-                    assert '盒子归档保留' in dialog.message
-                    assert '无法撤销' in dialog.message
-                    dialog.accept() if accept else dialog.dismiss()
-                page.once('dialog', check_resize_dialog)
+                def check_resize_dialog(accept=False):
+                    expect(page.locator('#app-dialog')).to_be_visible()
+                    msg = page.locator('#app-dialog-msg').inner_text()
+                    assert '清空车机 U 盘中的全部录像和其他文件' in msg
+                    assert '盒子归档保留' in msg
+                    assert '无法撤销' in msg
+                    page.locator('#app-dialog-ok' if accept else '#app-dialog-cancel').click()
                 page.locator('#storage-resize').click()
+                check_resize_dialog(accept=False)
                 assert not resize_requests, 'Cancel must not send an erase request'
                 assert image.read_bytes() == b'protected original fixture'
                 legacy = dict(usb_gib=32, revision=page.request.get(base + '/api/storage').json()['revision'], confirmed=True)
                 rejected = page.request.post(base + '/api/storage/resize', data=legacy, headers=headers)
                 assert rejected.status == 400 and '清空' in rejected.json()['msg']
-                page.once('dialog', lambda dialog: check_resize_dialog(dialog, accept=True))
                 page.locator('#storage-resize').click()
+                check_resize_dialog(accept=True)
                 expect(page.locator('#storage-save')).to_be_disabled()
                 expect(page.locator('#storage-msg')).to_contain_text('其他任务占用', timeout=10000)
                 expect(page.locator('#storage-resize-status #storage-msg')).to_contain_text('其他任务占用')
@@ -232,7 +236,7 @@ def main(chrome, output):
                 translated.goto(base)
                 expect(translated.locator('#tabs [data-category=SentryClips] .tl')).to_have_text(viewer.LANG_TABLE['en']['哨兵告警'])
                 translated.locator('#gear').click()
-                expect(translated.locator('.storage-summary')).to_contain_text('Total allocatable space 120.0 GiB')
+                expect(translated.locator('.storage-summary')).to_contain_text('Total allocatable space 120.0 GB')
                 expect(translated.locator('#storage-budget')).to_contain_text('Unallocated space')
                 for identifier,key in (('files','车机U盘'),('archive','归档区'),('skin','网页背景')):
                     expect(translated.locator('#st-'+identifier)).to_have_text(viewer.LANG_TABLE['en'][key])

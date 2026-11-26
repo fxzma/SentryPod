@@ -114,7 +114,7 @@ def lang_from_accept(hdr, default="zh"):
             return two
     return default
 
-CAT_NAMES = {"SentryClips": "哨兵告警", "SavedClips": "手动保存",
+CAT_NAMES = {"SentryClips": "哨兵录像", "SavedClips": "手动保存",
              "RecentClips": "最近1小时", "DriveClips": "行车记录"}
 for language, recent_label in (
     ("de", "Letzte Stunde"),
@@ -202,7 +202,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.27"
+APP_VERSION = "26.0.28"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -1000,13 +1000,14 @@ html[data-style="pixel"][data-theme="light"], html[data-theme="light"] .stylepic
   --pxshadow:#1a1c2c; --pxhi:#ffec27; --pxink:#1a1c2c; --pxdot:#dfe1ea;
   --amberbg:rgba(255,236,39,.42); --amber:#7a5f00; --amberb:#5c4700; --amberline:#c2a000;
 }
-html { background-color:var(--bg); }
+html { background-color:var(--bg); overflow-y:scroll; scrollbar-gutter:stable; }
 </style>"""
 
 
 HTML = r"""<!DOCTYPE html>
 <html lang="zh"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/favicon.ico">
 <title>哨兵一剪梅</title>
 """ + THEME_HEAD + r"""
 <script>
@@ -1222,6 +1223,7 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 @media (prefers-reduced-motion: reduce) { .tp-sig.on { animation:none } }
 .tp-gear { background:#34c759; color:#fff; font-weight:800; font-size:12px; width:25px; height:25px;
   border-radius:50%; display:inline-flex; align-items:center; justify-content:center; }
+.tp-gear.idle { background:var(--panel2); color:var(--muted); }
 .tp-speed-group { display:flex; align-items:baseline; gap:4px; }
 .tp-spd { display:inline-block; min-width:3ch; text-align:right; font-size:22px; font-weight:800; color:var(--text); line-height:1.1; font-variant-numeric:tabular-nums; }
 .tp-unit { font-size:11px; color:var(--muted); font-weight:600; }
@@ -1235,6 +1237,7 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 #tp-brk-n { display:inline-block; min-width:2em; text-align:center; }
 #tp-sig-n { display:inline-block; width:1em; text-align:center; }
 .tp-badge.thr { background:#1f7ae0; color:#fff; }
+.tp-badge.thr.idle { background:var(--panel2); color:var(--muted); }
 .tp-badge.brk { background:var(--panel2); color:var(--muted); }
 .tp-badge.brk.on { background:#ff453a; color:#fff; box-shadow:0 0 9px #ff453a66; }
 .tp-c.st { background:var(--panel2); color:var(--muted); }
@@ -1247,9 +1250,10 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .tp-fold { display:block; min-height:36px; background:var(--panel2); border:1px solid var(--line); border-radius:6px; color:var(--text);
   grid-column:8; font-size:12px; cursor:pointer; padding:6px 9px; }
 .tp-rows { border-top:1px solid var(--line); margin-top:2px; padding-top:8px; display:grid;
-  grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:1px 20px; }
+  grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:2px 20px; }
 .tp-rows div { color:var(--text); font-size:13px; padding:3px 0; font-variant-numeric:tabular-nums; }
 .tp-rows .k { color:var(--muted); margin-right:9px; }
+.tp-rows .v-nowrap { white-space:nowrap; }
 .tp-details-shade { display:none; position:fixed; inset:0; z-index:10020; background:#0009; }
 .tp-details-shade.open { display:block; }
 .tp-details { position:fixed; z-index:10021; display:none; left:50%; top:50%; transform:translate(-50%,-50%); width:min(560px,calc(100vw - 32px)); max-height:min(70vh,520px); overflow:auto; box-sizing:border-box; padding:18px; border:1px solid var(--line); border-radius:12px; background:var(--panel); box-shadow:0 18px 55px #0008; }
@@ -1309,11 +1313,11 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .spd { background:#3b82f6; color:#fff; border:none; border-radius:10px; padding:9px 15px; font-size:14px; font-weight:600; cursor:pointer; flex:0 0 auto; }
 .qsel { position:relative; flex:0 0 auto; }
 .qbtn { background:var(--panel2); color:var(--muted); border:1px solid var(--line2); border-radius:10px; padding:9px 12px; font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap; }
-.qbtn.on { background:#10b981; border-color:#10b981; color:#fff; }
+.qbtn.on { background:var(--accent); border-color:var(--accent); color:#fff; }
 .qmenu { display:none; position:absolute; right:0; bottom:calc(100% + 6px); background:var(--panel); border:1px solid var(--line2); border-radius:10px; padding:4px; min-width:96px; box-shadow:0 8px 22px #00000040; z-index:30; }
 .qsel.open .qmenu { display:block; }
 .qmenu button { display:block; width:100%; text-align:left; background:none; border:none; color:var(--text); font-size:13px; padding:9px 12px; border-radius:7px; cursor:pointer; white-space:nowrap; }
-.qmenu button.on { background:#10b981; color:#fff; }
+.qmenu button.on { background:var(--accent); color:#fff; }
 /* 转码/加载提示: 单独占一整行 (以前是 pbar 里的 flex:0 0 100%, 而 pbar 不换行,
    结果被挤到屏幕右侧外面, 手机上只露出「正在…」半个字) */
 .qhint { font-size:12px; color:var(--amber); flex:1 0 100%; min-width:0; text-align:center;
@@ -1363,6 +1367,7 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .storage-legend > div { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .storage-legend > [hidden] { display:none; }
 .storage-legend i { width:8px; height:8px; flex-shrink:0; border-radius:2px; }
+.storage-legend i.storage-free-color { border:1px solid var(--muted2); box-sizing:border-box; }
 .storage-legend output { margin-left:auto; font-variant-numeric:tabular-nums; }
 .storage-nested { margin-left:8px; padding-left:12px; border-left:2px solid var(--line2); }
 .storage-nested label { font-size:12px; }
@@ -1450,7 +1455,29 @@ select.ninput { cursor:pointer; }
 #wraps-grid .wrap-file { width:110px; text-align:center; }
 #wraps-grid img { width:100px; height:68px; object-fit:contain; background:var(--panel2); border:1px solid var(--line); border-radius:8px; cursor:pointer; }
 #wraps-grid .wrap-name { color:var(--text); font-size:12px; margin:4px 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:var(--accent-text); color:var(--panel); padding:9px 20px; border-radius:20px; font-size:13px; z-index:300; display:none; }
+.toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:var(--text); color:var(--bg); padding:9px 20px; border-radius:20px; font-size:13px; z-index:300; display:none; max-width:min(90vw,420px); text-align:center; box-shadow:0 6px 20px #00000040; pointer-events:none; }
+.toast.is-success { background:var(--accent); color:#fff; }
+.toast.is-error { background:var(--danger); color:#fff; }
+/* 统一确认/输入弹窗 */
+.app-dialog { margin:auto; padding:0; border:1px solid var(--line); border-radius:14px; background:var(--panel); color:var(--text); width:min(420px,calc(100vw - 32px)); box-shadow:0 18px 50px #00000055; }
+.app-dialog [hidden] { display:none !important; }
+.app-dialog::backdrop { background:rgba(0,0,0,.55); }
+.app-dialog-body { padding:18px 20px 16px; display:flex; flex-direction:column; gap:12px; }
+.app-dialog-title { font-size:16px; font-weight:700; margin:0; color:var(--text); }
+.app-dialog-msg { font-size:13.5px; line-height:1.6; color:var(--muted); white-space:pre-line; word-break:break-word; }
+.app-dialog-input { width:100%; box-sizing:border-box; padding:9px 11px; border-radius:8px; border:1px solid var(--line); background:var(--panel2); color:var(--text); font-size:14px; }
+.app-dialog-check { display:flex; align-items:flex-start; gap:8px; font-size:13px; color:var(--text); cursor:pointer; }
+.app-dialog-check input { width:17px; height:17px; margin-top:2px; accent-color:var(--danger); flex:none; }
+.app-dialog-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:4px; }
+.app-dialog-actions button { min-height:38px; padding:0 16px; border-radius:8px; border:1px solid var(--line); background:var(--panel2); color:var(--text); font-size:13.5px; cursor:pointer; }
+.app-dialog-actions button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+.app-dialog-actions button.danger { background:var(--danger); border-color:var(--danger); color:#fff; font-weight:600; }
+.app-dialog-actions button:disabled { opacity:.45; cursor:not-allowed; }
+/* 深浅模式分段选择 */
+.themepick { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:8px 0 16px; }
+.themepick button { min-height:38px; padding:8px 10px; border-radius:10px; border:1.5px solid var(--line); background:var(--panel2); color:var(--text); font-size:13px; font-weight:500; cursor:pointer; transition:border-color .15s,background .15s; }
+.themepick button:hover { border-color:var(--muted2); }
+.themepick button.on { border-color:var(--accent); background:var(--selected); color:var(--accent-text); font-weight:600; }
 .expp { display:none; position:fixed; right:14px; bottom:70px; width:min(320px,92vw); background:var(--panel); border:1px solid var(--line2); border-radius:14px; padding:14px; z-index:150; box-shadow:0 10px 30px #00000060; }
 .expp.open { display:block; }
 .expp .expt { font-size:13.5px; font-weight:600; margin-bottom:10px; display:flex; align-items:center; }
@@ -1523,14 +1550,11 @@ html[data-style="apple"] .storcard { border-radius:18px; border-color:transparen
 html[data-style="apple"] .syscell { border-radius:10px; border-color:transparent; }
 html[data-style="apple"] .chip { border-radius:999px; background:#fff; box-shadow:0 .5px 1px #0000000a; }
 html[data-style="apple"] .chip.on { box-shadow:none; }
-/* 页签做成 iOS 分段控件: 灰槽里浮起一块白色选中块, 而不是深色药丸 */
-html[data-style="apple"] .tab { border-radius:999px; background:#e9e9ec; color:#6e6e73; }
-html[data-style="apple"] .tab:hover { color:#1d1d1f; }
-html[data-style="apple"] .tab.active { background:#fff; color:#1d1d1f;
-  box-shadow:0 .5px 2px #0000001f, 0 0 0 .5px #0000000a; }
-html[data-style="apple"][data-theme="dark"] .tab { background:#1c1c1e; color:#a1a1a6; }
-html[data-style="apple"][data-theme="dark"] .tab.active { background:#3a3a3c; color:#fff;
-  box-shadow:0 1px 3px #00000066; }
+/* 简洁白顶栏页签保持底边线结构, 避免圆角药丸撑破顶栏 */
+html[data-style="apple"] .app-header .tab { border-radius:0; background:transparent; color:var(--text); box-shadow:none; }
+html[data-style="apple"] .app-header .tab:hover { color:var(--accent-text); }
+html[data-style="apple"] .app-header .tab.active,
+html[data-style="apple"][data-theme="dark"] .app-header .tab.active { background:transparent; color:var(--accent-text); border-bottom-color:var(--accent); box-shadow:none; }
 html[data-style="apple"] .panel { border-radius:20px; box-shadow:0 24px 80px #00000033; }
 html[data-style="apple"] body { --control-radius:14px; }
 html[data-style="claude"] header h1 { font-weight:600; letter-spacing:.1px; }
@@ -1540,7 +1564,7 @@ html[data-style="claude"] .storcard { border-radius:14px; box-shadow:none; }
 html[data-style="claude"] .syscell { border-radius:9px; border-color:transparent; background:var(--panel2); }
 html[data-style="claude"] .chip { border-radius:11px; }
 html[data-style="claude"] .chip.on { border-color:var(--blue); }
-html[data-style="claude"] .tab { border-radius:10px; }
+html[data-style="claude"] .app-header .tab { border-radius:0; }
 html[data-style="claude"] .panel { border-radius:16px; border:1px solid var(--line); box-shadow:0 20px 60px #00000026; }
 html[data-style="claude"] body { --control-radius:11px; }
 html[data-style="claude"] .storbar { border-radius:3px; }
@@ -1551,9 +1575,9 @@ html[data-style="claude"] .toast { border-radius:12px; }
   background:var(--panel2); color:var(--text); cursor:pointer; text-align:left;
   font-size:12.5px; font-weight:600; line-height:1.2; transition:border-color .15s,background .15s; }
 .stylepick button:hover { border-color:var(--muted2); }
-.stylepick button.on { border-color:var(--blue); background:var(--chipbg); }
+.stylepick button.on { border-color:var(--accent); background:var(--chipbg); }
 .stylepick button.on::after { content:'✓'; position:absolute; right:7px; top:6px; font-size:11px;
-  color:#fff; background:var(--blue); width:15px; height:15px; line-height:15px; border-radius:50%;
+  color:#fff; background:var(--accent); width:15px; height:15px; line-height:15px; border-radius:50%;
   text-align:center; font-weight:700; }
 .stylepick .sw { display:flex; gap:3px; margin-bottom:7px; }
 .stylepick .sw i { display:block; height:16px; flex:1; border-radius:4px; border:1px solid #00000012; }
@@ -1584,12 +1608,14 @@ html[data-style="pixel"] .brandbox .blogo { border-radius:0; box-shadow:none; bo
 html[data-style="pixel"] *, html[data-style="pixel"] *::before, html[data-style="pixel"] *::after {
   border-radius:0 !important; transition:none !important;
 }
-/* 正文用等宽字体撑像素感; 有 Press Start 2P 就用, 没有就退到等宽 (不联网拉字体) */
+/* 正文保留系统无衬线字体以保证中文清晰，标题/数字/标签用等宽像素字体 */
 html[data-style="pixel"] body {
-  font-family:'Press Start 2P','Silkscreen',ui-monospace,'Cascadia Mono',Consolas,'Courier New',monospace;
-  letter-spacing:.15px;
   background-image:radial-gradient(var(--pxdot) 1px, transparent 1px);
   background-size:8px 8px;
+}
+html[data-style="pixel"] :is(header h1, .tab, .chip, .clockline output, .tp-spd, .record-time, .system-status strong, .storval, .stylepick button) {
+  font-family:'Press Start 2P','Silkscreen',ui-monospace,'Cascadia Mono',Consolas,'Courier New',monospace;
+  letter-spacing:.15px;
 }
 /* 顶栏: 深底 + 一条像素红下边框 (Pixel Nav 的做法) */
 html[data-style="pixel"] header { border-bottom:3px solid var(--accent); box-shadow:none; }
@@ -1691,8 +1717,9 @@ body.watching { overflow:hidden; }
 .viewtools svg { width:17px; height:17px; }
 .shuttle #ppbtn { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; padding:0; border-radius:50%; width:44px; height:44px; background:var(--text); color:var(--bg); }
 .shuttle #ppbtn .ic { width:20px; height:20px; fill:currentColor; stroke:none; }
-.watch-live { margin-top:12px; flex-wrap:wrap; font-size:13px; color:var(--muted); }
-.watch-live #lv-status { margin-right:auto; }
+.watch-live { display:inline-flex; align-items:center; gap:6px; margin-left:10px; padding-left:10px; border-left:1px solid var(--line); flex-wrap:nowrap; white-space:nowrap; font-size:12.5px; color:var(--muted); flex:0 1 auto; min-width:0; }
+.watch-live #lv-status { white-space:nowrap; line-height:1; }
+.watch-live #lv-back { white-space:nowrap; background:var(--selected); border:1px solid var(--accent); color:var(--accent-text); font-weight:600; height:36px; min-height:36px; padding:0 10px; box-sizing:border-box; }
 .watch-live :disabled { opacity:.5; cursor:default; }
 .src-badge { flex:none; display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; font-size:12px; font-weight:500; line-height:1.3; white-space:nowrap; border:1px solid transparent; }
 .src-badge::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
@@ -1705,7 +1732,11 @@ html[data-theme="dark"] .src-badge.mix { color:#f0c45d; background:rgba(204,155,
 .player .tpanel { order:-1; box-shadow:none; border-radius:6px; }
 .player .infocard { order:4; border:0; padding:0; border-radius:0; background:transparent; box-shadow:none; }
 .player .ic-fold { margin:0; font-size:13px; }
-.player .ic-rows.open + .clipbar { display:flex; }
+.tp-details .ic-rows { display:block; margin-top:4px; border-top:1px solid var(--line); padding-top:8px; }
+.transport .clipbar { margin-top:10px; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; padding:0 12px 2px 0; }
+.transport .clipbar::-webkit-scrollbar { display:none; }
+.transport .clipbar button { flex:0 0 auto; padding:6px 10px; font-size:12px; border-radius:6px; background:var(--panel); border:1px solid var(--line); color:var(--muted); }
+.transport .clipbar button.on { background:var(--selected); border-color:var(--accent); color:var(--accent-text); font-weight:600; }
 .player :focus-visible { outline:2px solid var(--play-accent); outline-offset:2px; }
 @media (min-width:1000px) {
   .player.open { flex-direction:row; }
@@ -1798,17 +1829,17 @@ body.watching .library-page,body.settings-open .library-page { visibility:hidden
 .player .vwrap,.player .transport,.player .tpanel,.player .infocard,.player .cambar { max-width:1200px; width:100%; margin-inline:auto; }
 .player .vwrap { border-radius:6px; flex:none; }
 .player .cambar { order:-2; gap:0; padding:0; overflow:visible; }
-.player .cambar button { border:1px solid var(--line); border-radius:0; margin-left:-1px; min-height:36px; padding:4px 18px; background:var(--panel); color:var(--text); }
+.player .cambar button { border:1px solid var(--line); border-radius:0; margin-left:-1px; min-height:36px; min-width:76px; padding:4px 14px; text-align:center; background:var(--panel); color:var(--text); }
 .player .cambar button:first-child { border-radius:6px 0 0 6px; margin-left:0; }
 .player .cambar button:last-child { border-radius:0 6px 6px 0; }
 .player .cambar button.on { color:var(--accent-text); background:var(--selected); border-color:var(--accent); z-index:1; }
 .player .transport { padding:0 0 12px; }
 .clockline output { font-size:17px; font-weight:500; font-style:normal; }
-.playtools { grid-template-columns:1fr auto auto; gap:12px; }
-.playtools .shuttle { grid-column:1; grid-row:1; gap:8px; }
+.playtools { grid-template-columns:minmax(0,1fr) auto auto; gap:12px; align-items:center; }
+.playtools .shuttle { grid-column:1; grid-row:1; gap:8px; min-width:0; flex-wrap:nowrap; }
 .playtools .qsel { grid-column:2; grid-row:1; }
 .playtools .viewtools { grid-column:3; grid-row:1; }
-.playtools button { background:var(--panel); border:1px solid var(--line); min-height:36px; }
+.playtools button { background:var(--panel); border:1px solid var(--line); height:36px; min-height:36px; box-sizing:border-box; }
 .shuttle #ppbtn { border-radius:6px; background:var(--accent); color:white; border:0; width:40px; height:36px; }
 .playtools .qsel .qbtn { background:var(--panel); color:var(--accent-text); border:1px solid var(--line); border-radius:6px; }
 .playtools .qmenu { right:0; left:auto; border-radius:6px; }
@@ -1963,16 +1994,30 @@ body.settings-open { overflow:hidden; }
   .record-play { width:18px; grid-column:3; grid-row:1 / span 2; }
   .player .ptop { padding:4px 10px; min-height:48px; gap:8px; }
   .player .ptitle { font-size:12px; }
+  .player .ptitle .ptitle-cat, .player .ptitle .ptitle-yr { display:none; }
+  .player.live-mode .player-actions { display:none; }
   .player .pback { font-size:12px; }
   .list-toggle { width:40px; min-width:40px; height:40px; }
   .player .pscroll { padding:12px 10px max(16px,env(safe-area-inset-bottom)); gap:10px; }
-  .player .cambar button { flex:1; min-height:44px; padding:4px; font-size:12px; }
-  .playtools { gap:6px; }
-  .playtools .shuttle { gap:3px; }
-  .playtools button { padding:0 6px; min-height:44px; font-size:12px; }
+  .player .cambar button { flex:1; min-width:0; min-height:44px; padding:4px; font-size:12px; }
+  .playtools { gap:4px; }
+  .playtools .shuttle { gap:3px; overflow-x:auto; scrollbar-width:none; }
+  .playtools .shuttle::-webkit-scrollbar { display:none; }
+  .playtools button { padding:0 6px; height:44px; min-height:44px; font-size:12px; }
   .playtools .viewtools { gap:3px; }
-  .shuttle #ppbtn { width:44px; height:44px; }
-  .viewtools #screenbtn { width:44px; padding:0; }
+  .shuttle #ppbtn { width:40px; height:44px; }
+  .viewtools #screenbtn { width:38px; padding:0; }
+  .watch-live { margin-left:4px; padding-left:6px; gap:4px; font-size:11px; }
+  .watch-live #lv-back { height:44px; min-height:44px; padding:0 7px; font-size:11px; }
+  .player.has-live-bar .watch-live.has-back #lv-status { display:none; }
+  .player.has-live-bar .shuttle #skip-back,
+  .player.has-live-bar .shuttle #skip-next { width:28px; padding:0; font-size:11px; }
+  .player.has-live-bar .shuttle #ppbtn { width:34px; }
+  .player.has-live-bar .player-actions { margin-left:4px; padding-left:4px; gap:2px; }
+  .player.has-live-bar .player-actions button { width:28px; }
+  .player.has-live-bar .playtools .qsel .qbtn { padding:0 4px; font-size:11px; }
+  .player.has-live-bar .viewtools #spdbtn { min-width:28px; padding:0 4px; font-size:11px; }
+  .player.has-live-bar .viewtools #screenbtn { width:30px; }
   .player .tpanel { height:76px; padding:1px 7px; gap:1px 5px; grid-template-columns:auto auto auto auto 1fr; grid-template-areas:"speed gear signals signals signals" "brake throttle steer steer details"; }
   .player .tp-speed-group { grid-area:speed; }
   .player .tp-gear { grid-area:gear; }
@@ -2022,10 +2067,19 @@ body.settings-open { overflow:hidden; }
   .player:not(.has-telemetry) .vwrap { grid-row:1 / span 4; }
   .player .cambar { grid-row:1; align-self:start; }
   .player .transport { grid-row:2; }
-  .playtools { grid-template-columns:1fr auto; }
-  .playtools .shuttle { grid-column:1 / -1; }
+  .playtools { grid-template-columns:1fr auto; gap:6px; }
+  .playtools .shuttle { grid-column:1 / -1; gap:3px; }
   .playtools .qsel { grid-column:1; grid-row:2; }
   .playtools .viewtools { grid-column:2; grid-row:2; }
+  .playtools button { padding:0 6px; font-size:12px; }
+  .shuttle #skip-back,.shuttle #skip-next { width:32px; padding:0; font-size:11px; }
+  .shuttle #ppbtn { width:34px; }
+  .player-actions { margin-left:6px; padding-left:6px; gap:3px; }
+  .player-actions button { width:30px; }
+  .player.live-mode .player-actions { display:none; }
+  .watch-live { margin-left:6px; padding-left:6px; gap:4px; font-size:11px; }
+  .watch-live #lv-back { padding:0 7px; font-size:11px; }
+  .watch-live.has-back #lv-status { display:none; }
   .player .cambar button { padding:3px 8px; min-height:36px; }
   .player .ptop { min-height:36px; }
 }
@@ -2038,7 +2092,7 @@ body.settings-open { overflow:hidden; }
   .app-header .tab { font-size:11px; padding-inline:0; }
   .record-time { font-size:14px; overflow-wrap:anywhere; }
 }
-.system-status { order:2; display:flex; align-items:center; gap:12px; color:var(--muted); font:12px -apple-system,"Segoe UI","Microsoft YaHei",sans-serif; white-space:nowrap; letter-spacing:normal; font-variant-numeric:tabular-nums; }
+.system-status { order:2; display:flex; align-items:center; gap:12px; color:var(--muted); font:12px -apple-system,"Segoe UI","Microsoft YaHei",sans-serif; white-space:nowrap; letter-spacing:normal; font-variant-numeric:tabular-nums; flex-shrink:0; }
 .system-status strong { display:inline-grid; grid-template-columns:var(--number-width) max-content; color:var(--text); font-weight:500; }
 .system-status strong > :first-child { min-width:0; text-align:right; }
 .system-status strong > :last-child { text-align:left; }
@@ -2049,13 +2103,13 @@ body.settings-open { overflow:hidden; }
 /* 只收紧较长的整数，小数点和单位各自对齐。 */
 .system-status .long-integer { display:inline-block; margin-inline-start:calc((var(--compact-digits) - var(--integer-digits)) * 1ch); transform:scaleX(calc(var(--compact-digits) / var(--integer-digits))); transform-origin:right; }
 .play-traffic { --number-width:4.5ch; --fraction-width:2.5ch; --compact-digits:2.12; font-kerning:none; }
-.play-traffic > span { display:inline-flex; align-items:baseline; column-gap:.15em; }
+.play-traffic > span { display:inline-flex; align-items:baseline; column-gap:.2em; }
 .play-traffic strong { column-gap:.25em; }
 .play-traffic strong > :first-child { margin-inline-start:-.3ch; }
 .system-status .hot { color:var(--danger-text); }
 .system-readings,.play-traffic { display:inline-flex; align-items:center; gap:10px; }
 .visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-.player-actions { display:flex; gap:4px; flex:none; }
+.player-actions { display:flex; gap:4px; flex:none; margin-left:14px; padding-left:14px; border-left:1px solid var(--line); }
 .player-actions button { display:inline-flex; align-items:center; justify-content:center; width:40px; height:36px; padding:0; background:var(--panel); border:1px solid var(--line); border-radius:6px; color:var(--muted); cursor:pointer; }
 .player-actions button:disabled,
 .player-actions button[aria-disabled="true"] { opacity:.38; background:var(--panel2); color:var(--muted2,var(--muted)); cursor:not-allowed; }
@@ -2074,7 +2128,7 @@ body.settings-open { overflow:hidden; }
   :is(:root:fullscreen,body:has(.player.expanded)) .app-header { padding-inline:6px; }
   .player .ptop { flex-wrap:nowrap; }
   .player .ptitle { min-width:0; }
-  .player-actions { gap:3px; }
+  .player-actions { gap:4px; margin-left:10px; padding-left:10px; }
   .player-actions button { height:44px; min-height:44px; }
 }
 @media (min-width:381px) and (max-width:429px) {
@@ -2086,10 +2140,21 @@ body.settings-open { overflow:hidden; }
   .playtools { gap:3px; }
   .shuttle #skip-back,.shuttle #skip-next { width:30px; padding:0; }
   .shuttle #ppbtn { width:36px; }
-  .player-actions button { width:32px; }
-  .playtools .qsel .qbtn { width:52px; padding:0 3px; }
-  .viewtools #spdbtn { width:28px; padding:0; }
-  .viewtools #screenbtn { width:32px; }
+  .player-actions { margin-left:6px; padding-left:6px; gap:2px; }
+  .player-actions button { width:30px; }
+  .playtools .qsel .qbtn { width:48px; padding:0 3px; }
+  .viewtools #spdbtn { min-width:30px; padding:0 4px; }
+  .viewtools #screenbtn { width:30px; }
+  .watch-live { margin-left:4px; padding-left:4px; gap:3px; }
+  .watch-live #lv-back { padding:0 5px; font-size:10.5px; }
+  .player.has-live-bar .shuttle #skip-back,
+  .player.has-live-bar .shuttle #skip-next { width:26px; font-size:10.5px; }
+  .player.has-live-bar .shuttle #ppbtn { width:32px; }
+  .player.has-live-bar .player-actions { margin-left:3px; padding-left:3px; gap:2px; }
+  .player.has-live-bar .player-actions button { width:26px; }
+  .player.has-live-bar .playtools .qsel .qbtn { width:44px; padding:0 2px; font-size:10.5px; }
+  .player.has-live-bar .viewtools #spdbtn { min-width:26px; padding:0 3px; font-size:10.5px; }
+  .player.has-live-bar .viewtools #screenbtn { width:28px; }
 }
 @media (orientation:landscape) and (max-height:550px) {
   :root { --app-header:calc(48px + var(--status-strip)); }
@@ -2165,7 +2230,7 @@ body.settings-open { overflow:hidden; }
   </div>
   <div class="play-traffic">
     <span title="视频接收速度"><span aria-hidden="true">↓</span><span class="visually-hidden">视频接收速度</span> <strong id="play-rate"><span><span>0</span><span class="reading-fraction">.00</span></span><span> MB/s</span></strong></span>
-    <span title="本次累计"><span aria-hidden="true">Σ</span><span class="visually-hidden">本次累计</span> <strong id="play-bytes"><span><span>0</span><span class="reading-fraction">.00</span></span><span> GB</span></strong></span>
+    <span title="本次累计"><span>累计</span> <strong id="play-bytes"><span><span>0</span><span class="reading-fraction">.00</span></span><span> GB</span></strong></span>
   </div>
 </div>
 <nav class="tabs" id="tabs" aria-label="录像分类"></nav><button id="theme" title="主题: 自动/浅色/深色" onclick="cycleTheme()"><svg class="ic"><use href="#i-theme"/></svg></button><button id="gear" title="设置" aria-expanded="false" aria-controls="panel"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button></header>
@@ -2188,9 +2253,9 @@ body.settings-open { overflow:hidden; }
 <div class="library-toolbar"><h2 id="library-title">录像</h2><span id="library-count"></span><div class="library-filters">
 <nav class="filters" id="dfilters"></nav>
 <nav class="filters" id="filters"></nav>
-<button class="filter-reset" onclick="reasonFilter='all';dateFilter='all';render(currentCat)">重置</button>
+<button class="filter-reset" hidden onclick="reasonFilter='all';dateFilter='all';render(currentCat)">重置</button>
 </div></div>
-<input type="date" id="dpick" class="dpick" onchange="if(this.value) setDate(this.value)">
+<input type="date" id="dpick" class="dpick" aria-hidden="true" tabindex="-1" onchange="if(this.value) setDate(this.value)">
 <div class="grid-wrap" id="grid"></div>
 <div class="empty" id="library-status">
   <span id="library-status-text" role="status">正在加载录像</span>
@@ -2221,15 +2286,15 @@ body.settings-open { overflow:hidden; }
         <span class="tp-badge brk" id="tp-brk" title="刹车"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="7.6"/><circle cx="12" cy="12" r="2.5"/><path d="M17.4 6.6l2.7-2.7"/></svg><b id="tp-brk-n">—</b></span>
         <span class="tp-badge thr" id="tp-thr" title="油门"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M9.4 3.6h5.2a1.7 1.7 0 0 1 1.68 1.93l-1.35 12.3a1.8 1.8 0 0 1-1.79 1.6h-2.28a1.8 1.8 0 0 1-1.79-1.6L7.72 5.53A1.7 1.7 0 0 1 9.4 3.6z"/><path d="M8.6 15.1h6.8"/></svg><b id="tp-thr-n">—</b></span>
         <span class="tp-c st" id="tp-st" title="方向盘角度"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.6"/><path d="M3.2 10.5h6M14.8 10.5h6M12 14.6V21"/></svg><b id="tp-ap-n">—</b></span>
-        <button class="tp-fold" id="tp-fold" type="button" aria-controls="tp-details" aria-expanded="false" onclick="toggleTelRows()">详情</button>
+        <button class="tp-fold" id="tp-fold" type="button" aria-controls="tp-details" aria-expanded="false" onclick="toggleTelRows()">行车数据</button>
     </div>
     <div class="tp-details-shade" id="tp-details-shade" onclick="closeTelDetails()"></div>
     <section class="tp-details" id="tp-details" role="dialog" aria-modal="true" aria-labelledby="tp-details-title" tabindex="-1">
-      <div class="tp-details-head"><h2 id="tp-details-title">详情</h2><button class="tp-details-close" id="tp-details-close" type="button" onclick="closeTelDetails()">关闭</button></div>
+      <div class="tp-details-head"><h2 id="tp-details-title">行车数据</h2><button class="tp-details-close" id="tp-details-close" type="button" onclick="closeTelDetails()">关闭</button></div>
       <div class="tp-rows" id="tp-rows"></div>
     </section>
     <div class="vwrap">
-      <button type="button" class="startmask" id="startmask">▶ 轻触开始同步播放</button>
+      <button type="button" class="startmask" id="startmask">▶ 轻触播放</button>
       <div class="vgrid" id="vgrid"></div>
     </div>
     <div class="cambar" id="cambar" aria-label="摄像头"></div>
@@ -2244,17 +2309,22 @@ body.settings-open { overflow:hidden; }
             <button id="record-lock" disabled onclick="manageRecording('lock')" aria-label="锁定" aria-pressed="false"><svg class="ic" aria-hidden="true"><use href="#i-unlock"/></svg></button>
             <button id="record-delete" disabled onclick="manageRecording('delete')" aria-label="删除"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg></button>
           </div>
+          <div id="livep" class="watch-live" hidden>
+            <span id="lv-status"></span><button id="lv-back" onclick="backToLatest()">回到最新</button>
+          </div>
         </div>
-        <div class="viewtools"><button id="spdbtn" onclick="cycleSpeed()">1×</button><button id="screenbtn" aria-label="全屏" title="全屏"><svg class="ic" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button></div>
+        <div class="viewtools"><div class="qsel" id="spdsel"><button id="spdbtn" onclick="toggleSpeed(event)" aria-label="倍速">1×</button><div class="qmenu" id="spdmenu"><button data-rate="0.5" onclick="setSpeed(0.5)">0.5×</button><button data-rate="1" class="on" onclick="setSpeed(1)">1×</button><button data-rate="2" onclick="setSpeed(2)">2×</button><button data-rate="4" onclick="setSpeed(4)">4×</button></div></div><button id="screenbtn" aria-label="全屏" title="全屏"><svg class="ic" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button></div>
       </div>
-      <div id="livep" class="watch-live" hidden>
-        <span id="lv-status"></span><button id="lv-back" onclick="backToLatest()">回到最新</button>
-      </div>
+      <div class="clipbar" id="clipbar" aria-label="录像片段"></div>
     </section>
     <div class="infocard" id="infocard">
-      <button class="ic-fold" id="ic-fold" onclick="toggleDetail()">收起详细数据 ⌃</button>
-      <div class="ic-rows" id="ic-rows"></div><div class="clipbar" id="clipbar"></div>
+      <button class="ic-fold" id="ic-fold" type="button" aria-controls="ic-modal" aria-expanded="false" onclick="toggleDetail()">文件信息</button>
     </div>
+    <div class="tp-details-shade" id="ic-shade" onclick="closeFileInfo()"></div>
+    <section class="tp-details" id="ic-modal" role="dialog" aria-modal="true" aria-labelledby="ic-modal-title" tabindex="-1">
+      <div class="tp-details-head"><h2 id="ic-modal-title">文件信息</h2><button class="tp-details-close" id="ic-modal-close" type="button" onclick="closeFileInfo()">关闭</button></div>
+      <div class="ic-rows" id="ic-rows"></div>
+    </section>
   </div>
   </div>
 </div>
@@ -2310,10 +2380,10 @@ body.settings-open { overflow:hidden; }
   </nav></aside>
   <div class="settings-content"><button class="settings-back" onclick="settingsBack()">‹ 设置</button><h2 id="settings-title">存储分配</h2>
   <div id="tab-storage" style="display:none">
-    <div class="hint">容量单位：GiB</div>
+    <div class="hint">容量单位：GB（按 1 GB = 1024 MB 计算）</div>
     <div id="storage-plan" hidden>
-      <div class="storage-total-row"><span>存储卡实际容量</span><output id="storage-total">—</output><span>GiB</span><button class="storage-help" type="button" aria-label="存储卡实际容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="total">?</button></div>
-      <div class="storage-summary"><span>分配预览</span><span>可分配总量 <output id="storage-available">—</output> GiB</span></div>
+      <div class="storage-total-row"><span>存储卡实际容量</span><output id="storage-total">—</output><span>GB</span><button class="storage-help" type="button" aria-label="存储卡实际容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="total">?</button></div>
+      <div class="storage-summary"><span>分配预览</span><span>可分配总量 <output id="storage-available">—</output> GB</span></div>
       <div class="storage-bar" id="storage-bar" role="img" aria-label="容量分配">
         <span class="storage-usb-color" data-storage-segment="usb"></span><span class="storage-archive-color" data-storage-segment="archive"></span><span class="storage-reserve-color" data-storage-segment="reserve"></span><span class="storage-cache-color" data-storage-segment="cache"></span><span class="storage-free-color" data-storage-segment="free"></span>
       </div>
@@ -2327,11 +2397,11 @@ body.settings-open { overflow:hidden; }
     </div>
     <div id="storage-budget-home"><div class="hint" id="storage-budget" role="status"></div></div>
     <div class="storage-columns"><section class="storage-quota"><h3>容量设置</h3>
-    <div class="storage-row"><label for="storage-archive">盒子归档总上限</label><input class="ninput" id="storage-archive" type="number" aria-describedby="storage-budget" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="归档总上限说明" aria-expanded="false" aria-controls="storage-tip" data-help="archive">?</button></div>
-    <div class="storage-nested"><div class="storage-row"><label for="storage-drive">其中：行车记录上限</label><input class="ninput" id="storage-drive" type="number" aria-describedby="storage-budget" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="行车记录上限说明" aria-expanded="false" aria-controls="storage-tip" data-help="drive">?</button></div></div>
-    <div class="storage-row"><label for="storage-reserve">安全预留（清理目标）</label><input class="ninput" id="storage-reserve" type="number" aria-describedby="storage-budget" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="安全预留空间说明" aria-expanded="false" aria-controls="storage-tip" data-help="reserve">?</button></div>
+    <div class="storage-row"><label for="storage-archive">盒子归档总上限</label><input class="ninput" id="storage-archive" type="number" aria-describedby="storage-budget" min="1" max="2048" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="归档总上限说明" aria-expanded="false" aria-controls="storage-tip" data-help="archive">?</button></div>
+    <div class="storage-nested"><div class="storage-row"><label for="storage-drive">其中：行车记录上限</label><input class="ninput" id="storage-drive" type="number" aria-describedby="storage-budget" min="1" max="2048" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="行车记录上限说明" aria-expanded="false" aria-controls="storage-tip" data-help="drive">?</button></div></div>
+    <div class="storage-row"><label for="storage-reserve">安全预留（清理目标）</label><input class="ninput" id="storage-reserve" type="number" aria-describedby="storage-budget" min="1" max="2048" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="安全预留空间说明" aria-expanded="false" aria-controls="storage-tip" data-help="reserve">?</button></div>
     <details class="storage-advanced"><summary>高级保护</summary>
-      <div class="storage-row"><label for="storage-minimum">暂停同步保护线</label><input class="ninput" id="storage-minimum" type="number" aria-describedby="storage-budget" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="暂停同步保护线说明" aria-expanded="false" aria-controls="storage-tip" data-help="minimum">?</button></div>
+      <div class="storage-row"><label for="storage-minimum">暂停同步保护线</label><input class="ninput" id="storage-minimum" type="number" aria-describedby="storage-budget" min="1" max="2048" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="暂停同步保护线说明" aria-expanded="false" aria-controls="storage-tip" data-help="minimum">?</button></div>
     </details>
     <div class="storage-policy" id="storage-policy">
       <div class="storage-policy-head"><h4>录像归档策略</h4><button class="storage-help" type="button" aria-label="录像归档策略说明" aria-expanded="false" aria-controls="storage-tip" data-help="policy">?</button></div>
@@ -2362,11 +2432,17 @@ body.settings-open { overflow:hidden; }
     <div style="margin-top:4px"><button class="mini brandreset" onclick="resetBrand()">恢复默认图标与名称</button></div>
   </div>
   <div id="tab-skin" style="display:none">
+    <div class="hint">深浅模式 · 与界面风格独立，选完即时生效并保存在本机</div>
+    <div class="themepick" id="theme-pick" role="group" aria-label="深浅模式">
+      <button type="button" data-theme-mode="auto" onclick="setThemeMode('auto')">跟随系统</button>
+      <button type="button" data-theme-mode="light" onclick="setThemeMode('light')">浅色</button>
+      <button type="button" data-theme-mode="dark" onclick="setThemeMode('dark')">深色</button>
+    </div>
     <div class="hint">界面风格 · 只换配色、圆角与阴影, 不动功能; 选完即时生效并记住</div>
     <div class="stylepick" id="style-pick">
       <button data-style="default" onclick="setStyle('default')"><span class="sw"><i></i><i></i></span>默认</button>
-      <button data-style="apple" onclick="setStyle('apple')"><span class="sw"><i></i><i></i></span>Apple</button>
-      <button data-style="claude" onclick="setStyle('claude')"><span class="sw"><i></i><i></i></span>Claude</button>
+      <button data-style="apple" onclick="setStyle('apple')"><span class="sw"><i></i><i></i></span>简洁白</button>
+      <button data-style="claude" onclick="setStyle('claude')"><span class="sw"><i></i><i></i></span>暖纸</button>
       <button data-style="pixel" onclick="setStyle('pixel')"><span class="sw"><i></i><i></i></span>像素</button>
     </div>
     <div class="hint">上传 CSS 皮肤文件或背景图 (jpg/png/webp)。CSS 中引用图片请用 /skin-media/文件名。</div>
@@ -2379,7 +2455,7 @@ body.settings-open { overflow:hidden; }
     <label class="upbtn">＋ 上传音频 (wav/mp3, &lt;1MB)<input type="file" id="audio-file" accept=".wav,.mp3" hidden></label>
     <div class="hint status-warning">⏳ 待写入车机U盘:</div>
     <div id="audio-list"></div>
-    <div class="hint status-success">✅ 已写入:</div>
+    <div class="hint status-success" style="margin-top:14px">✅ 已写入:</div>
     <div id="audio-done"></div>
   </div>
   <div id="tab-wraps" style="display:none">
@@ -2389,13 +2465,9 @@ body.settings-open { overflow:hidden; }
     <div id="wraps-grid" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:12px"></div>
   </div>
   <div id="tab-files">
-    <div style="display:flex;gap:8px;margin-bottom:10px">
-      <button id="area-usb" class="stab active" style="flex:1" onclick="switchArea('usb')"><svg class="ic"><use href="#i-usb"/></svg>车机U盘</button>
-      <button id="area-archive" class="stab" style="flex:1" onclick="switchArea('archive')"><svg class="ic"><use href="#i-archive"/></svg>归档区</button>
-    </div>
     <div id="usb-status" style="display:none;margin-bottom:10px"></div>
-    <div id="usb-hint" class="hint">浏览和管理车机U盘 (特斯拉写入的镜像)。连接后会临时断开车机读取几秒，5 分钟无操作自动恢复。</div>
-    <div id="arch-hint" class="hint" style="display:none">归档区 (F50 内部存储): 查看器用的视频副本、皮肤、文件中转。</div>
+    <div id="usb-hint" class="hint">浏览和管理车机 U 盘（特斯拉写入的镜像）。连接后会临时断开车机读取几秒，5 分钟无操作自动恢复。</div>
+    <div id="arch-hint" class="hint" style="display:none">归档区（F50 内部存储）：保存供网页回放的视频副本、自定义皮肤与中转文件。</div>
     <div id="purge-box" class="fm-purge">
       <button onclick="purgeTeslaCam()"><svg class="ic"><use href="#i-trash"/></svg>清空 TeslaCam 全部录像</button>
       <span class="hint">仅删除 TeslaCam/ 内所有视频与事件文件夹，保留目录结构；Boombox、Wraps 等其他根目录不受影响。需先连接 U 盘。</span>
@@ -2430,6 +2502,7 @@ body.settings-open { overflow:hidden; }
     </div>
   </div>
   <div id="tab-notify" style="display:none">
+    <form onsubmit="event.preventDefault();ntSave()">
     <div class="hint">哨兵触发时把时间/位置/触发原因和触发画面推到飞书。默认走自建应用私聊(只有你本人可见)；也可切到群机器人 webhook(群里都能看到)。视频推送只支持私聊。</div>
     <label class="nrow"><span>启用推送</span><input type="checkbox" id="nt-en"></label>
     <label class="nrow"><span>也推手动保存</span><input type="checkbox" id="nt-saved"></label>
@@ -2439,7 +2512,7 @@ body.settings-open { overflow:hidden; }
     </select>
     <div class="eyebar">
       <span class="lbl" id="nt-eyetip">敏感信息已隐藏（截图安全）</span>
-      <button class="mini" id="nt-eye" onclick="ntToggleEye()"><svg class="ic"><use href="#i-eye"/></svg>显示</button>
+      <button type="button" class="mini" id="nt-eye" onclick="ntToggleEye()"><svg class="ic"><use href="#i-eye"/></svg>显示</button>
     </div>
     <input class="ninput" id="nt-to" placeholder="接收人: 你的 open_id (ou_ 开头) 或飞书登录邮箱">
     <select class="ninput" id="nt-media" onchange="ntMediaUI()">
@@ -2454,27 +2527,30 @@ body.settings-open { overflow:hidden; }
       </select>
       <div class="nrow"><span>视频时长</span><input class="ninput num" id="nt-vdur" type="number" min="10" max="60"> <span class="hint2">秒（从触发前 5 秒开始截）</span></div>
     </div>
-    <input class="ninput" id="nt-appid" placeholder="App ID — cli_ 开头">
-    <input class="ninput" id="nt-secret" type="password" placeholder="App Secret (已保存则留空表示不修改)">
+    <input class="ninput" id="nt-appid" autocomplete="username" placeholder="App ID — cli_ 开头">
+    <input class="ninput" id="nt-secret" type="password" autocomplete="new-password" placeholder="App Secret (已保存则留空表示不修改)">
     <input class="ninput" id="nt-hook" placeholder="群机器人 webhook (仅群推送需要): https://open.feishu.cn/open-apis/bot/v2/hook/...">
     <input class="ninput" id="nt-url" placeholder="查看链接前缀 (可选): http://你的域名:端口">
     <div class="nrow"><span>延迟推送</span><input class="ninput num" id="nt-delay" type="number" min="5" max="600"> <span class="hint2">秒 (等片段写完再推)</span></div>
     <div class="updbtns">
-      <button class="mini primary" onclick="ntSave()">保存设置</button>
-      <button class="mini" onclick="ntTest()">发送测试</button>
+      <button type="submit" class="mini primary">保存设置</button>
+      <button type="button" class="mini" onclick="ntTest()">发送测试</button>
     </div>
     <div class="hint" id="nt-msg"></div>
+    </form>
   </div>
   <div id="tab-auth" style="display:none">
+    <form onsubmit="event.preventDefault();pwSave()">
+    <input type="text" name="username" autocomplete="username" value="admin" hidden>
     <div class="hint">改完本机会自动用新密码重新登录，手机/其它设备上的登录状态立即失效。</div>
-    <input class="ninput" id="pw-old" type="password" placeholder="当前密码" autocomplete="current-password">
-    <input class="ninput" id="pw-new" type="password" placeholder="新密码 (至少 6 位)" autocomplete="new-password">
-    <input class="ninput" id="pw-new2" type="password" placeholder="再输一次新密码" autocomplete="new-password">
-    <div class="updbtns"><button class="mini primary" onclick="pwSave()">修改密码</button></div>
+    <input class="ninput" id="pw-old" name="old_password" type="password" placeholder="当前密码" autocomplete="current-password">
+    <input class="ninput" id="pw-new" name="new_password" type="password" placeholder="新密码 (至少 6 位)" autocomplete="new-password">
+    <input class="ninput" id="pw-new2" name="confirm_password" type="password" placeholder="再输一次新密码" autocomplete="new-password">
+    <div class="updbtns"><button type="submit" class="mini primary">修改密码</button></div>
+    </form>
     <div class="hint" id="pw-msg"></div>
     <div class="hint" style="margin-top:12px"><span>用户名</span>: <b id="pw-user">admin</b></div>
-    <div class="hint">要改用户名请编辑设备上 /opt/tesla-sentry/auth.conf 的 user=</div>
-    <div class="updbtns" style="margin-top:16px"><button class="mini logout" onclick="doLogout()">退出登录</button></div>
+    <div class="updbtns" style="margin-top:16px"><button type="button" class="mini logout" onclick="doLogout()">退出登录</button></div>
   </div>
   <div id="tab-update" style="display:none">
     <div class="updrow"><span class="updk">当前版本</span><b id="upd-cur">—</b></div>
@@ -2517,7 +2593,19 @@ body.settings-open { overflow:hidden; }
     </div>
   </details></div>
 </div>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<dialog class="app-dialog" id="app-dialog" aria-labelledby="app-dialog-title">
+  <form method="dialog" class="app-dialog-body" id="app-dialog-form">
+    <h3 class="app-dialog-title" id="app-dialog-title"></h3>
+    <div class="app-dialog-msg" id="app-dialog-msg"></div>
+    <input class="app-dialog-input" id="app-dialog-input" name="dialog_input" type="text" hidden>
+    <label class="app-dialog-check" id="app-dialog-check-row" hidden><input type="checkbox" id="app-dialog-check" name="dialog_confirm"><span id="app-dialog-check-text"></span></label>
+    <div class="app-dialog-actions">
+      <button type="button" id="app-dialog-cancel">取消</button>
+      <button type="submit" id="app-dialog-ok" class="primary">确定</button>
+    </div>
+  </form>
+</dialog>
 
 <div class="stitch" id="stitch">
   <div class="stbox">
@@ -2607,7 +2695,7 @@ async function setLang(code) {
   if (request !== languageRequest) return;
   LANG = code; dictionary = pack;
   try { localStorage.setItem('tsf_lang', code); } catch (e) {}
-  recordingRows = new WeakMap();
+  recordingRows.clear();
   applyLang();
   updateThemeButton();
   updateRecordingActions();
@@ -2620,7 +2708,16 @@ function updateThemeButton() {
   const mode = themeMode;
   const b = document.getElementById('theme');
   if (b) { b.innerHTML = '<svg class="ic"><use href="#' + (THEME_ICONS[mode] || 'i-theme') + '"/></svg>';
-    b.title = t('主题') + ': ' + t(mode === 'auto' ? '自动' : mode === 'light' ? '浅色' : '深色'); }
+    b.title = t('主题') + ': ' + t(mode === 'auto' ? '跟随系统' : mode === 'light' ? '浅色' : '深色'); }
+  const pick = document.getElementById('theme-pick');
+  if (pick) pick.querySelectorAll('button').forEach(btn => btn.classList.toggle('on', btn.dataset.themeMode === mode));
+}
+function setThemeMode(mode) {
+  if (!['auto', 'light', 'dark'].includes(mode)) return;
+  themeMode = mode;
+  try { localStorage.setItem('tsf_theme', themeMode); } catch (e) {}
+  paintTheme();
+  updateThemeButton();
 }
 updateThemeButton();
 /* ---------- 可选界面风格: 默认 / Apple / Claude / 像素 ----------
@@ -2670,7 +2767,7 @@ function toggleQ(e) {
   document.getElementById('qsel').classList.toggle('open');
 }
 function closeQ() {
-  ['qsel', 'expq'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.remove('open'); });
+  ['qsel', 'expq', 'spdsel'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.remove('open'); });
 }
 document.addEventListener('click', closeQ);
 function setQuality(q) {
@@ -2682,7 +2779,6 @@ function setQuality(q) {
   if (curClips.length) showClip(curClipIx, playbackOffset());
 }
 const CATS_NAME = __CAT_NAMES__;
-CATS_NAME.SentryClips = '哨兵录像';
 /* event.json 里的 reason → 中文名 (reason 是自由文本, 新值靠前缀匹配兜底) */
 const REASON_LABEL = {
   sentry_aware_object_detection: '哨兵警觉',
@@ -2695,7 +2791,9 @@ const REASON_LABEL = {
   user_interaction_dashcam_menu: '行车记录仪菜单保存',
   user_interaction_dashcam_icon_tapped: '点击行车记录仪图标',
   user_interaction_dashcam_launcher_action_tapped: '点击行车记录仪图标',
-  user_interaction_honk: '按喇叭保存'
+  user_interaction_honk: '按喇叭保存',
+  vehicle_auto_emergency_braking: '自动紧急制动',
+  vehicle_collision: '碰撞触发'
 };
 function reasonLabel(r) {
   if (!r) return '';
@@ -2708,11 +2806,11 @@ const THUMB_PLACEHOLDER = '<div class="ph"><svg class="ic" aria-hidden="true" fo
 /* Model 3/Y (HW3) 只有 4 路: front / back / left_repeater / right_repeater
    Model S/X 与 HW4 车型才有 6 路 (含 left_pillar / right_pillar)
    页面按每个事件实际的文件数自适应, 不写死路数 */
-const CAM_NAME = { front:'前视', back:'后视', left_repeater:'左B柱', right_repeater:'右B柱',
-                   left_pillar:'左前翼', right_pillar:'右前翼' };
+const CAM_NAME = { front:'前视', back:'后视', left_repeater:'左前翼', right_repeater:'右前翼',
+                   left_pillar:'左B柱', right_pillar:'右B柱' };
 /* 排列顺序按「位置成对」：
-   4 路(3/Y)      第1排 前视 后视 / 第2排 左B柱 右B柱
-   6 路(S/X,HW4)  第1排 左前翼 前视 右前翼 / 第2排 左B柱 后视 右B柱
+   4 路(3/Y)      第1排 前视 后视 / 第2排 左前翼 右前翼
+   6 路(S/X,HW4)  第1排 左B柱 前视 右B柱 / 第2排 左前翼 后视 右前翼
    这样左右对称, 前后同一排, 一眼能看出方位 */
 const CAM_ORDER_4 = ['front','back','left_repeater','right_repeater','left_pillar','right_pillar'];
 const CAM_ORDER_6 = ['left_pillar','front','right_pillar','left_repeater','back','right_repeater'];
@@ -2735,11 +2833,21 @@ function camShort(c) {
   return m[c] || (camLabel(c) || '画').slice(0, 1);
 }
 function toggleDetail() {
-  const r = document.getElementById('ic-rows'), b = document.getElementById('ic-fold');
-  const open = r.classList.toggle('open');
-  if (open) renderSegmentButtons();
-  b.textContent = open ? '收起片段详情' : '片段详情';
-  layoutPlayer();
+  const modal = byId('ic-modal'), shade = byId('ic-shade'), b = byId('ic-fold');
+  if (modal.classList.contains('open')) { closeFileInfo(); return; }
+  modal.classList.add('open'); shade.classList.add('open');
+  byId('ic-rows').classList.add('open');
+  b.setAttribute('aria-expanded', 'true');
+  byId('ic-modal-close').focus();
+}
+function closeFileInfo() {
+  const modal = byId('ic-modal'), shade = byId('ic-shade'), b = byId('ic-fold');
+  if (!modal) return;
+  const wasOpen = modal.classList.contains('open');
+  modal.classList.remove('open'); if (shade) shade.classList.remove('open');
+  byId('ic-rows').classList.remove('open');
+  if (b) b.setAttribute('aria-expanded', 'false');
+  if (wasOpen && byId('player').classList.contains('open') && b) b.focus();
 }
 function fmtName(n) {
   const m = (n || '').match(/^(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})/);
@@ -2912,12 +3020,14 @@ async function refreshLive() {
   const dot = document.getElementById('livedot'), txt = document.getElementById('livetxt');
   if (live.running) {
     dot.style.background = '#4cc38a';
-    if (live.pending > 0) txt.textContent = `${t('实时同步中')} · ${live.pending} ${t('待确认')}`;
-    else if (live.ago !== null && live.ago !== undefined) txt.textContent = `${t('实时同步中')} · ${live.ago}s`;
-    else txt.textContent = t('实时同步中');
+    if (live.pending > 0) txt.textContent = `${t('正在写入')} · ${live.pending} ${t('个片段')}`;
+    else if (live.ago !== null && live.ago !== undefined) {
+      const agoTxt = live.ago >= 60 ? Math.floor(live.ago / 60) + ' ' + t('分钟前') : live.ago + ' ' + t('秒前');
+      txt.textContent = `${t('已同步')} · ${agoTxt}`;
+    } else txt.textContent = t('同步已就绪');
   } else {
     dot.style.background = '#e8443f';
-    txt.textContent = t('同步服务未运行');
+    txt.textContent = t('同步已停止');
   }
   // 同步状态常驻；容量尚未读到时只隐藏容量摘要。
   const sw = document.getElementById('storwrap');  const dk = live.disk;
@@ -3067,11 +3177,16 @@ function reasonTab(r) {
   return 'aware';
 }
 const SENTRY_TABS = [['all', '全部'], ['aware', '哨兵警觉'], ['door', '车门拉动'], ['panic', '遭遇袭击']];
-/* 筛选匹配: 哨兵分类按官方三分类的 key 匹配, 其他分类按原始 reason 精确匹配 */
+/* 筛选匹配: 哨兵分类按官方三分类的 key 匹配, 其他分类按展示标签归并匹配避免重复项 */
+function reasonGroup(ev) {
+  const r = reasonOf(ev);
+  const lbl = reasonLabel(r);
+  return (r && lbl !== r) ? lbl : '__unknown__';
+}
 function matchReason(cat, ev) {
   if (reasonFilter === 'all') return true;
   if (cat === 'SentryClips') return reasonTab(reasonOf(ev)) === reasonFilter;
-  return reasonOf(ev) === reasonFilter;
+  return reasonGroup(ev) === reasonFilter;
 }
 /* 日期和事件互相筛选，计数仍按另一项的筛选结果计算。 */
 function filterSelect(box, label, items, value, change) {
@@ -3109,7 +3224,7 @@ function renderFilters(cat) {
     if (day) allDays.add(day);
     const dateMatches = dateFilter === 'all' || day === dateFilter;
     if (dateMatches) {
-      const reason = cat === 'SentryClips' ? reasonTab(reasonOf(ev)) : reasonOf(ev);
+      const reason = cat === 'SentryClips' ? reasonTab(reasonOf(ev)) : reasonGroup(ev);
       reasonCounts.set(reason, (reasonCounts.get(reason) || 0) + 1);
       dateTotal++;
     }
@@ -3124,7 +3239,7 @@ function renderFilters(cat) {
   } else if (reasonCounts.size >= 2) {
     const counts = [...reasonCounts].sort((a,b) => b[1] - a[1]);
     const items = [['all', t('全部'), dateTotal]].concat(counts.map(([key, count]) =>
-      [key, reasonLabel(key) !== key ? reasonLabel(key) : t('未标注原因'), count]));
+      [key, key === '__unknown__' ? t('未标注原因') : key, count]));
     filterSelect(rbox, t('原因'), items, reasonFilter, setReason);
   } else { rbox.className = 'filters'; rbox.replaceChildren(); }
 
@@ -3138,6 +3253,8 @@ function renderFilters(cat) {
       else setDate(value);
     });
   } else { dbox.className = 'filters'; dbox.replaceChildren(); }
+  const resetBtn = document.querySelector('.filter-reset');
+  if (resetBtn) resetBtn.hidden = (reasonFilter === 'all' && dateFilter === 'all');
   return {visible, dayCounts};
 }
 /* 原生日期选择器: 分类里只有一天时也能翻到别的日期 */
@@ -3186,7 +3303,11 @@ function dheadLabel(d, today, yesterday) {
   }
   catch (e) { return d.slice(5); }
 }
-let recordingRows = new WeakMap();
+let recordingRows = new Map();
+function recordingRowKey(ev, cat) {
+  const mm = ev.meta || {};
+  return [cat, ev.name, ev.end || '', (ev.videos || []).length, ev.size || 0, mm.reason || '', mm.camera || '', mm.city || '', mm.street || ''].join('|');
+}
 function recordingCard(ev, cat) {
   const card = document.createElement('div'); card.className = 'card';
   const groups = groupVideos(ev.videos);
@@ -3232,9 +3353,18 @@ function render(cat) {
   document.getElementById('library-count').textContent = visible.length + ' ' + t('条');
   e.style.display = visible.length ? 'none' : 'block';
   if (!visible.length) {
-    e.innerHTML = (reasonFilter !== 'all' || dateFilter !== 'all')
-      ? '<div class="big"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-search"/></svg></div><div>该筛选下暂无事件<br><small style="font-size:12px">换个日期或点「全部」查看本分类所有事件</small></div>'
-      : EMPTY_HTML;
+    const emptyMap = {
+      SentryClips: ['暂无哨兵录像', '车机触发哨兵后，录像将自动显示在这里'],
+      SavedClips: ['暂无手动保存录像', '在车机按喇叭或点击保存图标后，录像将显示在这里'],
+      RecentClips: ['暂无最近一小时录像', '车机录制中的循环画面可直接读取播放'],
+      DriveClips: ['暂无行车记录', '行车录像归档后将自动显示在这里'],
+    };
+    if (reasonFilter !== 'all' || dateFilter !== 'all') {
+      e.innerHTML = '<div class="big"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-search"/></svg></div><div>该筛选下暂无事件<br><small style="font-size:12px">换个日期或点「重置」查看本分类所有事件</small></div>';
+    } else {
+      const [h, sub] = emptyMap[cat] || ['暂无录像', '车机录制后将自动显示在这里'];
+      e.innerHTML = `<div class="big"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-archive"/></svg></div><div>${esc(h)}<br><small style="font-size:12px">${esc(sub)}</small></div>`;
+    }
     if (LANG !== 'zh') translateContent(e);
   }
   const rows = [];
@@ -3242,11 +3372,18 @@ function render(cat) {
   now.setDate(now.getDate() - 1);
   const yesterday = localDayKey(now);
   let prevDay = null;
+  const activeKeys = new Set();
   for (const [ev, day] of visible) {
-    let row = recordingRows.get(ev);
+    const rowKey = recordingRowKey(ev, cat);
+    activeKeys.add(rowKey);
+    let row = recordingRows.get(rowKey);
     if (!row) {
-      row = {card:recordingCard(ev, cat)};
-      recordingRows.set(ev, row);
+      row = {card:recordingCard(ev, cat), ev};
+      recordingRows.set(rowKey, row);
+    } else {
+      row.ev = ev;
+      row.card.onclick = () => openPlayer(row.ev);
+      row.card.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPlayer(row.ev); } };
     }
     if (day && day !== prevDay) {
       if (!row.heading) {
@@ -3515,29 +3652,38 @@ function updateRecordingActions() {
   const imageOnly = available && record.in_archive === false;
   const commonReason = record?.lock_unknown ? '无法读取录像锁定状态' : !available ? '循环录像不支持锁定和删除' : '';
   const lockReason = commonReason;
-  const deleteReason = commonReason || (imageOnly ? '该录像为只读 U 盘直读，无法直接删除' : '');
+  const deleteReason = commonReason || (imageOnly ? '该录像为只读 U 盘直读，无法直接删除' : (record?.locked ? '请先解锁后再删除' : ''));
   const lock = byId('record-lock'), remove = byId('record-delete');
-  lock.disabled = recordingBusy || (!record && !liveMode);
-  remove.disabled = lock.disabled || !!record?.locked;
-  lock.setAttribute('aria-disabled', String(!!lockReason || lock.disabled));
-  remove.setAttribute('aria-disabled', String(!!deleteReason || remove.disabled));
+  const hardDisabled = recordingBusy || (!record && !liveMode);
+  lock.disabled = hardDisabled;
+  remove.disabled = hardDisabled;
+  lock.setAttribute('aria-disabled', String(!!lockReason || hardDisabled));
+  remove.setAttribute('aria-disabled', String(!!deleteReason || hardDisabled));
   lock.dataset.reason = lockReason;
   remove.dataset.reason = deleteReason;
   lock.setAttribute('aria-pressed', String(!!record?.locked));
   lock.setAttribute('aria-label', t(record?.locked ? '解锁' : (imageOnly ? '保存到盒子归档并锁定' : '锁定')));
   remove.setAttribute('aria-label', t('删除'));
   lock.querySelector('use').setAttribute('href', record?.locked ? '#i-lock' : '#i-unlock');
-  lock.title = lockReason || (record.locked ? '解除自动清理保护' : (imageOnly ? '保存到盒子归档并锁定' : '锁定后不参与自动清理'));
-  remove.title = deleteReason || (record.locked ? '请先解锁录像' : '删除整条录像的所有视角');
+  lock.title = lockReason || (record?.locked ? '解除自动清理保护' : (imageOnly ? '保存到盒子归档并锁定' : '锁定后不参与自动清理'));
+  remove.title = deleteReason || '删除整条录像的所有视角';
 }
 async function manageRecording(action) {
   const record = playerRecording, ticket = sessionId;
-  if (recordingBusy || byId(action === 'delete' ? 'record-delete' : 'record-lock').disabled) return;
-  const reason = byId(action === 'delete' ? 'record-delete' : 'record-lock').dataset.reason;
-  if (reason) { toast(reason); return; }
+  const btn = byId(action === 'delete' ? 'record-delete' : 'record-lock');
+  if (recordingBusy || btn.disabled) return;
+  const reason = btn.dataset.reason;
+  if (reason) { toast(reason, 'info'); return; }
   if (!record) return;
-  if (action === 'delete' && !confirm('确定删除这条' + t(CATS_NAME[record.cat]) + '的全部片段和所有视角吗？\n' +
-      record.label + '\n仅删除盒子里的录像，删除后不可恢复。')) return;
+  if (action === 'delete') {
+    const ok = await uiConfirm({
+      title: t('删除录像'),
+      message: '确定删除这条' + t(CATS_NAME[record.cat]) + '的全部片段和所有视角吗？\n' + record.label + '\n仅删除盒子里的录像，删除后不可恢复。',
+      okText: t('删除录像'),
+      danger: true
+    });
+    if (!ok) return;
+  }
   recordingBusy = true;
   updateRecordingActions();
   try {
@@ -3558,8 +3704,9 @@ async function manageRecording(action) {
     // The request owns the captured recording, even if another recording has since opened.
     if (action === 'delete' && result.done > 0 && ticket === sessionId) closePlayer();
     await refreshLive();
-    toast(result.msg || (result.ok ? '已保存' : '操作失败'));
-  } catch (error) { toast('操作结果未确认，请刷新后查看'); }
+    const fallbackOk = action === 'delete' ? '已删除' : (record.locked ? '已锁定' : '已解锁');
+    toast(result.msg || (result.ok ? fallbackOk : '操作失败'), result.ok ? 'success' : 'error');
+  } catch (error) { toast('操作结果未确认，请刷新后查看', 'error'); }
   finally { recordingBusy = false; updateRecordingActions(); }
 }
 
@@ -3583,8 +3730,10 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
   if (!Q_LIST.some(([q]) => q === curQ)) curQ = defaultQuality;
   renderQSel();
   byId('player').classList.add('open');
+  byId('player').classList.toggle('live-mode', live);
   document.body.classList.add('watching');
   byId('livep').hidden = true;
+  byId('player').classList.remove('has-live-bar');
   byId('src-badge').hidden = true;
   byId('ptitle').textContent = live ? t('实时预览') : evTime(ev);
   byId('vgrid').textContent = '正在加载录像…';
@@ -3644,17 +3793,27 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
   }
 }
 
+let cameraBarSignature = '';
 function cameraBar() {
   const bar = byId('cambar');
-  bar.replaceChildren();
+  const cams = [...allCameras, 'all'];
+  const sig = LANG + '|' + cams.join(',');
   bar.classList.toggle('show', allCameras.length > 1);
-  for (const cam of [...allCameras, 'all']) {
-    const button = document.createElement('button');
-    button.textContent = cam === 'all' ? t('全览') : camLabel(cam);
-    button.classList.toggle('on', cam === camSel);
-    button.setAttribute('aria-pressed', String(cam === camSel));
-    button.onclick = () => setCam(cam);
-    bar.append(button);
+  if (sig !== cameraBarSignature || bar.children.length !== cams.length) {
+    cameraBarSignature = sig;
+    bar.replaceChildren();
+    for (const cam of cams) {
+      const button = document.createElement('button');
+      button.dataset.cam = cam;
+      button.textContent = cam === 'all' ? t('全览') : camLabel(cam);
+      button.onclick = () => setCam(cam);
+      bar.append(button);
+    }
+  }
+  for (const button of bar.children) {
+    const on = button.dataset.cam === camSel;
+    button.classList.toggle('on', on);
+    button.setAttribute('aria-pressed', String(on));
   }
 }
 
@@ -4407,7 +4566,16 @@ function renderSourceBadge() {
 
 function renderInfo() {
   const md = cur.meta || {};
-  byId('ptitle').textContent = liveMode ? t('实时预览') : (reasonLabel(md.reason) || t(CATS_NAME[libraryCat])) + ' · ' + evTime(cur);
+  const titleEl = byId('ptitle');
+  if (liveMode) {
+    titleEl.textContent = t('实时预览');
+  } else {
+    const catLbl = reasonLabel(md.reason) || t(CATS_NAME[libraryCat]);
+    const tm = evTime(cur);
+    const ym = tm.match(/^(\d{4}\/)(.*)$/);
+    titleEl.innerHTML = '<span class="ptitle-cat">' + esc(catLbl) + ' · </span>' +
+      (ym ? '<span class="ptitle-yr">' + esc(ym[1]) + '</span>' + esc(ym[2]) : esc(tm));
+  }
   renderSourceBadge();
   const srcInfo = clipSourceInfo();
   byId('ic-rows').replaceChildren();
@@ -4422,12 +4590,14 @@ function renderInfo() {
     const row = document.createElement('div'), k = document.createElement('span');
     k.className = 'ick'; k.textContent = key; row.append(k, String(value)); byId('ic-rows').append(row);
   });
-  const bar = byId('clipbar'); bar.replaceChildren();
-  if (byId('ic-rows').classList.contains('open')) renderSegmentButtons();
+  renderSegmentButtons();
 }
 
 function renderSegmentButtons() {
   const bar = byId('clipbar'); bar.replaceChildren();
+  const show = !liveMode && curClips.length > 1;
+  bar.classList.toggle('show', show);
+  if (!show) return;
   for (const [i, clip] of curClips.entries()) {
     const button = document.createElement('button'); button.textContent = wallLabel(clip.sourceStart);
     button.classList.toggle('on', i === curClipIx); button.onclick = () => seekWall(clip.start); bar.append(button);
@@ -4613,7 +4783,9 @@ function renderTelDetails(frame, telemetry) {
   const container = byId('tp-rows');
   container.replaceChildren(...rows.map(([label, value]) => {
     const row = document.createElement('div'), name = document.createElement('span');
-    name.className = 'k'; name.textContent = label; row.append(name, document.createTextNode(String(value)));
+    name.className = 'k'; name.textContent = label;
+    if (label === t('遥测')) row.className = 'v-nowrap';
+    row.append(name, document.createTextNode(String(value)));
     return row;
   }));
 }
@@ -4623,6 +4795,7 @@ function resetHud() {
   q('tp-spd').textContent = '—'; q('tp-gear').textContent = '—';
   q('tp-thr-n').textContent = '—'; q('tp-brk-n').textContent = '—';
   q('tp-sig-n').textContent = '—'; q('tp-ap-n').textContent = '—';
+  q('tp-gear')?.classList.add('idle'); q('tp-thr')?.classList.add('idle');
   q('tp-brk').classList.remove('on');
   q('tp-bl').classList.remove('on'); q('tp-br').classList.remove('on');
   q('tp-st').classList.remove('ap-on');
@@ -4664,6 +4837,7 @@ function fmtTelDate(dt) {
 function renderHud(f) {
   // f: 0=t 1=挡位 2=车速km/h 3=油门% 4=方向盘角度 5=刹车 6=转向灯 7=AP 8=lat 9=lon 10=heading 11=Ax 12=Ay 13=Az
   const q = id => document.getElementById(id);
+  q('tp-gear')?.classList.remove('idle'); q('tp-thr')?.classList.remove('idle');
   q('tp-gear').textContent = f[1];
   q('tp-spd').textContent = Math.max(0, Math.round(f[2]));   // 停车时 SEI 可能给微负值
   q('tp-thr-n').textContent = f[3] + '%';
@@ -4966,7 +5140,7 @@ async function liveTick(force = true) {
         usesPreviewParts(v)).map(v => v.url).join();
       if (following?.key !== prefetch.nextKey || nextPaths !== prefetch.nextPaths) dropPrefetch();
     }
-    if (byId('ic-rows').classList.contains('open')) renderSegmentButtons();
+    renderSegmentButtons();
     if (atEnd && followLatest && curClips[curClipIx + 1]) {
       wantedPlay = true; advanceClip();
     } else {
@@ -5326,6 +5500,8 @@ function updateControls() {
   byId('ppicon').setAttribute('href', playing ? '#i-pause' : '#i-play');
   byId('ppbtn').setAttribute('aria-label', playing ? '暂停' : '播放');
   byId('spdbtn').textContent = baseRate + '×';
+  const sm = byId('spdmenu');
+  if (sm) sm.querySelectorAll('button').forEach(b => b.classList.toggle('on', Number(b.dataset.rate) === baseRate));
   if (!curClips.length) return;
   const wall = currentClip().start + clipOffset;
   if (!editingSeek) {
@@ -5338,10 +5514,13 @@ function updateControls() {
   updateBufferedTimeline();
   if (liveMode) {
     const onLatest = followLatest && curClipIx === curClips.length - 1;
-    byId('lv-status').textContent = followLatest ? (atEnd ? '等待新录像' : '跟随最新') : '回看中';
+    byId('lv-status').textContent = onLatest ? (atEnd ? '等待新录像' : '跟随最新') : '回看中';
     byId('lv-back').hidden = onLatest;
     byId('lv-back').disabled = onLatest;
-    byId('livep').hidden = onLatest && !atEnd;
+    const liveHidden = onLatest && !atEnd;
+    byId('livep').hidden = liveHidden;
+    byId('livep').classList.toggle('has-back', !onLatest);
+    byId('player').classList.toggle('has-live-bar', !liveHidden);
   }
 }
 
@@ -5484,10 +5663,23 @@ function pauseAll() {
   updateControls();
 }
 
+function toggleSpeed(e) {
+  if (e) e.stopPropagation();
+  const sel = byId('spdsel');
+  if (!sel) return;
+  const open = !sel.classList.contains('open');
+  closeQ();
+  if (open) sel.classList.add('open');
+}
+function setSpeed(rate) {
+  closeQ();
+  baseRate = rate;
+  activeVideos().forEach(v => v.playbackRate = baseRate);
+  updateControls();
+}
 function cycleSpeed() {
   const speeds = [0.5, 1, 2, 4];
-  baseRate = speeds[(speeds.indexOf(baseRate) + 1) % speeds.length];
-  activeVideos().forEach(v => v.playbackRate = baseRate); updateControls();
+  setSpeed(speeds[(speeds.indexOf(baseRate) + 1) % speeds.length]);
 }
 
 function fmtSec(x) {
@@ -5513,12 +5705,14 @@ function closePlayback() {
   playerRecording = null;
   updateRecordingActions();
   seekPointerStart = null; byId('seek').removeAttribute('title');
+  cameraBarSignature = '';
   byId('cambar').replaceChildren(); byId('track-bands').replaceChildren(); bufferedTimelineSignature = null;
-  byId('ic-rows').replaceChildren(); byId('ic-rows').classList.remove('open');
+  byId('ic-rows').replaceChildren(); if (typeof closeFileInfo === 'function') closeFileInfo(); else byId('ic-rows').classList.remove('open');
   closeTelDetails();
   byId('tpanel').classList.remove('show'); resetHud(); byId('clipbar').replaceChildren();
   byId('ptime').textContent = '--:--:--'; byId('track-end').textContent = '';
-  byId('ic-fold').textContent = '片段详情';
+  byId('clipbar').classList.remove('show');
+  byId('ic-fold').textContent = t('文件信息');
   byId('startmask').classList.remove('show');
   byId('ppbtn').disabled = true;
   updateControls();
@@ -5532,8 +5726,9 @@ function closePlayer() {
   if (document.fullscreenElement === document.documentElement) document.exitFullscreen().catch(() => {});
   closePlayback(); liveMode = false;
   byId('vgrid').replaceChildren();
-  byId('player').classList.remove('open', 'expanded', 'library-open');
+  byId('player').classList.remove('open', 'expanded', 'library-open', 'live-mode');
   byId('livep').hidden = true;
+  byId('player').classList.remove('has-live-bar');
   document.body.classList.remove('watching');
   const liveTab = byId('tab-live');
   if (liveTab && liveTab.classList.contains('active')) {
@@ -5604,6 +5799,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key !== 'Escape') return;
+  if (byId('ic-modal').classList.contains('open')) { closeFileInfo(); return; }
   if (byId('tp-details').classList.contains('open')) { closeTelDetails(); return; }
   if (storageHelpButton) { const button = storageHelpButton; storageHelpClose(); button.focus(); return; }
   if (byId('expp').classList.contains('open')) { closeExport(); return; }
@@ -5613,13 +5809,97 @@ document.addEventListener('keydown', e => {
 });
 
 /* ---------- 设置面板 ---------- */
-function toast(msg) {
+let toastTimer = null;
+function toast(msg, type) {
   const box = document.getElementById('toast');
-  box.textContent = t(msg); box.style.display = 'block';
-  setTimeout(() => box.style.display = 'none', 2500);
+  const text = t(msg);
+  let kind = type;
+  if (!kind) {
+    if (/^❌|失败|无法|不能|请先|请至少|未确认/.test(text)) kind = 'error';
+    else if (/^✅|已保存|已锁定|已解锁|已删除|已恢复|已应用|已设为/.test(text)) kind = 'success';
+    else kind = 'info';
+  }
+  box.textContent = text;
+  box.className = 'toast' + (kind === 'success' ? ' is-success' : kind === 'error' ? ' is-error' : '');
+  box.style.display = 'block';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { box.style.display = 'none'; }, kind === 'error' ? 4000 : 3000);
 }
-function doLogout() {
-  if (!confirm(t('确定要退出登录吗？'))) return;
+function uiConfirm(opts) {
+  const o = typeof opts === 'string' ? { message: opts } : (opts || {});
+  const dlg = document.getElementById('app-dialog');
+  if (!dlg || typeof dlg.showModal !== 'function') return Promise.resolve(confirm(o.message || ''));
+  return new Promise(resolve => {
+    const title = document.getElementById('app-dialog-title');
+    const msg = document.getElementById('app-dialog-msg');
+    const inp = document.getElementById('app-dialog-input');
+    const chkRow = document.getElementById('app-dialog-check-row');
+    const chk = document.getElementById('app-dialog-check');
+    const chkTxt = document.getElementById('app-dialog-check-text');
+    const cancelBtn = document.getElementById('app-dialog-cancel');
+    const okBtn = document.getElementById('app-dialog-ok');
+    title.textContent = o.title || t('请确认');
+    msg.textContent = o.message || '';
+    inp.hidden = true;
+    okBtn.textContent = o.okText || t('确定');
+    okBtn.className = o.danger ? 'danger' : 'primary';
+    cancelBtn.textContent = o.cancelText || t('取消');
+    if (o.checkText) {
+      chkRow.hidden = false; chk.checked = false; chkTxt.textContent = o.checkText;
+      okBtn.disabled = true;
+      chk.onchange = () => { okBtn.disabled = !chk.checked; };
+    } else {
+      chkRow.hidden = true; chk.onchange = null; okBtn.disabled = false;
+    }
+    let settled = false;
+    const finish = val => {
+      if (settled) return;
+      settled = true;
+      dlg.onclose = null; cancelBtn.onclick = null; okBtn.onclick = null;
+      if (dlg.open) dlg.close();
+      resolve(val);
+    };
+    cancelBtn.onclick = () => finish(false);
+    okBtn.onclick = e => { e.preventDefault(); finish(true); };
+    dlg.onclose = () => finish(false);
+    dlg.showModal();
+  });
+}
+function uiPrompt(opts) {
+  const o = typeof opts === 'string' ? { message: opts } : (opts || {});
+  const dlg = document.getElementById('app-dialog');
+  if (!dlg || typeof dlg.showModal !== 'function') return Promise.resolve(prompt(o.message || '', o.value || ''));
+  return new Promise(resolve => {
+    const title = document.getElementById('app-dialog-title');
+    const msg = document.getElementById('app-dialog-msg');
+    const inp = document.getElementById('app-dialog-input');
+    const chkRow = document.getElementById('app-dialog-check-row');
+    const cancelBtn = document.getElementById('app-dialog-cancel');
+    const okBtn = document.getElementById('app-dialog-ok');
+    title.textContent = o.title || t('请输入');
+    msg.textContent = o.message || '';
+    chkRow.hidden = true;
+    inp.hidden = false; inp.value = o.value || ''; inp.placeholder = o.placeholder || '';
+    okBtn.textContent = o.okText || t('确定');
+    okBtn.className = 'primary'; okBtn.disabled = false;
+    cancelBtn.textContent = o.cancelText || t('取消');
+    let settled = false;
+    const finish = val => {
+      if (settled) return;
+      settled = true;
+      dlg.onclose = null; cancelBtn.onclick = null; okBtn.onclick = null;
+      if (dlg.open) dlg.close();
+      resolve(val);
+    };
+    cancelBtn.onclick = () => finish(null);
+    okBtn.onclick = e => { e.preventDefault(); finish(inp.value); };
+    dlg.onclose = () => finish(null);
+    dlg.showModal();
+    inp.focus(); inp.select();
+  });
+}
+async function doLogout() {
+  if (!await uiConfirm({ title: t('退出登录'), message: t('确定要退出登录吗？'), okText: t('退出登录'), danger: true })) return;
   location.href = '/logout';
 }
 function stab(which) {
@@ -5644,8 +5924,8 @@ function stab(which) {
 }
 
 const STORAGE_HELP = {
-  total: '设备识别到的文件系统容量。可分配空间已扣除其他文件和文件系统保留量。1 GiB = 1024³ 字节，通常小于存储卡包装上的 GB 数值。',
-  usb: '车机可用的录像 U 盘容量，支持 1～128 GiB。调整会清空车机 U 盘中的全部内容，盒子归档保留；期间车机暂停录像。',
+  total: '设备识别到的文件系统容量。可分配空间已扣除其他文件和文件系统保留量。按 1 GB = 1024 MB 计算，通常略小于存储卡包装上的标称值。',
+  usb: '车机可用的录像 U 盘容量，支持 1～128 GB。调整会清空车机 U 盘中的全部内容，盒子归档保留；期间车机暂停录像。',
   archive: '哨兵、手动保存、最近一小时和行车记录共用的容量上限，不代表已经占用的空间。超限后按现有规则清理旧录像，正在写入和受保护片段可能延后清理。',
   drive: '行车记录的容量上限，已包含在归档总容量内。超限时从最旧行程开始清理，保留最新片段。',
   reserve: '空间不足时，希望清理后恢复的空闲容量，不创建独立分区。增大此值可能使旧归档更早被清理。',
@@ -5718,26 +5998,26 @@ function storageRenderAllocation() {
   document.getElementById('storage-cache-legend').hidden = values.cache === 0;
   for (const name of ['usb', 'archive', 'reserve', 'cache', 'free']) {
     document.querySelector('[data-storage-segment="' + name + '"]').style.width = values[name] / scale * 100 + '%';
-    document.querySelector('[data-storage-value="' + name + '"]').textContent = values[name].toFixed(1) + ' GiB';
+    document.querySelector('[data-storage-value="' + name + '"]').textContent = values[name].toFixed(1) + ' GB';
   }
-  document.getElementById('storage-bar').setAttribute('aria-label', '容量分配：车机 U 盘 ' + values.usb + '，盒子归档 ' + values.archive + '，安全预留 ' + values.reserve + '，缓存预算 ' + values.cache + '，未分配 ' + values.free.toFixed(1) + ' GiB');
+  document.getElementById('storage-bar').setAttribute('aria-label', '容量分配：车机 U 盘 ' + values.usb + '，盒子归档 ' + values.archive + '，安全预留 ' + values.reserve + '，缓存预算 ' + values.cache + '，未分配 ' + values.free.toFixed(1) + ' GB');
   let message = '';
   if (values.drive > values.archive) message = '行车记录上限不能超过归档总上限';
   else if (values.minimum > values.reserve) message = '暂停同步保护线不能高于安全预留';
-  else if (allocated > budget) message = '超过可分配容量 ' + (allocated - budget).toFixed(1) + ' GiB';
+  else if (allocated > budget) message = '超过可分配容量 ' + (allocated - budget).toFixed(1) + ' GB';
   budgetText.dataset.error = String(Boolean(message));
-  budgetText.textContent = message || t('未分配余额') + ' ' + values.free.toFixed(1) + ' GiB';
+  budgetText.textContent = message || t('未分配余额') + ' ' + values.free.toFixed(1) + ' GB';
 }
 function storageRenderUsage() {
   const {disk, values, usb_gib} = storageData;
   for (const [name, used, limit] of [['usb', disk.usb_used_bytes, usb_gib], ['archive', disk.archive_bytes, values.archive_gib], ['drive', disk.drive_bytes, values.drive_gib]]) {
     const amount = used == null ? '—' : (used / 1073741824).toFixed(1);
-    document.getElementById('storage-used-' + name).textContent = amount + ' / ' + limit + ' GiB';
+    document.getElementById('storage-used-' + name).textContent = amount + ' / ' + limit + ' GB';
     const meter = document.getElementById('storage-meter-' + name);
     meter.hidden = used == null;
     meter.value = limit > 0 ? Math.min(100, used / 1073741824 / limit * 100) : 0;
   }
-  document.getElementById('storage-used-free').textContent = (disk.free_bytes / 1073741824).toFixed(1) + ' GiB';
+  document.getElementById('storage-used-free').textContent = (disk.free_bytes / 1073741824).toFixed(1) + ' GB';
 }
 const mobileStorage = matchMedia('(max-width:600px)');
 function positionStorageBudget(field) {
@@ -5771,7 +6051,12 @@ async function storageLoad() {
     storageData = data;
     document.getElementById('storage-total').textContent = (data.disk.total_bytes / 1073741824).toFixed(1);
     document.getElementById('storage-usb').value = data.usb_gib;
-    for (const [id, key] of [['archive','archive_gib'],['drive','drive_gib'],['reserve','free_target_gib'],['minimum','free_min_gib']]) document.getElementById('storage-' + id).value = data.values[key];
+    const maxCap = Math.max(1, Math.ceil((data.disk.budget_bytes || data.disk.total_bytes || 0) / 1073741824));
+    for (const [id, key] of [['archive','archive_gib'],['drive','drive_gib'],['reserve','free_target_gib'],['minimum','free_min_gib']]) {
+      const inp = document.getElementById('storage-' + id);
+      inp.max = String(maxCap);
+      inp.value = data.values[key];
+    }
     const policy = data.policy || {};
     for (const [id, key, defVal] of [['sentry','archive_sentry',true],['saved','archive_saved',true],['recent','archive_recent',false]]) {
       const box = document.getElementById('policy-' + id);
@@ -5816,8 +6101,8 @@ async function storageSave() {
     let result = await storageFetch('/api/storage', body);
     if (result.confirm) {
       let message = result.msg;
-      if (result.archive_over_gib || result.drive_over_gib) message += '\n当前总归档超出 ' + result.archive_over_gib + ' GiB，行车记录超出 ' + result.drive_over_gib + ' GiB（包含在总量内）。';
-      if (!confirm(message)) { storageMessage('已取消'); return; }
+      if (result.archive_over_gib || result.drive_over_gib) message += '\n当前总归档超出 ' + result.archive_over_gib + ' GB，行车记录超出 ' + result.drive_over_gib + ' GB（包含在总量内）。';
+      if (!await uiConfirm({ title: t('确认调整容量上限'), message, okText: t('保存设置'), danger: true })) { storageMessage('已取消'); return; }
       result = await storageFetch('/api/storage', {...body, confirmed:true});
     }
     storageData = result;
@@ -5829,7 +6114,12 @@ async function storageSave() {
 }
 async function storageResize() {
   if (!storageData || !document.getElementById('storage-usb').reportValidity()) return;
-  if (!confirm('调整容量将清空车机 U 盘中的全部录像和其他文件，无法撤销。盒子归档保留。\n调整期间车机暂停录像，请保持供电。确认清空并继续？')) return;
+  if (!await uiConfirm({
+    title: t('调整车机 U 盘容量'),
+    message: '调整容量将清空车机 U 盘中的全部录像和其他文件，无法撤销。盒子归档保留。\n调整期间车机暂停录像，请保持供电。',
+    okText: t('清空并调整'),
+    danger: true
+  })) return;
   storageDisable(true);
   storageMessage('正在调整容量…', true);
   try {
@@ -6084,7 +6374,7 @@ async function otaWaitBack() {
 }
 async function otaApply() {
   if (!otaInfo || !otaInfo.has_update) return;
-  if (!confirm('升级到 v' + otaInfo.latest + ' ?\n程序文件会被覆盖, 服务自动重启约 5 秒, 期间页面会短暂打不开。')) return;
+  if (!await uiConfirm({ title: t('升级系统'), message: '升级到 v' + otaInfo.latest + ' ?\n程序文件会被覆盖，服务自动重启约 5 秒，期间页面会短暂打不开。', okText: t('立即升级') })) return;
   const btn = document.getElementById('upd-go'), msg = document.getElementById('upd-msg');
   btn.disabled = true;
   msg.textContent = t('正在下载并校验新版本…');
@@ -6099,7 +6389,7 @@ async function otaApply() {
   }
 }
 async function otaRollback() {
-  if (!confirm('回滚到升级前的版本?\n适合新版本出现问题时使用, 服务会自动重启。')) return;
+  if (!await uiConfirm({ title: t('回滚版本'), message: '回滚到升级前的版本？\n适合新版本出现问题时使用，服务会自动重启。', okText: t('确认回滚'), danger: true })) return;
   const msg = document.getElementById('upd-msg');
   msg.textContent = '正在回滚…';
   try {
@@ -6171,9 +6461,9 @@ async function applySkin(s) {
   toast('皮肤已应用: ' + s); injectSkin(); refreshSkins();
 }
 async function delSkin(s) {
-  if (!confirm('删除皮肤 ' + s + ' ?')) return;
+  if (!await uiConfirm({ title: t('删除皮肤'), message: '确定删除皮肤 ' + s + ' 吗？', okText: t('删除'), danger: true })) return;
   await fetch('/api/skin/' + encodeURIComponent(s), { method: 'DELETE' });
-  toast('已删除'); injectSkin(); refreshSkins();
+  toast('已删除', 'success'); injectSkin(); refreshSkins();
 }
 async function injectSkin() {
   let el = document.getElementById('userskin');
@@ -6230,7 +6520,7 @@ document.getElementById('brand-file').onchange = async function () {
   if (j && j.ok) { await refreshBrand(); }
 };
 async function resetBrand() {
-  if (!confirm('恢复默认图标与名称?')) return;
+  if (!await uiConfirm({ title: t('恢复默认品牌'), message: '确定恢复默认图标与名称吗？', okText: t('恢复默认') })) return;
   const j = await (await fetch('/api/brand/reset', { method: 'POST' })).json();
   if (!j.ok) { toast('❌ ' + (j.msg || '操作失败')); return; }
   BRAND.custom = ''; BRAND.logo = ''; BRAND.ver = Date.now();
@@ -6265,7 +6555,7 @@ async function setLock(f) {
   refreshAudio();
 }
 async function delAudio(f, isDone) {
-  if (!confirm('删除 ' + f + ' ?')) return;
+  if (!await uiConfirm({ title: t('删除音频'), message: '确定删除 ' + f + ' 吗？', okText: t('删除'), danger: true })) return;
   await fetch('/api/audio/' + encodeURIComponent(f) + '?done=' + (isDone ? 1 : 0), { method: 'DELETE' });
   refreshAudio();
 }
@@ -6284,7 +6574,8 @@ let browseRequest = 0;
 function fmtSize(n) {
   if (n < 1024) return n + ' B';
   if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
-  return (n / 1048576).toFixed(1) + ' MB';
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+  return (n / 1073741824).toFixed(2) + ' GB';
 }
 function fmUpdate() {
   const cnt = document.getElementById('fm-count');
@@ -6316,21 +6607,25 @@ function fmDestCancel() {
   const box = document.getElementById('fm-dest');
   if (box) box.style.display = 'none';
 }
-function fmOp(op) {
+async function fmOp(op) {
   if (!fmSel.size) { toast('请先勾选文件或文件夹'); return; }
   const items = Array.from(fmSel);
   if (op === 'rename') {
     if (items.length !== 1) { toast('重命名只能选中一项'); return; }
     const cur = items[0].split('/').pop();
-    const nn = prompt('新名称 (可含中文):', cur);
+    const nn = await uiPrompt({ title: t('重命名'), message: t('新名称 (可含中文):'), value: cur, okText: t('重命名') });
     if (!nn || nn === cur) return;
     fmSend({ area, op, items, name: nn });
     return;
   }
   if (op === 'delete') {
     const preview = items.slice(0, 3).map(x => x.split('/').pop()).join('、');
-    if (!confirm('确定删除选中的 ' + items.length + ' 项吗？\n' + preview + (items.length > 3 ? ' …' : '') +
-      '\n\n文件夹会连同里面所有内容一起删除，且不可恢复。')) return;
+    if (!await uiConfirm({
+      title: t('删除文件'),
+      message: '确定删除选中的 ' + items.length + ' 项吗？\n' + preview + (items.length > 3 ? ' …' : '') + '\n\n文件夹会连同里面所有内容一起删除，且不可恢复。',
+      okText: t('删除'),
+      danger: true
+    })) return;
     fmSend({ area, op, items });
     return;
   }
@@ -6342,7 +6637,7 @@ function fmOp(op) {
   inp.placeholder = area === 'usb' ? '目标目录, 留空=U盘根目录' : '目标目录, 如 /archive/files';
   inp.focus();
 }
-function fmDestGo() {
+async function fmDestGo() {
   if (!fmPending) return;
   const dest = document.getElementById('fm-dest-input').value.trim();
   if (area === 'usb' && dest.startsWith('/')) { toast('车机U盘请填相对路径 (留空=根目录)'); return; }
@@ -6350,8 +6645,11 @@ function fmDestGo() {
   const b = fmPending;
   fmDestCancel();
   const verb = b.op === 'move' ? '移动' : '复制';
-  if (!confirm('把选中的 ' + b.items.length + ' 项' + verb + '到\n' + (dest || '(U盘根目录)') +
-    ' ?\n\n同名会被跳过；复制大视频可能占满U盘空间。')) return;
+  if (!await uiConfirm({
+    title: t(verb + '文件'),
+    message: '把选中的 ' + b.items.length + ' 项' + verb + '到\n' + (dest || '(U盘根目录)') + ' ？\n\n同名会被跳过；复制大视频可能占满U盘空间。',
+    okText: t('确认' + verb)
+  })) return;
   fmSend({ area: b.area, op: b.op, items: b.items, dest });
 }
 async function fmSend(payload) {
@@ -6371,11 +6669,13 @@ async function fmSend(payload) {
 async function purgeTeslaCam() {
   if (area !== 'usb') { toast('请先切换到「车机U盘」'); return; }
   if (!usbAttached) { toast('请先点「连接车机U盘」, 连上后才能清空录像'); return; }
-  if (!confirm('⚠️ 将永久删除车机U盘 TeslaCam/ 内的全部录像文件与事件文件夹。\n\n' +
-    '• 保留 TeslaCam 及 RecentClips / SavedClips / SentryClips 目录结构\n' +
-    '• 不影响 Boombox、Wraps 等其他根目录\n' +
-    '• 需先连接 U 盘 (会临时断开车机读取)\n\n确定继续吗？')) return;
-  if (!confirm('再次确认：此操作不可撤销，确认清空全部录像？')) return;
+  if (!await uiConfirm({
+    title: t('清空 TeslaCam 全部录像'),
+    message: '将永久删除车机U盘 TeslaCam/ 内的全部录像文件与事件文件夹。\n\n• 保留 TeslaCam 及 RecentClips / SavedClips / SentryClips 目录结构\n• 不影响 Boombox、Wraps 等其他根目录\n• 操作期间会临时断开车机读取',
+    checkText: t('我已知晓此操作不可撤销，确认清空全部录像'),
+    okText: t('清空全部录像'),
+    danger: true
+  })) return;
   await fmSend({ area: 'usb', op: 'purge_teslacam', items: [] });
 }
 /* ---------- 涂装 (Wraps) ---------- */
@@ -6424,7 +6724,7 @@ async function refreshWraps() {
     const btn = document.createElement('button');
     btn.className = 'mini danger'; btn.textContent = t('删除');
     btn.onclick = async () => {
-      if (!confirm(t('删除') + ' Wraps/' + f.name + ' ?')) return;
+      if (!await uiConfirm({ title: t('删除涂装图片'), message: t('确定删除') + ' Wraps/' + f.name + ' ？', okText: t('删除'), danger: true })) return;
       const r = await fetch('/api/usb?path=' + encodeURIComponent('Wraps/' + f.name), { method: 'DELETE' });
       const rj = await r.json().catch(() => ({}));
       toast(rj.ok ? '✅ ' + t('已删除') : '❌ ' + (rj.msg || t('删除失败')));
@@ -6453,8 +6753,9 @@ function switchArea(a) {
   document.getElementById('st-files').classList.toggle('active', a === 'usb');
   document.getElementById('st-archive').classList.toggle('active', a === 'archive');
   document.getElementById('settings-title').textContent = document.getElementById(a === 'usb' ? 'st-files' : 'st-archive').textContent;
-  document.getElementById('area-usb').classList.toggle('active', a === 'usb');
-  document.getElementById('area-archive').classList.toggle('active', a === 'archive');
+  const usbBtn = document.getElementById('area-usb'), arcBtn = document.getElementById('area-archive');
+  if (usbBtn) usbBtn.classList.toggle('active', a === 'usb');
+  if (arcBtn) arcBtn.classList.toggle('active', a === 'archive');
   document.getElementById('usb-hint').style.display = a === 'usb' ? '' : 'none';
   document.getElementById('arch-hint').style.display = a === 'archive' ? '' : 'none';
   document.getElementById('purge-box').style.display = a === 'usb' ? 'flex' : 'none';
@@ -6617,7 +6918,7 @@ async function refreshFiles(dir) {
   fmUpdate();
 }
 async function delFile(p) {
-  if (!confirm('删除 ' + (area === 'usb' ? 'U盘/' : '') + p + ' ?')) return;
+  if (!await uiConfirm({ title: t('删除文件'), message: '确定删除 ' + (area === 'usb' ? 'U盘/' : '') + p + ' 吗？', okText: t('删除'), danger: true })) return;
   const url = area === 'usb' ? '/api/usb?path=' : '/api/file?path=';
   try {
     const result = await (await fetch(url + encodeURIComponent(p), { method: 'DELETE' })).json();
@@ -12224,6 +12525,7 @@ def fail_check(ip, inc):
 
 LOGIN_HTML = """<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="/favicon.ico">
 <title>__L_LOGIN__ · __L_BRAND__</title>
 """ + THEME_HEAD + """
 <style>
@@ -12496,7 +12798,7 @@ class Handler(BaseHTTPRequestHandler):
         if not AUTH_ON:
             return True
         p = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
-        if p in ("/login", "/logout", "/api/brand/logo"):
+        if p in ("/login", "/logout", "/api/brand/logo", "/favicon.ico"):
             return True
         if self._authed():
             return True
@@ -13078,7 +13380,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"on": PREWARM["on"], "done": PREWARM["done"], "last": PREWARM["last"],
                         "q": PREWARM_Q, "busy_users": USER_TRANS[0],
                         "media_active": MEDIA_ACTIVE[0]})
-        elif path == "/api/brand/logo":
+        elif path in ("/api/brand/logo", "/favicon.ico"):
             data, ct = brand_logo_bytes()
             self.send_response(200)
             self.send_header("Content-Type", ct)

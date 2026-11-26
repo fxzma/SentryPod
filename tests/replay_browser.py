@@ -531,11 +531,13 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
             print("10 decoded clips; boundary frame intervals (ms):", gaps, "median:", statistics.median(gaps))
             seek(6.5)
             page.locator("#spdbtn").click()
+            page.locator("#spdmenu button[data-rate='2']").click()
             page.locator("#cambar").get_by_text("后视", exact=True).click()
             page.wait_for_function("activeVideos()[0]?.readyState >= 2 && activeVideos()[0].playbackRate === 2")
-            page.locator("#ic-fold").click()
             assert page.locator("#clipbar button:visible").count() == 10
             page.locator("#ic-fold").click()
+            assert page.locator("#ic-modal.open").is_visible()
+            page.locator("#ic-modal-close").click()
             assert not list(Path(viewer.RES_DIR).glob("*.mp4"))
             warm_file = archive / page.evaluate("curVids().find(f=>f.cam===camSel).url.slice('/media/'.length)")
             assert viewer.get_variant(str(warm_file), '360p', wanted=lambda: True) != str(warm_file)
@@ -586,11 +588,11 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
             page.locator("#ppbtn").click()
             page.wait_for_function("!wantedPlay && !followLatest")
             before = page.evaluate("clipOffset")
-            page.locator("#ic-fold").click()
             record("RecentClips", key(4), 4, "front")
             page.evaluate("liveTick(true)")
             page.wait_for_function("curClips.length === 3")
-            assert page.locator("#clipbar button").last.inner_text() == "18:42:04"
+            assert page.locator("#clipbar button:visible").count() == 0
+            assert page.evaluate("wallLabel(curClips[curClips.length - 1].sourceStart)") == "18:42:04"
             assert page.evaluate("curClipIx === 0 && !wantedPlay && !followLatest")
             assert abs(page.evaluate("clipOffset") - before) < .15
             page.locator("#lv-back").click()
@@ -614,8 +616,8 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
                 page.wait_for_function("curClips.length === 10 && activeVideos()[0]?.videoHeight === 960")
                 page.wait_for_function("activeVideos()[0]?.currentTime > 0.05")
                 assert abs(float(page.locator("#seek").get_attribute("max")) - 600) < .05
-                while page.locator("#spdbtn").inner_text() != "4×":
-                    page.locator("#spdbtn").click()
+                page.locator("#spdbtn").click()
+                page.locator("#spdmenu button[data-rate='4']").click()
                 page.evaluate("""() => {
                     window.minuteClips = new Set();
                     window.minuteTimer = setInterval(() => {
