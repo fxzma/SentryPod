@@ -203,7 +203,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.32"
+APP_VERSION = "26.0.33"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -6513,7 +6513,7 @@ function updateFullscreenButton() {
   const path = btn.querySelector('svg path');
   if (path) {
     path.setAttribute('d', on
-      ? 'M9 9H4V4m11 5h5V4M4 15h5v5m11-5h-5v5'
+      ? 'M4 9H9V4M20 9H15V4M4 15H9V20M20 15H15V20'
       : 'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5');
   }
 }
@@ -10949,16 +10949,20 @@ def _wm_ass_multi(segments, meta, size=(1280, 720)):
         frame = _fr_at(frames, local_t) if frames else None
         return dt, frame
 
-    samples = [sample_at(n) for n in range(dur)]
+    # 日期时间按整秒采样; 遥测按 0.1s 采样以平滑呈现急刹/加速, 同值区间自动合并
+    date_samples = [sample_at(n)[0] for n in range(dur)]
+    TEL_STEP = 0.1
+    tel_n = max(1, int(round(dur / TEL_STEP)))
+    tel_samples = [sample_at(i * TEL_STEP)[1] for i in range(tel_n)]
 
     def spans(keyf):
         i = 0
-        while i < dur:
+        while i < tel_n:
             k = keyf(i)
             j = i
-            while j + 1 < dur and keyf(j + 1) == k:
+            while j + 1 < tel_n and keyf(j + 1) == k:
                 j += 1
-            yield i, j + 1, k
+            yield round(i * TEL_STEP, 2), min(float(dur), round((j + 1) * TEL_STEP, 2)), k
             i = j + 1
 
     def blink(a, b, period=0.4):
@@ -10972,7 +10976,7 @@ def _wm_ass_multi(segments, meta, size=(1280, 720)):
             k += 1
 
     for n in range(dur):
-        dt = samples[n][0]
+        dt = date_samples[n]
         date_s = dt.strftime("%m/%d %H:%M:%S" if narrow else "%Y/%m/%d %H:%M:%S") if dt is not None else ""
         seg = []
         if date_s:
@@ -10983,11 +10987,11 @@ def _wm_ass_multi(segments, meta, size=(1280, 720)):
             txt_raw(n, n + 1, 4, pad, yc, f_date, "  ".join(seg))
 
     for a, b, k in spans(lambda n: (
-            (int(round(samples[n][1][3])), bool(samples[n][1][5]), samples[n][1][1], samples[n][1][6])
-            if samples[n][1] is not None else None)):
+            (int(round(tel_samples[n][3])), bool(tel_samples[n][5]), tel_samples[n][1])
+            if tel_samples[n] is not None else None)):
         if k is None:
             continue
-        thr, brk, gear, turn = k
+        thr, brk, gear = k
         shape(a, b, C_THR, _ass_rrect(thr_x, yc - ph / 2.0, thr_w, ph, ph / 2.0))
         txt(a, b, "WmP", 5, thr_x + thr_w / 2.0, yc, f_pill, C_WHITE, "%d%%" % thr)
         shape(a, b, C_BRK if brk else C_BRK_OFF, _ass_rrect(brk_x, yc - ph / 2.0, brk_w, ph, ph / 2.0),
@@ -10995,9 +10999,14 @@ def _wm_ass_multi(segments, meta, size=(1280, 720)):
         txt(a, b, "WmP", 5, brk_x + brk_w / 2.0, yc, f_pill, C_WHITE if brk else C_SOFT, "刹车")
         shape(a, b, C_GEAR, _ass_circle(gear_cx, yc, gr, 28))
         txt(a, b, "WmP", 5, gear_cx, yc, f_gear, C_WHITE, gear)
-        if not narrow:
-            rt_path = _ass_pts([(rtri_x, yc - tri * 0.62), (rtri_x, yc + tri * 0.62), (rtri_x + tri, yc)])
-            lt_path = _ass_pts([(ltri_x + tri, yc - tri * 0.62), (ltri_x + tri, yc + tri * 0.62), (ltri_x, yc)])
+
+    # 转向灯单独按灯状态切段, 避免 0.1s 油门波动触发重复重绘并保持闪烁相位连续
+    if not narrow:
+        rt_path = _ass_pts([(rtri_x, yc - tri * 0.62), (rtri_x, yc + tri * 0.62), (rtri_x + tri, yc)])
+        lt_path = _ass_pts([(ltri_x + tri, yc - tri * 0.62), (ltri_x + tri, yc + tri * 0.62), (ltri_x, yc)])
+        for a, b, turn in spans(lambda n: tel_samples[n][6] if tel_samples[n] is not None else None):
+            if turn is None:
+                continue
             shape(a, b, C_TRI_OFF, rt_path)
             shape(a, b, C_TRI_OFF, lt_path)
             if turn in (1, 2):
@@ -11006,8 +11015,8 @@ def _wm_ass_multi(segments, meta, size=(1280, 720)):
                     shape(ga, gb, C_TRI_ON, pth, layer=2)
 
     for a, b, k in spans(lambda n: (
-            (max(0, int(round(samples[n][1][2]))), int(samples[n][1][7] or 0) in (1, 2, 3))
-            if samples[n][1] is not None else None)):
+            (max(0, int(round(tel_samples[n][2]))), int(tel_samples[n][7] or 0) in (1, 2, 3))
+            if tel_samples[n] is not None else None)):
         if k is None:
             continue
         sp, on = k
@@ -11021,7 +11030,7 @@ def _wm_ass_multi(segments, meta, size=(1280, 720)):
 
     os.makedirs(RES_DIR, exist_ok=True)
     p = os.path.join(RES_DIR, "wm-%s.ass" % hashlib.md5(
-        ("%s|%dx%d|ap11" % (";".join(sig_parts), W, H)).encode()).hexdigest()[:16])
+        ("%s|%dx%d|ap12-s10" % (";".join(sig_parts), W, H)).encode()).hexdigest()[:16])
     with open(p, "w", encoding="utf-8") as fo:
         fo.write("\n".join(lines) + "\n")
     return p
