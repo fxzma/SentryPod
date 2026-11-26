@@ -202,7 +202,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.29"
+APP_VERSION = "26.0.30"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -4722,7 +4722,7 @@ function timelineGaps() {
       const previous = curClips[previousIndex];
       const omittedClip = index > previousIndex + 1;
       const known = evidence && evidence.previous === previous?.key;
-      const confirmed = omittedClip || (known ? evidence.minimum > .5 : gap > 1.5);
+      const confirmed = omittedClip || (known ? evidence.minimum > 1.5 : gap > 2.5);
       if (gap > .5 + 1e-6 && confirmed) {
         const reported = known && evidence.basis === 'sequence' ? evidence.seconds : gap;
         missing.push({start: coveredUntil, end: group.start, cam, reported});
@@ -4730,7 +4730,7 @@ function timelineGaps() {
       coveredUntil = Math.max(coveredUntil, group.start + length);
       previousIndex = index;
     }
-    if (end - coveredUntil > .5 + 1e-6) missing.push({start: coveredUntil, end, cam});
+    if (end - coveredUntil > 1.5 + 1e-6) missing.push({start: coveredUntil, end, cam});
   }
   missing.sort((a, b) => a.start - b.start || a.end - b.end);
   const gaps = [];
@@ -7268,12 +7268,12 @@ def recording_gap(before, after, interval, duration):
         if missing >= 0 and max(first_step, last_step) <= min(first_step, last_step) * 1.2:
             seconds = missing * (first_step + last_step) / 2
             # Filenames have one-second resolution. Reject resets, pauses and unrelated recordings.
-            if seconds <= 2 and abs(seconds - clock_gap) <= 1 + max(first_step, last_step) * 2:
+            if seconds <= 5 and abs(seconds - clock_gap) <= 1 + max(first_step, last_step) * 2:
                 minimum = max(0, missing * min(first_step, last_step) - 2 * max(first_step, last_step))
                 return {"basis": "sequence", "seconds": seconds, "minimum": minimum,
                         "missing_frames": missing}
     minimum = clock_gap - 1
-    if minimum > .5:
+    if minimum > 1.5:
         return {"basis": "clock", "seconds": clock_gap, "minimum": minimum}
     return {"basis": "unknown"}
 

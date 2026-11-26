@@ -288,7 +288,7 @@ def check_gap_threshold(browser, base, key):
                 # Deliberately disagree with the seek timeline: markers must follow playable ranges.
                 video['gap_before'] = dict(basis='sequence',seconds=120,minimum=120)
                 if stamp == key(6) and video['cam'] == 'front':
-                    video['gap_before'] = dict(basis='sequence', seconds=.51, minimum=.51, previous=key(4))
+                    video['gap_before'] = dict(basis='sequence', seconds=1.55, minimum=1.51, previous=key(4))
                 video['duration'] = 2
                 if video['cam'] == 'front':
                     video['duration'] = {key(0): 1.51, key(2): 1.5, key(4): 1.49}.get(stamp, 2)
@@ -296,7 +296,7 @@ def check_gap_threshold(browser, base, key):
                     # A sparse one-hour timeline exercises the 1 px minimum and uncapped large gaps.
                     video['f'] = key(3600) + video['f'][19:]
                     if video['cam'] == 'back':
-                        video['duration'] = 1
+                        video['duration'] = 0.4
         route.fulfill(response=response,json=events)
     try:
         page.route('**/api/timeline?*', timeline)
@@ -307,8 +307,8 @@ def check_gap_threshold(browser, base, key):
         for viewport in (1280, 390):
             page.set_viewport_size(dict(width=viewport,height=800))
             for camera, ranges in [('前视',[(5.49,6),(12,15),(21,3600)]),
-                                   ('后视',[(0,2),(10,15),(21,3600),(3601,3602)]),
-                                   ('全览',[(0,2),(5.49,6),(10,15),(21,3600),(3601,3602)])]:
+                                   ('后视',[(0,2),(10,15),(21,3600),(3600.4,3602)]),
+                                   ('全览',[(0,2),(5.49,6),(10,15),(21,3600),(3600.4,3602)])]:
                 page.locator('#cambar').get_by_text(camera,exact=True).click()
                 expect(markers).to_have_count(len(ranges))
                 track = page.locator('#track-bands').bounding_box()
@@ -320,11 +320,11 @@ def check_gap_threshold(browser, base, key):
                     assert box['height']==6
                 assert max(marker.bounding_box()['width'] for marker in markers.all())>8
                 if camera == '前视':
-                    assert markers.first.get_attribute('title') == '缺录约 0.51 秒'
+                    assert markers.first.get_attribute('title') == '缺录约 1.55 秒'
                 if camera == '全览':
-                    assert markers.nth(1).get_attribute('title') == '前视 缺录约 0.51 秒'
+                    assert markers.nth(1).get_attribute('title') == '前视 缺录约 1.55 秒'
                     assert '后视 缺录约 5 秒' in markers.nth(2).get_attribute('title')
-        print('Gap mapping PASS: 0.49/0.5 excluded, 0.51 included, actual camera coverage, responsive 1 px minimum and no width cap')
+        print('Gap mapping PASS: 1.5s threshold, actual camera coverage, responsive 1 px minimum and no width cap')
     finally:
         page.close()
 

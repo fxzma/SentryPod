@@ -131,11 +131,26 @@ class ClipContinuityTest(unittest.TestCase):
         contiguous = self.metadata('next.mp4', first=1080)
         self.assertEqual(self.viewer.recording_gap(before, contiguous, 122, 1.975)['basis'], 'clock')
 
-    def test_no_sei_requires_more_than_half_second_after_clock_uncertainty(self):
-        for gap in (.05, .49, .5, 1, 1.3, 1.5):
+    def test_no_sei_requires_more_than_1_5s_after_clock_uncertainty(self):
+        for gap in (.05, .49, .5, 1, 1.3, 1.5, 1.73, 2.0, 2.49, 2.5):
             self.assertEqual(self.viewer.recording_gap(None, None, 60, 60-gap)['basis'], 'unknown')
+        short_real = self.viewer.recording_gap(None, None, 60, 60 - 2.51)
+        self.assertEqual(short_real['basis'], 'clock')
+        self.assertGreater(short_real['minimum'], 1.5)
         gap = self.viewer.recording_gap(None, None, 120, 60)
         self.assertEqual(gap, {'basis': 'clock', 'seconds': 60, 'minimum': 59})
+
+    def test_real_two_second_sequence_gap_beats_normal_rollover(self):
+        before = self.metadata(first=1000)
+        # Normal Tesla ~0.6s rollover stays below the 1.5s real-gap lower bound.
+        rollover = self.metadata('rollover.mp4', first=1104)
+        self.assertLess(self.viewer.recording_gap(before, rollover, 3, 1.975)['minimum'], 1.5)
+        # Genuine ~2.0s dropout (80 missing frames @ 40fps) uses sequence evidence with minimum > 1.5s.
+        dropout = self.metadata('dropout.mp4', first=1160)
+        gap = self.viewer.recording_gap(before, dropout, 4, 1.975)
+        self.assertEqual(gap['basis'], 'sequence')
+        self.assertAlmostEqual(gap['seconds'], 2.0)
+        self.assertGreater(gap['minimum'], 1.5)
 
     def test_cameras_are_measured_independently(self):
         events = []
