@@ -25,7 +25,15 @@ fi
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG"; }
 
 # --- 自动探测 ---
+ensure_configfs() {
+    if [ ! -d /sys/kernel/config/usb_gadget ]; then
+        mkdir -p /sys/kernel/config 2>/dev/null
+        mount -t configfs configfs /sys/kernel/config 2>/dev/null || true
+    fi
+}
+
 find_gadget() {
+    ensure_configfs
     if [ -n "$TSF_GADGET" ] && [ -d "$TSF_GADGET" ]; then echo "$TSF_GADGET"; return 0; fi
     for d in /sys/kernel/config/usb_gadget/*/; do
         [ -d "$d/configs" ] && { echo "${d%/}"; return 0; }
@@ -47,6 +55,9 @@ LINK="$GADGET/configs/$CONF_NAME/massstorage"
 state() { cat "/sys/class/udc/$UDC/state" 2>/dev/null; }
 bind()   { echo "$UDC" > "$GADGET/UDC"; }
 unbind() { echo "" > "$GADGET/UDC"; }
+_usleep() {
+    /opt/mu300/bin/busybox usleep "$1" 2>/dev/null || usleep "$1" 2>/dev/null || sleep 1
+}
 
 status() {
     echo "gadget : $GADGET (config=$CONF_NAME)"
@@ -59,11 +70,13 @@ status() {
 
 do_on() {
     [ -f "$IMG" ] || { echo "ERROR: 镜像不存在: $IMG"; exit 1; }
-    if [ -e "$FUNC_DIR" ] && [ "$(cat "$FUNC_DIR/lun.0/file" 2>/dev/null)" = "$IMG" ]; then
+    if [ -e "$FUNC_DIR" ] && [ -L "$LINK" ] &&
+        [ "$(cat "$GADGET/UDC" 2>/dev/null)" = "$UDC" ] &&
+        [ "$(cat "$FUNC_DIR/lun.0/file" 2>/dev/null)" = "$IMG" ]; then
         echo "ALREADY-ON"; exit 0
     fi
     log "=== ON: exporting $IMG ==="
-    unbind; sleep 1
+    unbind; _usleep 300000
 
     mkdir -p "$FUNC_DIR"
     echo 1 > "$FUNC_DIR/lun.0/removable"
@@ -71,9 +84,27 @@ do_on() {
     # 链接已存在(含悬空链接)时不要再 ln, configfs 下会报 Operation not permitted
     if [ ! -L "$LINK" ] && [ ! -e "$LINK" ]; then ln -sf "$FUNC_DIR" "$LINK"; fi
 
-    bind; sleep 3
-    st=$(state)
-    bound=$(cat "$GADGET/UDC" 2>/dev/null)
+    bind
+    st=""
+    bound=""
+    na_cnt=0
+    i=0
+    while [ "$i" -lt 15 ]; do
+        _usleep 200000
+        i=$((i + 1))
+        bound=$(cat "$GADGET/UDC" 2>/dev/null)
+        st=$(state)
+        if [ "$bound" = "$UDC" ]; then
+            if [ "$st" = "configured" ]; then
+                break
+            elif [ "$st" = "not attached" ]; then
+                na_cnt=$((na_cnt + 1))
+                [ "$na_cnt" -ge 5 ] && break
+            else
+                na_cnt=0
+            fi
+        fi
+    done
     log "state after bind: $st"
     bad=0
     [ "$bound" = "$UDC" ] || bad=1

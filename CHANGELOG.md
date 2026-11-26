@@ -1,5 +1,17 @@
 # 版本记录
 
+## 26.0.34 — 2026-11-27
+
+新增网页端 MU300 USB ADB 调试开关，并完成开机寻卡、configfs 兜底挂载与 U 盘绑定轮询优化（全程保留 11/23 USB 启动协调器 `tesla-usb-start.sh` 原封不动），实机重启验证车机 U 盘暴露耗时由 `10.54s` 缩短至 `4.89s`：
+
+- **设置页新增「USB 调试」开关（`/api/system/adb`）**：在「设置 → 系统与偏好」新增「USB 调试」面板，读取 `/etc/mu300/adb` 持久化状态、当前 USB gadget `f3` 挂载状态、控制器状态及 `auth=open` 免密风险提醒；切换前弹窗确认，服务端全程持有 `usb_lock` 与跨进程 `TSF_USB_LOCK`（与 U 盘管理/容量调整严格互斥），调用原生 `mu300-usb adb on|off` 并等待 UDC 重绑定及主机枚举 `configured` 后返回。
+- **修复关闭 ADB 后重启 `configfs` 未挂载的实机隐藏缺陷**：MU300 initramfs 在 `switch_root` 前会卸载 `/sys/kernel/config`，此前开启 ADB 时依赖 `mu300-adbd` 顺手重新挂载；关闭 ADB 且启用 `/etc/mu300/usb-storage-boot` 时，所有固件钩子均会早退导致协调器找不到 gadget 目录。现于 [tsf-mount](openwrt/init.d/tsf-mount)、[tesla-gadget](openwrt/init.d/tesla-gadget) 与 [tesla-gadget.sh](scripts/tesla-gadget.sh) 中补齐幂等 `mount -t configfs` 兜底，不改动协调器脚本即可彻底消除该问题。
+- **开机与 U 盘导出链路提速**：
+  - `tsf-mount` 优先直探 `/dev/mmcblk1p1` 校验 UUID 再回退 `blkid -U` 全盘扫描，冷启动寻卡从扫描 98 个分区（`810ms`）降至单分区探测（`4ms`）；
+  - `tesla-gadget.sh` 将 `unbind` 后等待收紧至 `0.3s`（`_usleep 300000`），将 `bind` 后固定 `sleep 3` 改为 `0.2s` 步长轮询 `configured`（未连接主机 1s 放行、失败仍保持完整 3s 超时与自动回滚）；
+  - F50 设备侧同步应用 Wi-Fi 启动两处零风险微调（`wifi-start` `0.1s` 轮询 `wlan0`、`mu300-hw` 国家码已匹配跳过重复 `iw reg set`）。
+- **回归单测与真机实测验收**：新增 [test_usb_adb_and_boot_opt.py](tests/test_usb_adb_and_boot_opt.py)，并在 F50 真实两次重启与 Chrome 桌面/手机页面完成全项回归（U 盘绑定由 `10.54s` 降至 `4.89s`、车机 `5.46s` 进入 `USB_STATE=CONFIGURED`、`tesla-live`/`tesla-viewer` 由 `13.61s` 提前至 `~6.4s`、重启后实时预览新录像正常、0 JS 错误）。详见[验收记录](docs/VERIFY-26.0.34.md)。
+
 ## 26.0.33 — 2026-11-27
 
 修复播放器退出全屏按钮图标对称性问题，并合入上游 `v26.0.25` / `v26.0.24` 的两项底层稳定性与画质优化：

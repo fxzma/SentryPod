@@ -14,7 +14,15 @@ MNT=${TSF_CARD_MNT:-/mnt/mmc}
 TSF_DIR=${TSF_DIR:-/opt/tesla-sentry}
 . "$TSF_DIR/tsf-storage.sh" || exit 1
 
+ensure_configfs() {
+    if [ ! -d "${TSF_GADGET:-/sys/kernel/config/usb_gadget/linux}/configs" ]; then
+        mkdir -p /sys/kernel/config 2>/dev/null
+        mount -t configfs configfs /sys/kernel/config 2>/dev/null || true
+    fi
+}
+
 start_apps() {
+    ensure_configfs
     if [ -x "$TSF_DIR/tesla-gadget.sh" ]; then
         sh "$TSF_DIR/tesla-gadget.sh" on || return 1
     else
@@ -40,7 +48,12 @@ mount_card() {
     # An unrelated mounted disk must never be used as this installation's data disk.
     awk -v m="$MNT" '$2 == m {found=1} END {exit !found}' /proc/mounts && return 1
     mkdir -p "$MNT" || return 1
-    DEV=$(blkid -U "$UUID" 2>/dev/null)
+    DEV=""
+    if [ -b /dev/mmcblk1p1 ] && [ "$(blkid -o value -s UUID /dev/mmcblk1p1 2>/dev/null)" = "$UUID" ]; then
+        DEV=/dev/mmcblk1p1
+    else
+        DEV=$(blkid -U "$UUID" 2>/dev/null)
+    fi
     [ -n "$DEV" ] && [ -b "$DEV" ] || return 1
     [ "$(blkid -o value -s TYPE "$DEV" 2>/dev/null)" = "ext4" ] || return 1
     mount -t ext4 -o noatime "$DEV" "$MNT" 2>/dev/null || return 1
@@ -52,6 +65,7 @@ mount_card() {
 wait_and_start_services() {
     i=0
     while [ "$i" -lt 60 ]; do
+        ensure_configfs
         if mount_card && [ -d "$TSF_GADGET/configs/$TSF_GADGET_CONFIG" ] && [ -d "/sys/class/udc/$TSF_UDC" ]; then
             logger -t tsf-mount "data card ready after ${i}s"
             start_apps

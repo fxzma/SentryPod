@@ -203,7 +203,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.33"
+APP_VERSION = "26.0.34"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2656,6 +2656,7 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
     <h3>系统与偏好</h3>
     <button class="stab" id="st-notify" onclick="stab('notify')"><svg class="ic"><use href="#i-bell"/></svg>推送</button>
     <button class="stab" id="st-auth" onclick="stab('auth')"><svg class="ic"><use href="#i-key"/></svg>账号</button>
+    <button class="stab" id="st-adb" onclick="stab('adb')"><svg class="ic"><use href="#i-usb"/></svg>USB 调试</button>
     <button class="stab" id="st-lang" onclick="stab('lang')"><svg class="ic"><use href="#i-globe"/></svg>语言</button>
     <button class="stab" id="st-skin" onclick="stab('skin')"><svg class="ic"><use href="#i-image"/></svg>外观与背景</button>
     <button class="stab" id="st-brand" onclick="stab('brand')"><svg class="ic"><use href="#i-brand"/></svg>品牌</button>
@@ -2834,6 +2835,28 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
     <div class="hint" id="pw-msg"></div>
     <div class="hint" style="margin-top:12px"><span>用户名</span>: <b id="pw-user">admin</b></div>
     <div class="updbtns" style="margin-top:16px"><button type="button" class="mini logout" onclick="doLogout()">退出登录</button></div>
+  </div>
+  <div id="tab-adb" style="display:none">
+    <div class="hint">控制 F50 的 USB ADB 调试开关（写入 <code>/etc/mu300/adb</code>，重启与升级后保持）。</div>
+    <div class="storage-policy" id="adb-card">
+      <div class="policy-row">
+        <div class="policy-meta">
+          <label for="adb-toggle">USB ADB 调试</label>
+          <small id="adb-desc">关闭后开机不再等待 ADB 枚举，车机 U 盘约提速 2.5–3 秒且减少 1 次 USB 拔插，同时关闭插线免密 root 调试；Wi-Fi / 网页 / SSH 管理不受影响。</small>
+        </div>
+        <div class="policy-ctrl">
+          <span class="policy-lock-tag" id="adb-badge">读取中…</span>
+          <input class="policy-switch" id="adb-toggle" type="checkbox" disabled onchange="adbToggle(this.checked)" aria-label="开启或关闭 USB ADB 调试">
+        </div>
+      </div>
+    </div>
+    <div class="hint" id="adb-runtime" style="margin-top:10px">—</div>
+    <div class="hint status-warning" id="adb-warn" style="display:none"></div>
+    <div class="updbtns" style="margin-top:10px">
+      <button type="button" class="mini" id="adb-refresh" style="flex:none;padding:0 16px" onclick="adbLoad()">刷新状态</button>
+    </div>
+    <div class="hint" id="adb-msg" role="status" aria-live="polite"></div>
+    <div class="hint" style="margin-top:12px">提示：切换时会短暂断开并重连车机 USB（约 1–2 秒），建议在停车未录制时操作。</div>
   </div>
   <div id="tab-update" style="display:none">
     <div class="updrow"><span class="updk">当前版本</span><b id="upd-cur">—</b></div>
@@ -6714,7 +6737,7 @@ function stab(which) {
   storageHelpClose();
   document.getElementById('panel').classList.add('settings-detail');
   document.getElementById('st-archive').classList.remove('active');
-  ['files', 'storage', 'audio', 'wraps', 'notify', 'auth', 'lang', 'skin', 'brand', 'update'].forEach(k => {
+  ['files', 'storage', 'audio', 'wraps', 'notify', 'auth', 'adb', 'lang', 'skin', 'brand', 'update'].forEach(k => {
     const b = document.getElementById('st-' + k), t = document.getElementById('tab-' + k);
     if (b) b.classList.toggle('active', k === which);
     if (t) t.style.display = k === which ? '' : 'none';
@@ -6725,6 +6748,7 @@ function stab(which) {
   if (which === 'update') { otaCheck(false); autoLoad(); }
   if (which === 'notify') ntLoad();
   if (which === 'auth') pwLoad();
+  if (which === 'adb') adbLoad();
   if (which === 'wraps') refreshWraps();
   if (which === 'brand') refreshBrand();
   if (which === 'skin') refreshSkins();
@@ -7090,6 +7114,91 @@ async function pwSave() {
     m.textContent = '✅ ' + j.msg;
     m.style.color = 'var(--success-text)';
   } catch (e) { m.textContent = t('修改失败') + ': ' + e; m.style.color = 'var(--danger-text)'; }
+}
+
+/* ---------- USB ADB 调试开关 (MU300 / F50) ---------- */
+let adbState = null;
+function adbRender(j) {
+  adbState = j || null;
+  const cb = document.getElementById('adb-toggle');
+  const badge = document.getElementById('adb-badge');
+  const rt = document.getElementById('adb-runtime');
+  const warn = document.getElementById('adb-warn');
+  if (!cb || !badge || !rt || !warn) return;
+  if (!j || !j.supported) {
+    cb.checked = false;
+    cb.disabled = true;
+    badge.textContent = '不支持';
+    rt.textContent = '当前设备未检测到 MU300 USB ADB 管理脚本（/opt/mu300/bin/mu300-usb）。';
+    warn.style.display = 'none';
+    return;
+  }
+  cb.checked = !!j.enabled;
+  cb.disabled = !!j.usb_busy;
+  badge.textContent = j.enabled ? '已开启' : '已关闭';
+  const usbTxt = j.active ? 'USB 已加载 ADB 接口' : 'USB 未加载 ADB 接口';
+  const udcTxt = j.udc_state ? (' · 控制器状态：' + j.udc_state) : '';
+  rt.textContent = '持久化配置：' + (j.enabled ? '开机开启' : '开机关闭') + ' · ' + usbTxt + udcTxt;
+  if (j.usb_busy) {
+    warn.textContent = '当前正在使用 U 盘管理或调整容量，请先恢复车机导出后再切换 ADB。';
+    warn.style.display = '';
+  } else if (j.enabled && j.auth === 'open') {
+    warn.textContent = '安全提示：当前 ADB 为免密开放模式（auth=open），任意接入 USB 的电脑均可免密获得 root 权限；日常车机使用建议关闭。';
+    warn.style.display = '';
+  } else {
+    warn.style.display = 'none';
+  }
+}
+async function adbLoad() {
+  const msg = document.getElementById('adb-msg');
+  if (msg) { msg.textContent = ''; msg.style.color = ''; }
+  try {
+    const j = await (await fetch('/api/system/adb', { cache: 'no-store' })).json();
+    adbRender(j);
+  } catch (e) {
+    if (msg) { msg.textContent = '读取 ADB 状态失败: ' + e; msg.style.color = 'var(--danger-text)'; }
+  }
+}
+async function adbToggle(on) {
+  const cb = document.getElementById('adb-toggle');
+  const msg = document.getElementById('adb-msg');
+  const btn = document.getElementById('adb-refresh');
+  const ok = await uiConfirm({
+    title: on ? '开启 USB ADB 调试' : '关闭 USB ADB 调试',
+    message: on
+      ? '开启后将在 USB 中重新加载 ADB 调试接口，期间车机 USB 会短暂断开重连约 1–2 秒。确认开启吗？'
+      : '关闭后将立即从 USB 移除 ADB 接口并持久化关闭（下次开机车机 U 盘约提速 2.5–3 秒、减少 1 次 USB 拔插），期间车机 USB 会短暂断开重连约 1–2 秒。确认关闭吗？',
+    okText: on ? '确认开启' : '确认关闭'
+  });
+  if (!ok) { if (cb) cb.checked = !on; return; }
+  if (cb) cb.disabled = true;
+  if (btn) btn.disabled = true;
+  if (msg) { msg.textContent = '正在切换 USB ADB，车机 USB 将短暂重连…'; msg.style.color = ''; }
+  try {
+    const r = await fetch('/api/system/adb', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: !!on })
+    });
+    const j = await r.json();
+    if (j && typeof j.supported === 'boolean') adbRender(j);
+    if (!j || !j.ok) {
+      if (cb) cb.checked = !on;
+      const em = (j && j.msg) || '切换失败';
+      if (msg) { msg.textContent = '❌ ' + em; msg.style.color = 'var(--danger-text)'; }
+      toast('❌ ' + em);
+    } else {
+      if (msg) { msg.textContent = '✅ ' + (j.msg || (on ? '已开启 USB ADB' : '已关闭 USB ADB')); msg.style.color = 'var(--success-text)'; }
+      toast('✅ ' + (on ? 'USB ADB 已开启' : 'USB ADB 已关闭'));
+    }
+  } catch (e) {
+    if (cb) cb.checked = !on;
+    if (msg) { msg.textContent = '❌ 切换失败: ' + e; msg.style.color = 'var(--danger-text)'; }
+    toast('❌ 切换失败: ' + e);
+  } finally {
+    if (btn) btn.disabled = false;
+    if (cb && adbState && adbState.supported && !adbState.usb_busy) cb.disabled = false;
+  }
 }
 
 /* ---------- 系统更新 (OTA) ---------- */
@@ -8336,6 +8445,105 @@ def usb_img_age():
         return time.time() - os.path.getmtime(IMG)
     except OSError:
         return -1
+
+
+# ---------- MU300 USB ADB 开关 (不改动启动协调器, 直接复用固件 mu300-usb) ----------
+MU300_USB_BIN = os.environ.get("TSF_MU300_USB_BIN", "/opt/mu300/bin/mu300-usb")
+MU300_ADBD_BIN = os.environ.get("TSF_MU300_ADBD_BIN", "/opt/mu300/bin/mu300-adbd")
+MU300_ADB_CONF = os.environ.get("TSF_MU300_ADB_CONF", "/etc/mu300/adb")
+MU300_ADB_AUTH_CONF = os.environ.get("TSF_MU300_ADB_AUTH_CONF", "/etc/mu300/adb_auth")
+GADGET_CONFIG = os.environ.get("TSF_GADGET_CONFIG", "c.1")
+
+
+def _read_text_first(path, default=""):
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def _adb_f3_path():
+    return os.path.join(GADGET_DIR, "configs", GADGET_CONFIG, "f3")
+
+
+def usb_adb_status():
+    """读取 MU300 USB ADB 持久化配置与当前 gadget 挂载状态。"""
+    supported = os.path.isfile(MU300_USB_BIN) and os.path.isfile(MU300_ADBD_BIN)
+    conf_val = _read_text_first(MU300_ADB_CONF, "")
+    # MU300 固件约定: /etc/mu300/adb 缺失时默认开启, 写入 off 才关闭
+    enabled = (conf_val != "off") if supported else False
+    auth_val = _read_text_first(MU300_ADB_AUTH_CONF, "")
+    auth = auth_val if auth_val in ("open", "keys") else ("open" if supported else "")
+    active = os.path.lexists(_adb_f3_path()) if supported else False
+    udc = _udc()
+    udc_state = _read_text_first(os.path.join("/sys/class/udc", udc, "state"), "") if udc else ""
+    busy = bool(usb_attached or os.path.ismount(MNT) or storage_busy())
+    return {
+        "ok": True,
+        "supported": supported,
+        "enabled": enabled,
+        "active": active,
+        "auth": auth,
+        "usb_busy": busy,
+        "udc_state": udc_state,
+    }
+
+
+def usb_adb_set(enable):
+    """通过 MU300 原生 mu300-usb 切换 USB ADB 开关, 全程与 U 盘管理/容量调整互斥。"""
+    enable = bool(enable)
+    st0 = usb_adb_status()
+    if not st0["supported"]:
+        return False, "当前设备不支持 MU300 USB ADB 开关", st0, 400
+    if storage_busy():
+        return False, "正在调整 U 盘容量，请稍后再试", st0, 409
+    with usb_lock:
+        if storage_busy():
+            return False, "正在调整 U 盘容量，请稍后再试", usb_adb_status(), 409
+        if usb_attached or os.path.ismount(MNT):
+            return False, "当前处于车机 U 盘管理模式，请先恢复车机导出后再切换 ADB", usb_adb_status(), 409
+        for _ in range(6):
+            if _acquire_usb_flock():
+                break
+            time.sleep(0.4)
+        else:
+            return False, "U 盘正被其它任务占用（归档/自愈/同步），请稍后再试", usb_adb_status(), 409
+        try:
+            action = "on" if enable else "off"
+            try:
+                r = subprocess.run([MU300_USB_BIN, "adb", action], capture_output=True, text=True, timeout=15)
+            except (OSError, subprocess.SubprocessError) as ex:
+                return False, "执行 mu300-usb 失败: %s" % ex, usb_adb_status(), 500
+            if r.returncode != 0:
+                detail = (r.stderr or r.stdout or "").strip().splitlines()
+                return False, "切换 ADB 失败: %s" % (detail[-1] if detail else ("exit %d" % r.returncode)), usb_adb_status(), 500
+            # mu300-usb 在后台重启/停止 mu300-adbd 并重绑 UDC; 持锁等待 gadget 恢复及主机重枚举完成
+            f3 = _adb_f3_path()
+            udc = _udc()
+            udc_file = os.path.join(GADGET_DIR, "UDC")
+            udc_state_file = os.path.join("/sys/class/udc", udc, "state") if udc else ""
+            rebound_at = None
+            for _ in range(28):
+                f3_ok = (os.path.lexists(f3) == enable)
+                udc_ok = (not udc) or (_read_text_first(udc_file, "") == udc)
+                if f3_ok and udc_ok:
+                    if not udc_state_file or _read_text_first(udc_state_file, "") == "configured":
+                        break
+                    if rebound_at is None:
+                        rebound_at = time.monotonic()
+                    elif time.monotonic() - rebound_at >= 2.0:
+                        break
+                time.sleep(0.25)
+            st = usb_adb_status()
+            msg = (
+                "已开启 USB ADB（USB 已重连并加载 ADB，重启后保持开启）"
+                if enable else
+                "已关闭 USB ADB（USB 已重连并移除 ADB，重启/更新后保持关闭）"
+            )
+            return True, msg, st, 200
+        finally:
+            _release_usb_flock()
 
 
 # ---------- 车机U盘「幽灵占用」回收 (位图自愈) ----------
@@ -14553,6 +14761,8 @@ class Handler(BaseHTTPRequestHandler):
                         "brand_logo": load_settings().get("brand_logo", ""),
                         "brand_logo_v": brand_logo_ver(),
                         "auto_checked": AUTO_UPD["last_check"], "auto_msg": AUTO_UPD["last_result"]})
+        elif path == "/api/system/adb":
+            self._json(usb_adb_status())
         elif path == "/api/font":
             fp = _wm_font()
             self._json({"ok": bool(fp), "path": fp, "name": os.path.basename(fp) if fp else "",
@@ -15270,6 +15480,18 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/usb/detach":
             ok, msg = usb_detach()
             self._json({"ok": ok, "msg": "已恢复车机导出" if ok else msg})
+        elif path == "/api/system/adb":
+            body = self._read_json()
+            if body == "TOOBIG":
+                self._json({"ok": False, "msg": "请求体过大"}, 413)
+                return
+            if not isinstance(body, dict) or "enabled" not in body:
+                self._json({"ok": False, "msg": "缺少 enabled 参数"}, 400)
+                return
+            ok, msg, st, code = usb_adb_set(bool(body.get("enabled")))
+            st["ok"] = ok
+            st["msg"] = msg
+            self._json(st, code)
         elif path == "/api/upload/usb":
             fn, data, fields = self._read_upload()
             if fn == "TOOBIG":
