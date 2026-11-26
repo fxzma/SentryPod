@@ -388,9 +388,9 @@ def open_live_overview(browser, base, camera_count, quality='orig', init_script=
         page.add_init_script(init_script)
     page.goto(base)
     page.locator('#tab-live').click()
-    page.locator('#lv-iv').select_option('0')
     page.wait_for_function("""count => followLatest && activeVideos().length === count &&
         activeVideos().every(v => v.videoHeight && !v.paused && v.currentTime > .4)""", arg=camera_count)
+    page.evaluate('clearInterval(liveTimer)')
     return page
 
 
@@ -444,13 +444,15 @@ def check_late_live_camera(browser, base, missing_cameras, automatic=False):
         }""")
         if automatic:
             with page.expect_response(lambda response: urlsplit(response.url).path == '/api/live/status'):
-                page.locator('#lv-iv').select_option('3')
+                page.evaluate('liveRestart(); liveTick(false)')
             # Let the initial poll cache the partial group's state before the next camera arrives.
             page.wait_for_function('liveSignature && !liveReading')
         camera, pending = pending_cameras[0]
         pending.rename(camera)
         if not automatic:
-            page.locator('#livep').get_by_text('检查更新', exact=True).click()
+            page.evaluate('liveTick(true)')
+        else:
+            page.evaluate('liveTick(false)')
         try:
             page.wait_for_function("""count => activeVideos().length === count &&
                 activeVideos().every(v => v.videoHeight && !v.paused)""", arg=existing_count + 1, timeout=6500)
@@ -486,7 +488,7 @@ def check_manual_refresh_during_seek(browser, base):
     try:
         page.get_by_role('button',name='暂停',exact=True).click()
         page.route('**/api/timeline?*',intercept)
-        page.locator('#livep').get_by_text('检查更新',exact=True).click()
+        page.evaluate('liveTick(true)')
         for _ in range(60):
             if held: break
             page.wait_for_timeout(50)
@@ -553,7 +555,7 @@ def check_live_prefetch(browser, base, root, recent, cameras, short_sample, came
             v.buffered.end(v.buffered.length - 1) >= v.duration - .12)""")
         page.get_by_role('button', name='暂停', exact=True).click()
         pending_group.rename(next_group)
-        page.locator('#livep').get_by_text('检查更新', exact=True).click()
+        page.evaluate('liveTick(true)')
         page.wait_for_function("key => curClips.some(clip => clip.key === key) && !wantedPlay && !followLatest", arg=next_stamp)
         page.wait_for_timeout(400)
         assert not page.evaluate('window.warmHistory'), 'paused live review requested speculative parts'
@@ -576,7 +578,7 @@ def check_live_prefetch(browser, base, root, recent, cameras, short_sample, came
 
             page.route('**/api/playback-preview/part.mp4?*', defer_last_batch)
         pending_group.rename(next_group)
-        page.locator('#livep').get_by_text('检查更新', exact=True).click()
+        page.evaluate('liveTick(true)')
         page.wait_for_function("""({key, count}) => currentClip().key === key && activeVideos().length === count &&
             activeVideos().every(v => v.videoHeight === 360 && v.currentTime > .2)""",
                                arg=dict(key=next_stamp, count=len(visible_cameras)))
@@ -725,7 +727,7 @@ def check(root, sample, ffmpeg, chrome, mbps, native_hls, entry, quality, viewer
                 latest.mkdir()
                 for cam in cams:
                     shutil.copyfile(sample, latest / f'{stamp}-{cam}.mp4')
-                page.locator('#livep').get_by_text('检查更新', exact=True).click()
+                page.evaluate('liveTick(true)')
                 page.wait_for_function("curClips.length===4 && curClipIx===2 && !wantedPlay && !followLatest")
                 page.locator('#lv-back').click()
                 page.wait_for_function(f"followLatest && curClipIx===3 && activeVideos().length===4 && activeVideos().every(v=>v.videoHeight==={int(other[:-1])}&&!v.paused&&v.currentTime>.25)")

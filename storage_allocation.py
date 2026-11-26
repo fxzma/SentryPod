@@ -8,6 +8,7 @@ import tempfile
 GIB = 1 << 30
 CACHE_GIB = 4
 FIELDS = ('archive_gib', 'drive_gib', 'free_min_gib', 'free_target_gib')
+POLICY_FIELDS = ('archive_sentry', 'archive_saved', 'archive_recent')
 
 
 def settings_path():
@@ -22,10 +23,38 @@ def defaults():
                 free_target_gib=int(os.environ.get('TSF_FREE_TARGET_MB', '10240')) / 1024)
 
 
+def policy_defaults():
+    return dict(archive_sentry=True,
+                archive_saved=True,
+                archive_recent=os.environ.get('TSF_ARCHIVE_RECENT', '0') == '1')
+
+
+def validate_policy(policy):
+    if not isinstance(policy, dict):
+        raise ValueError('归档策略参数无效')
+    if 'archive_drive' in policy and policy['archive_drive'] is not True:
+        raise ValueError('行车记录必须保存到归档区，不支持关闭')
+    allowed = set(POLICY_FIELDS) | {'archive_drive'}
+    if not set(policy).issubset(allowed):
+        raise ValueError('归档策略参数无效')
+    result = policy_defaults()
+    for name in POLICY_FIELDS:
+        if name in policy:
+            if not isinstance(policy[name], bool):
+                raise ValueError('归档开关参数须为布尔值')
+            result[name] = policy[name]
+    return result
+
+
 def validate_values(values, usb_gib):
-    if set(values) != set(FIELDS):
+    if not isinstance(values, dict) or not set(FIELDS).issubset(values):
         raise ValueError('存储参数不完整')
-    for value in (*values.values(), usb_gib):
+    extra = set(values) - set(FIELDS)
+    if not extra.issubset(set(POLICY_FIELDS)):
+        raise ValueError('存储参数不完整')
+    if extra:
+        validate_policy({name: values[name] for name in extra})
+    for value in (*(values[name] for name in FIELDS), usb_gib):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= 4096 or int(value) != value:
             raise ValueError('容量须为大于 0 的整数 GiB')
     if usb_gib > 128:
@@ -50,9 +79,23 @@ def load(path=None):
     return validate_values(saved, 1)
 
 
-def revision(values, image):
+def load_policy(path=None):
+    try:
+        saved = json.loads(Path(path or settings_path()).read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return policy_defaults()
+    if not isinstance(saved, dict):
+        raise ValueError('归档策略配置损坏')
+    subset = {name: saved[name] for name in POLICY_FIELDS if name in saved}
+    return validate_policy(subset)
+
+
+def revision(values, image, policy=None):
     info = Path(image).stat()
-    body = json.dumps([values, info.st_dev, info.st_ino, info.st_size], sort_keys=True)
+    payload = [values, info.st_dev, info.st_ino, info.st_size] if policy is None else [
+        values, policy, info.st_dev, info.st_ino, info.st_size
+    ]
+    body = json.dumps(payload, sort_keys=True)
     return hashlib.sha256(body.encode()).hexdigest()
 
 
@@ -66,13 +109,14 @@ def sync_directory(path):
         os.close(fd)
 
 
-def save(values, path=None):
+def save(values, path=None, policy=None):
     destination = Path(path or settings_path())
     destination.parent.mkdir(parents=True, exist_ok=True)
+    data = values if policy is None else {**values, **validate_policy(policy)}
     fd, temporary = tempfile.mkstemp(prefix='.storage-', dir=destination.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            json.dump(values, stream, ensure_ascii=False, sort_keys=True)
+            json.dump(data, stream, ensure_ascii=False, sort_keys=True)
             stream.write('\n')
             stream.flush()
             os.fsync(stream.fileno())

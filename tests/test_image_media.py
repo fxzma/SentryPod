@@ -449,16 +449,27 @@ class ImageMediaTest(unittest.TestCase):
         self.viewer.IMAGE_INDEX.invalidate()
         _srv, port = self.start_server()
 
-        # 1. list_events and live_latest work with zero archive RecentClips
+        # 1. list_events and live_latest work with zero archive RecentClips and expose source tags
         events = self.viewer.list_events(durations=True)
         self.assertEqual([e["name"] for e in events["RecentClips"]], ["2026-11-26_09-10-00", "2026-11-26_09-00-00"])
+        self.assertTrue(all(v["source"] == "image" for v in events["RecentClips"][0]["videos"]))
         self.assertEqual(events["SentryClips"][0]["meta"]["city"], "Shanghai")
         folder, _newest, clips, _oldest, cams = self.viewer.live_latest()
         self.assertEqual(folder, "2026-11-26_09-10-00")
         self.assertEqual(len(clips), 2)
         self.assertEqual(set(cams), {"front", "back", "left_repeater", "right_repeater"})
+        self.assertTrue(all(v["source"] == "image" for v in clips[0]["videos"]))
 
-        # 2. /media HEAD + full GET + mid Range + suffix Range on FRAGMENTED file
+        # Also plant one archived Sentry file to verify X-TSF-Source: archive vs image
+        arc_sentry = self.archive / "SentryClips" / "2026-11-26_08-30-00" / "2026-11-26_08-30-00-back.mp4"
+        arc_sentry.parent.mkdir(parents=True, exist_ok=True)
+        arc_sentry.write_bytes(payloads[("SentryClips", "2026-11-26_08-30-00", "2026-11-26_08-30-00-back.mp4")])
+        mixed_ev = self.viewer.list_events("SentryClips")["SentryClips"][0]["videos"]
+        by_f = {v["f"]: v["source"] for v in mixed_ev}
+        self.assertEqual(by_f["2026-11-26_08-30-00-back.mp4"], "archive")
+        self.assertEqual(by_f["2026-11-26_08-30-00-front.mp4"], "image")
+
+        # 2. /media HEAD + full GET + mid Range + suffix Range on FRAGMENTED file + X-TSF-Source
         frag_name = "2026-11-26_09-00-00-left_repeater.mp4"
         expected = payloads[("RecentClips", "2026-11-26_09-00-00", frag_name)]
         url = "/media/RecentClips/2026-11-26_09-00-00/" + frag_name
@@ -469,15 +480,24 @@ class ImageMediaTest(unittest.TestCase):
             r.read()
             self.assertEqual(r.status, 200)
             self.assertEqual(int(r.getheader("Content-Length")), len(expected))
+            self.assertEqual(r.getheader("X-TSF-Source"), "image")
+
+            conn.request("HEAD", "/media/SentryClips/2026-11-26_08-30-00/2026-11-26_08-30-00-back.mp4")
+            r = conn.getresponse()
+            r.read()
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.getheader("X-TSF-Source"), "archive")
 
             conn.request("GET", url)
             r = conn.getresponse()
             self.assertEqual(r.status, 200)
+            self.assertEqual(r.getheader("X-TSF-Source"), "image")
             self.assertEqual(r.read(), expected)
 
             conn.request("GET", url, headers={"Range": "bytes=480-619"})
             r = conn.getresponse()
             self.assertEqual(r.status, 206)
+            self.assertEqual(r.getheader("X-TSF-Source"), "image")
             self.assertEqual(r.getheader("Content-Range"), "bytes 480-619/%d" % len(expected))
             self.assertEqual(r.read(), expected[480:620])
 
@@ -485,6 +505,13 @@ class ImageMediaTest(unittest.TestCase):
             r = conn.getresponse()
             self.assertEqual(r.status, 206)
             self.assertEqual(r.read(), expected[-40:])
+
+            # Preview playlist also carries X-TSF-Source: image
+            conn.request("GET", "/api/playback-preview/index.m3u8?" + urllib.parse.urlencode({"file": url, "q": "480p"}))
+            r = conn.getresponse()
+            r.read()
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.getheader("X-TSF-Source"), "image")
 
             # 3. /internal/img token security + Range streaming for fragmented file
             frag_entry = self.viewer.IMAGE_INDEX.get_file("RecentClips", "2026-11-26_09-00-00", frag_name)
@@ -516,6 +543,7 @@ class ImageMediaTest(unittest.TestCase):
             conn.request("GET", "/dl?path=" + urllib.parse.quote("/archive/RecentClips/2026-11-26_09-00-00/" + frag_name))
             r = conn.getresponse()
             self.assertEqual(r.status, 200)
+            self.assertEqual(r.getheader("X-TSF-Source"), "image")
             self.assertEqual(r.read(), expected)
 
             # 5. /api/export zip direct from image (includes fragmented mp4 + event.json)
@@ -651,6 +679,20 @@ class ImageMediaTest(unittest.TestCase):
                 (self.archive / "SentryClips" / "2026-11-26_08-30-00" / "2026-11-26_08-30-00-front.mp4").read_bytes(),
                 payloads[("SentryClips", "2026-11-26_08-30-00", "2026-11-26_08-30-00-front.mp4")],
             )
+
+    def test_sync_honors_per_category_archive_policy(self):
+        make_teslacam_image(self.img_path, layout="mbr")
+        exfat = self.sync.ExFat(str(self.img_path))
+        self.addCleanup(exfat.close)
+        self.sync.ARCHIVE_SENTRY = False
+        self.sync.ARCHIVE_SAVED = False
+        self.sync.ARCHIVE_RECENT = False
+        state = {}
+        n1, _ = self.sync.do_sync(exfat, state, quiet=True)
+        n2, _ = self.sync.do_sync(exfat, state, quiet=True)
+        self.assertEqual((n1, n2), (0, 0))
+        self.assertFalse((self.archive / "SentryClips").exists())
+        self.assertFalse((self.archive / "RecentClips").exists())
 
     def test_ota_sidecar_installs_missing_image_media(self):
         app = self.root / "app"

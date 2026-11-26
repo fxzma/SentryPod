@@ -202,7 +202,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.25"
+APP_VERSION = "26.0.26"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -469,6 +469,7 @@ def _write_each(paths, data):
 OTA_SIDECARS = (
     ("exfat_volume.py", "exfat_volume.py", b"def detect_volume", 2000),
     ("image_media.py", "image_media.py", b"class ImageIndex", 2000),
+    ("storage_allocation.py", "storage_allocation.py", b"def load_policy", 1000),
     ("scripts/tesla-gadget.sh", "tesla-gadget.sh", b"#!/bin/sh", 200),
     ("scripts/tesla-sync.sh", "tesla-sync.sh", b"#!/bin/sh", 200),
     ("scripts/usb-selfheal.sh", "usb-selfheal.sh", b"#!/bin/sh", 200),
@@ -516,7 +517,7 @@ def _ota_sidecars(base):
                 pass
             print("ota sidecar skip %s: %s" % (name, ex))
     # 在线同步脚本换了必须重启常驻进程, 否则跑的还是旧代码
-    if "tesla-live-sync.py" in updated or "exfat_volume.py" in updated:
+    if any(n in updated for n in ("tesla-live-sync.py", "exfat_volume.py", "storage_allocation.py")):
         try:
             if os.path.isfile("/etc/init.d/tesla-live"):
                 subprocess.Popen(["/etc/init.d/tesla-live", "restart"],
@@ -1693,6 +1694,14 @@ body.watching { overflow:hidden; }
 .watch-live { margin-top:12px; flex-wrap:wrap; font-size:13px; color:var(--muted); }
 .watch-live #lv-status { margin-right:auto; }
 .watch-live :disabled { opacity:.5; cursor:default; }
+.src-badge { flex:none; display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; font-size:12px; font-weight:500; line-height:1.3; white-space:nowrap; border:1px solid transparent; }
+.src-badge::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
+.src-badge.img { color:#087fa1; background:rgba(8,127,161,.12); border-color:rgba(8,127,161,.28); }
+.src-badge.arc { color:#23896e; background:rgba(35,137,110,.12); border-color:rgba(35,137,110,.28); }
+.src-badge.mix { color:#a06b0a; background:rgba(204,155,34,.14); border-color:rgba(204,155,34,.32); }
+html[data-theme="dark"] .src-badge.img { color:#5ecbe8; background:rgba(8,127,161,.22); border-color:rgba(94,203,232,.35); }
+html[data-theme="dark"] .src-badge.arc { color:#67d5b5; background:rgba(35,137,110,.22); border-color:rgba(103,213,181,.35); }
+html[data-theme="dark"] .src-badge.mix { color:#f0c45d; background:rgba(204,155,34,.22); border-color:rgba(240,196,93,.35); }
 .player .tpanel { order:-1; box-shadow:none; border-radius:6px; }
 .player .infocard { order:4; border:0; padding:0; border-radius:0; background:transparent; box-shadow:none; }
 .player .ic-fold { margin:0; font-size:13px; }
@@ -1858,6 +1867,19 @@ body.settings-open { overflow:hidden; }
 .storage-quota,#storage-usage { padding:20px; border:1px solid var(--line); border-radius:8px; background:var(--panel); margin:0; }
 .storage-nested { margin-left:12px; padding-left:12px; border-left:1px solid var(--line); }
 .storage-advanced { margin-top:14px; padding-top:12px; border-top:1px solid var(--line); }
+.storage-policy { margin-top:16px; padding-top:14px; border-top:1px solid var(--line); }
+.storage-policy-head { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
+.storage-policy-head h4 { margin:0; font-size:14px; font-weight:600; color:var(--text); }
+.storage-policy-head .storage-help { margin-left:auto; }
+.policy-row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 0; border-bottom:1px solid var(--line); }
+.policy-row:last-child { border-bottom:0; padding-bottom:4px; }
+.policy-meta { min-width:0; flex:1; }
+.policy-meta label,.policy-meta .policy-name { display:block; font-size:13.5px; color:var(--text); font-weight:500; cursor:pointer; }
+.policy-meta small { display:block; margin-top:2px; font-size:12px; color:var(--muted); line-height:1.45; }
+.policy-ctrl { flex:none; display:inline-flex; align-items:center; gap:8px; }
+.policy-lock-tag { font-size:11.5px; color:var(--muted); padding:2px 7px; border-radius:4px; background:var(--panel2); border:1px solid var(--line); white-space:nowrap; }
+.policy-switch { width:18px; height:18px; margin:0; accent-color:var(--accent); cursor:pointer; }
+.policy-switch:disabled { cursor:not-allowed; opacity:.7; }
 #storage-usage > summary { font-size:17px; color:var(--text); font-weight:600; padding:0 0 18px; }
 .storage-usage { display:block; font-size:13px; }
 .usage-row { display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px; margin:0 0 20px; }
@@ -2186,6 +2208,7 @@ body.settings-open { overflow:hidden; }
     <button class="list-toggle" onclick="toggleLibrary()" aria-label="录像列表" aria-controls="watch-list" aria-expanded="true"><svg class="ic"><use href="#i-folder"/></svg></button>
     <button class="pback" onclick="closePlayer()">‹ 返回</button>
     <span class="ptitle" id="ptitle"></span>
+    <span class="src-badge" id="src-badge" hidden></span>
     <button class="pdl" onclick="openExport()" title="导出"><svg class="ic"><use href="#i-download"/></svg></button>
   </div>
   <div class="pscroll">
@@ -2226,8 +2249,6 @@ body.settings-open { overflow:hidden; }
       </div>
       <div id="livep" class="watch-live" hidden>
         <span id="lv-status"></span><button id="lv-back" onclick="backToLatest()">回到最新</button>
-        <select id="lv-iv" aria-label="检查间隔" onchange="liveRestart()"><option value="3">3 秒</option><option value="15">15 秒</option><option value="30">30 秒</option><option value="60">1 分钟</option><option value="0">仅手动</option></select>
-        <button onclick="liveTick()">检查更新</button>
       </div>
     </section>
     <div class="infocard" id="infocard">
@@ -2312,6 +2333,13 @@ body.settings-open { overflow:hidden; }
     <details class="storage-advanced"><summary>高级保护</summary>
       <div class="storage-row"><label for="storage-minimum">暂停同步保护线</label><input class="ninput" id="storage-minimum" type="number" aria-describedby="storage-budget" min="1" step="1" inputmode="numeric"><button class="storage-help" type="button" aria-label="暂停同步保护线说明" aria-expanded="false" aria-controls="storage-tip" data-help="minimum">?</button></div>
     </details>
+    <div class="storage-policy" id="storage-policy">
+      <div class="storage-policy-head"><h4>录像归档策略</h4><button class="storage-help" type="button" aria-label="录像归档策略说明" aria-expanded="false" aria-controls="storage-tip" data-help="policy">?</button></div>
+      <div class="policy-row"><div class="policy-meta"><span class="policy-name">行车记录</span><small>强制保存到盒子归档区，按行车记录上限循环覆盖，不允许关闭</small></div><div class="policy-ctrl"><span class="policy-lock-tag">始终归档</span><input class="policy-switch" id="policy-drive" type="checkbox" checked disabled data-locked="1" aria-label="行车记录始终归档"></div></div>
+      <div class="policy-row"><div class="policy-meta"><label for="policy-sentry">哨兵录像</label><small>开启时同步保存到归档区；关闭后仅直读车机 U 盘镜像（不触发飞书推送与后台预热）</small></div><div class="policy-ctrl"><input class="policy-switch" id="policy-sentry" type="checkbox"></div></div>
+      <div class="policy-row"><div class="policy-meta"><label for="policy-saved">手动保存</label><small>开启时同步保存到归档区；关闭后仅直读车机 U 盘镜像，随车机 U 盘循环覆盖</small></div><div class="policy-ctrl"><input class="policy-switch" id="policy-saved" type="checkbox"></div></div>
+      <div class="policy-row"><div class="policy-meta"><label for="policy-recent">最近 1 小时</label><small>默认关闭（零拷贝直读 U 盘镜像，节省空间与写盘寿命）；开启后同步拷贝到归档区</small></div><div class="policy-ctrl"><input class="policy-switch" id="policy-recent" type="checkbox"></div></div>
+    </div>
     <div class="updbtns"><button class="mini primary" id="storage-save" onclick="storageSave()" disabled>保存归档设置</button><button class="mini" onclick="storageLoad()">重新加载</button></div>
     <div id="storage-quota-status"><div class="hint" id="storage-msg" role="status" aria-live="polite"></div></div>
     </section><details class="storage-advanced" id="storage-usage" open><summary>实际用量 · 已用／上限</summary>
@@ -3541,7 +3569,8 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
   renderQSel();
   byId('player').classList.add('open');
   document.body.classList.add('watching');
-  byId('livep').hidden = !live;
+  byId('livep').hidden = true;
+  byId('src-badge').hidden = true;
   byId('ptitle').textContent = live ? t('实时预览') : evTime(ev);
   byId('vgrid').textContent = '正在加载录像…';
   byId('vgrid').classList.add('loading');
@@ -4323,15 +4352,52 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   byId('startmask').classList.remove('show');
 }
 
+function clipSourceInfo() {
+  const vids = curVids();
+  if (!vids.length) return null;
+  const shown = camSel === 'all' ? vids : vids.filter(v => v.cam === camSel);
+  const pool = shown.length ? shown : vids;
+  const imgCams = pool.filter(v => v.source === 'image').map(v => camLabel(v.cam));
+  const arcCams = pool.filter(v => v.source === 'archive').map(v => camLabel(v.cam));
+  if (imgCams.length && !arcCams.length) {
+    return {kind: 'img', label: 'U盘直读', detail: 'U 盘镜像直读（零拷贝，未占用归档区）',
+      tip: '当前画面零拷贝直读车机 U 盘镜像（未占用盒子归档空间）'};
+  }
+  if (arcCams.length && !imgCams.length) {
+    return {kind: 'arc', label: '盒子归档', detail: '盒子归档区',
+      tip: '当前画面读取自 F50 盒子归档区'};
+  }
+  if (imgCams.length && arcCams.length) {
+    return {kind: 'mix', label: '混合来源',
+      detail: '混合（归档：' + arcCams.join('、') + '；U盘直读：' + imgCams.join('、') + '）',
+      tip: '部分镜头读取自盒子归档，其余零拷贝直读车机 U 盘镜像'};
+  }
+  return null;
+}
+
+function renderSourceBadge() {
+  const el = byId('src-badge');
+  if (!el) return;
+  const info = clipSourceInfo();
+  if (!info) { el.hidden = true; return; }
+  el.textContent = info.label;
+  el.className = 'src-badge ' + info.kind;
+  el.title = info.tip;
+  el.hidden = false;
+}
+
 function renderInfo() {
   const md = cur.meta || {};
   byId('ptitle').textContent = liveMode ? t('实时预览') : (reasonLabel(md.reason) || t(CATS_NAME[libraryCat])) + ' · ' + evTime(cur);
+  renderSourceBadge();
+  const srcInfo = clipSourceInfo();
   byId('ic-rows').replaceChildren();
-  const fields = [['录像时间', evTime(cur)], ['分类', t(CATS_NAME[libraryCat])], ['大小', fmtSize(cur.size || 0)],
+  const fields = [['录像时间', evTime(cur)], ['分类', t(CATS_NAME[libraryCat])], ['读取来源', srcInfo && srcInfo.detail], ['大小', fmtSize(cur.size || 0)],
     ['本段时长', fmtSec(currentClip().length)], ['画面', curVids().length + ' 路'], ['触发原因', reasonLabel(md.reason)], ['位置', [md.city, md.street].filter(Boolean).join(' · ')],
     ['坐标', md.est_lat != null && md.est_lon != null ? md.est_lat + ', ' + md.est_lon : ''],
     ['活动ID', md.campaign_id], ['触发画面', triggerCam(cur) && camLabel(triggerCam(cur))],
-    ['片段', (curClipIx + 1) + ' / ' + curClips.length], ...curVids().map(v => [camLabel(v.cam), v.f])];
+    ['片段', (curClipIx + 1) + ' / ' + curClips.length],
+    ...curVids().map(v => [camLabel(v.cam), v.f + (v.source === 'image' ? ' · U盘直读' : v.source === 'archive' ? ' · 盒子归档' : '')])];
   if (!md.timestamp) fields.push(['元数据', '无 event.json']);
   fields.filter(([, value]) => value).forEach(([key, value]) => {
     const row = document.createElement('div'), k = document.createElement('span');
@@ -4904,11 +4970,11 @@ async function liveTick(force = true) {
 
 function liveRestart() {
   clearInterval(liveTimer);
-  const seconds = Number(byId('lv-iv').value);
   if (liveStream) liveStream.close();
   liveStream = null;
-  if (!liveMode || !seconds) return;
-  liveTimer = setInterval(() => liveTick(false), seconds * 1000);
+  if (!liveMode) return;
+  // 优先依赖服务端 SSE 1 秒窗口主动推送；每 10 秒静默兜底检查防断连漏推
+  liveTimer = setInterval(() => liveTick(false), 10000);
   if (window.EventSource) {
     const stream = liveStream = new EventSource('/api/live/ready');
     stream.addEventListener('recent', () => { if (stream === liveStream) liveTick(); });
@@ -5252,8 +5318,11 @@ function updateControls() {
   }
   updateBufferedTimeline();
   if (liveMode) {
+    const onLatest = followLatest && curClipIx === curClips.length - 1;
     byId('lv-status').textContent = followLatest ? (atEnd ? '等待新录像' : '跟随最新') : '回看中';
-    byId('lv-back').disabled = followLatest && curClipIx === curClips.length - 1;
+    byId('lv-back').hidden = onLatest;
+    byId('lv-back').disabled = onLatest;
+    byId('livep').hidden = onLatest && !atEnd;
   }
 }
 
@@ -5561,7 +5630,8 @@ const STORAGE_HELP = {
   archive: '哨兵、手动保存、最近一小时和行车记录共用的容量上限，不代表已经占用的空间。超限后按现有规则清理旧录像，正在写入和受保护片段可能延后清理。',
   drive: '行车记录的容量上限，已包含在归档总容量内。超限时从最旧行程开始清理，保留最新片段。',
   reserve: '空间不足时，希望清理后恢复的空闲容量，不创建独立分区。增大此值可能使旧归档更早被清理。',
-  minimum: '存储卡空闲低于此值时暂停新增同步，等待清理释放空间。这条保护线不另占容量，不能高于安全预留空间。'
+  minimum: '存储卡空闲低于此值时暂停新增同步，等待清理释放空间。这条保护线不另占容量，不能高于安全预留空间。',
+  policy: '控制哪些分类的新录像同步拷贝到盒子归档区。关闭后仅停止新增拷贝、不删除已有历史归档；播放时始终优先读归档区，缺失时自动零拷贝直读车机 U 盘镜像。行车记录强制保存到归档区并按配额循环录制。'
 };
 let storageData = null, storageTimer = null, storageHelpButton = null, storageRequest = 0;
 function storageHelpClose() {
@@ -5588,7 +5658,7 @@ document.addEventListener('click', event => {
 window.addEventListener('resize', storageHelpClose);
 document.querySelector('.settings-content').addEventListener('scroll', storageHelpClose);
 function storageDisable(disabled) {
-  document.querySelectorAll('#tab-storage input, #storage-save, #storage-resize').forEach(element => element.disabled = disabled);
+  document.querySelectorAll('#tab-storage input:not([data-locked]), #storage-save, #storage-resize').forEach(element => element.disabled = disabled);
 }
 function storageMessage(message, resize = false) {
   const output = document.getElementById('storage-msg');
@@ -5661,7 +5731,7 @@ function positionStorageBudget(field) {
     if (budget.parentNode !== home) home.appendChild(budget);
   }
 }
-document.querySelectorAll('#tab-storage input').forEach(input => {
+document.querySelectorAll('#tab-storage input[type="number"]').forEach(input => {
   input.addEventListener('focus', () => positionStorageBudget(input));
   input.addEventListener('input', storageRenderAllocation);
 });
@@ -5683,6 +5753,11 @@ async function storageLoad() {
     document.getElementById('storage-total').textContent = (data.disk.total_bytes / 1073741824).toFixed(1);
     document.getElementById('storage-usb').value = data.usb_gib;
     for (const [id, key] of [['archive','archive_gib'],['drive','drive_gib'],['reserve','free_target_gib'],['minimum','free_min_gib']]) document.getElementById('storage-' + id).value = data.values[key];
+    const policy = data.policy || {};
+    for (const [id, key, defVal] of [['sentry','archive_sentry',true],['saved','archive_saved',true],['recent','archive_recent',false]]) {
+      const box = document.getElementById('policy-' + id);
+      if (box) box.checked = key in policy ? !!policy[key] : defVal;
+    }
     storageRenderAllocation();
     storageRenderUsage();
     storageShowJob(data.job);
@@ -5710,10 +5785,15 @@ async function storageSave() {
     if (!input.reportValidity()) return;
     values[key] = Number(input.value);
   }
+  const policy = {
+    archive_sentry: !!document.getElementById('policy-sentry')?.checked,
+    archive_saved: !!document.getElementById('policy-saved')?.checked,
+    archive_recent: !!document.getElementById('policy-recent')?.checked,
+  };
   storageDisable(true);
   storageMessage('正在保存…');
   try {
-    const body = {values, revision:storageData.revision};
+    const body = {values, policy, revision:storageData.revision};
     let result = await storageFetch('/api/storage', body);
     if (result.confirm) {
       let message = result.msg;
@@ -6648,7 +6728,7 @@ def list_events(category=None, event=None, durations=False, trips=False):
                 for f in names:
                     if f.lower().endswith(".mp4"):
                         cam = f.rsplit("-", 1)[-1][:-4] if "-" in f else f
-                        item = {"url": f"/media/{cat}/{name}/{f}", "cam": cam, "f": f}
+                        item = {"url": f"/media/{cat}/{name}/{f}", "cam": cam, "f": f, "source": "archive"}
                         try:
                             path = os.path.join(d, f)
                             st = os.stat(path)
@@ -6681,7 +6761,7 @@ def list_events(category=None, event=None, durations=False, trips=False):
                     if f in ev["videos"]:
                         continue
                     cam = f.rsplit("-", 1)[-1][:-4] if "-" in f else f
-                    item = {"url": entry.url, "cam": cam, "f": f}
+                    item = {"url": entry.url, "cam": cam, "f": f, "source": "image"}
                     if durations or cat == "DriveClips":
                         item["duration"] = entry.duration
                         item["revision"] = entry.revision
@@ -6859,6 +6939,10 @@ def _pruned_events():
 
 def _is_img(src):
     return isinstance(src, image_media.ImageEntry)
+
+
+def _source_tag(src):
+    return "image" if _is_img(src) else "archive"
 
 
 def _media_size(src):
@@ -7437,7 +7521,7 @@ def live_latest():
                     if st.st_size <= 0:
                         continue
                     modified = max(modified, st.st_mtime)
-                    vmap[f] = {"url": f"/media/RecentClips/{name}/{f}", "cam": cam_of(f), "f": f}
+                    vmap[f] = {"url": f"/media/RecentClips/{name}/{f}", "cam": cam_of(f), "f": f, "source": "archive"}
         except OSError:
             pass
         img_ev = img_recent.get(name)
@@ -7446,7 +7530,7 @@ def live_latest():
                 if f in vmap or not safe_name(f):
                     continue
                 modified = max(modified, float(entry.mtime or 0))
-                vmap[f] = {"url": entry.url, "cam": cam_of(f), "f": f}
+                vmap[f] = {"url": entry.url, "cam": cam_of(f), "f": f, "source": "image"}
         if not vmap:
             continue
         videos = [vmap[f] for f in sorted(vmap)]
@@ -7837,7 +7921,7 @@ def _export_variant(fp, quality):
     return variant if variant != fp else None
 
 
-def serve_file(self, fp, head_only=False):
+def serve_file(self, fp, head_only=False, source_tag=""):
     """流式发送文件 (支持 Range / HEAD), 兼容归档文件与直读镜像条目"""
     fn = _media_basename(fp)
     ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else ""
@@ -7876,6 +7960,8 @@ def serve_file(self, fp, head_only=False):
         self.send_header("Content-Type", ct)
         self.send_header("Content-Length", str(length))
         self.send_header("Accept-Ranges", "bytes")
+        if source_tag:
+            self.send_header("X-TSF-Source", source_tag)
         self.send_header("Content-Disposition", 'attachment; filename="%s"' % urllib.parse.quote(fn))
         if rb:
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
@@ -8465,9 +8551,11 @@ def storage_busy():
 
 def storage_status():
     values = storage_allocation.load()
+    policy = storage_allocation.load_policy()
     disk = storage_allocation.snapshot(IMG, ARCHIVE, os.environ.get('TSF_CACHE', '/opt/mu300'))
     disk['usb_used_bytes'] = _exfat_used(IMG)
-    return dict(ok=True, values=values, disk=disk, revision=storage_allocation.revision(values, IMG),
+    return dict(ok=True, values=values, policy=policy, disk=disk,
+                revision=storage_allocation.revision(values, IMG, policy),
                 job=storage_job(), usb_gib=disk['usb_bytes'] / storage_allocation.GIB)
 
 
@@ -8483,6 +8571,7 @@ def storage_apply(body):
         if body.get('revision') != current['revision']:
             return dict(ok=False, msg='存储配置已变化，请重新加载', conflict=True)
         values = storage_allocation.validate_values(body['values'], current['usb_gib'])
+        policy = storage_allocation.validate_policy(body['policy']) if 'policy' in body else current['policy']
         storage_allocation.check_budget(values, current['usb_gib'], current['disk'])
         old = current['values']
         affects_old = (values['archive_gib'] < old['archive_gib'] or values['drive_gib'] < old['drive_gib']
@@ -8492,7 +8581,7 @@ def storage_apply(body):
             drive_over = max(0, current['disk']['drive_bytes'] / storage_allocation.GIB - values['drive_gib'])
             return dict(ok=False, confirm=True, msg='保存后可能按原清理规则淘汰旧录像，是否继续？',
                         archive_over_gib=round(over, 2), drive_over_gib=round(drive_over, 2))
-        storage_allocation.save(values)
+        storage_allocation.save(values, policy=policy)
         refresh_storage_settings()
         return storage_status()
 
@@ -12212,6 +12301,7 @@ class Handler(BaseHTTPRequestHandler):
         fp = resolve_media_url(url)
         if not fp:
             return self._send(404, b"missing", "text/plain")
+        src_tag = _source_tag(fp)
         try:
             duration = media_duration(fp)
         except OSError:
@@ -12238,7 +12328,8 @@ class Handler(BaseHTTPRequestHandler):
                 ahead = int(index != min(total - 1, int(at / seconds)))
                 playlist.extend(("#EXTINF:%.6f," % length, "part.ts?" + params + "&part=%d&ahead=%d" % (index, ahead)))
             playlist.append("#EXT-X-ENDLIST")
-            return self._send(200, ("\n".join(playlist) + "\n").encode(), "application/vnd.apple.mpegurl")
+            return self._send(200, ("\n".join(playlist) + "\n").encode(), "application/vnd.apple.mpegurl",
+                              extra_headers={"X-TSF-Source": src_tag})
         index = query.get("part", [""])[0]
         if not re.fullmatch(r"[0-9]{1,4}", index) or int(index) >= total:
             return self._send(400, b"invalid part", "text/plain")
@@ -12271,10 +12362,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(204)
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Preview-Next-Part", str(data))
+            self.send_header("X-TSF-Source", src_tag)
             self.end_headers()
             return
         self._send(200, data, "video/mp2t" if transport == "ts" else "video/mp4",
-                   watch=playback_watch(query), cache="private, max-age=600")
+                   watch=playback_watch(query), cache="private, max-age=600",
+                   extra_headers={"X-TSF-Source": src_tag})
 
     # ---- 认证 ----
     def _cookie(self, name):
@@ -12428,10 +12521,13 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         return True
 
-    def _send(self, code, body, ctype="text/html; charset=utf-8", watch="", cache=""):
+    def _send(self, code, body, ctype="text/html; charset=utf-8", watch="", cache="", extra_headers=None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        if extra_headers:
+            for hk, hv in extra_headers.items():
+                self.send_header(hk, hv)
         # 页面/接口一律禁止缓存: 之前 HTML 没有任何缓存头, iOS Safari 会把旧页面留在内存里,
         # 升级后手机上仍然显示旧界面 (典型症状: 已经改了样式, 手机上还是老样子)
         if cache:
@@ -12567,10 +12663,11 @@ class Handler(BaseHTTPRequestHandler):
         fp = resolve_archive_media(query.get("path", [""])[0])
         if not fp:
             return self._send(404, b"" if head_only else b"not found", "text/plain")
+        src_tag = _source_tag(fp)
         out = _export_variant(fp, query.get("q", [""])[0])
         if not out:
             return self._send(503, b"" if head_only else "所选画质暂不可用".encode(), "text/plain; charset=utf-8")
-        serve_file(self, out, head_only=head_only)
+        serve_file(self, out, head_only=head_only, source_tag=src_tag)
 
     def _serve_zip_download(self, path, head_only=False):
         route = re.fullmatch(r"/api/export/([\w-]+)/([\w\-. ]+)/?", path)
@@ -12688,6 +12785,7 @@ class Handler(BaseHTTPRequestHandler):
             if not fp:
                 hdr_only(404)
                 return
+            src_tag = _source_tag(fp)
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             quality = query.get("q", ["orig"])[0]
             if quality in RES_SCALE and "exact" in query:
@@ -12701,7 +12799,7 @@ class Handler(BaseHTTPRequestHandler):
                 hdr_only(404)
                 return
             hdr_only(200, [("Content-Type", "video/mp4"), ("Content-Length", size),
-                           ("Accept-Ranges", "bytes")])
+                           ("Accept-Ranges", "bytes"), ("X-TSF-Source", src_tag)])
             return
         if path == "/api/export/burn/dl":
             hdr_only(200, [("Content-Type", "video/mp4"), ("Accept-Ranges", "bytes")])
@@ -13038,6 +13136,7 @@ class Handler(BaseHTTPRequestHandler):
             if not fp:
                 self._send(404, b"not found")
                 return
+            src_tag = _source_tag(fp)
             # 清晰度: ?q=360p/480p/720p 时返回按需转码的缓存副本 (失败回退原文件)
             params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             qv = params.get("q", ["orig"])[0]
@@ -13118,6 +13217,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "video/mp4")
                 self.send_header("Content-Length", str(length))
                 self.send_header("Accept-Ranges", "bytes")
+                self.send_header("X-TSF-Source", src_tag)
                 if variant_note or "livefile" in params:
                     self.send_header("Cache-Control", "no-store")
                 else:
@@ -13238,6 +13338,7 @@ class Handler(BaseHTTPRequestHandler):
         if not fp:
             self._send(404, b"not found")
             return
+        src_tag = _source_tag(fp)
         try:
             ss_t = max(0.0, min(float(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("t", ["1"])[0]), 3600.0))
         except ValueError:
@@ -13255,6 +13356,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "image/jpeg")
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-TSF-Source", src_tag)
         self.send_header("Cache-Control", "max-age=604800")
         self.end_headers()
         try:

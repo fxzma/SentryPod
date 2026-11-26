@@ -60,6 +60,24 @@ class StorageTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             storage.load(path)
 
+    def test_archive_policy_defaults_validation_and_persistence(self):
+        path = self.root / 'storage.json'
+        self.assertEqual(storage.load_policy(path), dict(archive_sentry=True, archive_saved=True, archive_recent=False))
+        with self.assertRaisesRegex(ValueError, '行车记录'):
+            storage.validate_policy(dict(archive_drive=False))
+        with self.assertRaises(ValueError):
+            storage.validate_policy(dict(archive_sentry='yes'))
+        policy = dict(archive_sentry=False, archive_saved=True, archive_recent=True)
+        storage.save(self.values, path, policy=policy)
+        self.assertEqual(storage.load(path), self.values)
+        self.assertEqual(storage.load_policy(path), policy)
+        image = self.root / 'image'
+        image.write_bytes(b'img')
+        self.assertNotEqual(
+            storage.revision(self.values, image, dict(archive_sentry=True, archive_saved=True, archive_recent=False)),
+            storage.revision(self.values, image, policy),
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

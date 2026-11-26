@@ -83,6 +83,11 @@ def main(chrome, output):
                 page.locator('#st-storage').click()
                 expect(page.locator('#storage-archive')).to_have_value('34')
                 expect(page.locator('#storage-save')).to_be_enabled()
+                expect(page.locator('#policy-drive')).to_be_checked()
+                expect(page.locator('#policy-drive')).to_be_disabled()
+                expect(page.locator('#policy-sentry')).to_be_checked()
+                expect(page.locator('#policy-saved')).to_be_checked()
+                expect(page.locator('#policy-recent')).not_to_be_checked()
                 expect(page.locator('.storage-summary')).to_contain_text('可分配总量 120.0 GiB')
                 expect(page.locator('#storage-budget')).to_have_text('未分配余额 8.0 GiB')
                 page.locator('#storage-drive').fill('20')
@@ -123,9 +128,15 @@ def main(chrome, output):
                 page.set_viewport_size({'width': 1024, 'height': 1100})
                 page.locator('#storage-archive').fill('36')
                 page.locator('#storage-drive').fill('14')
+                page.locator('#policy-sentry').uncheck()
+                page.locator('#policy-recent').check()
                 page.locator('#storage-save').click()
                 expect(page.locator('#storage-msg')).to_have_text('归档设置已保存')
-                assert json.loads((root / 'storage.json').read_text())['drive_gib'] == 14
+                saved_json = json.loads((root / 'storage.json').read_text())
+                assert saved_json['drive_gib'] == 14
+                assert saved_json['archive_sentry'] is False and saved_json['archive_recent'] is True
+                expect(page.locator('#policy-drive')).to_be_disabled()
+                expect(page.locator('#policy-drive')).to_be_checked()
                 page.locator('#storage-drive').fill('40')
                 page.locator('#storage-save').click()
                 expect(page.locator('#storage-msg')).to_contain_text('不能超过归档总容量')

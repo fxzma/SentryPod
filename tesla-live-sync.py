@@ -68,9 +68,11 @@ RECENT_FAST_AFTER = 8
 RECENT_STABLE_SECONDS = 3
 RECENT_DIRECT_STABLE_SECONDS = 1
 RECENT_CAMERAS = ("front", "back", "left_repeater", "right_repeater")
-# Mode B (默认): RecentClips 由查看器零拷贝直读镜像, 不再重复拷贝到归档区;
-# 设为 1 可恢复旧模式 (同时拷贝 RecentClips 到归档区)。
+# 各类录像归档策略 (由 storage.json 实时控制; 行车记录 DriveClips 由查看器强制保留)
+ARCHIVE_SENTRY = True
+ARCHIVE_SAVED = True
 ARCHIVE_RECENT = os.environ.get("TSF_ARCHIVE_RECENT", "0") == "1"
+_LAST_POLICY = None
 LIVE_READY_SOCKET = "/root/.tesla-live-ready.sock"
 # 与网页 U盘管理 / 定时归档 / U盘自愈共用的跨进程锁 (那边持排他, 这里持共享)
 USB_LOCK = os.environ.get("TSF_USB_LOCK", "/tmp/tsf-usb.lock")
@@ -82,9 +84,24 @@ FREE_MIN_MB = int(os.environ.get("TSF_FREE_MIN_MB", "4096"))
 
 
 def refresh_storage_settings():
-    global FREE_MIN_MB
+    global FREE_MIN_MB, ARCHIVE_SENTRY, ARCHIVE_SAVED, ARCHIVE_RECENT, _LAST_POLICY
     try:
         FREE_MIN_MB = int(storage_allocation.load()['free_min_gib'] * 1024)
+    except (OSError, ValueError, TypeError):
+        pass
+    try:
+        policy = storage_allocation.load_policy()
+        ARCHIVE_SENTRY = policy['archive_sentry']
+        ARCHIVE_SAVED = policy['archive_saved']
+        ARCHIVE_RECENT = policy['archive_recent']
+        cur = (ARCHIVE_SENTRY, ARCHIVE_SAVED, ARCHIVE_RECENT)
+        if _LAST_POLICY is not None and cur != _LAST_POLICY:
+            log("归档策略已更新: 哨兵=%s 手动保存=%s 最近1小时=%s" % (
+                "归档" if ARCHIVE_SENTRY else "直读镜像",
+                "归档" if ARCHIVE_SAVED else "直读镜像",
+                "归档" if ARCHIVE_RECENT else "直读镜像",
+            ))
+        _LAST_POLICY = cur
     except (OSError, ValueError, TypeError):
         pass
 
@@ -691,7 +708,12 @@ def do_sync(exfat, state, quiet=False, cats=CATS, recent=None):
     if recent_check:
         observed = time.monotonic()
         recent.observe(exfat, cur, observed)
-    copy_cats = cats if ARCHIVE_RECENT else tuple(c for c in cats if c != "RecentClips")
+    policy_map = {
+        "SentryClips": ARCHIVE_SENTRY,
+        "SavedClips": ARCHIVE_SAVED,
+        "RecentClips": ARCHIVE_RECENT,
+    }
+    copy_cats = tuple(c for c in cats if policy_map.get(c, False))
     pruned = load_pruned()
     # 只收滚动窗口内的 RecentClips: 以车机 U 盘上最新的片段为锚点
     cut = None
@@ -824,8 +846,11 @@ def main():
             exfat.close()
         return 0
 
-    mode_desc = "行车归档" if ARCHIVE_RECENT else "行车直读镜像"
-    log("在线同步启动: %s %d 秒（窗口内 1 秒），事件归档 %d 秒" % (mode_desc, RECENT_INTERVAL, args.interval))
+    log("在线同步启动: 最近1小时=%s(%d秒/窗口1秒)，哨兵=%s，手动保存=%s(%d秒)" % (
+        "归档" if ARCHIVE_RECENT else "直读镜像", RECENT_INTERVAL,
+        "归档" if ARCHIVE_SENTRY else "直读镜像",
+        "归档" if ARCHIVE_SAVED else "直读镜像", args.interval,
+    ))
     monitor = VolumeMonitor(IMG)
     volume_log_at = 0
     lock_miss = 0

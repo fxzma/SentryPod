@@ -34,16 +34,25 @@ class StorageIntegrationTest(unittest.TestCase):
 
     def test_save_updates_limits_and_sync_reads_the_same_file(self):
         body = self.body(archive_gib=36, drive_gib=14, free_min_gib=3)
+        body['policy'] = dict(archive_sentry=False, archive_saved=True, archive_recent=True)
         result = self.viewer.storage_apply(body)
         self.assertTrue(result['ok'])
         self.assertEqual(self.viewer.ARCHIVE_TOTAL_GB, 36)
         self.assertEqual(self.viewer.DRIVE_MAX_GB, 14)
+        self.assertEqual(result['policy'], dict(archive_sentry=False, archive_saved=True, archive_recent=True))
         spec = importlib.util.spec_from_file_location('storage_sync', REPO / 'tesla-live-sync.py')
         sync = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {'fcntl': types.ModuleType('fcntl')} if os.name == 'nt' else {}):
             spec.loader.exec_module(sync)
         sync.refresh_storage_settings()
         self.assertEqual(sync.FREE_MIN_MB, 3072)
+        self.assertFalse(sync.ARCHIVE_SENTRY)
+        self.assertTrue(sync.ARCHIVE_SAVED)
+        self.assertTrue(sync.ARCHIVE_RECENT)
+        with self.assertRaisesRegex(ValueError, '行车记录'):
+            bad = self.body()
+            bad['policy'] = dict(archive_drive=False)
+            self.viewer.storage_apply(bad)
 
     def test_storage_usage_uses_usb_filesystem_and_keeps_unknown_usage_unknown(self):
         for amount in (3 << 30, None):
