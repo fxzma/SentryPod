@@ -162,6 +162,26 @@ def main(CHROME, FFMPEG, ROOT):
                             assert (min(rect['right'],other['right'])-max(rect['left'],other['left'])<=1 or
                                     min(rect['bottom'],other['bottom'])-max(rect['top'],other['top'])<=1),(width,rect,other)
                     page.screenshot(path=str(ROOT/f'local-home-{width}.png'))
+                    if width in (320, 375, 390, 430, 1440):
+                        card_check = page.locator('#grid .card').first.evaluate('''card => {
+                            const sz = card.querySelector('.record-size');
+                            const th = card.querySelector('.thumb');
+                            const meta = card.querySelector('.meta');
+                            const play = card.querySelector('.record-play');
+                            if (!sz || !th || !meta || !play) return {ok:false, reason:'missing'};
+                            const cs = getComputedStyle(sz);
+                            const rSz = sz.getBoundingClientRect(), rTh = th.getBoundingClientRect(),
+                                  rMeta = meta.getBoundingClientRect(), rCard = card.getBoundingClientRect();
+                            return {
+                                ok: cs.display !== 'none' && rSz.width > 0 && rSz.height > 0 && sz.textContent.trim().length > 0
+                                    && rSz.left >= rTh.right - 1 && rSz.right <= rCard.right + 1
+                                    && (innerWidth > 600 || rSz.top >= rMeta.bottom - 1),
+                                text: sz.textContent.trim(),
+                                width: innerWidth,
+                                cardOverflow: card.scrollWidth > card.clientWidth + 1,
+                            };
+                        }''')
+                        assert card_check['ok'] and not card_check['cardOverflow'], f'Mobile/desktop card size failed at {width}px: {card_check}'
                     report.append(dict(width=width,height=height,header=bounds))
                 page.set_viewport_size(dict(width=381,height=840))
                 for style in ('apple','claude','pixel','default'):
@@ -269,12 +289,18 @@ def main(CHROME, FFMPEG, ROOT):
                     report.append(dict(cat=cat,lock=True,reload=True,unlock=True,cancel=True,delete=True))
                 page.locator('#tabs').get_by_text('最近1小时',exact=True).click()
                 page.locator('#grid .card').first.click()
+                expect(page.locator('#record-lock')).to_be_visible()
+                expect(page.locator('#record-delete')).to_be_visible()
                 expect(page.locator('#record-lock')).to_have_attribute('aria-disabled','true')
                 expect(page.locator('#record-delete')).to_have_attribute('aria-disabled','true')
+                assert page.locator('#record-delete').evaluate('el => getComputedStyle(el).cursor === "not-allowed" && parseFloat(getComputedStyle(el).opacity) < 0.5')
                 rect=page.locator('#record-lock').bounding_box()
                 page.mouse.click(rect['x']+rect['width']/2,rect['y']+rect['height']/2)
                 expect(page.locator('#toast')).to_have_text('循环录像不支持锁定和删除')
                 page.locator('#tab-live').click()
+                expect(page.locator('#record-lock')).to_be_visible()
+                expect(page.locator('#record-delete')).to_be_visible()
+                expect(page.locator('#record-delete')).to_have_attribute('aria-disabled','true')
                 rect=page.locator('#record-delete').bounding_box()
                 page.mouse.click(rect['x']+rect['width']/2,rect['y']+rect['height']/2)
                 expect(page.locator('#toast')).to_have_text('循环录像不支持锁定和删除')

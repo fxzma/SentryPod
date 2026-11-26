@@ -622,17 +622,31 @@ class ImageMediaTest(unittest.TestCase):
         ev = "2026-11-26_08-30-00"
         archive_ev = self.archive / "SentryClips" / ev
         self.assertFalse(archive_ev.exists())
+        listed = self.viewer.list_events("SentryClips")["SentryClips"]
+        self.assertEqual(len(listed), 1)
+        self.assertFalse(listed[0]["in_archive"])
+
+        # Deleting a pure image-only Sentry event is refused (Scheme A) without writing .pruned
+        with self.assertRaisesRegex(ValueError, "该录像为只读 U 盘直读，无法直接删除"):
+            self.viewer.recording_action({
+                "cat": "SentryClips", "event": ev, "action": "delete", "clips": [ev],
+            })
+        self.assertFalse(Path(self.viewer.PRUNED_FILE).exists())
+        self.assertEqual(len(self.viewer.list_events("SentryClips")["SentryClips"]), 1)
 
         # Locking an image-only Sentry event materializes it into archive first
         res = self.viewer.recording_action({
             "cat": "SentryClips", "event": ev, "action": "lock", "locked": True, "clips": [ev],
         })
         self.assertTrue(res["ok"])
+        self.assertTrue(res["in_archive"])
+        self.assertEqual(res["msg"], "已保存到盒子归档并锁定")
         self.assertTrue((archive_ev / "event.json").is_file())
         self.assertEqual(
             (archive_ev / "2026-11-26_08-30-00-front.mp4").read_bytes(),
             payloads[("SentryClips", ev, "2026-11-26_08-30-00-front.mp4")],
         )
+        self.assertTrue(self.viewer.list_events("SentryClips")["SentryClips"][0]["in_archive"])
 
         # Unlock then delete -> removes archive copy AND hides image copy via .pruned
         self.viewer.recording_action({

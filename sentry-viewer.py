@@ -202,7 +202,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.26"
+APP_VERSION = "26.0.27"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -1953,14 +1953,14 @@ body.settings-open { overflow:hidden; }
   .filters select { min-height:44px; width:100%; padding:0 8px; font-size:12px; max-width:none; }
   .filter-reset,#library-retry { min-height:44px; font-size:12px; }
   #grid .dhead { padding:9px 12px; }
-  #grid .card { grid-template-columns:100px minmax(0,1fr) 18px; padding:12px; gap:12px; }
-  #grid .thumb { width:100px; height:66px; }
+  #grid .card { grid-template-columns:100px minmax(0,1fr) 18px; grid-template-rows:auto auto; padding:12px; gap:3px 12px; }
+  #grid .thumb { width:100px; height:66px; grid-column:1; grid-row:1 / span 2; }
   #grid .cnum { display:block; font-size:10px; }
-  #grid .meta { gap:7px; }
-  .record-time { font-size:16px; }
-  .record-reason { font-size:12px; }
-  .record-size { display:none; }
-  .record-play { width:18px; }
+  #grid .meta { gap:3px; grid-column:2; grid-row:1; align-self:end; }
+  .record-time { font-size:16px; line-height:1.2; }
+  .record-reason { font-size:12px; line-height:1.3; }
+  .record-size { display:block; grid-column:2; grid-row:2; align-self:start; font-size:12px; font-variant-numeric:tabular-nums; line-height:1.3; }
+  .record-play { width:18px; grid-column:3; grid-row:1 / span 2; }
   .player .ptop { padding:4px 10px; min-height:48px; gap:8px; }
   .player .ptitle { font-size:12px; }
   .player .pback { font-size:12px; }
@@ -2057,8 +2057,8 @@ body.settings-open { overflow:hidden; }
 .visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .player-actions { display:flex; gap:4px; flex:none; }
 .player-actions button { display:inline-flex; align-items:center; justify-content:center; width:40px; height:36px; padding:0; background:var(--panel); border:1px solid var(--line); border-radius:6px; color:var(--muted); cursor:pointer; }
-.player-actions button:disabled { opacity:.5; cursor:default; }
-.player-actions button[aria-disabled="true"] { opacity:.5; }
+.player-actions button:disabled,
+.player-actions button[aria-disabled="true"] { opacity:.38; background:var(--panel2); color:var(--muted2,var(--muted)); cursor:not-allowed; }
 .player-actions button[aria-pressed="true"] { color:var(--danger); }
 .player-actions .ic { width:20px; height:20px; }
 @media (min-width:1000px) { .app-header { gap:12px; } .app-header h1 { flex-basis:170px; } .app-header .tabs { gap:4px; } }
@@ -3455,7 +3455,7 @@ function showLibrary(ev) {
     button.dataset.event = item.name;
     const dateTime = evTime(item);
     label.textContent = dateTime.replace(/^\d{4}\/\d{2}\/\d{2} /, '');
-    time.textContent = dateTime.slice(0, 10) + ' · ' + (reasonLabel((item.meta || {}).reason) || t(CATS_NAME[libraryCat]));
+    time.textContent = dateTime.slice(0, 10) + ' · ' + (reasonLabel((item.meta || {}).reason) || t(CATS_NAME[libraryCat])) + (item.size ? ' · ' + fmtSize(item.size) : '');
     button.append(label, time);
     button.onclick = () => {
       if (matchMedia('(max-width:999px)').matches) toggleLibrary(false);
@@ -3512,19 +3512,23 @@ let playerRecording = null, recordingBusy = false;
 function updateRecordingActions() {
   const record = playerRecording;
   const available = record && !liveMode && ['SentryClips','SavedClips','DriveClips'].includes(record.cat);
-  const reason = record?.lock_unknown ? '无法读取录像锁定状态' : !available ? '循环录像不支持锁定和删除' : '';
+  const imageOnly = available && record.in_archive === false;
+  const commonReason = record?.lock_unknown ? '无法读取录像锁定状态' : !available ? '循环录像不支持锁定和删除' : '';
+  const lockReason = commonReason;
+  const deleteReason = commonReason || (imageOnly ? '该录像为只读 U 盘直读，无法直接删除' : '');
   const lock = byId('record-lock'), remove = byId('record-delete');
   lock.disabled = recordingBusy || (!record && !liveMode);
   remove.disabled = lock.disabled || !!record?.locked;
-  lock.setAttribute('aria-disabled', String(!!reason || lock.disabled));
-  remove.setAttribute('aria-disabled', String(!!reason || remove.disabled));
-  lock.dataset.reason = remove.dataset.reason = reason;
+  lock.setAttribute('aria-disabled', String(!!lockReason || lock.disabled));
+  remove.setAttribute('aria-disabled', String(!!deleteReason || remove.disabled));
+  lock.dataset.reason = lockReason;
+  remove.dataset.reason = deleteReason;
   lock.setAttribute('aria-pressed', String(!!record?.locked));
-  lock.setAttribute('aria-label', t(record?.locked ? '解锁' : '锁定'));
+  lock.setAttribute('aria-label', t(record?.locked ? '解锁' : (imageOnly ? '保存到盒子归档并锁定' : '锁定')));
   remove.setAttribute('aria-label', t('删除'));
   lock.querySelector('use').setAttribute('href', record?.locked ? '#i-lock' : '#i-unlock');
-  lock.title = reason || (record.locked ? '解除自动清理保护' : '锁定后不参与自动清理');
-  remove.title = reason || (record.locked ? '请先解锁录像' : '删除整条录像的所有视角');
+  lock.title = lockReason || (record.locked ? '解除自动清理保护' : (imageOnly ? '保存到盒子归档并锁定' : '锁定后不参与自动清理'));
+  remove.title = deleteReason || (record.locked ? '请先解锁录像' : '删除整条录像的所有视角');
 }
 async function manageRecording(action) {
   const record = playerRecording, ticket = sessionId;
@@ -3540,7 +3544,17 @@ async function manageRecording(action) {
     const response = await fetch('/api/recording', {method:'POST', headers:{'Content-Type':'application/json','X-TSF-Recording':'1'},
       body:JSON.stringify({cat:record.cat, event:record.name, clips:record.clips, action, locked:!record.locked})});
     const result = await response.json();
-    if (result.ok && action === 'lock') record.locked = result.locked;
+    if (result.ok && action === 'lock') {
+      record.locked = result.locked;
+      if (result.in_archive) {
+        record.in_archive = true;
+        if (ticket === sessionId && curClips.length) {
+          curClips.forEach(g => (g.vids || []).forEach(v => { v.source = 'archive'; }));
+          renderSourceBadge();
+          renderInfo();
+        }
+      }
+    }
     // The request owns the captured recording, even if another recording has since opened.
     if (action === 'delete' && result.done > 0 && ticket === sessionId) closePlayer();
     await refreshLive();
@@ -3562,7 +3576,8 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
   libraryCat = live ? 'RecentClips' : currentCat;
   byId('tpanel').classList.toggle('show', libraryCat !== 'SentryClips');
   resetHud();
-  playerRecording = ev ? {cat:libraryCat, name:ev.name, clips:ev.clips || [ev.name], locked:!!ev.locked, lock_unknown:!!ev.lock_unknown, label:evTime(ev)} : null;
+  const inArchive = ev ? (typeof ev.in_archive === 'boolean' ? ev.in_archive : (ev.videos || []).some(v => v.source !== 'image')) : false;
+  playerRecording = ev ? {cat:libraryCat, name:ev.name, clips:ev.clips || [ev.name], locked:!!ev.locked, lock_unknown:!!ev.lock_unknown, in_archive:inArchive, label:evTime(ev)} : null;
   updateRecordingActions();
   curQ = localStorage.getItem(live ? 'tsfliveq' : 'tsfq3') || (live && localStorage.getItem('tsfq3')) || defaultQuality;
   if (!Q_LIST.some(([q]) => q === curQ)) curQ = defaultQuality;
@@ -3585,6 +3600,10 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
     const groups = await fetchTimeline(libraryCat, clipName || (ev && ev.name), indexRequest.signal);
     if (ticket !== sessionId) return false;
     curClips = groups;
+    if (playerRecording && playerRecording.in_archive === false && curClips.some(g => (g.vids || []).some(v => v.source === 'archive'))) {
+      playerRecording.in_archive = true;
+      updateRecordingActions();
+    }
     if (live) liveRestart();
     if (!curClips.length) {
       byId('vgrid').textContent = live ? '等待新录像' : '暂无录像';
@@ -6747,7 +6766,7 @@ def list_events(category=None, event=None, durations=False, trips=False):
                             meta = json.load(jf)
                     except Exception:
                         meta = {}
-                by_event[name] = {"videos": vids, "size": total, "meta": meta}
+                by_event[name] = {"videos": vids, "size": total, "meta": meta, "in_archive": bool(vids)}
         if cat in image_media.CATS:
             pruned = _pruned_events() if cat in ("SentryClips", "SavedClips") else frozenset()
             img_events = IMAGE_INDEX.list_category(cat, event=event)
@@ -6756,7 +6775,7 @@ def list_events(category=None, event=None, durations=False, trips=False):
                     continue
                 if cat in ("SentryClips", "SavedClips") and ("%s/%s" % (cat, name)) in pruned:
                     continue
-                ev = by_event.setdefault(name, {"videos": {}, "size": 0, "meta": {}})
+                ev = by_event.setdefault(name, {"videos": {}, "size": 0, "meta": {}, "in_archive": False})
                 for f, entry in info["videos"].items():
                     if f in ev["videos"]:
                         continue
@@ -6774,6 +6793,7 @@ def list_events(category=None, event=None, durations=False, trips=False):
             ev = by_event[name]
             vids = [ev["videos"][f] for f in sorted(ev["videos"])]
             events.append({"name": name, "videos": vids, "size": ev["size"], "meta": ev["meta"],
+                           "in_archive": bool(ev.get("in_archive")),
                            "locked": cat + "/" + name in locks, "lock_unknown": lock_unknown})
         if cat == "DriveClips" and trips:
             summaries = []
@@ -6783,6 +6803,7 @@ def list_events(category=None, event=None, durations=False, trips=False):
                                   "videos": [video for member in members for video in member["videos"]],
                                   "size": sum(member["size"] for member in members),
                                   "clips": [member["name"] for member in members],
+                                  "in_archive": any(member.get("in_archive") for member in members),
                                   "locked": any(member["locked"] for member in members),
                                   "lock_unknown": lock_unknown,
                                   "end": group["end"].strftime("%Y-%m-%d_%H-%M-%S") if group["end"] else ""})
@@ -7598,10 +7619,18 @@ def recording_action(body):
             raise ValueError("录像路径无效")
         keys = {cat + '/' + item for item in names}
         locks = recording_locks()
+        def _has_archive_video(path):
+            try:
+                return os.path.isdir(path) and any(f.lower().endswith(".mp4") for f in os.listdir(path))
+            except OSError:
+                return False
+
         if action == "lock":
             locked = body.get("locked")
             if not isinstance(locked, bool):
                 raise ValueError("锁定参数错误")
+            was_in_archive = any(_has_archive_video(path) for path in paths)
+            copied_from_image = False
             if locked and cat in ("SentryClips", "SavedClips"):
                 # 锁定仍在镜像中未归档的事件时, 先落盘到归档区确保不被车机循环覆盖
                 for item in names:
@@ -7612,15 +7641,20 @@ def recording_action(body):
                         dest = os.path.join(evdir, fname)
                         if not os.path.isfile(dest):
                             IMAGE_INDEX.copy_to_file(entry, dest)
+                            copied_from_image = True
                     if meta_entry is not None:
                         mdest = os.path.join(evdir, "event.json")
                         if not os.path.isfile(mdest):
                             IMAGE_INDEX.copy_to_file(meta_entry, mdest)
             locks = locks | keys if locked else locks - keys
             storage_allocation.save(sorted(locks), os.path.join(ARCHIVE, ".recording-locks.json"))
-            return dict(ok=True, locked=locked, msg="已锁定" if locked else "已解锁")
+            in_archive = was_in_archive or copied_from_image or any(_has_archive_video(path) for path in paths)
+            msg = "已保存到盒子归档并锁定" if (locked and not was_in_archive and copied_from_image) else ("已锁定" if locked else "已解锁")
+            return dict(ok=True, locked=locked, in_archive=in_archive, msg=msg)
         if locks & keys:
             raise ValueError("请先解锁录像")
+        if not any(_has_archive_video(path) for path in paths):
+            raise ValueError("该录像为只读 U 盘直读，无法直接删除")
         # The synchronizer reads tombstones inside its shared USB lock. Taking
         # the exclusive lock prevents an in-flight copy from reviving deletion.
         with usb_lock:
