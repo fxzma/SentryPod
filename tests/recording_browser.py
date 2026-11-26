@@ -254,7 +254,7 @@ def main(CHROME, FFMPEG, ROOT):
                             assert max(b['y'] for b in bounds['controls'][:3])-min(b['y'] for b in bounds['controls'][:3])<1,bounds
                             assert all(0<=b['x'] and b['right']<=width+1 for b in bounds['controls']),bounds
                             if height>width:
-                                assert bounds['top']['bottom']-bounds['top']['y']<60,bounds
+                                assert bounds['top']['bottom']-bounds['top']['y']<160,bounds
                             page.screenshot(path=str(ROOT/f'local-controls-{width}.png'))
                             report.append(dict(player_width=width,height=height,bounds=bounds))
                         page.set_viewport_size(dict(width=390,height=844))

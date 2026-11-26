@@ -202,7 +202,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.28"
+APP_VERSION = "26.0.29"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -1000,7 +1000,8 @@ html[data-style="pixel"][data-theme="light"], html[data-theme="light"] .stylepic
   --pxshadow:#1a1c2c; --pxhi:#ffec27; --pxink:#1a1c2c; --pxdot:#dfe1ea;
   --amberbg:rgba(255,236,39,.42); --amber:#7a5f00; --amberb:#5c4700; --amberline:#c2a000;
 }
-html { background-color:var(--bg); overflow-y:scroll; scrollbar-gutter:stable; }
+html { background-color:var(--bg); overflow-y:auto; scrollbar-gutter:stable; }
+html.overlay-open { overflow:hidden; scrollbar-gutter:stable; }
 </style>"""
 
 
@@ -1047,7 +1048,8 @@ body { background:var(--bg); color:var(--text); font-family:-apple-system,"Segoe
   transition:background .25s,color .25s; }
 /* 内联 SVG 图标: 尺寸跟字号走 (1em), 颜色吃 currentColor, 所以深浅色/四套风格都不用单独改 */
 .ic { width:1.15em; height:1.15em; flex:0 0 auto; fill:none; stroke:currentColor; stroke-width:1.85;
-  stroke-linecap:round; stroke-linejoin:round; vertical-align:-.15em; }
+  stroke-linecap:round; stroke-linejoin:round; vertical-align:-.15em; pointer-events:none; }
+button svg { pointer-events:none; }
 header h1 .ic { width:22px; height:22px; margin-right:6px; color:var(--accent); }
 /* 标题栏图标: 圆形头像, 尺寸固定不随字号走 (换图后不用改样式) */
 header h1 .blogo { width:34px; height:34px; border-radius:50%; flex:0 0 auto; object-fit:cover;
@@ -1160,12 +1162,6 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
   .chip { padding:8px 12px; }
   /* 播放器手机端紧凑化: 面板/卡片占高更小, 视频尽量多露 */
   .pscroll { padding:2px 8px 10px; gap:8px; }
-  .tpanel { padding:10px 12px 8px; }
-  .tp-spd { font-size:26px; }
-  .tp-gear { width:22px; height:22px; font-size:12px; }
-  .tp-sig svg { width:20px; height:20px; }
-  .tp-c { width:28px; height:28px; } .tp-c.st svg { width:16px; height:16px; }
-  .tp-badge { height:25px; font-size:11px; padding:0 8px 0 6px; } .tp-badge svg { width:13px; height:13px; }
   .infocard { padding:10px 12px 8px; }
   .ptop { padding:6px 10px; }
   /* 底部控制栏: 手机宽度紧张, 全面紧凑化 */
@@ -1210,58 +1206,70 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .pscroll { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:2px 14px 14px; display:flex; flex-direction:column; gap:12px; }
 .pscroll > * { flex:0 0 auto; }
 .vwrap { position:relative; border-radius:14px; overflow:hidden; max-width:980px; width:100%; margin:0 auto; background:var(--stage); }
-/* 行车遥测面板 (视频上方, Tesla App 样式, 不遮挡画面) */
-.tpanel { display:none; position:relative; box-sizing:border-box; height:56px; align-items:center; gap:10px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:3px 10px; max-width:1200px; width:100%; margin:0 auto; }
-.tpanel.show { display:grid; grid-template-columns:auto auto auto auto auto auto 1fr auto; }
-.tp-tr { display:flex; align-items:center; gap:5px; }
-/* 转向灯: 矢量箭头(圆角方块底 + 白色箭头), 不用 ⬅➡ emoji —— emoji 是彩色字形,
-   不认 CSS color, 点亮时颜色不会变, 看起来永远像"静止的图标" */
-.tp-sig { display:inline-flex; align-items:center; color:var(--muted2); line-height:1; opacity:.5; }
-.tp-sig svg { width:23px; height:23px; display:block; }
-.tp-sig.on { color:#f59e0b; opacity:1; animation:tpBlink 1.15s steps(1,end) infinite; }
-@keyframes tpBlink { 0%, 52% { opacity:1 } 53%, 100% { opacity:.18 } }
+/* 行车遥测分段仪表条 (方案 A1: 与镜头切换条同高 34px, 仅状态激活时着色) */
+.tpanel { display:none; position:relative; box-sizing:border-box; align-items:center; gap:8px; }
+.tpanel.show { display:inline-flex; }
+.tp-strip { display:inline-flex; align-items:stretch; height:34px; min-width:0; background:var(--panel2); border:1px solid var(--line); border-radius:6px; overflow:hidden; flex:0 1 auto; }
+.tp-seg { position:relative; display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:0 9px; color:var(--muted); font-size:12px; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; flex:none; transition:background-color .15s,color .15s; }
+.tp-seg + .tp-seg { border-left:1px solid var(--line); }
+.tp-seg-speed { gap:6px; padding:0 9px 0 8px; }
+.tp-speed-group { display:inline-flex; align-items:baseline; gap:2px; }
+.tp-spd { display:inline-block; width:30px; text-align:right; font-size:16px; font-weight:700; color:var(--text); line-height:1; font-variant-numeric:tabular-nums; flex:none; }
+.tp-unit { font-size:10.5px; color:var(--muted); font-weight:500; }
+.tp-gear { width:20px; height:20px; border-radius:5px; font-size:11px; font-weight:700; line-height:1; display:inline-flex; align-items:center; justify-content:center; background:var(--panel); color:var(--muted); border:1px solid var(--line); flex:none; }
+.tp-gear.gear-d { background:rgba(16,185,129,.14); color:#0f7651; border-color:rgba(16,185,129,.3); }
+.tp-gear.gear-r { background:rgba(245,158,11,.15); color:#b45309; border-color:rgba(245,158,11,.32); }
+html[data-theme="dark"] .tp-gear.gear-d { background:rgba(52,211,153,.16); color:#6ee7b7; border-color:rgba(52,211,153,.32); }
+html[data-theme="dark"] .tp-gear.gear-r { background:rgba(251,191,36,.16); color:#fcd34d; border-color:rgba(251,191,36,.34); }
+.tp-tr { gap:2px; padding:0 6px; }
+.tp-sig { display:inline-flex; align-items:center; justify-content:center; width:20px; height:22px; border-radius:4px; color:var(--muted2); opacity:.42; line-height:1; }
+.tp-sig svg { width:16px; height:16px; display:block; }
+.tp-sig.on { color:#d97706; background:rgba(245,158,11,.15); opacity:1; animation:tpBlink 1.15s steps(1,end) infinite; }
+html[data-theme="dark"] .tp-sig.on { color:#fbbf24; background:rgba(245,158,11,.2); }
+@keyframes tpBlink { 0%, 52% { opacity:1 } 53%, 100% { opacity:.22 } }
 @media (prefers-reduced-motion: reduce) { .tp-sig.on { animation:none } }
-.tp-gear { background:#34c759; color:#fff; font-weight:800; font-size:12px; width:25px; height:25px;
-  border-radius:50%; display:inline-flex; align-items:center; justify-content:center; }
-.tp-gear.idle { background:var(--panel2); color:var(--muted); }
-.tp-speed-group { display:flex; align-items:baseline; gap:4px; }
-.tp-spd { display:inline-block; min-width:3ch; text-align:right; font-size:22px; font-weight:800; color:var(--text); line-height:1.1; font-variant-numeric:tabular-nums; }
-.tp-unit { font-size:11px; color:var(--muted); font-weight:600; }
-.tp-c { width:50px; height:34px; border-radius:17px; display:inline-flex; align-items:center; gap:3px;
-  justify-content:center; font-size:11.5px; font-weight:700; flex:none; }
-.tp-c.t { background:var(--panel2); color:var(--text); font-size:15px; }
-.tp-badge { display:inline-flex; align-items:center; gap:4px; height:28px; padding:0 7px;
-  border-radius:15px; font-size:12.5px; font-weight:700; font-variant-numeric:tabular-nums; flex:none; }
-.tp-badge svg { width:16px; height:16px; flex:none; }
-#tp-thr-n { display:inline-block; width:4ch; text-align:right; }
-#tp-brk-n { display:inline-block; min-width:2em; text-align:center; }
-#tp-sig-n { display:inline-block; width:1em; text-align:center; }
-.tp-badge.thr { background:#1f7ae0; color:#fff; }
-.tp-badge.thr.idle { background:var(--panel2); color:var(--muted); }
-.tp-badge.brk { background:var(--panel2); color:var(--muted); }
-.tp-badge.brk.on { background:#ff453a; color:#fff; box-shadow:0 0 9px #ff453a66; }
-.tp-c.st { background:var(--panel2); color:var(--muted); }
-.tp-c.st svg { width:20px; height:20px; flex:none; transition:transform .18s ease-out; }
-.tp-c.st b { min-width:2ch; font-size:9px; text-align:center; }
-/* 自动驾驶状态直接挂在方向盘这颗图标上 (AP/EAP/FSD 共用):
-   启动时蓝色 (与车机上 AP 图标同色), 未启动时灰底, 不再额外占一个 "AP" 徽标 */
-.tp-c.st.ap-on { background:linear-gradient(135deg,#2f7cf6,#1d5fd0); color:#fff;
-  box-shadow:0 0 10px #2f7cf655; }
-.tp-fold { display:block; min-height:36px; background:var(--panel2); border:1px solid var(--line); border-radius:6px; color:var(--text);
-  grid-column:8; font-size:12px; cursor:pointer; padding:6px 9px; }
-.tp-rows { border-top:1px solid var(--line); margin-top:2px; padding-top:8px; display:grid;
-  grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:2px 20px; }
-.tp-rows div { color:var(--text); font-size:13px; padding:3px 0; font-variant-numeric:tabular-nums; }
-.tp-rows .k { color:var(--muted); margin-right:9px; }
-.tp-rows .v-nowrap { white-space:nowrap; }
-.tp-details-shade { display:none; position:fixed; inset:0; z-index:10020; background:#0009; }
-.tp-details-shade.open { display:block; }
-.tp-details { position:fixed; z-index:10021; display:none; left:50%; top:50%; transform:translate(-50%,-50%); width:min(560px,calc(100vw - 32px)); max-height:min(70vh,520px); overflow:auto; box-sizing:border-box; padding:18px; border:1px solid var(--line); border-radius:12px; background:var(--panel); box-shadow:0 18px 55px #0008; }
-.tp-details.open { display:block; }
-.tp-details-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
-.tp-details-head h2 { margin:0; font-size:16px; }
-.tp-details-close { min-height:36px; padding:0 10px; border:1px solid var(--line); border-radius:6px; background:var(--panel2); color:var(--text); cursor:pointer; }
-.tp-details .tp-rows { margin:0; }
+.tp-badge { height:auto; border-radius:0; background:transparent; color:var(--muted); gap:4px; }
+.tp-badge svg { width:15px; height:15px; flex:none; }
+.tp-badge.brk { padding:0 9px; }
+.tp-badge.brk.on { background:rgba(239,68,68,.14); color:#dc2626; }
+html[data-theme="dark"] .tp-badge.brk.on { background:rgba(255,69,58,.22); color:#ff7b72; }
+.tp-badge.thr { padding:0 9px; overflow:hidden; }
+.tp-badge.thr::after { content:""; position:absolute; left:0; bottom:0; height:2px; width:var(--thr-pct,0%); background:var(--blue); opacity:0; transition:width .12s linear,opacity .15s; pointer-events:none; }
+.tp-badge.thr.active { background:rgba(31,122,224,.11); color:#1560bd; }
+html[data-theme="dark"] .tp-badge.thr.active { background:rgba(87,153,207,.18); color:#7cc0ff; }
+.tp-badge.thr.active::after { opacity:1; }
+#tp-thr-n { display:inline-block; width:34px; text-align:right; font-size:12px; font-weight:600; flex:none; }
+.tp-c.st { width:auto; height:auto; border-radius:0; background:transparent; color:var(--muted); padding:0 9px; gap:4px; }
+.tp-c.st svg { width:16px; height:16px; flex:none; transition:transform .18s ease-out; }
+.tp-c.st b { display:none; font-size:11px; font-weight:700; letter-spacing:.02em; }
+.tp-c.st.ap-on { background:rgba(37,99,235,.13); color:#1d4ed8; }
+html[data-theme="dark"] .tp-c.st.ap-on { background:rgba(59,130,246,.22); color:#93c5fd; }
+.tp-c.st.ap-on b { display:inline; }
+.tp-fold { display:inline-flex; align-items:center; justify-content:center; gap:5px; height:34px; min-height:34px; padding:0 10px; background:var(--panel); border:1px solid var(--line); border-radius:6px; color:var(--text); font-size:12.5px; font-weight:500; cursor:pointer; white-space:nowrap; flex:none; transition:background-color .15s,border-color .15s,color .15s; }
+.tp-fold:hover { border-color:var(--muted2); }
+.tp-fold .ic { width:14px; height:14px; color:var(--muted); }
+.tp-fold.on { background:var(--selected); border-color:var(--accent); color:var(--accent-text); }
+.tp-fold.on .ic { color:var(--accent-text); }
+/* 右侧可收起详情侧栏 (方案 B1: 桌面端与左侧列表对称, 不遮挡视频; 窄屏回退底部抽屉) */
+.tp-details-shade { display:none; }
+.tp-details.inspector { display:none; flex-direction:column; width:clamp(244px,19vw,276px); flex:none; background:var(--panel); border-left:1px solid var(--line); min-height:0; overflow:hidden; }
+.tp-details.inspector.open { display:flex; }
+.tp-details-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 10px 0 14px; min-height:52px; border-bottom:1px solid var(--line); flex:none; box-sizing:border-box; }
+.ins-tabs { display:flex; align-items:stretch; gap:14px; align-self:stretch; }
+.ins-tab { display:inline-flex; align-items:center; padding:0 2px; border:0; border-bottom:2.5px solid transparent; background:transparent; color:var(--muted); font-size:13.5px; font-weight:500; cursor:pointer; white-space:nowrap; transition:color .15s,border-color .15s; }
+.ins-tab:hover { color:var(--text); }
+.ins-tab.on { color:var(--accent-text); border-bottom-color:var(--accent); font-weight:600; }
+.tp-details-close { display:inline-flex; align-items:center; justify-content:center; width:30px; height:30px; min-height:30px; padding:0; border:1px solid transparent; border-radius:6px; background:transparent; color:var(--muted); font-size:15px; cursor:pointer; flex:none; }
+.tp-details-close:hover { background:var(--panel2); color:var(--text); border-color:var(--line); }
+.ins-body { flex:1; min-height:0; overflow-y:auto; padding:6px 14px 18px; }
+.ins-pane { display:none; }
+.ins-pane.on { display:block; }
+.tp-details .tp-rows, .tp-details .ic-rows { display:flex; flex-direction:column; gap:0; border-top:0; margin:0; padding:0; }
+.tp-details .tp-rows > div, .tp-details .ic-rows > div { display:flex; align-items:baseline; justify-content:space-between; gap:12px; padding:7px 0; border-bottom:1px solid var(--line); font-size:12.5px; line-height:1.45; color:var(--text); font-variant-numeric:tabular-nums; }
+.tp-details .tp-rows > div:last-child, .tp-details .ic-rows > div:last-child { border-bottom:0; }
+.tp-details .tp-rows .k, .tp-details .ic-rows .ick { color:var(--muted); margin:0; flex:0 0 auto; min-width:0; white-space:nowrap; font-size:12px; }
+.tp-details .tp-rows .v, .tp-details .ic-rows .icv { color:var(--text); text-align:right; font-weight:500; min-width:0; word-break:keep-all; overflow-wrap:anywhere; }
+.tp-details .tp-rows .v-nowrap .v { white-space:nowrap; }
 .vgrid { display:grid; gap:3px; background:var(--stage); }
 .vcell { position:relative; overflow:hidden; background:var(--stage); cursor:zoom-in; aspect-ratio:16/9; }
 .vcell.focused { grid-column:1/-1; grid-row:1/-1; cursor:zoom-out; }
@@ -1667,7 +1675,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
 body.watching { overflow:hidden; }
 .player [hidden] { display:none !important; }
 .player { --stage:#101215; --play-accent:#5799cf; }
-.watch-main { flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; }
+.watch-main { flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; container-type:inline-size; container-name:watch; }
 .watch-list { display:none; }
 .player .ptop { min-height:52px; padding:4px clamp(12px,3vw,32px); border-bottom:1px solid var(--line); }
 .player .ptitle { color:var(--text); font-size:14px; font-weight:600; }
@@ -1688,7 +1696,7 @@ body.watching { overflow:hidden; }
 .player .cambar { order:1; justify-content:flex-start; flex-wrap:nowrap; overflow-x:auto; padding:2px 0; }
 .player .cambar button { white-space:nowrap; border-radius:6px; padding:7px 13px; min-height:38px; }
 .player .cambar button.on { background:var(--text); color:var(--bg); border-color:var(--text); }
-.transport { order:2; width:100%; max-width:980px; margin:0 auto; padding:8px 0 12px; border-bottom:1px solid var(--line); }
+.transport { order:2; width:100%; max-width:980px; margin:0 auto; padding:6px 0 4px; }
 .clockline,.playtools,.watch-live { display:flex; align-items:center; gap:10px; }
 .clockline { font-variant-numeric:tabular-nums; }
 .clockline output { font:600 20px/1.2 ui-monospace,Consolas,monospace; }
@@ -1729,10 +1737,10 @@ body.watching { overflow:hidden; }
 html[data-theme="dark"] .src-badge.img { color:#5ecbe8; background:rgba(8,127,161,.22); border-color:rgba(94,203,232,.35); }
 html[data-theme="dark"] .src-badge.arc { color:#67d5b5; background:rgba(35,137,110,.22); border-color:rgba(103,213,181,.35); }
 html[data-theme="dark"] .src-badge.mix { color:#f0c45d; background:rgba(204,155,34,.22); border-color:rgba(240,196,93,.35); }
-.player .tpanel { order:-1; box-shadow:none; border-radius:6px; }
+.player .tpanel { order:0; box-shadow:none; }
 .player .infocard { order:4; border:0; padding:0; border-radius:0; background:transparent; box-shadow:none; }
 .player .ic-fold { margin:0; font-size:13px; }
-.tp-details .ic-rows { display:block; margin-top:4px; border-top:1px solid var(--line); padding-top:8px; }
+.player .ic-fold.on { color:var(--accent-text); font-weight:600; }
 .transport .clipbar { margin-top:10px; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; padding:0 12px 2px 0; }
 .transport .clipbar::-webkit-scrollbar { display:none; }
 .transport .clipbar button { flex:0 0 auto; padding:6px 10px; font-size:12px; border-radius:6px; background:var(--panel); border:1px solid var(--line); color:var(--muted); }
@@ -1748,6 +1756,8 @@ html[data-theme="dark"] .src-badge.mix { color:#f0c45d; background:rgba(204,155,
   #watch-items button.selected { background:var(--panel2); border-left-color:var(--play-accent); }
 }
 :root:fullscreen .player .watch-list,.player.expanded .watch-list { display:none; }
+:root:fullscreen .player .inspector,.player.expanded .inspector,
+:root:fullscreen .player .tp-details-shade,.player.expanded .tp-details-shade { display:none; }
 :root:fullscreen .player :is(.tpanel,.infocard) { display:none; }
 :root:fullscreen .player .vwrap,.player.expanded .vwrap { max-width:none; }
 .player .startmask { width:100%; border:0; }
@@ -1788,7 +1798,7 @@ body.settings-open .app-header .tab.active { color:var(--text); border-bottom-co
 .app-header #gear[aria-expanded="true"] { color:var(--accent-text); border-bottom:3px solid var(--accent); }
 .app-header .ic { width:19px; height:19px; }
 .library-page { max-width:1440px; margin:auto; padding:26px 32px 40px; }
-body.watching .library-page,body.settings-open .library-page { visibility:hidden; }
+body.watching .library-page,body.settings-open .library-page { display:none; }
 .storwrap { max-width:none; margin:0 0 28px; padding:0; }
 .storcard { display:flex; flex-wrap:wrap; align-items:center; gap:24px; padding:14px 48px 14px 20px; border-radius:8px; background:var(--selected); border:1px solid var(--line); box-shadow:none; }
 .storcard #live { display:inline-flex!important; order:0; margin:0; flex-shrink:0; }
@@ -1822,18 +1832,22 @@ body.watching .library-page,body.settings-open .library-page { visibility:hidden
 .record-reason,.record-size,.record-location { color:var(--muted); }
 .record-play { color:var(--accent); fill:none; stroke:currentColor; width:22px; }
 .player { top:var(--overlay-top); height:calc(100% - var(--overlay-top)); --play-accent:var(--accent); background:var(--bg); }
-.player .ptop { min-height:54px; padding:4px 24px; gap:12px; background:var(--panel); }
-.player .ptitle { text-align:left; font-size:16px; }
-.player .pback { color:var(--muted); font-size:14px; min-height:40px; }
-.player .pscroll { padding:16px 24px max(18px,env(safe-area-inset-bottom)); gap:12px; }
-.player .vwrap,.player .transport,.player .tpanel,.player .infocard,.player .cambar { max-width:1200px; width:100%; margin-inline:auto; }
+.player .ptop { min-height:52px; padding:6px 18px; gap:10px; background:var(--panel); flex-wrap:nowrap; box-sizing:border-box; }
+.player .ptop .ptop-right { margin-left:auto; display:inline-flex; align-items:center; gap:8px; flex:none; }
+.player .ptop .pdl { margin-left:0; }
+.player .ptitle { display:none; text-align:left; font-size:16px; }
+.player .pback { color:var(--muted); font-size:14px; min-height:36px; flex:none; }
+.player .pscroll { padding:10px 24px max(12px,env(safe-area-inset-bottom)); gap:8px; }
+.player .vwrap,.player .transport,.player .infocard { max-width:1200px; width:100%; margin-inline:auto; }
 .player .vwrap { border-radius:6px; flex:none; }
-.player .cambar { order:-2; gap:0; padding:0; overflow:visible; }
-.player .cambar button { border:1px solid var(--line); border-radius:0; margin-left:-1px; min-height:36px; min-width:76px; padding:4px 14px; text-align:center; background:var(--panel); color:var(--text); }
+.player .cambar { order:0; width:auto; max-width:none; margin:0; gap:0; padding:0; overflow:visible; flex:0 0 auto; }
+.player .cambar button { border:1px solid var(--line); border-radius:0; margin-left:-1px; min-height:34px; height:34px; min-width:56px; padding:0 10px; text-align:center; background:var(--panel); color:var(--text); font-size:13px; }
 .player .cambar button:first-child { border-radius:6px 0 0 6px; margin-left:0; }
 .player .cambar button:last-child { border-radius:0 6px 6px 0; }
 .player .cambar button.on { color:var(--accent-text); background:var(--selected); border-color:var(--accent); z-index:1; }
-.player .transport { padding:0 0 12px; }
+.player .ptop .tpanel { order:0; width:auto; max-width:none; margin:0; flex:0 1 auto; min-width:0; height:34px; padding:0; border:0; border-radius:0; background:transparent; gap:8px; }
+.player .ptop .tpanel.show { display:inline-flex; align-items:center; }
+.player .transport { padding:0 0 4px; }
 .clockline output { font-size:17px; font-weight:500; font-style:normal; }
 .playtools { grid-template-columns:minmax(0,1fr) auto auto; gap:12px; align-items:center; }
 .playtools .shuttle { grid-column:1; grid-row:1; gap:8px; min-width:0; flex-wrap:nowrap; }
@@ -1843,12 +1857,7 @@ body.watching .library-page,body.settings-open .library-page { visibility:hidden
 .shuttle #ppbtn { border-radius:6px; background:var(--accent); color:white; border:0; width:40px; height:36px; }
 .playtools .qsel .qbtn { background:var(--panel); color:var(--accent-text); border:1px solid var(--line); border-radius:6px; }
 .playtools .qmenu { right:0; left:auto; border-radius:6px; }
-.player .tpanel { height:56px; padding:6px 12px; border:1px solid var(--line); border-radius:8px; background:var(--panel); }
-.player .tp-spd { font-size:22px; }
-.player .tp-badge { border-radius:5px; padding:0 7px; font-size:12px; }
-.player .tp-gear { width:25px; height:25px; font-size:12px; }
-.player .tp-fold { padding:6px 9px; }
-.watch-list { width:248px; padding:20px 12px; }
+.watch-list { width:clamp(210px,17vw,248px); padding:20px 12px; }
 .watch-list h2 { margin:0 10px 14px; font-size:16px; }
 #watch-items { overflow:auto; }
 #watch-items button { display:grid; gap:8px; width:100%; text-align:start; background:transparent; color:var(--text); border:0; border-left:3px solid transparent; border-bottom:1px solid var(--line); padding:14px 10px; cursor:pointer; }
@@ -1933,6 +1942,36 @@ body.settings-open { overflow:hidden; }
 :is(:root:fullscreen,body:has(.player.expanded)) .app-header > :is(h1,#stat,#tabs,#theme,#gear) { display:none; }
 :is(:root:fullscreen,body:has(.player.expanded)) .system-status { flex:0 1 auto; height:auto; flex-flow:row wrap; align-items:center; justify-content:center; gap:2px 12px; }
 :root:fullscreen,:root:has(.player.expanded) { --overlay-top:var(--status-strip); }
+@container watch (max-width:1080px) {
+  .player .ptop { padding:6px 10px; gap:6px; }
+  .player .list-toggle { width:32px; height:32px; }
+  .player .pback { font-size:13px; padding:4px 2px; }
+  .player .cambar button { min-width:44px; padding:0 7px; font-size:12px; }
+  .tp-seg { padding:0 6px; gap:3px; }
+  .tp-seg-speed { padding:0 6px; gap:4px; }
+  .tp-spd { width:28px; font-size:15px; }
+  .tp-tr { padding:0 4px; gap:1px; }
+  .tp-sig { width:18px; height:20px; }
+  .tp-sig svg { width:15px; height:15px; }
+  #tp-thr-n { width:32px; font-size:11.5px; }
+  .tp-fold { padding:0 8px; font-size:12px; gap:4px; }
+  .player .ptop .ptop-right { gap:5px; }
+  .src-badge { padding:2px 7px; font-size:11.5px; }
+  .player .ptop .pdl { padding:4px 5px; }
+}
+@container watch (max-width:850px) {
+  .player .cambar button { min-width:38px; padding:0 6px; font-size:11.5px; }
+  .tp-fold .ic { display:none; }
+  .tp-fold { padding:0 7px; }
+}
+@container watch (max-width:700px) {
+  .player .ptop { flex-wrap:wrap; row-gap:8px; padding:6px 12px 8px; }
+  .player .ptop .tpanel { order:11; flex:1 0 100%; width:100%; }
+}
+@container watch (max-width:560px) {
+  .player .cambar { order:10; flex:1 0 100%; width:100%; }
+  .player .cambar button { flex:1; min-width:0; }
+}
 @media (max-width:1199px) {
   .app-header { padding-inline:18px; gap:10px; }
   .app-header .tabs { gap:6px; }
@@ -1956,7 +1995,15 @@ body.settings-open { overflow:hidden; }
   .player .watch-list { display:none; }
   .player.library-open .watch-list { display:flex; position:absolute; inset:0 auto 0 0; z-index:6; width:min(300px,80vw); background:var(--panel); border-right:1px solid var(--line); flex-direction:column; }
   .player.library-open .library-shade { display:block; position:absolute; inset:0; z-index:5; background:#0006; border:0; width:100%; }
-  .player .ptop { padding-inline:16px; }
+  .player .ptop { padding-inline:16px; flex-wrap:wrap; row-gap:8px; }
+  .player .ptitle { display:block; }
+  .player .cambar { order:10; flex:1 0 100%; width:100%; }
+  .player .cambar button { flex:1; min-width:0; min-height:36px; height:36px; }
+  .player .ptop .tpanel { order:11; flex:1 0 100%; width:100%; justify-content:space-between; }
+  .tp-details-shade.open { display:block; position:fixed; inset:0; z-index:10020; background:rgba(0,0,0,.48); }
+  .tp-details.inspector.open { position:fixed; left:0; right:0; bottom:0; top:auto; z-index:10021; width:100%; max-height:64vh; border-left:0; border-top:1px solid var(--line); border-radius:14px 14px 0 0; box-shadow:0 -12px 40px rgba(0,0,0,.32); padding-bottom:max(8px,env(safe-area-inset-bottom)); }
+  .tp-details-head { min-height:48px; padding:0 10px 0 16px; }
+  .tp-details-close { width:40px; height:40px; min-height:40px; }
   .player .pscroll { padding-inline:16px; }
   .settings-nav { width:190px; }
   .settings-content { padding:24px; }
@@ -1992,14 +2039,14 @@ body.settings-open { overflow:hidden; }
   .record-reason { font-size:12px; line-height:1.3; }
   .record-size { display:block; grid-column:2; grid-row:2; align-self:start; font-size:12px; font-variant-numeric:tabular-nums; line-height:1.3; }
   .record-play { width:18px; grid-column:3; grid-row:1 / span 2; }
-  .player .ptop { padding:4px 10px; min-height:48px; gap:8px; }
-  .player .ptitle { font-size:12px; }
+  .player .ptop { padding:6px 10px 8px; min-height:48px; gap:6px 8px; flex-wrap:wrap; }
+  .player .ptitle { display:block; font-size:12px; }
   .player .ptitle .ptitle-cat, .player .ptitle .ptitle-yr { display:none; }
   .player.live-mode .player-actions { display:none; }
   .player .pback { font-size:12px; }
   .list-toggle { width:40px; min-width:40px; height:40px; }
-  .player .pscroll { padding:12px 10px max(16px,env(safe-area-inset-bottom)); gap:10px; }
-  .player .cambar button { flex:1; min-width:0; min-height:44px; padding:4px; font-size:12px; }
+  .player .pscroll { padding:10px 10px max(16px,env(safe-area-inset-bottom)); gap:10px; }
+  .player .cambar button { flex:1; min-width:0; min-height:40px; height:40px; padding:4px; font-size:12px; }
   .playtools { gap:4px; }
   .playtools .shuttle { gap:3px; overflow-x:auto; scrollbar-width:none; }
   .playtools .shuttle::-webkit-scrollbar { display:none; }
@@ -2018,21 +2065,22 @@ body.settings-open { overflow:hidden; }
   .player.has-live-bar .playtools .qsel .qbtn { padding:0 4px; font-size:11px; }
   .player.has-live-bar .viewtools #spdbtn { min-width:28px; padding:0 4px; font-size:11px; }
   .player.has-live-bar .viewtools #screenbtn { width:30px; }
-  .player .tpanel { height:76px; padding:1px 7px; gap:1px 5px; grid-template-columns:auto auto auto auto 1fr; grid-template-areas:"speed gear signals signals signals" "brake throttle steer steer details"; }
-  .player .tp-speed-group { grid-area:speed; }
-  .player .tp-gear { grid-area:gear; }
-  .player .tp-tr { grid-area:signals; }
-  .player #tp-brk { grid-area:brake; }
-  .player #tp-thr { grid-area:throttle; }
-  .player #tp-st { grid-area:steer; }
-  .player .tp-fold { grid-area:details; }
-  .player .tp-spd { font-size:20px; }
-  .player .tp-badge { font-size:11px; padding:0 5px; }
-  .player .tp-badge svg { width:14px; height:14px; }
-  .player .tp-c.st { width:50px; height:34px; }
-  .player .tp-fold { min-height:44px; padding:5px 7px; font-size:11px; }
+  .player .ptop .tpanel { height:34px; padding:0; gap:6px; }
+  .tp-strip { height:34px; flex:0 1 auto; overflow-x:auto; scrollbar-width:none; }
+  .tp-strip::-webkit-scrollbar { display:none; }
+  .tp-seg { padding:0 7px; font-size:11.5px; }
+  .tp-seg-speed { padding:0 7px; gap:4px; }
+  .tp-spd { width:27px; font-size:15px; }
+  .tp-unit { font-size:10px; }
+  .tp-gear { width:19px; height:19px; font-size:10.5px; }
+  .tp-tr { padding:0 4px; }
+  .tp-sig { width:18px; height:20px; }
+  .tp-sig svg { width:14px; height:14px; }
+  .tp-badge svg, .tp-c.st svg { width:14px; height:14px; }
+  #tp-thr-n { width:31px; font-size:11px; }
+  .tp-fold { height:32px; min-height:32px; padding:0 8px; font-size:12px; }
+  .tp-fold .ic { display:none; }
   .tp-details-close { min-height:44px; min-width:44px; }
-  .tp-details { left:0; right:0; top:auto; bottom:0; transform:none; width:100%; max-height:70vh; padding:18px 14px max(18px,env(safe-area-inset-bottom)); border-radius:14px 14px 0 0; }
   .settings-nav { width:100%; border:0; box-sizing:border-box; padding:18px 12px; }
   .settings-content { display:none; padding:16px 12px 32px; }
   .panel.settings-detail .settings-nav { display:none; }
@@ -2061,12 +2109,28 @@ body.settings-open { overflow:hidden; }
   .app-header .tab { font-size:11px; padding:0 3px; }
   .app-header #theme,.app-header #gear { order:2; height:48px; }
   .app-header #gear span { display:none; }
+  .player .ptop { min-height:38px; padding:3px 10px; gap:6px; flex-wrap:nowrap; }
+  .player .ptitle { display:none; }
+  .player .cambar { order:0; flex:0 1 auto; width:auto; }
+  .player .cambar button { flex:none; min-height:30px; height:30px; min-width:44px; padding:0 8px; font-size:11.5px; }
+  .player .ptop .tpanel { order:0; flex:0 1 auto; width:auto; height:30px; padding:0; gap:5px; justify-content:flex-start; }
+  .player .ptop .tpanel.show { display:inline-flex; align-items:center; }
+  .tp-strip { height:30px; }
+  .tp-seg { padding:0 6px; font-size:11px; }
+  .tp-seg-speed { padding:0 6px; gap:4px; }
+  .tp-spd { width:26px; font-size:14px; }
+  .tp-unit { font-size:9.5px; }
+  .tp-gear { width:18px; height:18px; font-size:10px; }
+  .tp-tr { padding:0 4px; }
+  .tp-sig { width:17px; height:18px; }
+  .tp-sig svg, .tp-badge svg, .tp-c.st svg { width:13px; height:13px; }
+  #tp-thr-n { width:30px; font-size:10.5px; }
+  .tp-fold { min-height:30px; height:30px; padding:0 7px; font-size:11px; }
+  .tp-fold .ic { display:none; }
   .player .pscroll { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(260px,1fr); padding:6px 10px; gap:6px 12px; }
-  .player .tpanel { grid-column:1; grid-row:1; }
-  .player .vwrap { grid-row:2 / span 4; }
-  .player:not(.has-telemetry) .vwrap { grid-row:1 / span 4; }
-  .player .cambar { grid-row:1; align-self:start; }
-  .player .transport { grid-row:2; }
+  .player .vwrap { grid-column:1; grid-row:1 / span 4; }
+  .player .transport { grid-column:2; grid-row:1; }
+  .player .infocard { grid-column:2; grid-row:2; }
   .playtools { grid-template-columns:1fr auto; gap:6px; }
   .playtools .shuttle { grid-column:1 / -1; gap:3px; }
   .playtools .qsel { grid-column:1; grid-row:2; }
@@ -2080,8 +2144,6 @@ body.settings-open { overflow:hidden; }
   .watch-live { margin-left:6px; padding-left:6px; gap:4px; font-size:11px; }
   .watch-live #lv-back { padding:0 7px; font-size:11px; }
   .watch-live.has-back #lv-status { display:none; }
-  .player .cambar button { padding:3px 8px; min-height:36px; }
-  .player .ptop { min-height:36px; }
 }
 @media (pointer:coarse) {
   .storage-row { grid-template-columns:minmax(0,1fr) 70px 44px; }
@@ -2126,7 +2188,7 @@ body.settings-open { overflow:hidden; }
   .system-readings,.play-traffic { max-width:100%; flex-wrap:wrap; gap:2px 5px; }
   .play-traffic { gap:9px; }
   :is(:root:fullscreen,body:has(.player.expanded)) .app-header { padding-inline:6px; }
-  .player .ptop { flex-wrap:nowrap; }
+  .player .ptop { flex-wrap:wrap; }
   .player .ptitle { min-width:0; }
   .player-actions { gap:4px; margin-left:10px; padding-left:10px; }
   .player-actions button { height:44px; min-height:44px; }
@@ -2273,31 +2335,34 @@ body.settings-open { overflow:hidden; }
     <button class="list-toggle" onclick="toggleLibrary()" aria-label="录像列表" aria-controls="watch-list" aria-expanded="true"><svg class="ic"><use href="#i-folder"/></svg></button>
     <button class="pback" onclick="closePlayer()">‹ 返回</button>
     <span class="ptitle" id="ptitle"></span>
-    <span class="src-badge" id="src-badge" hidden></span>
-    <button class="pdl" onclick="openExport()" title="导出"><svg class="ic"><use href="#i-download"/></svg></button>
+    <div class="cambar" id="cambar" aria-label="摄像头"></div>
+    <div class="tpanel" id="tpanel">
+      <div class="tp-strip">
+        <span class="tp-seg tp-seg-speed">
+          <span class="tp-speed-group"><span class="tp-spd" id="tp-spd">—</span><span class="tp-unit">km/h</span></span>
+          <span class="tp-gear idle" id="tp-gear">—</span>
+        </span>
+        <span class="tp-seg tp-tr">
+          <span class="tp-sig" id="tp-bl" title="左转向灯"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 8.5 12l6 5.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.5 12h8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span>
+          <span class="tp-sig" id="tp-br" title="右转向灯"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6.5 15.5 12l-6 5.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.5 12h-8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span>
+          <span id="tp-sig-n" class="visually-hidden">—</span>
+        </span>
+        <span class="tp-seg tp-badge brk" id="tp-brk" title="刹车"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="7.6"/><circle cx="12" cy="12" r="2.5"/><path d="M17.4 6.6l2.7-2.7"/></svg><b id="tp-brk-n" class="visually-hidden">—</b></span>
+        <span class="tp-seg tp-badge thr idle" id="tp-thr" title="油门"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M9.4 3.6h5.2a1.7 1.7 0 0 1 1.68 1.93l-1.35 12.3a1.8 1.8 0 0 1-1.79 1.6h-2.28a1.8 1.8 0 0 1-1.79-1.6L7.72 5.53A1.7 1.7 0 0 1 9.4 3.6z"/><path d="M8.6 15.1h6.8"/></svg><b id="tp-thr-n">—</b></span>
+        <span class="tp-seg tp-c st" id="tp-st" title="方向盘角度"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.6"/><path d="M3.2 10.5h6M14.8 10.5h6M12 14.6V21"/></svg><b id="tp-ap-n">—</b></span>
+      </div>
+    </div>
+    <div class="ptop-right">
+      <span class="src-badge" id="src-badge" hidden></span>
+      <button class="pdl" onclick="openExport()" title="导出"><svg class="ic"><use href="#i-download"/></svg></button>
+      <button class="tp-fold" id="tp-fold" type="button" aria-controls="tp-details" aria-expanded="false" onclick="toggleTelRows()" title="行车数据与文件信息"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg><span>更多</span></button>
+    </div>
   </div>
   <div class="pscroll">
-    <div class="tpanel" id="tpanel">
-        <span class="tp-speed-group">
-          <span class="tp-spd" id="tp-spd">—</span><span class="tp-unit">km/h</span>
-        </span>
-        <span class="tp-gear" id="tp-gear">—</span>
-        <span class="tp-tr"><span class="tp-sig" id="tp-bl" title="左转向灯"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="0.9" y="0.9" width="22.2" height="22.2" rx="6.2" fill="currentColor"/><path d="M17 12H8.2M12.2 7.3 7.5 12l4.7 4.7" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="tp-sig" id="tp-br" title="右转向灯"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="0.9" y="0.9" width="22.2" height="22.2" rx="6.2" fill="currentColor"/><path d="M7 12h8.8M11.8 7.3 16.5 12l-4.7 4.7" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span id="tp-sig-n">—</span></span>
-        <span class="tp-badge brk" id="tp-brk" title="刹车"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="7.6"/><circle cx="12" cy="12" r="2.5"/><path d="M17.4 6.6l2.7-2.7"/></svg><b id="tp-brk-n">—</b></span>
-        <span class="tp-badge thr" id="tp-thr" title="油门"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M9.4 3.6h5.2a1.7 1.7 0 0 1 1.68 1.93l-1.35 12.3a1.8 1.8 0 0 1-1.79 1.6h-2.28a1.8 1.8 0 0 1-1.79-1.6L7.72 5.53A1.7 1.7 0 0 1 9.4 3.6z"/><path d="M8.6 15.1h6.8"/></svg><b id="tp-thr-n">—</b></span>
-        <span class="tp-c st" id="tp-st" title="方向盘角度"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.6"/><path d="M3.2 10.5h6M14.8 10.5h6M12 14.6V21"/></svg><b id="tp-ap-n">—</b></span>
-        <button class="tp-fold" id="tp-fold" type="button" aria-controls="tp-details" aria-expanded="false" onclick="toggleTelRows()">行车数据</button>
-    </div>
-    <div class="tp-details-shade" id="tp-details-shade" onclick="closeTelDetails()"></div>
-    <section class="tp-details" id="tp-details" role="dialog" aria-modal="true" aria-labelledby="tp-details-title" tabindex="-1">
-      <div class="tp-details-head"><h2 id="tp-details-title">行车数据</h2><button class="tp-details-close" id="tp-details-close" type="button" onclick="closeTelDetails()">关闭</button></div>
-      <div class="tp-rows" id="tp-rows"></div>
-    </section>
     <div class="vwrap">
       <button type="button" class="startmask" id="startmask">▶ 轻触播放</button>
       <div class="vgrid" id="vgrid"></div>
     </div>
-    <div class="cambar" id="cambar" aria-label="摄像头"></div>
     <section class="transport" aria-label="回放控制">
       <div class="clockline"><output id="ptime">--:--:--</output><button id="trigger-marker" hidden>触发时刻</button><span id="track-end"></span></div>
       <div class="timeline"><div id="track-bands" aria-hidden="true"></div><input type="range" id="seek" min="0" max="1" step="0.05" value="0" aria-label="录像时间"></div>
@@ -2317,16 +2382,26 @@ body.settings-open { overflow:hidden; }
       </div>
       <div class="clipbar" id="clipbar" aria-label="录像片段"></div>
     </section>
-    <div class="infocard" id="infocard">
-      <button class="ic-fold" id="ic-fold" type="button" aria-controls="ic-modal" aria-expanded="false" onclick="toggleDetail()">文件信息</button>
+  </div>
+  </div>
+  <div class="tp-details-shade" id="tp-details-shade" onclick="closeTelDetails()"></div>
+  <aside class="tp-details inspector" id="tp-details" aria-label="详情侧栏" tabindex="-1">
+    <div class="tp-details-head">
+      <div class="ins-tabs" role="tablist" aria-label="详情切换">
+        <button type="button" class="ins-tab on" id="ins-tab-tel" role="tab" aria-selected="true" aria-controls="ins-pane-tel" onclick="switchInspector('tel')">行车数据</button>
+        <button type="button" class="ins-tab" id="ins-tab-file" role="tab" aria-selected="false" aria-controls="ins-pane-file" onclick="switchInspector('file')">文件信息</button>
+      </div>
+      <button class="tp-details-close" id="tp-details-close" type="button" aria-label="关闭侧栏" title="关闭" onclick="closeTelDetails()">✕</button>
     </div>
-    <div class="tp-details-shade" id="ic-shade" onclick="closeFileInfo()"></div>
-    <section class="tp-details" id="ic-modal" role="dialog" aria-modal="true" aria-labelledby="ic-modal-title" tabindex="-1">
-      <div class="tp-details-head"><h2 id="ic-modal-title">文件信息</h2><button class="tp-details-close" id="ic-modal-close" type="button" onclick="closeFileInfo()">关闭</button></div>
-      <div class="ic-rows" id="ic-rows"></div>
-    </section>
-  </div>
-  </div>
+    <div class="ins-body">
+      <div class="ins-pane on" id="ins-pane-tel" role="tabpanel" aria-labelledby="ins-tab-tel">
+        <div class="tp-rows" id="tp-rows"></div>
+      </div>
+      <div class="ins-pane" id="ins-pane-file" role="tabpanel" aria-labelledby="ins-tab-file" hidden>
+        <div class="ic-rows" id="ic-rows"></div>
+      </div>
+    </div>
+  </aside>
 </div>
 
 <div class="expp" id="expp">
@@ -2832,22 +2907,43 @@ function camShort(c) {
   const m = {front:'前',back:'后',left_repeater:'左',right_repeater:'右',left_pillar:'左',right_pillar:'右'};
   return m[c] || (camLabel(c) || '画').slice(0, 1);
 }
+let inspectorTab = 'tel';
+function switchInspector(tab) {
+  inspectorTab = tab === 'file' ? 'file' : 'tel';
+  const isTel = inspectorTab === 'tel';
+  const tTab = byId('ins-tab-tel'), fTab = byId('ins-tab-file');
+  const tPane = byId('ins-pane-tel'), fPane = byId('ins-pane-file');
+  if (tTab) { tTab.classList.toggle('on', isTel); tTab.setAttribute('aria-selected', String(isTel)); }
+  if (fTab) { fTab.classList.toggle('on', !isTel); fTab.setAttribute('aria-selected', String(!isTel)); }
+  if (tPane) { tPane.classList.toggle('on', isTel); tPane.hidden = !isTel; }
+  if (fPane) { fPane.classList.toggle('on', !isTel); fPane.hidden = isTel; }
+  const open = byId('tp-details').classList.contains('open');
+  const tpFold = byId('tp-fold'), icFold = byId('ic-fold');
+  if (tpFold) { tpFold.setAttribute('aria-expanded', String(open)); tpFold.classList.toggle('on', open); }
+  if (icFold) { icFold.setAttribute('aria-expanded', String(open && !isTel)); icFold.classList.toggle('on', open && !isTel); }
+  if (isTel && typeof renderTelDetails === 'function') {
+    renderTelDetails(TEL && TEL.frames && TEL.frames.length ? telFrameAt(playbackOffset()) : null, TEL);
+  }
+}
+function openInspector(tab) {
+  const details = byId('tp-details'), player = byId('player');
+  const alreadyOpen = details.classList.contains('open');
+  details.classList.add('open');
+  byId('tp-details-shade').classList.add('open');
+  if (player) player.classList.add('inspector-open');
+  switchInspector(tab);
+  if (!alreadyOpen) {
+    layoutPlayer();
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(layoutPlayer);
+  }
+}
 function toggleDetail() {
-  const modal = byId('ic-modal'), shade = byId('ic-shade'), b = byId('ic-fold');
-  if (modal.classList.contains('open')) { closeFileInfo(); return; }
-  modal.classList.add('open'); shade.classList.add('open');
-  byId('ic-rows').classList.add('open');
-  b.setAttribute('aria-expanded', 'true');
-  byId('ic-modal-close').focus();
+  const details = byId('tp-details');
+  if (details.classList.contains('open') && inspectorTab === 'file') { closeFileInfo(); return; }
+  openInspector('file');
 }
 function closeFileInfo() {
-  const modal = byId('ic-modal'), shade = byId('ic-shade'), b = byId('ic-fold');
-  if (!modal) return;
-  const wasOpen = modal.classList.contains('open');
-  modal.classList.remove('open'); if (shade) shade.classList.remove('open');
-  byId('ic-rows').classList.remove('open');
-  if (b) b.setAttribute('aria-expanded', 'false');
-  if (wasOpen && byId('player').classList.contains('open') && b) b.focus();
+  closeTelDetails();
 }
 function fmtName(n) {
   const m = (n || '').match(/^(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})/);
@@ -3550,12 +3646,12 @@ function layoutPlayer() {
   const landscapePhone = matchMedia('(orientation:landscape) and (max-height:550px)').matches;
   const immersive = !!document.fullscreenElement || byId('player').classList.contains('expanded');
   const top = document.querySelector('.player .ptop').getBoundingClientRect().bottom;
-  const controls = document.querySelector('.transport').offsetHeight + byId('cambar').offsetHeight;
+  const controls = document.querySelector('.transport').offsetHeight;
   const telemetryHeight = byId('tpanel').offsetHeight;
   player.classList.toggle('has-telemetry', telemetryHeight > 0);
-  const available = innerHeight - top - controls - telemetryHeight - 55;
-  const limit = landscapePhone ? Math.max(100, innerHeight - top - telemetryHeight - 22) :
-    immersive ? Math.max(160, available) : Math.max(160, Math.min(innerHeight * .58, available));
+  const available = innerHeight - top - controls - 36;
+  const limit = landscapePhone ? Math.max(100, innerHeight - top - 16) :
+    immersive ? Math.max(160, available) : Math.max(160, Math.min(innerHeight * .8, available));
   grid.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0,1fr))';
   const rowGaps = Math.max(0, rows - 1) * 3;
   const rowHeight = rows === 2
@@ -3732,6 +3828,7 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
   byId('player').classList.add('open');
   byId('player').classList.toggle('live-mode', live);
   document.body.classList.add('watching');
+  syncOverlayScroll();
   byId('livep').hidden = true;
   byId('player').classList.remove('has-live-bar');
   byId('src-badge').hidden = true;
@@ -4587,8 +4684,10 @@ function renderInfo() {
     ...curVids().map(v => [camLabel(v.cam), v.f + (v.source === 'image' ? ' · U盘直读' : v.source === 'archive' ? ' · 盒子归档' : '')])];
   if (!md.timestamp) fields.push(['元数据', '无 event.json']);
   fields.filter(([, value]) => value).forEach(([key, value]) => {
-    const row = document.createElement('div'), k = document.createElement('span');
-    k.className = 'ick'; k.textContent = key; row.append(k, String(value)); byId('ic-rows').append(row);
+    const row = document.createElement('div'), k = document.createElement('span'), v = document.createElement('span');
+    k.className = 'ick'; k.textContent = key;
+    v.className = 'icv'; v.textContent = String(value);
+    row.append(k, v); byId('ic-rows').append(row);
   });
   renderSegmentButtons();
 }
@@ -4782,10 +4881,11 @@ function renderTelDetails(frame, telemetry) {
   ];
   const container = byId('tp-rows');
   container.replaceChildren(...rows.map(([label, value]) => {
-    const row = document.createElement('div'), name = document.createElement('span');
+    const row = document.createElement('div'), name = document.createElement('span'), val = document.createElement('span');
     name.className = 'k'; name.textContent = label;
+    val.className = 'v'; val.textContent = String(value);
     if (label === t('遥测')) row.className = 'v-nowrap';
-    row.append(name, document.createTextNode(String(value)));
+    row.append(name, val);
     return row;
   }));
 }
@@ -4795,8 +4895,15 @@ function resetHud() {
   q('tp-spd').textContent = '—'; q('tp-gear').textContent = '—';
   q('tp-thr-n').textContent = '—'; q('tp-brk-n').textContent = '—';
   q('tp-sig-n').textContent = '—'; q('tp-ap-n').textContent = '—';
-  q('tp-gear')?.classList.add('idle'); q('tp-thr')?.classList.add('idle');
+  const gear = q('tp-gear'), thr = q('tp-thr');
+  if (gear) { gear.classList.remove('gear-d', 'gear-r', 'gear-p', 'gear-n'); gear.classList.add('idle'); }
+  if (thr) {
+    thr.classList.add('idle'); thr.classList.remove('active');
+    if (thr.style && typeof thr.style.setProperty === 'function') thr.style.setProperty('--thr-pct', '0%');
+    thr.title = t('油门');
+  }
   q('tp-brk').classList.remove('on');
+  q('tp-brk').title = t('刹车');
   q('tp-bl').classList.remove('on'); q('tp-br').classList.remove('on');
   q('tp-st').classList.remove('ap-on');
   q('tp-st').title = '—'; q('tp-st').querySelector('svg').style.transform = '';
@@ -4837,19 +4944,35 @@ function fmtTelDate(dt) {
 function renderHud(f) {
   // f: 0=t 1=挡位 2=车速km/h 3=油门% 4=方向盘角度 5=刹车 6=转向灯 7=AP 8=lat 9=lon 10=heading 11=Ax 12=Ay 13=Az
   const q = id => document.getElementById(id);
-  q('tp-gear')?.classList.remove('idle'); q('tp-thr')?.classList.remove('idle');
-  q('tp-gear').textContent = f[1];
+  const gear = q('tp-gear'), thr = q('tp-thr');
+  const gCode = String(f[1] || '').toUpperCase();
+  if (gear) {
+    gear.classList.remove('idle', 'gear-d', 'gear-r', 'gear-p', 'gear-n');
+    if (gCode === 'D') gear.classList.add('gear-d');
+    else if (gCode === 'R') gear.classList.add('gear-r');
+    else if (gCode === 'P') gear.classList.add('gear-p');
+    else if (gCode === 'N') gear.classList.add('gear-n');
+    gear.textContent = f[1];
+  }
   q('tp-spd').textContent = Math.max(0, Math.round(f[2]));   // 停车时 SEI 可能给微负值
+  const thrPct = Math.max(0, Math.min(100, Number(f[3]) || 0));
   q('tp-thr-n').textContent = f[3] + '%';
-  q('tp-brk-n').textContent = f[5] ? t('踩下') : t('未踩');
-  q('tp-brk').classList.toggle('on', !!f[5]);   // 刹车只有布尔量, 不给百分比
+  if (thr) {
+    thr.classList.remove('idle');
+    thr.classList.toggle('active', thrPct > 0);
+    if (thr.style && typeof thr.style.setProperty === 'function') thr.style.setProperty('--thr-pct', thrPct + '%');
+    thr.title = t('油门') + ' ' + f[3] + '%';
+  }
+  const brkOn = !!f[5];
+  q('tp-brk-n').textContent = brkOn ? t('踩下') : t('未踩');
+  q('tp-brk').classList.toggle('on', brkOn);   // 刹车只有布尔量, 不给百分比
+  q('tp-brk').title = t('刹车') + ': ' + (brkOn ? t('踩下') : t('未踩'));
   // 转向灯: HUD 由 CSS 的 tpBlink 动画负责闪 (.on 只表示"打了哪边的灯")
   q('tp-bl').classList.toggle('on', f[6] === 1);
   q('tp-br').classList.toggle('on', f[6] === 2);
   q('tp-sig-n').textContent = f[6] === 1 ? '左' : f[6] === 2 ? '右' : '—';
   const apNames = { 1: 'FSD', 2: 'AP', 3: 'TACC' };
-  // 自动驾驶状态就挂在方向盘那颗图标上 (AP/EAP/FSD 共用同一个方向盘, 不再单独占一个 "AP" 徽标);
-  // 启动时橙红渐变, 未启动时灰底, 图标本身按方向盘角度旋转
+  // 自动驾驶状态直接挂在方向盘图标上 (AP/EAP/FSD 共用同一个方向盘)
   const apv = f[7] | 0, st = q('tp-st');
   st.classList.toggle('ap-on', !!apv);
   q('tp-ap-n').textContent = apv ? (apNames[apv] || 'AP') : t('关');
@@ -4859,16 +4982,27 @@ function renderHud(f) {
   if (byId('tp-details').classList.contains('open')) renderTelDetails(f, TEL);
 }
 function toggleTelRows() {
-  const details = byId('tp-details'), b = byId('tp-fold');
+  const details = byId('tp-details');
   if (details.classList.contains('open')) { closeTelDetails(); return; }
-  renderTelDetails(TEL && TEL.frames.length ? telFrameAt(playbackOffset()) : null, TEL);
-  details.classList.add('open'); byId('tp-details-shade').classList.add('open');
-  b.setAttribute('aria-expanded', 'true'); byId('tp-details-close').focus();
+  openInspector(libraryCat === 'SentryClips' ? 'file' : 'tel');
 }
 function closeTelDetails() {
-  byId('tp-details').classList.remove('open'); byId('tp-details-shade').classList.remove('open');
+  const details = byId('tp-details'), player = byId('player');
+  const wasOpen = details.classList.contains('open');
+  details.classList.remove('open');
+  byId('tp-details-shade').classList.remove('open');
+  if (player) player.classList.remove('inspector-open');
   byId('tp-fold').setAttribute('aria-expanded', 'false');
-  if (byId('player').classList.contains('open')) byId('tp-fold').focus();
+  byId('tp-fold').classList.remove('on');
+  const icFold = byId('ic-fold');
+  if (icFold) {
+    icFold.setAttribute('aria-expanded', 'false');
+    icFold.classList.remove('on');
+  }
+  if (wasOpen) {
+    layoutPlayer();
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(layoutPlayer);
+  }
 }
 
 /* ---------- 导出视频水印 (与遥测面板同款) ---------- */
@@ -5497,9 +5631,12 @@ function doExportZip() {
 }
 function updateControls() {
   const playing = wantedPlay && !atEnd;
-  byId('ppicon').setAttribute('href', playing ? '#i-pause' : '#i-play');
-  byId('ppbtn').setAttribute('aria-label', playing ? '暂停' : '播放');
-  byId('spdbtn').textContent = baseRate + '×';
+  const ppIcon = byId('ppicon'), nextHref = playing ? '#i-pause' : '#i-play';
+  if (ppIcon.getAttribute('href') !== nextHref) ppIcon.setAttribute('href', nextHref);
+  const nextLabel = playing ? '暂停' : '播放';
+  if (byId('ppbtn').getAttribute('aria-label') !== nextLabel) byId('ppbtn').setAttribute('aria-label', nextLabel);
+  const nextRateText = baseRate + '×';
+  if (byId('spdbtn').textContent !== nextRateText) byId('spdbtn').textContent = nextRateText;
   const sm = byId('spdmenu');
   if (sm) sm.querySelectorAll('button').forEach(b => b.classList.toggle('on', Number(b.dataset.rate) === baseRate));
   if (!curClips.length) return;
@@ -5712,7 +5849,7 @@ function closePlayback() {
   byId('tpanel').classList.remove('show'); resetHud(); byId('clipbar').replaceChildren();
   byId('ptime').textContent = '--:--:--'; byId('track-end').textContent = '';
   byId('clipbar').classList.remove('show');
-  byId('ic-fold').textContent = t('文件信息');
+  if (byId('ic-fold')) byId('ic-fold').textContent = t('文件信息');
   byId('startmask').classList.remove('show');
   byId('ppbtn').disabled = true;
   updateControls();
@@ -5726,10 +5863,11 @@ function closePlayer() {
   if (document.fullscreenElement === document.documentElement) document.exitFullscreen().catch(() => {});
   closePlayback(); liveMode = false;
   byId('vgrid').replaceChildren();
-  byId('player').classList.remove('open', 'expanded', 'library-open', 'live-mode');
+  byId('player').classList.remove('open', 'expanded', 'library-open', 'live-mode', 'inspector-open');
   byId('livep').hidden = true;
   byId('player').classList.remove('has-live-bar');
   document.body.classList.remove('watching');
+  syncOverlayScroll();
   const liveTab = byId('tab-live');
   if (liveTab && liveTab.classList.contains('active')) {
     liveTab.classList.remove('active');
@@ -5791,7 +5929,7 @@ byId('screenbtn').onclick = async () => {
   player.classList.toggle('expanded'); layoutPlayer();
 };
 document.addEventListener('keydown', e => {
-  if (byId('tp-details').classList.contains('open') && e.key === 'Tab') {
+  if (byId('tp-details').classList.contains('open') && e.key === 'Tab' && matchMedia('(max-width:999px)').matches) {
     const buttons = [...byId('tp-details').querySelectorAll('button:not([disabled])')];
     const first = buttons[0], last = buttons[buttons.length - 1];
     if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
@@ -5799,7 +5937,6 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key !== 'Escape') return;
-  if (byId('ic-modal').classList.contains('open')) { closeFileInfo(); return; }
   if (byId('tp-details').classList.contains('open')) { closeTelDetails(); return; }
   if (storageHelpButton) { const button = storageHelpButton; storageHelpClose(); button.focus(); return; }
   if (byId('expp').classList.contains('open')) { closeExport(); return; }
@@ -6408,11 +6545,17 @@ setTimeout(() => {
     }
   }).catch(() => {});
 }, 5000);
+function syncOverlayScroll() {
+  const locked = document.body.classList.contains('watching') || document.body.classList.contains('settings-open');
+  document.documentElement.classList.toggle('overlay-open', locked);
+  if (locked) window.scrollTo(0, 0);
+}
 function openPanel(which) {
   closePlayer();
   document.getElementById('mask').classList.add('open');
   document.getElementById('panel').classList.add('open');
   document.body.classList.add('settings-open');
+  syncOverlayScroll();
   document.getElementById('gear').setAttribute('aria-expanded', 'true');
   stab(which || 'storage');
   if (!which && matchMedia('(max-width:600px)').matches) settingsBack();
@@ -6429,6 +6572,7 @@ function closePanel() {
   document.getElementById('mask').classList.remove('open');
   document.getElementById('panel').classList.remove('open');
   document.body.classList.remove('settings-open');
+  syncOverlayScroll();
   document.getElementById('gear').setAttribute('aria-expanded', 'false');
 }
 
