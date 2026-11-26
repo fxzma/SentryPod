@@ -203,7 +203,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.31"
+APP_VERSION = "26.0.32"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -1215,22 +1215,22 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .tp-seg + .tp-seg { border-left:1px solid var(--line); }
 .tp-seg-speed { gap:6px; padding:0 9px 0 8px; }
 .tp-speed-group { display:inline-flex; align-items:baseline; gap:2px; }
-.tp-spd { display:inline-block; width:30px; text-align:right; font-size:16px; font-weight:700; color:var(--text); line-height:1; font-variant-numeric:tabular-nums; flex:none; }
+.tp-spd { display:inline-block; width:31px; text-align:right; font-size:16.5px; font-weight:700; color:var(--text); line-height:1; font-variant-numeric:tabular-nums; flex:none; }
 .tp-unit { font-size:10.5px; color:var(--muted); font-weight:500; }
-.tp-gear { width:20px; height:20px; border-radius:5px; font-size:11px; font-weight:700; line-height:1; display:inline-flex; align-items:center; justify-content:center; background:var(--panel); color:var(--muted); border:1px solid var(--line); flex:none; }
+.tp-gear { width:22px; height:22px; border-radius:5px; font-size:12px; font-weight:700; line-height:1; display:inline-flex; align-items:center; justify-content:center; background:var(--panel); color:var(--muted); border:1px solid var(--line); flex:none; }
 .tp-gear.gear-d { background:rgba(16,185,129,.14); color:#0f7651; border-color:rgba(16,185,129,.3); }
 .tp-gear.gear-r { background:rgba(245,158,11,.15); color:#b45309; border-color:rgba(245,158,11,.32); }
 html[data-theme="dark"] .tp-gear.gear-d { background:rgba(52,211,153,.16); color:#6ee7b7; border-color:rgba(52,211,153,.32); }
 html[data-theme="dark"] .tp-gear.gear-r { background:rgba(251,191,36,.16); color:#fcd34d; border-color:rgba(251,191,36,.34); }
-.tp-tr { gap:2px; padding:0 6px; }
-.tp-sig { display:inline-flex; align-items:center; justify-content:center; width:20px; height:22px; border-radius:4px; color:var(--muted2); opacity:.42; line-height:1; }
-.tp-sig svg { width:16px; height:16px; display:block; }
+.tp-tr { gap:2px; padding:0 5px; }
+.tp-sig { display:inline-flex; align-items:center; justify-content:center; width:22px; height:24px; border-radius:4px; color:var(--muted2); opacity:.42; line-height:1; }
+.tp-sig svg { width:19px; height:19px; display:block; }
 .tp-sig.on { color:#d97706; background:rgba(245,158,11,.15); opacity:1; animation:tpBlink 1.15s steps(1,end) infinite; }
 html[data-theme="dark"] .tp-sig.on { color:#fbbf24; background:rgba(245,158,11,.2); }
 @keyframes tpBlink { 0%, 52% { opacity:1 } 53%, 100% { opacity:.22 } }
 @media (prefers-reduced-motion: reduce) { .tp-sig.on { animation:none } }
 .tp-badge { height:auto; border-radius:0; background:transparent; color:var(--muted); gap:4px; }
-.tp-badge svg { width:15px; height:15px; flex:none; }
+.tp-badge svg { width:19px; height:19px; flex:none; }
 .tp-badge.brk { padding:0 9px; }
 .tp-badge.brk.on { background:rgba(239,68,68,.14); color:#dc2626; }
 html[data-theme="dark"] .tp-badge.brk.on { background:rgba(255,69,58,.22); color:#ff7b72; }
@@ -1239,9 +1239,9 @@ html[data-theme="dark"] .tp-badge.brk.on { background:rgba(255,69,58,.22); color
 .tp-badge.thr.active { background:rgba(31,122,224,.11); color:#1560bd; }
 html[data-theme="dark"] .tp-badge.thr.active { background:rgba(87,153,207,.18); color:#7cc0ff; }
 .tp-badge.thr.active::after { opacity:1; }
-#tp-thr-n { display:inline-block; width:34px; text-align:right; font-size:12px; font-weight:600; flex:none; }
+#tp-thr-n { display:inline-block; width:34px; text-align:right; font-size:12.5px; font-weight:600; flex:none; }
 .tp-c.st { width:auto; height:auto; border-radius:0; background:transparent; color:var(--muted); padding:0 9px; gap:4px; }
-.tp-c.st svg { width:16px; height:16px; flex:none; transition:transform .18s ease-out; }
+.tp-c.st svg { width:20px; height:20px; flex:none; transition:transform .18s ease-out; }
 .tp-c.st b { display:none; font-size:11px; font-weight:700; letter-spacing:.02em; }
 .tp-c.st.ap-on { background:rgba(37,99,235,.13); color:#1d4ed8; }
 html[data-theme="dark"] .tp-c.st.ap-on { background:rgba(59,130,246,.22); color:#93c5fd; }
@@ -2046,6 +2046,7 @@ body.settings-open { overflow:hidden; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .vgrid,.player.expanded .vgrid { width:100%; height:100%; align-content:center; background:#000; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop,.player.expanded .ptop { position:fixed; top:0; left:0; right:0; z-index:120; padding:calc(var(--status-strip) + 2px) 20px 18px; min-height:0; border-bottom:0; background:linear-gradient(to bottom,rgba(0,0,0,.78) 0%,rgba(0,0,0,.38) 68%,rgba(0,0,0,0) 100%); color:#f3f6fa; transition:opacity .25s ease; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop :is(.pback,.ptitle,.pdl),.player.expanded .ptop :is(.pback,.ptitle,.pdl) { color:#f3f6fa; text-shadow:0 1px 3px rgba(0,0,0,.75); }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop .pdl,.player.expanded .ptop .pdl { background:rgba(20,24,30,.58); border-color:rgba(255,255,255,.22); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .cambar button,.player.expanded .cambar button { background:rgba(20,24,30,.58); border-color:rgba(255,255,255,.22); color:#f3f6fa; backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .cambar button.on,.player.expanded .cambar button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .transport,.player.expanded .transport { position:fixed; left:0; right:0; bottom:0; z-index:120; max-width:none; width:100%; margin:0; padding:26px 24px max(14px,env(safe-area-inset-bottom)); background:linear-gradient(to top,rgba(0,0,0,.84) 0%,rgba(0,0,0,.44) 68%,rgba(0,0,0,0) 100%); color:#f3f6fa; transition:opacity .25s ease; box-sizing:border-box; }
@@ -2071,10 +2072,13 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .player .cambar button { min-width:44px; padding:0 7px; font-size:12px; }
   .tp-seg { padding:0 6px; gap:3px; }
   .tp-seg-speed { padding:0 6px; gap:4px; }
-  .tp-spd { width:28px; font-size:15px; }
+  .tp-spd { width:29px; font-size:15.5px; }
+  .tp-gear { width:20px; height:20px; font-size:11px; }
   .tp-tr { padding:0 4px; gap:1px; }
-  .tp-sig { width:18px; height:20px; }
-  .tp-sig svg { width:15px; height:15px; }
+  .tp-sig { width:20px; height:22px; }
+  .tp-sig svg { width:18px; height:18px; }
+  .tp-badge svg { width:18px; height:18px; }
+  .tp-c.st svg { width:19px; height:19px; }
   #tp-thr-n { width:32px; font-size:11.5px; }
   .tp-fold { padding:0 8px; font-size:12px; gap:4px; }
   .player .ptop .ptop-right { gap:5px; }
@@ -2121,7 +2125,11 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .player .ptitle { display:block; }
   .player .cambar { order:10; flex:1 0 100%; width:100%; }
   .player .cambar button { flex:1; min-width:0; min-height:36px; height:36px; }
-  .player .ptop .tpanel { order:11; flex:1 0 100%; width:100%; justify-content:space-between; }
+  .player .ptop .tpanel { order:11; flex:1 0 100%; width:100%; justify-content:stretch; }
+  .tp-strip { width:100%; flex:1 1 100%; }
+  .tp-seg { flex:1 1 0; min-width:0; }
+  .tp-seg-speed { flex:1.5 1 0; }
+  .tp-badge.thr { flex:1.25 1 0; }
   .tp-details-shade.open { display:block; position:fixed; inset:0; z-index:10020; background:rgba(0,0,0,.48); }
   .tp-details.inspector.open { position:fixed; left:0; right:0; bottom:0; top:auto; z-index:10021; width:100%; max-height:64vh; border-left:0; border-top:1px solid var(--line); border-radius:14px 14px 0 0; box-shadow:0 -12px 40px rgba(0,0,0,.32); padding-bottom:max(8px,env(safe-area-inset-bottom)); }
   .tp-details-head { min-height:48px; padding:0 10px 0 16px; }
@@ -2161,12 +2169,19 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .record-reason { font-size:12px; line-height:1.3; }
   .record-size { display:block; grid-column:2; grid-row:2; align-self:start; font-size:12px; font-variant-numeric:tabular-nums; line-height:1.3; }
   .record-play { width:18px; grid-column:3; grid-row:1 / span 2; }
-  .player .ptop { padding:6px 10px 8px; min-height:48px; gap:6px 8px; flex-wrap:wrap; }
-  .player .ptitle { display:block; font-size:12px; }
-  .player .ptitle .ptitle-cat, .player .ptitle .ptitle-yr { display:none; }
+  .player .ptop { padding:6px 10px 8px; min-height:48px; gap:7px 6px; flex-wrap:wrap; }
+  .player .ptitle { display:block; font-size:13px; font-weight:600; color:var(--text); }
+  .player .ptitle .ptitle-cat, .player .ptitle .ptitle-yr, .player .ptitle .ptitle-hm { display:none; }
   .player.live-mode .player-actions { display:none; }
-  .player .pback { font-size:12px; }
-  .list-toggle { width:40px; min-width:40px; height:40px; }
+  .player .pback { font-size:13px; min-height:34px; height:34px; padding:0 4px; display:inline-flex; align-items:center; }
+  .player .list-toggle { width:34px; min-width:34px; height:34px; }
+  .player .ptop .ptop-right { gap:6px; }
+  .player .ptop .src-badge { height:26px; padding:0 8px; font-size:11.5px; box-sizing:border-box; }
+  .player .ptop .pdl { width:34px; height:34px; padding:0; display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--line); border-radius:6px; background:var(--panel); }
+  .player .ptop .pdl .ic { width:17px; height:17px; }
+  :is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop,.player.expanded .ptop { padding:calc(var(--status-strip) + 4px) 10px 14px; }
+  :is(:root:fullscreen,:root:-webkit-full-screen) .player .transport,.player.expanded .transport { padding:20px 10px max(14px,env(safe-area-inset-bottom)); }
+  :is(:root:fullscreen,:root:-webkit-full-screen) .player .player-actions,.player.expanded .player-actions { display:none; }
   .player .pscroll { padding:10px 10px max(16px,env(safe-area-inset-bottom)); gap:10px; }
   .player .cambar button { flex:1; min-width:0; min-height:40px; height:40px; padding:4px; font-size:12px; }
   .playtools { gap:4px; }
@@ -2187,20 +2202,23 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .player.has-live-bar .playtools .qsel .qbtn { padding:0 4px; font-size:11px; }
   .player.has-live-bar .viewtools #spdbtn { min-width:28px; padding:0 4px; font-size:11px; }
   .player.has-live-bar .viewtools #screenbtn { width:30px; }
-  .player .ptop .tpanel { height:34px; padding:0; gap:6px; }
-  .tp-strip { height:34px; flex:0 1 auto; overflow-x:auto; scrollbar-width:none; }
-  .tp-strip::-webkit-scrollbar { display:none; }
-  .tp-seg { padding:0 7px; font-size:11.5px; }
-  .tp-seg-speed { padding:0 7px; gap:4px; }
-  .tp-spd { width:27px; font-size:15px; }
-  .tp-unit { font-size:10px; }
-  .tp-gear { width:19px; height:19px; font-size:10.5px; }
-  .tp-tr { padding:0 4px; }
-  .tp-sig { width:18px; height:20px; }
-  .tp-sig svg { width:14px; height:14px; }
-  .tp-badge svg, .tp-c.st svg { width:14px; height:14px; }
-  #tp-thr-n { width:31px; font-size:11px; }
-  .tp-fold { height:32px; min-height:32px; padding:0 8px; font-size:12px; }
+  .player .ptop .tpanel { height:38px; padding:0; gap:6px; }
+  .tp-strip { height:38px; width:100%; flex:1 1 100%; overflow:hidden; }
+  .tp-seg { flex:1 1 0; min-width:0; padding:0 4px; gap:4px; font-size:12px; }
+  .tp-seg-speed { flex:1.7 1 0; min-width:max-content; padding:0 6px; gap:5px; }
+  .tp-spd { width:30px; font-size:16px; }
+  .tp-unit { font-size:10.5px; }
+  .tp-gear { width:22px; height:22px; font-size:12px; }
+  .tp-tr { flex:1.05 1 0; padding:0 4px; gap:2px; }
+  .tp-sig { width:24px; height:26px; }
+  .tp-sig svg { width:20px; height:20px; }
+  .tp-badge.brk { flex:0.85 1 0; padding:0 4px; }
+  .tp-badge.thr { flex:1.3 1 0; padding:0 5px; gap:4px; }
+  .tp-badge svg { width:20px; height:20px; }
+  .tp-c.st { flex:0.95 1 0; padding:0 4px; gap:3px; }
+  .tp-c.st svg { width:21px; height:21px; }
+  #tp-thr-n { width:33px; font-size:12px; }
+  .tp-fold { height:34px; min-height:34px; padding:0 9px; font-size:12.5px; }
   .tp-fold .ic { display:none; }
   .tp-details-close { min-height:44px; min-width:44px; }
   .settings-nav { width:100%; border:0; box-sizing:border-box; padding:18px 12px; }
@@ -2237,15 +2255,16 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .player .cambar button { flex:none; min-height:30px; height:30px; min-width:44px; padding:0 8px; font-size:11.5px; }
   .player .ptop .tpanel { order:0; flex:0 1 auto; width:auto; height:30px; padding:0; gap:5px; justify-content:flex-start; }
   .player .ptop .tpanel.show { display:inline-flex; align-items:center; }
-  .tp-strip { height:30px; }
-  .tp-seg { padding:0 6px; font-size:11px; }
-  .tp-seg-speed { padding:0 6px; gap:4px; }
+  .tp-strip { height:30px; width:auto; flex:0 1 auto; }
+  .tp-seg { flex:none; padding:0 6px; font-size:11px; }
+  .tp-seg-speed { flex:none; padding:0 6px; gap:4px; }
   .tp-spd { width:26px; font-size:14px; }
   .tp-unit { font-size:9.5px; }
   .tp-gear { width:18px; height:18px; font-size:10px; }
-  .tp-tr { padding:0 4px; }
-  .tp-sig { width:17px; height:18px; }
-  .tp-sig svg, .tp-badge svg, .tp-c.st svg { width:13px; height:13px; }
+  .tp-tr { flex:none; padding:0 4px; }
+  .tp-sig { width:18px; height:20px; }
+  .tp-sig svg, .tp-badge svg, .tp-c.st svg { width:16px; height:16px; }
+  .tp-badge.brk, .tp-badge.thr, .tp-c.st { flex:none; }
   #tp-thr-n { width:30px; font-size:10.5px; }
   .tp-fold { min-height:30px; height:30px; padding:0 7px; font-size:11px; }
   .tp-fold .ic { display:none; }
@@ -2278,18 +2297,22 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
 }
 .system-status { order:2; display:flex; align-items:center; gap:12px; color:var(--muted); font:12px -apple-system,"Segoe UI","Microsoft YaHei",sans-serif; white-space:nowrap; letter-spacing:normal; font-variant-numeric:tabular-nums; flex-shrink:0; }
 .system-status strong { display:inline-grid; grid-template-columns:var(--number-width) max-content; color:var(--text); font-weight:500; }
+.system-status strong.is-empty,
+.system-status strong:has(.reading-fraction:empty) { grid-template-columns:max-content max-content; }
 .system-status strong > :first-child { min-width:0; text-align:right; }
 .system-status strong > :last-child { text-align:left; }
 .system-readings { --number-width:3.5ch; --fraction-width:1.5ch; --compact-digits:2.34; font-kerning:none; }
 .system-readings strong > :first-child { margin-inline-start:-.5ch; }
+.system-readings strong.is-empty > :first-child,
+.system-readings strong:has(.reading-fraction:empty) > :first-child { margin-inline-start:0; }
 .system-status .reading-fraction:not(:empty) { display:inline-block; width:var(--fraction-width); text-align:left; }
 #sys-mem { --number-width:2ch; }
 /* 只收紧较长的整数，小数点和单位各自对齐。 */
 .system-status .long-integer { display:inline-block; margin-inline-start:calc((var(--compact-digits) - var(--integer-digits)) * 1ch); transform:scaleX(calc(var(--compact-digits) / var(--integer-digits))); transform-origin:right; }
-.play-traffic { --number-width:4.5ch; --fraction-width:2.5ch; --compact-digits:2.12; font-kerning:none; }
-.play-traffic > span { display:inline-flex; align-items:baseline; column-gap:.2em; }
-.play-traffic strong { column-gap:.25em; }
-.play-traffic strong > :first-child { margin-inline-start:-.3ch; }
+.play-traffic { --number-width:3.6ch; --fraction-width:2.1ch; --compact-digits:2.12; font-kerning:none; }
+.play-traffic > span { display:inline-flex; align-items:baseline; column-gap:3px; }
+.play-traffic strong { column-gap:3px; }
+.play-traffic strong > :first-child { margin-inline-start:0; }
 .system-status .hot { color:var(--danger-text); }
 .system-readings,.play-traffic { display:inline-flex; align-items:center; gap:10px; }
 .visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
@@ -2329,6 +2352,11 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .playtools .qsel .qbtn { width:48px; padding:0 3px; }
   .viewtools #spdbtn { min-width:30px; padding:0 4px; }
   .viewtools #screenbtn { width:30px; }
+  .tp-seg-speed { padding:0 4px; gap:3px; }
+  .tp-spd { width:26px; font-size:14.5px; }
+  .tp-gear { width:20px; height:20px; font-size:11px; }
+  .tp-badge.thr { gap:2px; }
+  #tp-thr-n { width:30px; font-size:11px; }
   .watch-live { margin-left:4px; padding-left:4px; gap:3px; }
   .watch-live #lv-back { padding:0 5px; font-size:10.5px; }
   .player.has-live-bar .shuttle #skip-back,
@@ -2413,8 +2441,8 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
     <span id="sys-memory">内存 <strong id="sys-mem"><span><span>—</span></span><span>%</span></strong></span>
   </div>
   <div class="play-traffic">
-    <span title="视频接收速度"><span aria-hidden="true">↓</span><span class="visually-hidden">视频接收速度</span> <strong id="play-rate"><span><span>0</span><span class="reading-fraction">.00</span></span><span> MB/s</span></strong></span>
-    <span title="本次累计"><span>累计</span> <strong id="play-bytes"><span><span>0</span><span class="reading-fraction">.00</span></span><span> GB</span></strong></span>
+    <span title="视频接收速度"><span aria-hidden="true">↓</span><span class="visually-hidden">视频接收速度</span><strong id="play-rate"><span><span>0</span><span class="reading-fraction">.00</span></span><span>MB/s</span></strong></span>
+    <span title="本次累计"><span>累计</span><strong id="play-bytes"><span><span>0</span><span class="reading-fraction">.00</span></span><span>GB</span></strong></span>
   </div>
 </div>
 <nav class="tabs" id="tabs" aria-label="录像分类"></nav><button id="theme" title="主题: 自动/浅色/深色" onclick="cycleTheme()"><svg class="ic"><use href="#i-theme"/></svg></button><button id="gear" title="设置" aria-expanded="false" aria-controls="panel"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button></header>
@@ -2502,7 +2530,6 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
         </div>
         <div class="viewtools"><div class="qsel" id="spdsel"><button id="spdbtn" onclick="toggleSpeed(event)" aria-label="倍速">1×</button><div class="qmenu" id="spdmenu"><button data-rate="0.5" onclick="setSpeed(0.5)">0.5×</button><button data-rate="1" class="on" onclick="setSpeed(1)">1×</button><button data-rate="2" onclick="setSpeed(2)">2×</button><button data-rate="4" onclick="setSpeed(4)">4×</button></div></div><button id="screenbtn" aria-label="全屏" title="全屏"><svg class="ic" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button></div>
       </div>
-      <div class="clipbar" id="clipbar" aria-label="录像片段"></div>
     </section>
   </div>
   </div>
@@ -3279,8 +3306,10 @@ function setTrafficValue(id, bytes) {
   setReading(id, Number.isFinite(bytes) ? bytes / bytesPerUnit : null, 2);
 }
 function setReading(id, value, decimals) {
-  const cell = byId(id).firstElementChild;
-  const text = Number.isFinite(value) ? value.toFixed(decimals) : '—';
+  const host = byId(id), cell = host.firstElementChild;
+  const isEmpty = !Number.isFinite(value);
+  const text = isEmpty ? '—' : value.toFixed(decimals);
+  host.classList.toggle('is-empty', isEmpty);
   if (cell.textContent === text) return;
   const [integer, fraction] = text.split('.');
   const whole = cell.firstElementChild;
@@ -4870,9 +4899,12 @@ function renderInfo() {
   } else {
     const catLbl = reasonLabel(md.reason) || t(CATS_NAME[libraryCat]);
     const tm = evTime(cur);
-    const ym = tm.match(/^(\d{4}\/)(.*)$/);
+    const ym = tm.match(/^(\d{4}\/)(\d{2}\/\d{2})(\s+.*)?$/);
     titleEl.innerHTML = '<span class="ptitle-cat">' + esc(catLbl) + ' · </span>' +
-      (ym ? '<span class="ptitle-yr">' + esc(ym[1]) + '</span>' + esc(ym[2]) : esc(tm));
+      (ym
+        ? '<span class="ptitle-yr">' + esc(ym[1]) + '</span>' + esc(ym[2]) +
+          (ym[3] ? '<span class="ptitle-hm">' + esc(ym[3]) + '</span>' : '')
+        : esc(tm));
   }
   renderSourceBadge();
   const srcInfo = clipSourceInfo();
@@ -4890,19 +4922,9 @@ function renderInfo() {
     v.className = 'icv'; v.textContent = String(value);
     row.append(k, v); byId('ic-rows').append(row);
   });
-  renderSegmentButtons();
 }
 
-function renderSegmentButtons() {
-  const bar = byId('clipbar'); bar.replaceChildren();
-  const show = !liveMode && curClips.length > 1;
-  bar.classList.toggle('show', show);
-  if (!show) return;
-  for (const [i, clip] of curClips.entries()) {
-    const button = document.createElement('button'); button.textContent = wallLabel(clip.sourceStart);
-    button.classList.toggle('on', i === curClipIx); button.onclick = () => seekWall(clip.start); bar.append(button);
-  }
-}
+function renderSegmentButtons() {}
 
 function timelineGaps() {
   if (!curClips.length) return [];
@@ -6401,9 +6423,9 @@ function closePlayback() {
   byId('cambar').replaceChildren(); byId('track-bands').replaceChildren(); bufferedTimelineSignature = null;
   byId('ic-rows').replaceChildren(); if (typeof closeFileInfo === 'function') closeFileInfo(); else byId('ic-rows').classList.remove('open');
   closeTelDetails();
-  byId('tpanel').classList.remove('show'); resetHud(); byId('clipbar').replaceChildren();
+  byId('tpanel').classList.remove('show'); resetHud();
   byId('ptime').textContent = '--:--:--'; byId('track-end').textContent = '';
-  byId('clipbar').classList.remove('show');
+  if (byId('clipbar')) { byId('clipbar').replaceChildren(); byId('clipbar').classList.remove('show'); }
   if (byId('ic-fold')) byId('ic-fold').textContent = t('文件信息');
   byId('startmask').classList.remove('show');
   byId('ppbtn').disabled = true;
@@ -6440,7 +6462,13 @@ byId('skip-next').onclick = () => { if (cur) seekWall(currentClip().start + play
 byId('trigger-marker').onclick = () => { if (triggerTime !== null) seekWall(triggerTime); };
 byId('seek').onpointerdown = event => { seekPointerStart = event.clientX; editingSeek = true; dropPrefetch(); };
 byId('seek').onpointermove = function(event) {
-  this.title = timelineGapAt(event.clientX)?.title || '';
+  const gap = timelineGapAt(event.clientX);
+  if (gap) { this.title = gap.title; return; }
+  if (!curClips.length) { this.title = ''; return; }
+  const rect = this.getBoundingClientRect();
+  if (!(rect.width > 0)) { this.title = ''; return; }
+  const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  this.title = wallLabel(recordingTime(curClips[0].start + ratio * (Number(this.max) || 0)));
 };
 byId('seek').onpointerleave = function() { this.removeAttribute('title'); };
 byId('seek').onpointerup = event => {
@@ -6507,6 +6535,7 @@ function onFullscreenSync() {
   if (!isImmersivePlayer()) {
     clearTimeout(fsIdleTimer);
     byId('player')?.classList.remove('fs-idle');
+    try { screen.orientation?.unlock?.(); } catch (e) {}
   } else {
     bumpFullscreenControls();
   }
@@ -6537,8 +6566,21 @@ async function toggleFullscreen() {
   if (reqFn) {
     try {
       await reqFn.call(root);
-      if (fullscreenEl()) { onFullscreenSync(); return; }
+      if (fullscreenEl()) {
+        if (matchMedia('(pointer:coarse)').matches) {
+          try { screen.orientation?.lock?.('landscape')?.catch?.(() => {}); } catch (e) {}
+        }
+        onFullscreenSync();
+        return;
+      }
     } catch (e) {}
+  }
+  // iPhone / iOS Safari 不支持 documentElement.requestFullscreen: 单路优先调用原生视频全屏 (自动横屏满屏)
+  if (camSel !== 'all') {
+    const v = activeVideos()[0];
+    if (v && typeof v.webkitEnterFullscreen === 'function' && v.readyState >= 1) {
+      try { v.webkitEnterFullscreen(); return; } catch (e) {}
+    }
   }
   player.classList.add('expanded');
   onFullscreenSync();

@@ -535,7 +535,7 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
             page.locator("#spdmenu button[data-rate='2']").click()
             page.locator("#cambar").get_by_text("后视", exact=True).click()
             page.wait_for_function("activeVideos()[0]?.readyState >= 2 && activeVideos()[0].playbackRate === 2")
-            assert page.locator("#clipbar button:visible").count() == 10
+            assert page.locator("#clipbar").count() == 0
             page.locator("#tp-fold").click()
             assert page.locator("#tp-details.open").is_visible()
             assert page.locator("#ins-pane-file").is_visible()
