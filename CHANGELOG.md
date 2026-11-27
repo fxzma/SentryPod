@@ -1,5 +1,16 @@
 # 版本记录
 
+## 26.0.38 — 2026-11-27
+
+将微信推送通道由 WxPusher（其公众号推送已受限并强制引导下载独立 App）替换为仍在正常运行的 **PushPlus（推送加）微信公众号通道**，免装其他 App 直接在个人微信接收哨兵告警：
+
+- **PushPlus 后端对接（`https://www.pushplus.plus/send`）**：
+  - 保留与飞书双通道独立开关、并行互不阻塞与旧配置自动迁移机制，替换微信侧配置为 `pushplus_enabled / pushplus_token / pushplus_topic`；
+  - 针对 PushPlus 免费实名版微信模板消息卡片优先展示 `title` 的特性，将事件类型、触发镜头与具体触发原因直接写入 `title`，正文继续推送精美 HTML 告警卡片 + 一键打开 F50 查看对应录像链接（`/?ev=<分类>/<事件名>`，附 WireGuard / 家庭网络提示）；
+  - 校验响应 `code == 200` 并对 `905`（未实名认证）与 `900/901`（Token 无效）做中文直译错误提示；`pushplus_token` 仅存本地 `0600` 权限 `notify.json`，`/api/notify` 严格脱敏仅返回 `has_pushplus_token`。
+- **「设置 → 推送」极简配置**：微信推送块仅需填写 `Token`（及可选群发家人用的 `topic`），保留独立「发送微信测试」按钮、空白输入框免解锁直填与截图安全遮罩。
+- **单测与真机双端验收**：以 [test_pushplus_notify.py](tests/test_pushplus_notify.py) 替换旧 WxPusher 单测（6 项测试全覆盖，53 项 Python 单测 + 4 项 Node 测试全通）；已在 F50 真机与 Edge 桌面 `1440×900` / 手机 `390×844` 完成界面、脱敏接口、通道测试与播放回归验收，全程 0 应用 JS 错误。详见[验收记录](docs/VERIFY-26.0.38.md)。
+
 ## 26.0.37 — 2026-11-27
 
 在「设置 → 推送」新增免费无广告的 **WxPusher 微信推送**通道（与现有飞书推送独立开关、并行共存），面向 WireGuard / 家庭内网组网场景提供微信实时哨兵告警卡片与一键回看跳转：

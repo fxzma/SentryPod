@@ -204,7 +204,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.37"
+APP_VERSION = "26.0.38"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2894,7 +2894,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
   </div>
   <div id="tab-notify" style="display:none">
     <form onsubmit="event.preventDefault();ntSave()">
-    <div class="hint">哨兵触发时自动推送时间、位置与触发原因到微信（WxPusher）或飞书，两种通道可单独开启或同时使用。</div>
+    <div class="hint">哨兵触发时自动推送时间、位置与触发原因到微信（PushPlus）或飞书，两种通道可单独开启或同时使用。</div>
     <label class="nrow"><span>启用自动推送</span><input type="checkbox" id="nt-en"></label>
     <label class="nrow"><span>也推手动保存</span><input type="checkbox" id="nt-saved"></label>
     <div class="eyebar">
@@ -2907,20 +2907,19 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
     <div class="storage-policy" style="margin-top:12px">
       <div class="policy-row" style="border-bottom:0;padding:4px 0 8px">
         <div class="policy-meta">
-          <label for="nt-wp-en">微信推送（WxPusher）</label>
-          <small>免费无广告（2000 条/天），直达个人微信；点击消息内链接即可经 WireGuard / 家庭网络回看四路视频。</small>
+          <label for="nt-pp-en">微信推送（PushPlus）</label>
+          <small>直达个人微信公众号（免装其他 App，实名免费 200 条/天）；点击消息内链接即可经 WireGuard / 家庭网络回看四路视频。</small>
         </div>
         <div class="policy-ctrl">
-          <input class="policy-switch" id="nt-wp-en" type="checkbox" onchange="ntChannelUI()">
+          <input class="policy-switch" id="nt-pp-en" type="checkbox" onchange="ntChannelUI()">
         </div>
       </div>
-      <div id="nt-wp-fields" style="display:none">
-        <input class="ninput" id="nt-wp-token" type="password" autocomplete="new-password" placeholder="AppToken — AT_ 开头 (已保存则留空表示不修改)">
-        <input class="ninput" id="nt-wp-uids" placeholder="接收用户 UID (UID_ 开头，多人用逗号分隔)">
-        <input class="ninput" id="nt-wp-topics" placeholder="主题 Topic ID (可选，群发家人用，数字逗号分隔)">
-        <div class="hint" style="margin-bottom:8px">获取方式：登录 <b>wxpusher.zjiecode.com</b> 创建应用获取 AppToken，微信扫码关注应用即可获得 UID（填 UID 或主题 ID 至少一项）。</div>
+      <div id="nt-pp-fields" style="display:none">
+        <input class="ninput" id="nt-pp-token" type="password" autocomplete="new-password" placeholder="Token (已保存则留空表示不修改)">
+        <input class="ninput" id="nt-pp-topic" placeholder="群组编码 topic (可选，留空只发给自己，填群组码同时发给家人)">
+        <div class="hint" style="margin-bottom:8px">获取方式：微信扫码登录 <b>pushplus.plus</b> 完成实名并关注公众号，复制「一对一推送」中的 Token 填入即可。</div>
         <div class="updbtns" style="margin-bottom:4px">
-          <button type="button" class="mini" id="nt-wp-test" style="flex:none;padding:0 16px" onclick="ntTest('wxpusher')">发送微信测试</button>
+          <button type="button" class="mini" id="nt-pp-test" style="flex:none;padding:0 16px" onclick="ntTest('pushplus')">发送微信测试</button>
         </div>
       </div>
     </div>
@@ -7557,8 +7556,8 @@ async function storageResize() {
   } catch (error) { storageMessage(error.message, true); storageDisable(false); }
 }
 
-/* ---------- 推送通知 (微信 WxPusher / 飞书) ---------- */
-const NT_SENS = ['nt-to', 'nt-appid', 'nt-hook', 'nt-url', 'nt-wp-uids', 'nt-wp-topics'];
+/* ---------- 推送通知 (微信 PushPlus / 飞书) ---------- */
+const NT_SENS = ['nt-to', 'nt-appid', 'nt-hook', 'nt-url', 'nt-pp-topic'];
 let ntHidden = true;            // 默认隐藏已有敏感信息, 截图安全; 空白字段始终可直接输入
 function ntMask(v) {
   v = (v || '').trim();
@@ -7607,9 +7606,9 @@ function ntSetEye(hide) {
   const sec = document.getElementById('nt-secret');
   if (sec) sec.placeholder = ntHidden && sec.dataset.has === '1' ? 'App Secret ••••••••••'
     : (sec.dataset.has === '1' ? 'App Secret 已保存, 留空表示不修改' : 'App Secret');
-  const wpt = document.getElementById('nt-wp-token');
-  if (wpt) wpt.placeholder = ntHidden && wpt.dataset.has === '1' ? 'AppToken ••••••••••'
-    : (wpt.dataset.has === '1' ? 'AppToken 已保存, 留空表示不修改' : 'AppToken — AT_ 开头');
+  const ppt = document.getElementById('nt-pp-token');
+  if (ppt) ppt.placeholder = ntHidden && ppt.dataset.has === '1' ? 'Token ••••••••••'
+    : (ppt.dataset.has === '1' ? 'Token 已保存, 留空表示不修改' : 'Token (从 pushplus.plus 复制)');
   const btn = document.getElementById('nt-eye'), tip = document.getElementById('nt-eyetip');
   if (btn) btn.innerHTML = '<svg class="ic"><use href="#' + (ntHidden ? 'i-eye' : 'i-eye-off') + '"/></svg>'
     + (ntHidden ? '显示' : '隐藏');
@@ -7617,11 +7616,11 @@ function ntSetEye(hide) {
 }
 function ntToggleEye() { ntSetEye(!ntHidden); }
 function ntChannelUI() {
-  const wp = document.getElementById('nt-wp-en')?.checked;
+  const pp = document.getElementById('nt-pp-en')?.checked;
   const fs = document.getElementById('nt-fs-en')?.checked;
-  const wpBox = document.getElementById('nt-wp-fields');
+  const ppBox = document.getElementById('nt-pp-fields');
   const fsBox = document.getElementById('nt-fs-fields');
-  if (wpBox) wpBox.style.display = wp ? '' : 'none';
+  if (ppBox) ppBox.style.display = pp ? '' : 'none';
   if (fsBox) fsBox.style.display = fs ? '' : 'none';
 }
 
@@ -7630,7 +7629,7 @@ async function ntLoad() {
     const j = await (await fetch('/api/notify', { cache: 'no-store' })).json();
     document.getElementById('nt-en').checked = !!j.enabled;
     document.getElementById('nt-saved').checked = !!j.saved;
-    document.getElementById('nt-wp-en').checked = !!j.wxpusher_enabled;
+    document.getElementById('nt-pp-en').checked = !!j.pushplus_enabled;
     document.getElementById('nt-fs-en').checked = !!j.feishu_enabled;
     document.getElementById('nt-mode').value = j.mode || 'dm';
     document.getElementById('nt-media').value = j.media || 'thumb';
@@ -7644,10 +7643,9 @@ async function ntLoad() {
     document.getElementById('nt-appid').value = j.app_id || '';
     document.getElementById('nt-secret').value = '';
     document.getElementById('nt-secret').dataset.has = j.has_secret ? '1' : '0';
-    document.getElementById('nt-wp-token').value = '';
-    document.getElementById('nt-wp-token').dataset.has = j.has_wxpusher_token ? '1' : '0';
-    document.getElementById('nt-wp-uids').value = j.wxpusher_uids || '';
-    document.getElementById('nt-wp-topics').value = j.wxpusher_topics || '';
+    document.getElementById('nt-pp-token').value = '';
+    document.getElementById('nt-pp-token').dataset.has = j.has_pushplus_token ? '1' : '0';
+    document.getElementById('nt-pp-topic').value = j.pushplus_topic || '';
     document.getElementById('nt-url').value = j.public_url || '';
     document.getElementById('nt-delay').value = j.delay || 20;
     ntSetEye(ntHidden);
@@ -7658,7 +7656,7 @@ async function ntLoad() {
     } else if (!j.enabled) { m.textContent = t('未启用'); m.style.color = ''; }
     else {
       const ready = [];
-      if (j.wxpusher_ready) ready.push('微信 (WxPusher)');
+      if (j.pushplus_ready) ready.push('微信 (PushPlus)');
       if (j.feishu_ready) ready.push('飞书');
       if (ready.length) {
         m.textContent = t('已启用') + ' ' + ready.join(' + ') + '，' + t('等待下一个哨兵事件');
@@ -7674,10 +7672,9 @@ async function ntSave() {
   const body = {
     enabled: document.getElementById('nt-en').checked,
     saved: document.getElementById('nt-saved').checked,
-    wxpusher_enabled: document.getElementById('nt-wp-en').checked,
-    wxpusher_token: document.getElementById('nt-wp-token').value.trim(),
-    wxpusher_uids: ntReal('nt-wp-uids'),
-    wxpusher_topics: ntReal('nt-wp-topics'),
+    pushplus_enabled: document.getElementById('nt-pp-en').checked,
+    pushplus_token: document.getElementById('nt-pp-token').value.trim(),
+    pushplus_topic: ntReal('nt-pp-topic'),
     feishu_enabled: document.getElementById('nt-fs-en').checked,
     mode: document.getElementById('nt-mode').value,
     media: document.getElementById('nt-media').value,
@@ -7690,11 +7687,9 @@ async function ntSave() {
     public_url: ntReal('nt-url'),
     delay: +document.getElementById('nt-delay').value || 20,
   };
-  if (body.wxpusher_enabled) {
-    const wpSaved = document.getElementById('nt-wp-token').dataset.has === '1';
-    if (!body.wxpusher_token && !wpSaved) { toast('请先填 WxPusher 的 AppToken (AT_ 开头)'); return; }
-    if (!body.wxpusher_uids && !body.wxpusher_topics) { toast('请至少填接收人 UID 或主题 Topic ID'); return; }
-    if (body.wxpusher_topics && !/^[\d\s,，;；]+$/.test(body.wxpusher_topics)) { toast('主题 Topic ID 需为数字，多个用逗号分隔'); return; }
+  if (body.pushplus_enabled) {
+    const ppSaved = document.getElementById('nt-pp-token').dataset.has === '1';
+    if (!body.pushplus_token && !ppSaved) { toast('请先填 PushPlus 的 Token'); return; }
   }
   if (body.enabled && body.feishu_enabled) {
     const secSaved = document.getElementById('nt-secret').dataset.has === '1';
@@ -7702,8 +7697,8 @@ async function ntSave() {
     if (body.mode === 'dm' && (!hasApp || !body.receive_id)) { toast('飞书私聊需要 App ID / Secret + 接收人'); return; }
     if (body.mode === 'group' && !body.webhook) { toast('飞书群推送请先填群机器人 webhook'); return; }
   }
-  if (body.enabled && !body.wxpusher_enabled && !body.feishu_enabled) {
-    toast('请至少开启微信 (WxPusher) 或飞书其中一种推送通道');
+  if (body.enabled && !body.pushplus_enabled && !body.feishu_enabled) {
+    toast('请至少开启微信 (PushPlus) 或飞书其中一种推送通道');
     return;
   }
   const m = document.getElementById('nt-msg');
@@ -7717,7 +7712,7 @@ async function ntSave() {
 }
 async function ntTest(channel) {
   const m = document.getElementById('nt-msg');
-  const label = channel === 'wxpusher' ? '微信 (WxPusher)' : channel === 'feishu' ? '飞书' : '已启用通道';
+  const label = channel === 'pushplus' ? '微信 (PushPlus)' : channel === 'feishu' ? '飞书' : '已启用通道';
   m.textContent = t('正在向') + ' ' + label + ' ' + t('发送测试消息…'); m.style.color = '';
   try {
     const opts = { method: 'POST' };
@@ -11164,12 +11159,12 @@ def disk_guard():
 NOTIFY_CONF = os.environ.get("TSF_NOTIFY_CONF", "/opt/tesla-sentry/notify.json")
 NOTIFY_STATE = os.environ.get("TSF_NOTIFY_STATE", "/opt/tesla-sentry/notify-state.json")
 FEISHU_API = "https://open.feishu.cn/open-apis"
-WXPUSHER_API = "https://wxpusher.zjiecode.com/api/send/message"
+PUSHPLUS_API = "https://www.pushplus.plus/send"
 _NC_DEFAULT = {
     "enabled": False, "feishu_enabled": False, "mode": "dm", "webhook": "", "app_id": "", "app_secret": "",
     "receive_id": "", "receive_id_type": "", "public_url": "", "saved": False, "delay": 20,
     "media": "thumb", "quality": "480p", "vdur": 30,
-    "wxpusher_enabled": False, "wxpusher_token": "", "wxpusher_uids": "", "wxpusher_topics": "",
+    "pushplus_enabled": False, "pushplus_token": "", "pushplus_topic": "",
 }
 _TOK = {"v": "", "exp": 0}
 CAM_NUM = {0: "前视", 3: "左B柱", 4: "右B柱", 5: "左翼子板", 6: "右翼子板", 7: "后视"}
@@ -12091,7 +12086,7 @@ def _feishu_send_media(conf, file_key, image_key=""):
 
 
 def _notify_event_info(conf, cat, name, test=False, meta_override=None, cam_count=None):
-    """提取告警事件通用元数据，供飞书卡片与 WxPusher 微信卡片复用"""
+    """提取告警事件通用元数据，供飞书卡片与 PushPlus 微信卡片复用"""
     d = os.path.join(ARCHIVE, cat, name) if name else ""
     meta = dict(meta_override) if isinstance(meta_override, dict) else {}
     if not meta and d:
@@ -12159,34 +12154,22 @@ def _feishu_card(conf, cat, name, img_key=None, test=False, meta_override=None, 
     }
 
 
-def _wxpusher_targets(conf):
-    """解析 WxPusher 接收人 UIDs 与主题 Topic IDs"""
-    raw_uids = str(conf.get("wxpusher_uids") or "")
-    uids = [u for u in re.split(r"[\s,，;；]+", raw_uids.strip()) if u]
-    raw_topics = str(conf.get("wxpusher_topics") or "")
-    topics = []
-    for tok in re.split(r"[\s,，;；]+", raw_topics.strip()):
-        if tok.isdigit() and int(tok) > 0:
-            topics.append(int(tok))
-    return uids, topics
-
-
-def _wxpusher_ready(conf):
-    uids, topics = _wxpusher_targets(conf)
-    return bool(conf.get("wxpusher_enabled") and str(conf.get("wxpusher_token") or "").strip() and (uids or topics))
+def _pushplus_ready(conf):
+    return bool(conf.get("pushplus_enabled") and str(conf.get("pushplus_token") or "").strip())
 
 
 def _feishu_active(conf):
     return bool(conf.get("feishu_enabled") and (_dm_ready(conf) or str(conf.get("webhook") or "").strip()))
 
 
-def _wxpusher_payload(conf, cat, name, test=False, meta_override=None, cam_count=None):
-    """构造 WxPusher 微信 HTML 告警卡片 (路径1: 精美信息卡片 + F50 跳转回看链接)"""
+def _pushplus_payload(conf, cat, name, test=False, meta_override=None, cam_count=None):
+    """构造 PushPlus 微信公众号 HTML 告警卡片 (含清晰标题 + 信息表 + F50 回看链接)"""
     info = _notify_event_info(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
     accent = {"red": "#dc2626", "orange": "#d97706", "blue": "#087fa1", "grey": "#475569"}.get(info["color"], "#087fa1")
-    summary = info["title"]
-    if info["detail"] and info["detail"] not in summary:
-        summary = "%s · %s" % (summary, info["detail"])
+    # 免费实名版微信模板消息卡片优先展示 title, 把触发原因直接放进 title 一眼可见
+    title = info["title"]
+    if info["detail"] and info["detail"] not in title:
+        title = "%s · %s" % (title, info["detail"])
     rows_html = []
     for k, v in info["fields"]:
         rows_html.append(
@@ -12215,48 +12198,38 @@ def _wxpusher_payload(conf, cat, name, test=False, meta_override=None, cam_count
         "%s%s"
         "</div></div>" % (accent, html.escape(info["title"]), "".join(rows_html), link_block, foot)
     )
-    uids, topics = _wxpusher_targets(conf)
     payload = {
-        "appToken": str(conf.get("wxpusher_token") or "").strip(),
+        "token": str(conf.get("pushplus_token") or "").strip(),
+        "title": title[:100],
         "content": body_html,
-        "summary": summary[:100],
-        "contentType": 2,
+        "template": "html",
+        "channel": "wechat",
     }
-    if uids:
-        payload["uids"] = uids
-    if topics:
-        payload["topicIds"] = topics
-    if info["ev_url"]:
-        payload["url"] = info["ev_url"][:1000]
+    topic = str(conf.get("pushplus_topic") or "").strip()
+    if topic:
+        payload["topic"] = topic
     return payload
 
 
-def _wxpusher_send(conf, cat, name, test=False, meta_override=None, cam_count=None):
-    """发送一条 WxPusher 微信告警消息; 返回 (成功?, 提示)"""
-    token = str(conf.get("wxpusher_token") or "").strip()
-    uids, topics = _wxpusher_targets(conf)
-    if not token or not (uids or topics):
-        return False, "微信 (WxPusher) 未配置: 需要 AppToken 和至少一个 UID 或主题 ID"
-    payload = _wxpusher_payload(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
+def _pushplus_send(conf, cat, name, test=False, meta_override=None, cam_count=None):
+    """发送一条 PushPlus 微信公众号告警消息; 返回 (成功?, 提示)"""
+    token = str(conf.get("pushplus_token") or "").strip()
+    if not token:
+        return False, "微信 (PushPlus) 未配置: 请先填写 Token"
+    payload = _pushplus_payload(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
     try:
-        j = _post_json(WXPUSHER_API, payload, timeout=20)
+        j = _post_json(PUSHPLUS_API, payload, timeout=20)
         code = j.get("code")
-        if code != 1000:
+        if code != 200:
+            if code == 905:
+                raise RuntimeError("PushPlus 账号未实名认证 (code=905)，请先在 pushplus.plus 完成实名")
+            if code in (900, 901):
+                raise RuntimeError("PushPlus Token 无效或已失效 (code=%s)" % code)
             raise RuntimeError("%s (code=%s)" % (j.get("msg") or "发送失败", code))
-        items = j.get("data")
-        if isinstance(items, list) and items:
-            ok_items = [it for it in items if isinstance(it, dict) and it.get("code") == 1000]
-            if not ok_items:
-                first = items[0] if isinstance(items[0], dict) else {}
-                raise RuntimeError("%s (code=%s)" % (first.get("status") or "接收目标无效", first.get("code")))
     except Exception as ex:
         return False, "微信推送失败: %s" % str(ex)[:140]
-    parts = []
-    if uids:
-        parts.append("%d 人" % len(uids))
-    if topics:
-        parts.append("%d 主题" % len(topics))
-    return True, "已推送到微信 (WxPusher · %s)" % " · ".join(parts)
+    topic = str(conf.get("pushplus_topic") or "").strip()
+    return True, "已推送到微信 (PushPlus%s)" % ((" · 群组 " + topic) if topic else "")
 
 
 def _feishu_push_one(conf, cat, name, test=False):
@@ -12347,19 +12320,19 @@ def _feishu_send_dm(conf, card):
 
 
 def notify_push(cat, name, test=False, channel=None, meta_override=None):
-    """推送一条告警到已启用通道 (微信 WxPusher / 飞书); channel 可指定单通道测试"""
+    """推送一条告警到已启用通道 (微信 PushPlus / 飞书); channel 可指定单通道测试"""
     conf = notify_conf()
-    if channel == "wxpusher":
-        return _wxpusher_send(conf, cat, name, test=test, meta_override=meta_override)
+    if channel == "pushplus":
+        return _pushplus_send(conf, cat, name, test=test, meta_override=meta_override)
     if channel == "feishu":
         return _feishu_push_one(conf, cat, name, test=test)
-    do_wp = _wxpusher_ready(conf)
+    do_pp = _pushplus_ready(conf)
     do_fs = _feishu_active(conf)
-    if not do_wp and not do_fs:
-        return False, "未配置可用推送通道: 请先开启并配置微信 (WxPusher) 或飞书"
+    if not do_pp and not do_fs:
+        return False, "未配置可用推送通道: 请先开启并配置微信 (PushPlus) 或飞书"
     results = []
-    if do_wp:
-        results.append(_wxpusher_send(conf, cat, name, test=test, meta_override=meta_override))
+    if do_pp:
+        results.append(_pushplus_send(conf, cat, name, test=test, meta_override=meta_override))
     if do_fs:
         results.append(_feishu_push_one(conf, cat, name, test=test))
     if len(results) == 1:
@@ -12378,9 +12351,9 @@ def _ev_ts(name):
 
 
 def notify_scan():
-    """扫一遍归档, 把新出现的哨兵事件推给已启用通道 (微信 WxPusher / 飞书); 返回本轮推送条数"""
+    """扫一遍归档, 把新出现的哨兵事件推给已启用通道 (微信 PushPlus / 飞书); 返回本轮推送条数"""
     conf = notify_conf()
-    if not conf.get("enabled") or not (_feishu_active(conf) or _wxpusher_ready(conf)):
+    if not conf.get("enabled") or not (_feishu_active(conf) or _pushplus_ready(conf)):
         return 0
     st = _nstate_load()
     seen = st.setdefault("seen", {})
@@ -12464,11 +12437,10 @@ def notify_status():
         "enabled": bool(conf.get("enabled")),
         "feishu_enabled": bool(conf.get("feishu_enabled")),
         "feishu_ready": _feishu_active(conf),
-        "wxpusher_enabled": bool(conf.get("wxpusher_enabled")),
-        "wxpusher_ready": _wxpusher_ready(conf),
-        "has_wxpusher_token": bool(conf.get("wxpusher_token")),
-        "wxpusher_uids": conf.get("wxpusher_uids") or "",
-        "wxpusher_topics": conf.get("wxpusher_topics") or "",
+        "pushplus_enabled": bool(conf.get("pushplus_enabled")),
+        "pushplus_ready": _pushplus_ready(conf),
+        "has_pushplus_token": bool(conf.get("pushplus_token")),
+        "pushplus_topic": conf.get("pushplus_topic") or "",
         "mode": conf.get("mode") or "dm",
         "webhook": conf.get("webhook") or "",
         "app_id": conf.get("app_id") or "",
@@ -16029,17 +16001,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": "参数错误"}, 400)
                 return
             patch = {}
-            for k in ("enabled", "saved", "feishu_enabled", "wxpusher_enabled"):
+            for k in ("enabled", "saved", "feishu_enabled", "pushplus_enabled"):
                 if k in body:
                     patch[k] = bool(body.get(k))
             for k in ("mode", "media", "quality", "webhook", "app_id", "receive_id",
-                      "receive_id_type", "public_url", "wxpusher_uids", "wxpusher_topics"):
+                      "receive_id_type", "public_url", "pushplus_topic"):
                 if k in body:
                     patch[k] = str(body.get(k) or "").strip()
             if str(body.get("app_secret") or "").strip():
                 patch["app_secret"] = str(body["app_secret"]).strip()
-            if str(body.get("wxpusher_token") or "").strip():
-                patch["wxpusher_token"] = str(body["wxpusher_token"]).strip()
+            if str(body.get("pushplus_token") or "").strip():
+                patch["pushplus_token"] = str(body["pushplus_token"]).strip()
             if "delay" in body:
                 try:
                     patch["delay"] = max(5, min(600, int(body["delay"])))
@@ -16056,13 +16028,13 @@ class Handler(BaseHTTPRequestHandler):
                 patch.pop("media", None)
             conf = notify_save(patch)
             warns = []
-            if conf.get("wxpusher_enabled") and not _wxpusher_ready(conf):
-                warns.append("微信 (WxPusher) 需填 AppToken 和至少一个 UID 或主题 ID")
+            if conf.get("pushplus_enabled") and not _pushplus_ready(conf):
+                warns.append("微信 (PushPlus) 需填写 Token")
             if conf.get("feishu_enabled") and not _feishu_active(conf):
                 warns.append("飞书需填 App ID/Secret + 接收人 (私聊) 或群机器人 webhook")
-            if not warns and (_wxpusher_ready(conf) or _feishu_active(conf)) and not (conf.get("public_url") or "").strip():
+            if not warns and (_pushplus_ready(conf) or _feishu_active(conf)) and not (conf.get("public_url") or "").strip():
                 warns.append("填「查看链接前缀」(如 WireGuard 内网地址) 后，消息内可一键打开对应录像")
-            elif not warns and conf.get("enabled") and not (_wxpusher_ready(conf) or _feishu_active(conf)):
+            elif not warns and conf.get("enabled") and not (_pushplus_ready(conf) or _feishu_active(conf)):
                 warns.append("总开关已开启，但尚未启用可用的微信或飞书通道")
             warn = "；".join(warns)
             self._json({"ok": True, "msg": "已保存", "status": notify_status(), "warn": warn})
@@ -16074,7 +16046,7 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(parsed, dict):
                     body = parsed
             channel = str(body.get("channel") or "").strip() or None
-            if channel not in (None, "wxpusher", "feishu"):
+            if channel not in (None, "pushplus", "feishu"):
                 self._json({"ok": False, "msg": "不支持的推送通道"}, 400)
                 return
             cat, name = "SentryClips", ""
@@ -16087,7 +16059,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             meta_override = None
             if not name:
-                if channel == "wxpusher" or (channel is None and _wxpusher_ready(notify_conf()) and not _feishu_active(notify_conf())):
+                if channel == "pushplus" or (channel is None and _pushplus_ready(notify_conf()) and not _feishu_active(notify_conf())):
                     meta_override = {
                         "reason": "sentry_aware_object_detection",
                         "camera": 6,
