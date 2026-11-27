@@ -1,5 +1,18 @@
 # 版本记录
 
+## 26.0.45 — 2026-11-27
+
+新增独立的 **Bark（iOS）推送通道**，与微信（PushPlus）、飞书并列配置、互不干扰，支持 iOS 原生 APNs 弹窗与点开直达录像回放：
+
+- **独立 Bark 推送配置与全套通道集成**：
+  - 在「设置 → 推送」新增独立折叠卡片「Bark 推送（iOS）」，提供独立开关、推送地址 / Device Key 密码输入框、消息分组 `group`（默认 `哨兵监控`）、5 档提醒级别（`时效性通知` / `自动分级` / `普通通知` / `重要警告` / `静默通知`）以及单通道「发送 Bark 测试」按钮；
+  - 后端新增 `_bark_targets()` / `_bark_ready()` / `_bark_payload()` / `_bark_send()`，同时兼容官方 `https://api.day.app/<Key>`（自动清理从 Bark App 直接复制的示例后缀与查询参数）、纯 Device Key、自建 HTTP/HTTPS Bark 服务器以及逗号/换行分隔的多设备并发推送；
+  - 敏感地址严格脱敏：与 PushPlus Token、飞书 App Secret 一致，`notify.json` 保持 `0600` 权限，`/api/notify` 仅返回 `has_bark_url` 布尔标记，绝不向前端或错误日志暴露原始 Key；留空保存不覆盖已有配置。
+- **沿用 U 盘直读 5 秒秒推与多通道独立容错**：
+  - `notify_scan()` 在仅启用微信和/或 Bark 时直读 U 盘 `event.json` 即时触发推送（无需等待 MP4 写入或 `delay`）；推送内容自动附带 `url`（点击 iOS 通知直接用默认浏览器打开 F50 对应事件页面）与 `isArchive=1` 保留历史记录，不误设短 TTL 导致历史告警消失；
+  - 微信 / Bark / 飞书三通道在 `notify_push()` 中完全独立，单通道失败不影响其余已启用通道正常下发；`/api/notify/test` 支持指定 `channel: "bark"` 单独测试。
+- **单测与真机双端验收**：扩展 [test_pushplus_notify.py](tests/test_pushplus_notify.py)（13/13 PASS，新增 Bark 目标归一化、自动分级、多设备三通道广播、脱敏校验与 U 盘直读秒推用例），全部 22 项 Python 单测与 10 套 Node 前端单测全通；已在 F50 真机实发 Bark 测试通知成功送达（1.4s），并在真实页面桌面端 `1280×900` 与移动端 `390×844` 完成 UI、脱敏切换与折叠交互验收，全程 0 JS 错误。详见[验收记录](docs/VERIFY-26.0.45.md)。
+
 ## 26.0.44 — 2026-11-27
 
 大幅压缩哨兵告警推送端到端延迟，并解耦「哨兵录像归档」与自动推送：

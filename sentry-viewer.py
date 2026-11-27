@@ -204,7 +204,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.44"
+APP_VERSION = "26.0.45"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2892,7 +2892,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
     <div class="storage-policy" id="storage-policy">
       <div class="storage-policy-head"><h4>录像归档策略</h4><button class="storage-help" type="button" aria-label="录像归档策略说明" aria-expanded="false" aria-controls="storage-tip" data-help="policy">?</button></div>
       <div class="policy-row"><div class="policy-meta"><span class="policy-name">行车记录</span><small>强制保存到盒子归档区，按行车记录上限循环覆盖，不允许关闭</small></div><div class="policy-ctrl"><span class="policy-lock-tag">始终归档</span><input class="policy-switch" id="policy-drive" type="checkbox" checked disabled data-locked="1" aria-label="行车记录始终归档"></div></div>
-      <div class="policy-row"><div class="policy-meta"><label for="policy-sentry">哨兵录像</label><small>开启时同步保存到归档区；关闭后仅直读车机 U 盘镜像（微信推送仍直读 U 盘即时触发，仅不后台预热）</small></div><div class="policy-ctrl"><input class="policy-switch" id="policy-sentry" type="checkbox"></div></div>
+      <div class="policy-row"><div class="policy-meta"><label for="policy-sentry">哨兵录像</label><small>开启时同步保存到归档区；关闭后仅直读车机 U 盘镜像（微信 / Bark 推送仍直读 U 盘即时触发，仅不后台预热）</small></div><div class="policy-ctrl"><input class="policy-switch" id="policy-sentry" type="checkbox"></div></div>
       <div class="policy-row"><div class="policy-meta"><label for="policy-saved">手动保存</label><small>开启时同步保存到归档区；关闭后仅直读车机 U 盘镜像，随车机 U 盘循环覆盖</small></div><div class="policy-ctrl"><input class="policy-switch" id="policy-saved" type="checkbox"></div></div>
       <div class="policy-row"><div class="policy-meta"><label for="policy-recent">最近 1 小时</label><small>默认关闭（零拷贝直读 U 盘镜像，节省空间与写盘寿命）；开启后同步拷贝到归档区</small></div><div class="policy-ctrl"><input class="policy-switch" id="policy-recent" type="checkbox"></div></div>
     </div>
@@ -2997,7 +2997,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
   </div>
   <div id="tab-notify" style="display:none">
     <form onsubmit="event.preventDefault();ntSave()">
-    <div class="hint">每 5 秒直读车机 U 盘检测新哨兵事件，读到事件信息后即时推送到微信（PushPlus，无需等待视频归档）；飞书通道按下方延迟等待视频片段就绪。</div>
+    <div class="hint">每 5 秒直读车机 U 盘检测新哨兵事件，读到事件信息后即时推送到微信（PushPlus）或 Bark（iOS），无需等待视频归档；飞书通道按下方延迟等待视频片段就绪。</div>
     <label class="nrow"><span>启用自动推送</span><input type="checkbox" id="nt-en"></label>
     <label class="nrow"><span>也推手动保存</span><input type="checkbox" id="nt-saved"></label>
     <div class="eyebar">
@@ -3005,10 +3005,10 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
       <button type="button" class="mini" id="nt-eye" onclick="ntToggleEye()"><svg class="ic"><use href="#i-eye"/></svg>显示</button>
     </div>
     <div style="display:flex;gap:8px;align-items:stretch;margin-bottom:8px">
-      <input class="ninput" id="nt-url" style="flex:1 1 auto;width:auto;min-width:0;margin:0" placeholder="查看链接前缀 (微信与飞书共用，如 WireGuard 地址): http://10.10.1.240:8080">
+      <input class="ninput" id="nt-url" style="flex:1 1 auto;width:auto;min-width:0;margin:0" placeholder="查看链接前缀 (各推送通道共用，如 WireGuard 地址): http://10.10.1.240:8080">
       <button type="button" class="mini" id="nt-url-fill" style="flex:none;padding:0 12px;white-space:nowrap" onclick="ntFillOrigin()">填入当前地址</button>
     </div>
-    <div class="nrow"><span>延迟推送</span><input class="ninput num" id="nt-delay" type="number" min="5" max="600"> <span class="hint2">秒 (仅飞书等片段写完；微信直读 U 盘事件即时推)</span></div>
+    <div class="nrow"><span>延迟推送</span><input class="ninput num" id="nt-delay" type="number" min="5" max="600"> <span class="hint2">秒 (仅飞书等片段写完；微信 / Bark 直读 U 盘事件即时推)</span></div>
 
     <div class="storage-policy" style="margin-top:12px">
       <div class="policy-row" style="border-bottom:0;padding:4px 0 8px">
@@ -3026,6 +3026,33 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
         <div class="hint" style="margin-bottom:8px">获取方式：微信扫码登录 <b>pushplus.plus</b> 完成实名并关注公众号，复制「一对一推送」中的 Token 填入即可。</div>
         <div class="updbtns" style="margin-bottom:4px">
           <button type="button" class="mini" id="nt-pp-test" style="flex:none;padding:0 16px" onclick="ntTest('pushplus')">发送微信测试</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="storage-policy" style="margin-top:12px">
+      <div class="policy-row" style="border-bottom:0;padding:4px 0 8px">
+        <div class="policy-meta">
+          <label for="nt-bark-en">Bark 推送（iOS）</label>
+          <small>iOS 原生 APNs 弹窗直达（支持穿透专注模式，点通知直接用浏览器打开 F50 回看录像，支持自建服务器）。</small>
+        </div>
+        <div class="policy-ctrl">
+          <input class="policy-switch" id="nt-bark-en" type="checkbox" onchange="ntChannelUI(true)">
+        </div>
+      </div>
+      <div id="nt-bark-fields" style="display:none">
+        <input class="ninput" id="nt-bark-url" type="password" autocomplete="new-password" placeholder="推送地址或 Device Key (已保存则留空不修改)">
+        <input class="ninput" id="nt-bark-group" placeholder="消息分组 group (可选，默认：哨兵监控)">
+        <select class="ninput" id="nt-bark-level">
+          <option value="timeSensitive">提醒级别：时效性通知（默认，穿透专注模式）</option>
+          <option value="auto">提醒级别：自动分级（碰撞/拉门发重要警告，其余为时效性）</option>
+          <option value="active">提醒级别：普通通知（跟随系统专注模式）</option>
+          <option value="critical">提醒级别：重要警告（穿透静音与勿扰，需在 Bark 中开启）</option>
+          <option value="passive">提醒级别：静默通知（仅入通知中心，不亮屏）</option>
+        </select>
+        <div class="hint" style="margin-bottom:8px">获取方式：在 iPhone 打开 <b>Bark</b>，复制推送地址（如 <b>https://api.day.app/你的Key</b>，多台设备用逗号分隔）填入即可。</div>
+        <div class="updbtns" style="margin-bottom:4px">
+          <button type="button" class="mini" id="nt-bark-test" style="flex:none;padding:0 16px" onclick="ntTest('bark')">发送 Bark 测试</button>
         </div>
       </div>
     </div>
@@ -8204,7 +8231,7 @@ async function storageResize() {
   } catch (error) { storageMessage(error.message, true); storageDisable(false); }
 }
 
-/* ---------- 推送通知 (微信 PushPlus / 飞书) ---------- */
+/* ---------- 推送通知 (微信 PushPlus / Bark / 飞书) ---------- */
 const NT_SENS = ['nt-to', 'nt-appid', 'nt-hook', 'nt-url', 'nt-pp-topic'];
 let ntHidden = true;            // 默认隐藏已有敏感信息, 截图安全; 空白字段始终可直接输入
 function ntMask(v) {
@@ -8257,6 +8284,9 @@ function ntSetEye(hide) {
   const ppt = document.getElementById('nt-pp-token');
   if (ppt) ppt.placeholder = ntHidden && ppt.dataset.has === '1' ? 'Token ••••••••••'
     : (ppt.dataset.has === '1' ? 'Token 已保存, 留空表示不修改' : 'Token (从 pushplus.plus 复制)');
+  const bku = document.getElementById('nt-bark-url');
+  if (bku) bku.placeholder = ntHidden && bku.dataset.has === '1' ? '推送地址 / Key ••••••••••'
+    : (bku.dataset.has === '1' ? '推送地址 / Key 已保存, 留空表示不修改' : '推送地址或 Key (如 https://api.day.app/xxxx，多设备逗号分隔)');
   const btn = document.getElementById('nt-eye'), tip = document.getElementById('nt-eyetip');
   if (btn) btn.innerHTML = '<svg class="ic"><use href="#' + (ntHidden ? 'i-eye' : 'i-eye-off') + '"/></svg>'
     + (ntHidden ? '显示' : '隐藏');
@@ -8274,14 +8304,17 @@ function ntFillOrigin() {
 }
 function ntChannelUI(fromUser) {
   const pp = document.getElementById('nt-pp-en')?.checked;
+  const bk = document.getElementById('nt-bark-en')?.checked;
   const fs = document.getElementById('nt-fs-en')?.checked;
-  if (fromUser && (pp || fs)) {
+  if (fromUser && (pp || bk || fs)) {
     const en = document.getElementById('nt-en');
     if (en && !en.checked) en.checked = true;
   }
   const wpBox = document.getElementById('nt-pp-fields');
+  const bkBox = document.getElementById('nt-bark-fields');
   const fsBox = document.getElementById('nt-fs-fields');
   if (wpBox) wpBox.style.display = pp ? '' : 'none';
+  if (bkBox) bkBox.style.display = bk ? '' : 'none';
   if (fsBox) fsBox.style.display = fs ? '' : 'none';
 }
 
@@ -8291,11 +8324,13 @@ async function ntLoad() {
     document.getElementById('nt-en').checked = !!j.enabled;
     document.getElementById('nt-saved').checked = !!j.saved;
     document.getElementById('nt-pp-en').checked = !!j.pushplus_enabled;
+    document.getElementById('nt-bark-en').checked = !!j.bark_enabled;
     document.getElementById('nt-fs-en').checked = !!j.feishu_enabled;
     document.getElementById('nt-mode').value = j.mode || 'dm';
     document.getElementById('nt-media').value = j.media || 'thumb';
     document.getElementById('nt-quality').value = j.quality || '480p';
     document.getElementById('nt-vdur').value = j.vdur || 30;
+    document.getElementById('nt-bark-level').value = j.bark_level || 'timeSensitive';
     ntMediaUI();
     ntChannelUI(false);
     ntClearReal();
@@ -8307,6 +8342,9 @@ async function ntLoad() {
     document.getElementById('nt-pp-token').value = '';
     document.getElementById('nt-pp-token').dataset.has = j.has_pushplus_token ? '1' : '0';
     document.getElementById('nt-pp-topic').value = j.pushplus_topic || '';
+    document.getElementById('nt-bark-url').value = '';
+    document.getElementById('nt-bark-url').dataset.has = j.has_bark_url ? '1' : '0';
+    document.getElementById('nt-bark-group').value = j.bark_group || '';
     const hasSavedUrl = !!(j.public_url || '').trim();
     document.getElementById('nt-url').value = hasSavedUrl ? j.public_url : '';
     document.getElementById('nt-delay').value = j.delay || 20;
@@ -8329,12 +8367,13 @@ async function ntLoad() {
     else {
       const ready = [];
       if (j.pushplus_ready) ready.push('微信 (PushPlus)');
+      if (j.bark_ready) ready.push('Bark (iOS)');
       if (j.feishu_ready) ready.push('飞书');
       if (ready.length) {
         m.textContent = t('已启用') + ' ' + ready.join(' + ') + '，' + t('等待下一个哨兵事件');
         m.style.color = '';
       } else {
-        m.textContent = t('已启用总开关，但尚未配置可用的微信或飞书通道');
+        m.textContent = t('已启用总开关，但尚未配置可用的微信、Bark 或飞书通道');
         m.style.color = 'var(--warning-text)';
       }
     }
@@ -8347,6 +8386,10 @@ async function ntSave() {
     pushplus_enabled: document.getElementById('nt-pp-en').checked,
     pushplus_token: document.getElementById('nt-pp-token').value.trim(),
     pushplus_topic: ntReal('nt-pp-topic'),
+    bark_enabled: document.getElementById('nt-bark-en').checked,
+    bark_url: document.getElementById('nt-bark-url').value.trim(),
+    bark_group: document.getElementById('nt-bark-group').value.trim(),
+    bark_level: document.getElementById('nt-bark-level').value,
     feishu_enabled: document.getElementById('nt-fs-en').checked,
     mode: document.getElementById('nt-mode').value,
     media: document.getElementById('nt-media').value,
@@ -8363,14 +8406,18 @@ async function ntSave() {
     const ppSaved = document.getElementById('nt-pp-token').dataset.has === '1';
     if (!body.pushplus_token && !ppSaved) { toast('请先填 PushPlus 的 Token'); return; }
   }
+  if (body.bark_enabled) {
+    const bkSaved = document.getElementById('nt-bark-url').dataset.has === '1';
+    if (!body.bark_url && !bkSaved) { toast('请先填 Bark 推送地址或 Device Key'); return; }
+  }
   if (body.enabled && body.feishu_enabled) {
     const secSaved = document.getElementById('nt-secret').dataset.has === '1';
     const hasApp = body.app_id && (body.app_secret || secSaved);
     if (body.mode === 'dm' && (!hasApp || !body.receive_id)) { toast('飞书私聊需要 App ID / Secret + 接收人'); return; }
     if (body.mode === 'group' && !body.webhook) { toast('飞书群推送请先填群机器人 webhook'); return; }
   }
-  if (body.enabled && !body.pushplus_enabled && !body.feishu_enabled) {
-    toast('请至少开启微信 (PushPlus) 或飞书其中一种推送通道');
+  if (body.enabled && !body.pushplus_enabled && !body.bark_enabled && !body.feishu_enabled) {
+    toast('请至少开启微信 (PushPlus)、Bark 或飞书其中一种推送通道');
     return;
   }
   const m = document.getElementById('nt-msg');
@@ -8384,7 +8431,7 @@ async function ntSave() {
 }
 async function ntTest(channel) {
   const m = document.getElementById('nt-msg');
-  const label = channel === 'pushplus' ? '微信 (PushPlus)' : channel === 'feishu' ? '飞书' : '已启用通道';
+  const label = channel === 'pushplus' ? '微信 (PushPlus)' : channel === 'bark' ? 'Bark (iOS)' : channel === 'feishu' ? '飞书' : '已启用通道';
   m.textContent = t('正在向') + ' ' + label + ' ' + t('发送测试消息…'); m.style.color = '';
   try {
     const opts = { method: 'POST' };
@@ -11832,11 +11879,14 @@ NOTIFY_CONF = os.environ.get("TSF_NOTIFY_CONF", "/opt/tesla-sentry/notify.json")
 NOTIFY_STATE = os.environ.get("TSF_NOTIFY_STATE", "/opt/tesla-sentry/notify-state.json")
 FEISHU_API = "https://open.feishu.cn/open-apis"
 PUSHPLUS_API = "https://www.pushplus.plus/send"
+BARK_DEFAULT_SERVER = "https://api.day.app"
+BARK_LEVELS = ("timeSensitive", "auto", "active", "critical", "passive")
 _NC_DEFAULT = {
     "enabled": False, "feishu_enabled": False, "mode": "dm", "webhook": "", "app_id": "", "app_secret": "",
     "receive_id": "", "receive_id_type": "", "public_url": "", "saved": False, "delay": 20,
     "media": "thumb", "quality": "480p", "vdur": 30,
     "pushplus_enabled": False, "pushplus_token": "", "pushplus_topic": "",
+    "bark_enabled": False, "bark_url": "", "bark_group": "", "bark_level": "timeSensitive",
 }
 _TOK = {"v": "", "exp": 0}
 CAM_NUM = {0: "前视", 3: "左B柱", 4: "右B柱", 5: "左前翼", 6: "右前翼", 7: "后视"}
@@ -12758,7 +12808,7 @@ def _feishu_send_media(conf, file_key, image_key=""):
 
 
 def _notify_event_info(conf, cat, name, test=False, meta_override=None, cam_count=None):
-    """提取告警事件通用元数据，供飞书卡片与 PushPlus 微信卡片复用"""
+    """提取告警事件通用元数据，供飞书卡片、PushPlus 微信卡片与 Bark 通知复用"""
     d = os.path.join(ARCHIVE, cat, name) if name else ""
     meta = dict(meta_override) if isinstance(meta_override, dict) else {}
     if not meta and d:
@@ -12912,6 +12962,101 @@ def _pushplus_send(conf, cat, name, test=False, meta_override=None, cam_count=No
     return True, "已推送到微信 (PushPlus%s)" % ((" · 群组 " + topic) if topic else "")
 
 
+def _bark_targets(raw):
+    """解析 Bark 推送地址或 Device Key（支持官方 URL、自建服务器 URL、纯 Key 及逗号/换行分隔多设备）"""
+    text = str(raw or "").strip()
+    if not text:
+        return []
+    out = []
+    seen = set()
+    for part in re.split(r"[,，;\s]+", text):
+        item = part.strip()
+        if not item:
+            continue
+        url = ""
+        if "://" in item:
+            u = urllib.parse.urlsplit(item)
+            if u.scheme not in ("http", "https") or not u.hostname:
+                continue
+            segs = [s for s in (u.path or "").split("/") if s]
+            if not segs:
+                continue
+            # 官方 api.day.app 兼容用户直接粘贴 App 示例链接 (含 /示例内容 或查询参数), 仅保留 /<device_key>
+            if u.hostname.lower() == "api.day.app":
+                if segs[0] == "push":
+                    continue
+                path = "/" + segs[0]
+            else:
+                path = "/" + "/".join(segs)
+            url = "%s://%s%s" % (u.scheme.lower(), u.netloc, path)
+        elif re.match(r"^[A-Za-z0-9_-]{8,128}$", item):
+            url = "%s/%s" % (BARK_DEFAULT_SERVER, item)
+        if url and url not in seen:
+            seen.add(url)
+            out.append(url)
+    return out
+
+
+def _bark_ready(conf):
+    return bool(conf.get("bark_enabled") and _bark_targets(conf.get("bark_url")))
+
+
+def _bark_payload(conf, cat, name, test=False, meta_override=None, cam_count=None):
+    """构造 Bark (iOS) POST JSON 推送载荷"""
+    info = _notify_event_info(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
+    level = str(conf.get("bark_level") or "timeSensitive").strip()
+    if level not in BARK_LEVELS:
+        level = "timeSensitive"
+    if level == "auto":
+        level = "critical" if info["color"] in ("red", "orange") else "timeSensitive"
+    group = str(conf.get("bark_group") or "").strip() or "哨兵监控"
+    lines = ["%s · %s" % (info["when"], info["loc"])]
+    if info["nclip"] > 0:
+        lines.append("已录 %d 路画面" % info["nclip"])
+    if info["ev_url"]:
+        lines.append("轻点通知打开 F50 查看录像")
+    if test:
+        lines.append("这是一条来自 F50 的测试推送")
+    payload = {
+        "title": info["title"],
+        "body": "\n".join(lines),
+        "group": group,
+        "level": level,
+        "isArchive": "1",
+    }
+    if info["detail"] and info["detail"] not in info["title"]:
+        payload["subtitle"] = info["detail"]
+    if info["ev_url"]:
+        payload["url"] = info["ev_url"]
+    return payload
+
+
+def _bark_send(conf, cat, name, test=False, meta_override=None, cam_count=None):
+    """发送一条 Bark (iOS) 告警通知; 返回 (成功?, 提示)"""
+    targets = _bark_targets(conf.get("bark_url"))
+    if not targets:
+        return False, "Bark 未配置: 请先填写推送地址或 Device Key"
+    payload = _bark_payload(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
+    ok_cnt = 0
+    errs = []
+    for target in targets:
+        try:
+            j = _post_json(target, payload, timeout=15)
+            code = j.get("code")
+            if code != 200:
+                raise RuntimeError("%s (code=%s)" % (j.get("message") or j.get("msg") or "发送失败", code))
+            ok_cnt += 1
+        except Exception as ex:
+            errs.append(str(ex)[:120])
+    if ok_cnt == 0:
+        return False, "Bark 推送失败: %s" % errs[0]
+    if errs:
+        return True, "已推送到 Bark (%d/%d 台设备，失败: %s)" % (ok_cnt, len(targets), errs[0][:60])
+    if len(targets) > 1:
+        return True, "已推送到 Bark (%d 台设备)" % ok_cnt
+    return True, "已推送到 Bark (iOS)"
+
+
 def _feishu_push_one(conf, cat, name, test=False):
     """执行单通道飞书推送; 返回 (成功?, 提示)"""
     dm = _dm_ready(conf)
@@ -13003,19 +13148,24 @@ NOTIFY_POLL_SECONDS = 5
 
 
 def notify_push(cat, name, test=False, channel=None, meta_override=None, cam_count=None):
-    """推送一条告警到已启用通道 (微信 PushPlus / 飞书); channel 可指定单通道测试"""
+    """推送一条告警到已启用通道 (微信 PushPlus / Bark / 飞书); channel 可指定单通道测试"""
     conf = notify_conf()
     if channel == "pushplus":
         return _pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
+    if channel == "bark":
+        return _bark_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
     if channel == "feishu":
         return _feishu_push_one(conf, cat, name, test=test)
     do_pp = _pushplus_ready(conf)
+    do_bark = _bark_ready(conf)
     do_fs = _feishu_active(conf)
-    if not do_pp and not do_fs:
-        return False, "未配置可用推送通道: 请先开启并配置微信 (PushPlus) 或飞书"
+    if not do_pp and not do_bark and not do_fs:
+        return False, "未配置可用推送通道: 请先开启并配置微信 (PushPlus)、Bark 或飞书"
     results = []
     if do_pp:
         results.append(_pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count))
+    if do_bark:
+        results.append(_bark_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count))
     if do_fs:
         results.append(_feishu_push_one(conf, cat, name, test=test))
     if len(results) == 1:
@@ -13034,11 +13184,12 @@ def _ev_ts(name):
 
 
 def notify_scan():
-    """直接扫描车机 U 盘镜像中的新哨兵事件 (无镜像时回退扫描归档), 读到 event.json 即推微信; 返回本轮推送条数"""
+    """直接扫描车机 U 盘镜像中的新哨兵事件 (无镜像时回退扫描归档), 读到 event.json 即推微信/Bark; 返回本轮推送条数"""
     conf = notify_conf()
     do_pp = _pushplus_ready(conf)
+    do_bark = _bark_ready(conf)
     do_fs = _feishu_active(conf)
-    if not conf.get("enabled") or not (do_pp or do_fs):
+    if not conf.get("enabled") or not (do_pp or do_bark or do_fs):
         return 0
     st = _nstate_load()
     seen = st.setdefault("seen", {})
@@ -13069,7 +13220,7 @@ def notify_scan():
                 if first or (ev_ts and now - ev_ts > 6 * 3600):
                     seen[key] = int(now)         # 首次启用或超过 6h 的旧事件不补推
                     continue
-                # 飞书通道需抽帧/视频，按 delay 等片段写稳；纯微信 PushPlus 读到 event.json 即时推送
+                # 飞书通道需抽帧/视频，按 delay 等片段写稳；纯微信/Bark 读到 event.json 即时推送
                 if do_fs:
                     newest = ev_info.get("newest_mtime") or ev_info.get("mtime") or 0
                     if newest and now - newest < delay:
@@ -13166,6 +13317,11 @@ def notify_status():
         "pushplus_ready": _pushplus_ready(conf),
         "has_pushplus_token": bool(conf.get("pushplus_token")),
         "pushplus_topic": conf.get("pushplus_topic") or "",
+        "bark_enabled": bool(conf.get("bark_enabled")),
+        "bark_ready": _bark_ready(conf),
+        "has_bark_url": bool(_bark_targets(conf.get("bark_url"))),
+        "bark_group": conf.get("bark_group") or "",
+        "bark_level": conf.get("bark_level") if conf.get("bark_level") in BARK_LEVELS else "timeSensitive",
         "mode": conf.get("mode") or "dm",
         "webhook": conf.get("webhook") or "",
         "app_id": conf.get("app_id") or "",
@@ -16726,17 +16882,23 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": "参数错误"}, 400)
                 return
             patch = {}
-            for k in ("enabled", "saved", "feishu_enabled", "pushplus_enabled"):
+            for k in ("enabled", "saved", "feishu_enabled", "pushplus_enabled", "bark_enabled"):
                 if k in body:
                     patch[k] = bool(body.get(k))
             for k in ("mode", "media", "quality", "webhook", "app_id", "receive_id",
-                      "receive_id_type", "public_url", "pushplus_topic"):
+                      "receive_id_type", "public_url", "pushplus_topic", "bark_group", "bark_level"):
                 if k in body:
                     patch[k] = str(body.get(k) or "").strip()
             if str(body.get("app_secret") or "").strip():
                 patch["app_secret"] = str(body["app_secret"]).strip()
             if str(body.get("pushplus_token") or "").strip():
                 patch["pushplus_token"] = str(body["pushplus_token"]).strip()
+            if str(body.get("bark_url") or "").strip():
+                raw_bark = str(body["bark_url"]).strip()
+                if not _bark_targets(raw_bark):
+                    self._json({"ok": False, "msg": "Bark 推送地址格式不正确，请填写 https://api.day.app/你的Key 或有效 Device Key"}, 400)
+                    return
+                patch["bark_url"] = raw_bark
             if "delay" in body:
                 try:
                     patch["delay"] = max(5, min(600, int(body["delay"])))
@@ -16751,16 +16913,21 @@ class Handler(BaseHTTPRequestHandler):
                 patch.pop("quality", None)
             if str(patch.get("media") or "") not in ("thumb", "video"):
                 patch.pop("media", None)
+            if "bark_level" in patch and patch["bark_level"] not in BARK_LEVELS:
+                patch.pop("bark_level", None)
             conf = notify_save(patch)
             warns = []
             if conf.get("pushplus_enabled") and not _pushplus_ready(conf):
                 warns.append("微信 (PushPlus) 需填写 Token")
+            if conf.get("bark_enabled") and not _bark_ready(conf):
+                warns.append("Bark 需填写有效的推送地址或 Device Key")
             if conf.get("feishu_enabled") and not _feishu_active(conf):
                 warns.append("飞书需填 App ID/Secret + 接收人 (私聊) 或群机器人 webhook")
-            if not warns and (_pushplus_ready(conf) or _feishu_active(conf)) and not (conf.get("public_url") or "").strip():
+            any_ready = _pushplus_ready(conf) or _bark_ready(conf) or _feishu_active(conf)
+            if not warns and any_ready and not (conf.get("public_url") or "").strip():
                 warns.append("填「查看链接前缀」(如 WireGuard 内网地址) 后，消息内可一键打开对应录像")
-            elif not warns and conf.get("enabled") and not (_pushplus_ready(conf) or _feishu_active(conf)):
-                warns.append("总开关已开启，但尚未启用可用的微信或飞书通道")
+            elif not warns and conf.get("enabled") and not any_ready:
+                warns.append("总开关已开启，但尚未启用可用的微信、Bark 或飞书通道")
             warn = "；".join(warns)
             self._json({"ok": True, "msg": "已保存", "status": notify_status(), "warn": warn})
             return
@@ -16771,7 +16938,7 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(parsed, dict):
                     body = parsed
             channel = str(body.get("channel") or "").strip() or None
-            if channel not in (None, "pushplus", "feishu"):
+            if channel not in (None, "pushplus", "bark", "feishu"):
                 self._json({"ok": False, "msg": "不支持的推送通道"}, 400)
                 return
             cat, name = "SentryClips", ""
@@ -16794,7 +16961,10 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
             if not name:
-                if channel == "pushplus" or (channel is None and _pushplus_ready(notify_conf()) and not _feishu_active(notify_conf())):
+                conf_now = notify_conf()
+                if channel in ("pushplus", "bark") or (
+                    channel is None and (_pushplus_ready(conf_now) or _bark_ready(conf_now)) and not _feishu_active(conf_now)
+                ):
                     meta_override = {
                         "reason": "sentry_aware_object_detection",
                         "camera": 6,

@@ -261,6 +261,170 @@ class PushPlusNotifyTest(unittest.TestCase):
         idx = SV.image_media.ImageIndex(str(self.base / "nonexistent.img"))
         self.assertIsNone(idx.scan_event_metas(("SentryClips",)))
 
+    def test_bark_targets_parsing_and_normalization(self):
+        self.assertEqual(
+            SV._bark_targets("https://api.day.app/DemoBarkKey12345/"),
+            ["https://api.day.app/DemoBarkKey12345"],
+        )
+        # Strips Bark app copied example path/query on official host
+        self.assertEqual(
+            SV._bark_targets("https://api.day.app/DemoBarkKey12345/这里改成你自己的推送内容?group=test"),
+            ["https://api.day.app/DemoBarkKey12345"],
+        )
+        # Bare device key -> official api.day.app
+        self.assertEqual(
+            SV._bark_targets("DemoBarkKey12345"),
+            ["https://api.day.app/DemoBarkKey12345"],
+        )
+        # Self-hosted with port/subpath + multi-device deduplication
+        self.assertEqual(
+            SV._bark_targets(
+                "https://api.day.app/KeyAlpha123，KeyBeta456\n"
+                "http://bark.home.lan:8080/sub/MyKey789/ ; https://api.day.app/KeyAlpha123"
+            ),
+            [
+                "https://api.day.app/KeyAlpha123",
+                "https://api.day.app/KeyBeta456",
+                "http://bark.home.lan:8080/sub/MyKey789",
+            ],
+        )
+        # Invalid inputs rejected
+        self.assertEqual(SV._bark_targets(""), [])
+        self.assertEqual(SV._bark_targets("https://api.day.app/"), [])
+        self.assertEqual(SV._bark_targets("https://api.day.app/push"), [])
+        self.assertEqual(SV._bark_targets("ftp://bad.example/key123456"), [])
+
+    def test_bark_payload_levels_group_and_deeplink(self):
+        conf = SV.notify_save({
+            "enabled": True,
+            "bark_enabled": True,
+            "bark_url": "https://api.day.app/DemoBarkKey12345",
+            "bark_group": "",
+            "bark_level": "auto",
+            "public_url": "http://10.10.1.240:8080/",
+        })
+        self.assertTrue(SV._bark_ready(conf))
+        # High-severity handle event upgrades to critical in auto mode
+        payload_hi = SV._bark_payload(conf, "SentryClips", "2026-11-27_09-00-00", test=True)
+        self.assertEqual(payload_hi["group"], "哨兵监控")
+        self.assertEqual(payload_hi["level"], "critical")
+        self.assertEqual(payload_hi["isArchive"], "1")
+        self.assertEqual(payload_hi["url"], "http://10.10.1.240:8080/?ev=SentryClips/2026-11-27_09-00-00")
+        self.assertIn("右前翼", payload_hi["title"])
+        self.assertEqual(payload_hi["subtitle"], "门把手被拉动")
+        self.assertIn("西安 <测试> 科技路", payload_hi["body"])
+        self.assertIn("测试推送", payload_hi["body"])
+
+        # Routine motion event stays timeSensitive in auto mode
+        payload_lo = SV._bark_payload(
+            conf, "SentryClips", "2026-11-27_09-00-00",
+            meta_override={"reason": "sentry_aware_object_detection", "camera": 0, "city": "示例市"},
+            cam_count=0,
+        )
+        self.assertEqual(payload_lo["level"], "timeSensitive")
+        self.assertEqual(payload_lo["subtitle"], "侦测到物体移动")
+        self.assertNotIn("0 路画面", payload_lo["body"])
+
+        # Explicit custom group & passive level
+        conf2 = SV.notify_save({"bark_group": "ModelY哨兵", "bark_level": "passive"})
+        payload_p = SV._bark_payload(conf2, "SentryClips", "2026-11-27_09-00-00")
+        self.assertEqual(payload_p["group"], "ModelY哨兵")
+        self.assertEqual(payload_p["level"], "passive")
+
+    def test_bark_send_multi_device_and_three_channel_broadcast(self):
+        SV.notify_save({
+            "enabled": True,
+            "pushplus_enabled": True,
+            "pushplus_token": "pp_secret_demo",
+            "bark_enabled": True,
+            "bark_url": "https://api.day.app/DemoKeyOne111, DemoKeyTwo222",
+            "bark_group": "哨兵监控",
+            "feishu_enabled": True,
+            "mode": "group",
+            "webhook": "https://open.feishu.cn/open-apis/bot/v2/hook/demo",
+            "public_url": "http://10.10.1.240:8080",
+        })
+        called = []
+
+        def fake_post(url, payload, **kwargs):
+            called.append(url)
+            if url == SV.PUSHPLUS_API:
+                return {"code": 200, "msg": "请求成功"}
+            if url.startswith("https://api.day.app/"):
+                return {"code": 200, "message": "success"}
+            raise RuntimeError("feishu timeout")
+
+        with mock.patch.object(SV, "_post_json", side_effect=fake_post):
+            ok, msg = SV.notify_push("SentryClips", "2026-11-27_09-00-00")
+        self.assertTrue(ok)
+        self.assertIn("PushPlus", msg)
+        self.assertIn("Bark (2 台设备)", msg)
+        self.assertIn("飞书推送失败", msg)
+        self.assertIn("https://api.day.app/DemoKeyOne111", called)
+        self.assertIn("https://api.day.app/DemoKeyTwo222", called)
+
+        # Single-channel Bark test & error masking
+        with mock.patch.object(SV, "_post_json", return_value={"code": 400, "message": "device token not found"}):
+            ok_err, msg_err = SV.notify_push("SentryClips", "2026-11-27_09-00-00", channel="bark")
+        self.assertFalse(ok_err)
+        self.assertIn("device token not found", msg_err)
+        self.assertNotIn("DemoKeyOne111", msg_err)
+
+    def test_notify_status_masks_bark_url_and_usb_direct_fires_immediately(self):
+        SV.notify_save({
+            "enabled": True,
+            "feishu_enabled": False,
+            "pushplus_enabled": False,
+            "bark_enabled": True,
+            "bark_url": "https://api.day.app/SuperSecretBarkKey",
+            "bark_group": "哨兵监控",
+            "bark_level": "timeSensitive",
+            "public_url": "http://10.10.1.240:8080",
+            "delay": 60,
+        })
+        st = SV.notify_status()
+        self.assertTrue(st["bark_enabled"])
+        self.assertTrue(st["bark_ready"])
+        self.assertTrue(st["has_bark_url"])
+        self.assertEqual(st["bark_group"], "哨兵监控")
+        self.assertEqual(st["bark_level"], "timeSensitive")
+        self.assertNotIn("bark_url", st)
+
+        # USB-direct scan pushes immediately for Bark-only without waiting for video files or delay
+        self.state_path.write_text(json.dumps({"init": 1, "seen": {}}), encoding="utf-8")
+        now = SV.time.time()
+        ev_name = SV.datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        usb_snapshot = {
+            "SentryClips": {
+                ev_name: {
+                    "meta": {"reason": "sentry_aware_door", "camera": "5", "city": "示例市", "street": "示例路"},
+                    "mtime": int(now),
+                    "newest_mtime": int(now),
+                    "video_count": 0,
+                }
+            }
+        }
+        with mock.patch.object(SV.IMAGE_INDEX, "scan_event_metas", return_value=usb_snapshot), \
+                mock.patch.object(SV, "_post_json", return_value={"code": 200, "message": "success"}) as post_mock:
+            sent = SV.notify_scan()
+        self.assertEqual(sent, 1)
+        self.assertEqual(post_mock.call_count, 1)
+        self.assertEqual(post_mock.call_args.args[0], "https://api.day.app/SuperSecretBarkKey")
+        sent_payload = post_mock.call_args.args[1]
+        self.assertIn("左前翼", sent_payload["title"])
+        self.assertEqual(sent_payload["url"], f"http://10.10.1.240:8080/?ev=SentryClips/{ev_name}")
+
+        # Verify standalone Bark UI elements exist in HTML
+        for token in (
+            'id="nt-bark-en"',
+            'id="nt-bark-fields"',
+            'id="nt-bark-url" type="password"',
+            'id="nt-bark-group"',
+            'id="nt-bark-level"',
+            "ntTest('bark')",
+        ):
+            self.assertIn(token, SV.HTML)
+
 
 if __name__ == "__main__":
     unittest.main()
