@@ -203,7 +203,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.34"
+APP_VERSION = "26.0.35"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -9877,6 +9877,8 @@ DRIVE_STATE = os.path.join(ARCHIVE, ".drive-retention.json")
 DRIVE_CAMERAS = ("front", "back", "left_repeater", "right_repeater")
 DRIVE_PARK_SECONDS = 300
 DRIVE_MAX_GAP = 10
+DRIVE_MOVING_KMH = 0.5
+DRIVE_STATE_VERSION = 2
 DRIVE_MAX_GB = int(os.environ.get("TSF_DRIVE_MAX_GB", "12"))
 
 _storage_edit_lock = threading.RLock()
@@ -10005,7 +10007,9 @@ def storage_start_resize(body):
 
 
 def drive_classify(start, duration, gears, previous):
-    """按录像时间衔接挡位。返回整组分类、片尾时刻及后续片段需要的挡位状态。"""
+    """按录像时间衔接挡位与静止状态。返回整组分类、片尾时刻及后续片段需要的状态。
+    状态码: 0=P挡, 1=D挡行驶, 2=R挡行驶, 4=D/R挡静止(如自动驻车Hold, |v|<=0.5km/h)。
+    连续处于 P 挡或静止(0/4)满 DRIVE_PARK_SECONDS(300s) 即判定停车并切分行程。"""
     end = start + duration
     prior_end, driving, parked_at = previous
     if prior_end is None or start > prior_end + DRIVE_MAX_GAP:
@@ -10024,7 +10028,7 @@ def drive_classify(start, duration, gears, previous):
             seen.add(status(cursor))
         if gear in (1, 2):
             driving, parked_at = True, None
-        elif gear == 0 and parked_at is None:
+        elif gear in (0, 4) and parked_at is None:
             parked_at = at
         cursor = at
     seen.add(status(cursor))
@@ -10139,13 +10143,14 @@ class DriveArchive:
                 front_src = entries[0]
                 size = sum(e.size for e in entries)
             cached = self.records.get(name)
-            if cached and cached["files"] == signature:
+            if cached and cached.get("v") == DRIVE_STATE_VERSION and cached["files"] == signature:
                 duration, gears = cached["info"]
             else:
                 duration, gears = drive_clip_gears(front_src)
             start = (_ev_dt(name) - datetime.datetime(1970, 1, 1)).total_seconds()
             kind, previous = drive_classify(start, duration, gears, previous)
-            records[name] = {"files": signature, "info": [duration, gears], "end": list(previous), "kind": kind}
+            records[name] = {"v": DRIVE_STATE_VERSION, "files": signature, "info": [duration, gears],
+                             "end": list(previous), "kind": kind}
             if (kind != "drive" or "DriveClips/" + name in pruned
                     or os.path.exists(os.path.join(retained, name))):
                 continue
@@ -11238,7 +11243,7 @@ def _wm_ass_multi(segments, meta, size=(1280, 720)):
 
     os.makedirs(RES_DIR, exist_ok=True)
     p = os.path.join(RES_DIR, "wm-%s.ass" % hashlib.md5(
-        ("%s|%dx%d|ap12-s10" % (";".join(sig_parts), W, H)).encode()).hexdigest()[:16])
+        ("%s|%dx%d|ap12-s10-g0" % (";".join(sig_parts), W, H)).encode()).hexdigest()[:16])
     with open(p, "w", encoding="utf-8") as fo:
         fo.write("\n".join(lines) + "\n")
     return p
@@ -13610,9 +13615,13 @@ def drive_clip_gears(path):
                         nal = stream.read(length)
                     msg = _tesla_sei(nal)
                     if msg and 3 in msg:
-                        # Proto3 省略零值，只有确认是 Tesla SEI 后才将缺省值解释为 P。
+                        # Proto3 省略零值，只有确认是 Tesla SEI 后才将缺省值解释为 P (0)。
+                        # D/R 挡静止 (|v| <= DRIVE_MOVING_KMH, 如自动驻车 Hold) 记为 4,
+                        # 以便与 P 挡一并累计 5 分钟停车切段, 同时不影响短时等红灯。
                         gear = msg.get(2, 0)
-                        if gear in (0, 1, 2) and (not gears or gears[-1][1] != gear):
+                        if gear in (1, 2) and abs(msg.get(4, 0.0)) * 3.6 <= DRIVE_MOVING_KMH:
+                            gear = 4
+                        if gear in (0, 1, 2, 4) and (not gears or gears[-1][1] != gear):
                             gears.append([round(i * duration / len(offsets), 3), gear])
                         break
         return round(duration, 3), gears
@@ -13648,12 +13657,12 @@ def parse_telemetry(fp, stride=3):
                 nal = data[pos + len_size:pos + len_size + n2]
                 pos += len_size + n2
                 msg = _tesla_sei(nal)
-                if not msg:
+                if not msg or (1 not in msg and 3 not in msg):
                     continue
                 spd = msg.get(4, 0.0) * 3.6
                 frames.append([
                     round(k / fps, 2),
-                    gear_map.get(msg.get(2, 1), "D"),
+                    gear_map.get(msg.get(2, 0), "P"),
                     round(spd, 1),
                     int(round(msg.get(5, 0.0))),
                     round(msg.get(6, 0.0), 1),
@@ -13688,7 +13697,7 @@ def telemetry_cached(fp):
         ident, sz, mtime_ns, _mtime = _media_stat_key(fp)
     except OSError:
         return None
-    key = hashlib.md5(("%s|%d|%d" % (ident, mtime_ns, sz)).encode()).hexdigest()
+    key = hashlib.md5(("%s|%d|%d|g0" % (ident, mtime_ns, sz)).encode()).hexdigest()
     cache = os.path.join(TEL_DIR, key + ".json")
     if os.path.isfile(cache):
         try:

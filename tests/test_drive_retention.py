@@ -181,6 +181,75 @@ class DriveRetentionTest(unittest.TestCase):
         self.viewer.DriveArchive().review()
         self.assertEqual(self.names(), [old])
 
+    def test_stationary_hold_plus_park_over_five_minutes_splits_trip(self):
+        # 模拟今早场景: 07:25 驶入后在 D 挡 Hold 静止(4) 9分36秒 + P 挡(0) 2分36秒, 07:38 再次起步行驶(1)
+        prev = (None, None, None)
+        t0 = 1795735500.0  # 2026-11-27 07:25:00
+        seq = [
+            (0,   [[0.0, 1], [45.0, 4]]),    # 07:25:00 行驶并在 07:25:45 停住进入 D-Hold
+            (60,  [[0.0, 4]]),                # 07:26 (+75s 宽限内 -> drive)
+            (120, [[0.0, 4]]),                # 07:27 (+135s -> drive)
+            (180, [[0.0, 4]]),                # 07:28 (+195s -> drive)
+            (240, [[0.0, 4]]),                # 07:29 (+255s -> drive)
+            (300, [[0.0, 4]]),                # 07:30 (起点 +255s<300s 宽限末段 -> drive)
+            (360, [[0.0, 4]]),                # 07:31 (起点 +315s>=300s -> parked!)
+            (420, [[0.0, 4]]),                # 07:32 -> parked
+            (480, [[0.0, 4]]),                # 07:33 -> parked
+            (540, [[0.0, 4]]),                # 07:34 -> parked
+            (600, [[0.0, 4], [17.0, 0]]),     # 07:35 切入 P 挡 -> 仍 parked
+            (660, [[0.0, 0]]),                # 07:36 P 挡 -> parked
+            (720, [[0.0, 0], [52.0, 4]]),     # 07:37 踩刹车挂 D 未起步 -> parked
+            (780, [[0.0, 4], [10.0, 1]]),     # 07:38 起步移动 (>0.5 km/h) -> 新行程 drive!
+        ]
+        kinds = []
+        for off, gears in seq:
+            kind, prev = self.viewer.drive_classify(t0 + off, 60.0, gears, prev)
+            kinds.append((off // 60, kind))
+        self.assertEqual(kinds, [
+            (0, "drive"), (1, "drive"), (2, "drive"), (3, "drive"), (4, "drive"), (5, "drive"),
+            (6, "parked"), (7, "parked"), (8, "parked"), (9, "parked"), (10, "parked"), (11, "parked"), (12, "parked"),
+            (13, "drive"),
+        ])
+
+    def test_short_red_light_hold_under_five_minutes_does_not_split(self):
+        prev = (None, None, None)
+        t0 = 1795735500.0
+        seq = [
+            (0,   [[0.0, 1], [30.0, 4]]),     # 等红灯停住 3 分 30 秒
+            (60,  [[0.0, 4]]),
+            (120, [[0.0, 4]]),
+            (180, [[0.0, 4]]),
+            (240, [[0.0, 4], [5.0, 1]]),      # 绿灯起步, 总静止 215s < 300s
+        ]
+        kinds = []
+        for off, gears in seq:
+            kind, prev = self.viewer.drive_classify(t0 + off, 60.0, gears, prev)
+            kinds.append(kind)
+        self.assertEqual(kinds, ["drive"] * 5)
+
+    def test_parse_telemetry_decodes_omitted_proto3_gear_zero_as_park(self):
+        # 构造一段最小 mp4 假样本回调: 帧 0 为 P 挡(省略 field 2, 仅有 field 1/3/4), 帧 1 为 D 挡(field 2=1)
+        fp = self.root / "sei-park-test.mp4"
+        fp.write_bytes(b"\x00" * 40)
+        # 两个样本: 每个样本 length(4) + 假 NAL(16)
+        payload = (16).to_bytes(4, "big") + b"\x06" + b"\x00" * 15 + (16).to_bytes(4, "big") + b"\x06" + b"\x01" * 15
+        fp.write_bytes(payload)
+        msgs = [{1: 1, 3: 100, 4: 0.0}, {1: 1, 2: 1, 3: 101, 4: 5.0}]
+        idx = {"n": 0}
+
+        def fake_sei(_nal):
+            m = msgs[idx["n"]]
+            idx["n"] += 1
+            return m
+
+        with patch.object(self.viewer, "_mp4_video_samples", return_value=([(0, 20), (20, 20)], 4)), \
+             patch.object(self.viewer, "media_duration", return_value=2.0), \
+             patch.object(self.viewer, "_tesla_sei", side_effect=fake_sei):
+            tel = self.viewer.parse_telemetry(str(fp), stride=1)
+        self.assertIsNotNone(tel)
+        self.assertEqual([fr[1] for fr in tel["frames"]], ["P", "D"])
+        self.assertEqual([fr[2] for fr in tel["frames"]], [0.0, 18.0])
+
 
 if __name__ == "__main__":
     unittest.main()
