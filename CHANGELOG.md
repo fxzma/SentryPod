@@ -1,5 +1,16 @@
 # 版本记录
 
+## 26.0.41 — 2026-11-27
+
+修复手机端（iOS Safari / Edge / 微信内置浏览器及部分安卓 WebView）点击日期筛选「选择日期…」无反应的问题，并升级为跨端内置可视化日历弹窗：
+
+- **内置跨端日历弹窗（`#dpick-modal`）替代隐藏原生 `<input type="date">`**：
+  - 根因：原实现依赖在 `<select onchange>` 中调用隐藏 `1px × 1px / pointer-events: none` 的 `<input type="date">` 的 `showPicker()` / `click()`，iOS WebKit 在原生 `<select>` 关闭后的 `change` 回调里不授予 `showPicker()` 用户激活且忽略脚本 `click()`，导致手机端点击「选择日期…」毫无反应；
+  - 新方案直接弹出自适应深浅主题的轻量级月历弹窗（手机端 42px 触控格、支持按月切换与未来日期禁用、支持点击遮罩或 `Esc` 关闭），彻底摆脱浏览器 `showPicker()` 兼容性限制；
+  - 日历上自动以圆点标注当前分类下**有录像的日期**（匹配当前原因筛选为强调色圆点，其余原因为浅灰圆点），并高亮「今天」与已选日期，底部提供「全部日期 / 今天 / 取消」快捷操作。
+- **修复窄屏 WebKit 下拉箭头被遮罩淡出**：为 `.library-filters .filters` 补齐 `-webkit-mask-image: none;`，避免 `<= 640px` 屏幕下日期与原因下拉框右侧 28px 箭头区域被旧渐隐遮罩变淡。
+- **单测与真机双端验收**：新增 [test_date_picker.cjs](tests/test_date_picker.cjs)（5 组用例覆盖弹窗打开、录像圆点、未来日期禁用、跨月切换与边界钳制、快速筛选及 `-webkit-mask-image` 回归），8 套 Node 前端单测 + 6 项推送单测全通；已在 F50 真机与 Edge 手机 `390×844` / 桌面 `1440×900` 完成日历选日、跨月、筛选、重置与播放回归验收，全程 0 JS 错误。详见[验收记录](docs/VERIFY-26.0.41.md)。
+
 ## 26.0.40 — 2026-11-27
 
 修复 iPhone 微信内置浏览器（`MicroMessenger` WKWebView）直接点开推送直达链接（`/?ev=...`）时画面持续卡在「缓冲中…」且需手动暂停再播放才出画面的问题：

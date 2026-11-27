@@ -204,7 +204,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.40"
+APP_VERSION = "26.0.41"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -1093,9 +1093,38 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .chip.pick { border-style:dashed; background:var(--chipbg); color:var(--muted);
   position:sticky; right:0; z-index:2; box-shadow:-10px 0 12px var(--bg); }
 .chip.pick:hover { color:var(--text); }
-/* 原生日期选择器本体: 藏起来只用来唤起系统日历 */
+/* 原生日期选择器本体: 仅作兜底保留 */
 .dpick { position:absolute; left:0; top:0; width:1px; height:1px; opacity:0; border:0; padding:0;
   pointer-events:none; }
+/* 跨端内置日历弹窗: 解决 iOS/微信 WebView 经 select onchange 无法唤起隐藏 input[type=date] 的问题 */
+.dpick-modal { display:none; position:fixed; inset:0; z-index:270; background:rgba(0,0,0,.48); align-items:center; justify-content:center; padding:16px; box-sizing:border-box; }
+.dpick-modal.open { display:flex; }
+.dpick-card { width:min(340px,100%); background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:14px; box-shadow:0 18px 50px rgba(0,0,0,.36); padding:14px 14px 12px; display:flex; flex-direction:column; gap:10px; box-sizing:border-box; }
+.dpick-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.dpick-nav { display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; min-height:36px; border:1px solid var(--line); border-radius:8px; background:var(--panel2); color:var(--text); font-size:18px; line-height:1; cursor:pointer; padding:0; }
+.dpick-nav:disabled { opacity:.35; cursor:not-allowed; }
+.dpick-nav:not(:disabled):hover { border-color:var(--muted2); }
+.dpick-month { font-size:15px; font-weight:700; color:var(--text); font-variant-numeric:tabular-nums; }
+.dpick-wk { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:2px; text-align:center; font-size:11.5px; color:var(--muted2); padding:2px 0; }
+.dpick-days { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:3px; }
+.dpick-day { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; height:40px; min-height:40px; padding:0; border:1px solid transparent; border-radius:9px; background:transparent; color:var(--text); font-size:13.5px; font-variant-numeric:tabular-nums; cursor:pointer; }
+.dpick-day:not(:disabled):hover { background:var(--panel2); border-color:var(--line); }
+.dpick-day.has-rec { font-weight:700; }
+.dpick-day.has-rec::after { content:""; position:absolute; bottom:4px; width:4px; height:4px; border-radius:50%; background:var(--accent); }
+.dpick-day.has-other::after { content:""; position:absolute; bottom:4px; width:4px; height:4px; border-radius:50%; background:var(--muted2); opacity:.7; }
+.dpick-day.today { border-color:var(--accent); color:var(--accent-text); }
+.dpick-day.selected { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:700; }
+.dpick-day.selected::after { background:#fff; opacity:1; }
+.dpick-day:disabled { opacity:.3; cursor:not-allowed; }
+.dpick-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:8px; border-top:1px solid var(--line); }
+.dpick-foot-left { display:flex; gap:6px; }
+.dpick-foot button { min-height:36px; padding:0 12px; border-radius:8px; border:1px solid var(--line); background:var(--panel2); color:var(--text); font-size:13px; cursor:pointer; }
+.dpick-foot button.primary { color:var(--accent-text); border-color:var(--accent); background:var(--selected); font-weight:600; }
+@media (max-width:600px) {
+  .dpick-day { height:42px; min-height:42px; font-size:14px; }
+  .dpick-nav { width:40px; height:40px; min-height:40px; }
+  .dpick-foot button { min-height:40px; padding:0 14px; }
+}
 .chip { padding:8px 13px; border-radius:14px; background:var(--chipbg); color:var(--muted); border:1px solid var(--line2);
   font-size:12px; cursor:pointer; white-space:nowrap; flex:0 0 auto; transition:background .15s,color .15s; }
 .chip:hover { color:var(--text); border-color:var(--muted2); }
@@ -1909,7 +1938,7 @@ body.watching .library-page,body.settings-open .library-page { display:none; }
 .library-toolbar h2 { margin:0; font-size:22px; }
 #library-count { color:var(--muted); white-space:nowrap; }
 .library-filters { display:flex; gap:12px; align-items:center; margin-left:auto; }
-.library-filters .filters { padding:0; margin:0; max-width:none; overflow:visible; mask-image:none; }
+.library-filters .filters { padding:0; margin:0; max-width:none; overflow:visible; -webkit-mask-image:none; mask-image:none; }
 .filters select { color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:6px; min-height:38px; padding:0 32px 0 12px; max-width:220px; cursor:pointer; }
 #grid.grid-wrap { display:block; max-width:none; margin:0; padding:0; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
 #grid:empty { display:none; }
@@ -3060,6 +3089,24 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
     </div>
   </form>
 </dialog>
+<div class="dpick-modal" id="dpick-modal" role="dialog" aria-modal="true" aria-labelledby="dpick-month" onclick="if(event.target===this) closeDatePicker()">
+  <div class="dpick-card">
+    <div class="dpick-head">
+      <button type="button" class="dpick-nav" id="dpick-prev" aria-label="上个月" onclick="stepDatePicker(-1)">‹</button>
+      <span class="dpick-month" id="dpick-month"></span>
+      <button type="button" class="dpick-nav" id="dpick-next" aria-label="下个月" onclick="stepDatePicker(1)">›</button>
+    </div>
+    <div class="dpick-wk" id="dpick-wk"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
+    <div class="dpick-days" id="dpick-days"></div>
+    <div class="dpick-foot">
+      <div class="dpick-foot-left">
+        <button type="button" id="dpick-all" onclick="selectPickedDate('all')">全部日期</button>
+        <button type="button" class="primary" id="dpick-today" onclick="selectPickedDate('today')">今天</button>
+      </div>
+      <button type="button" id="dpick-cancel" onclick="closeDatePicker()">取消</button>
+    </div>
+  </div>
+</div>
 
 <div class="stitch" id="stitch" role="dialog" aria-modal="true" aria-labelledby="st-title">
   <div class="stbox">
@@ -3738,16 +3785,104 @@ function renderFilters(cat) {
     const items = [['all', t('全部日期'), reasonTotal]].concat(
       days.map(d => [d, d.replaceAll('-', '/'), dayCounts.get(d) || 0]), [['pick', t('选择日期…'), null]]);
     filterSelect(dbox, t('日期'), items, dateFilter, value => {
-      if (value === 'pick') { dbox.querySelector('select').value = dateFilter; pickDate(); }
-      else setDate(value);
+      if (value === 'pick') {
+        const sel = dbox.querySelector('select');
+        if (sel) { sel.value = dateFilter; sel.blur(); }
+        pickDate();
+      } else setDate(value);
     });
   } else { dbox.className = 'filters'; dbox.replaceChildren(); }
   const resetBtn = document.querySelector('.filter-reset');
   if (resetBtn) resetBtn.hidden = (reasonFilter === 'all' && dateFilter === 'all');
   return {visible, dayCounts};
 }
-/* 原生日期选择器: 分类里只有一天时也能翻到别的日期 */
+/* 跨端内置日历选择器: 避免 iOS Safari/Edge/微信 WebView 无法在 select onchange 中唤起原生 input[type=date] */
+let dpickYear = 0, dpickMonth = 0;
+function renderDatePicker() {
+  const modal = document.getElementById('dpick-modal');
+  const titleEl = document.getElementById('dpick-month');
+  const daysEl = document.getElementById('dpick-days');
+  const nextBtn = document.getElementById('dpick-next');
+  if (!modal || !titleEl || !daysEl) return;
+  const now = new Date();
+  const todayKey = localDayKey(now);
+  const todayY = now.getFullYear(), todayM = now.getMonth();
+  if (!dpickYear) { dpickYear = todayY; dpickMonth = todayM; }
+  if (dpickYear > todayY || (dpickYear === todayY && dpickMonth > todayM)) {
+    dpickYear = todayY; dpickMonth = todayM;
+  }
+  if (LANG === 'zh') {
+    titleEl.textContent = dpickYear + '年' + (dpickMonth + 1) + '月';
+  } else {
+    try {
+      titleEl.textContent = new Intl.DateTimeFormat(LANG, {year:'numeric', month:'long'}).format(new Date(dpickYear, dpickMonth, 1));
+    } catch (e) {
+      titleEl.textContent = dpickYear + '-' + String(dpickMonth + 1).padStart(2, '0');
+    }
+  }
+  const wkEl = document.getElementById('dpick-wk');
+  if (wkEl) {
+    const names = LANG === 'zh' ? ['日','一','二','三','四','五','六'] : ['Su','Mo','Tu','We','Th','Fr','Sa'];
+    wkEl.replaceChildren(...names.map(w => { const s = document.createElement('span'); s.textContent = w; return s; }));
+  }
+  const allBtn = document.getElementById('dpick-all');
+  const todayBtn = document.getElementById('dpick-today');
+  const cancelBtn = document.getElementById('dpick-cancel');
+  if (allBtn) allBtn.textContent = t('全部日期');
+  if (todayBtn) todayBtn.textContent = t('今天');
+  if (cancelBtn) cancelBtn.textContent = t('取消');
+  if (nextBtn) nextBtn.disabled = (dpickYear > todayY || (dpickYear === todayY && dpickMonth >= todayM));
+  const matchedCounts = new Map(), anyDays = new Set();
+  for (const ev of (data[currentCat] || [])) {
+    const d = dateOf(ev);
+    if (!d) continue;
+    anyDays.add(d);
+    if (matchReason(currentCat, ev)) matchedCounts.set(d, (matchedCounts.get(d) || 0) + 1);
+  }
+  const firstDow = new Date(dpickYear, dpickMonth, 1).getDay();
+  const daysInMonth = new Date(dpickYear, dpickMonth + 1, 0).getDate();
+  const nodes = [];
+  for (let i = 0; i < firstDow; i++) nodes.push(document.createElement('span'));
+  const ym = dpickYear + '-' + String(dpickMonth + 1).padStart(2, '0') + '-';
+  for (let day = 1; day <= daysInMonth; day++) {
+    const ymd = ym + String(day).padStart(2, '0');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'dpick-day';
+    btn.dataset.day = ymd;
+    btn.textContent = String(day);
+    if (ymd > todayKey) btn.disabled = true;
+    if (ymd === todayKey) btn.classList.add('today');
+    if (ymd === dateFilter) { btn.classList.add('selected'); btn.setAttribute('aria-pressed', 'true'); }
+    const cnt = matchedCounts.get(ymd) || 0;
+    if (cnt > 0) {
+      btn.classList.add('has-rec');
+      btn.title = ymd + ' · ' + cnt;
+    } else if (anyDays.has(ymd)) {
+      btn.classList.add('has-other');
+      btn.title = ymd;
+    }
+    btn.onclick = () => selectPickedDate(ymd);
+    nodes.push(btn);
+  }
+  daysEl.replaceChildren(...nodes);
+}
 function pickDate() {
+  const modal = document.getElementById('dpick-modal');
+  if (modal) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateFilter || '');
+    if (m) {
+      dpickYear = +m[1];
+      dpickMonth = +m[2] - 1;
+    } else {
+      const now = new Date();
+      dpickYear = now.getFullYear();
+      dpickMonth = now.getMonth();
+    }
+    renderDatePicker();
+    modal.classList.add('open');
+    return;
+  }
   const inp = document.getElementById('dpick');
   if (!inp) return;
   const t = new Date();
@@ -3756,6 +3891,25 @@ function pickDate() {
   inp.value = dateFilter !== 'all' ? dateFilter : '';
   try { if (inp.showPicker) { inp.showPicker(); return; } } catch (e) {}
   inp.click();
+}
+function closeDatePicker() {
+  const modal = document.getElementById('dpick-modal');
+  if (modal) modal.classList.remove('open');
+}
+function stepDatePicker(delta) {
+  const now = new Date();
+  const todayY = now.getFullYear(), todayM = now.getMonth();
+  let y = dpickYear || todayY, m = dpickMonth + delta;
+  while (m < 0) { m += 12; y -= 1; }
+  while (m > 11) { m -= 12; y += 1; }
+  if (y > todayY || (y === todayY && m > todayM)) { y = todayY; m = todayM; }
+  dpickYear = y; dpickMonth = m;
+  renderDatePicker();
+}
+function selectPickedDate(value) {
+  closeDatePicker();
+  if (value === 'today') setDate(localDayKey(new Date()));
+  else setDate(value);
 }
 function setReason(k) {
   reasonFilter = k;
@@ -7449,6 +7603,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key !== 'Escape') return;
+  if (byId('dpick-modal')?.classList.contains('open')) { closeDatePicker(); return; }
   if (byId('stitch')?.classList.contains('open')) {
     if (activeExportJob && activeExportJob.state === 'running') minimizeExport();
     else dismissExportJob();
