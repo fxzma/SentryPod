@@ -203,7 +203,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.35"
+APP_VERSION = "26.0.36"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2376,6 +2376,77 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .player .ptop { flex-wrap:nowrap; }
   .player .ptitle { flex:1; }
 }
+/* F1 风格三轴加速度悬浮 HUD (高通透轻玻璃叠加在视频角落, 透出画面同时靠轻投影保清晰) */
+.ghud-wrap { position:absolute; z-index:4; right:12px; bottom:12px; pointer-events:none; user-select:none; -webkit-user-select:none; transition:top .25s ease,bottom .25s ease,left .25s ease,right .25s ease,opacity .22s ease; }
+.ghud-wrap[data-pos="bl"] { right:auto; left:12px; bottom:12px; top:auto; }
+.ghud-wrap[data-pos="tr"] { right:12px; left:auto; top:12px; bottom:auto; }
+.ghud-wrap > * { pointer-events:auto; }
+.ghud-pill { display:inline-flex; align-items:center; gap:5px; height:26px; padding:0 9px; border-radius:999px; border:1px solid rgba(255,255,255,.2); background:rgba(8,12,18,.38); color:#fff; font:600 11px/1 ui-monospace,Consolas,system-ui,sans-serif; font-variant-numeric:tabular-nums; text-shadow:0 1px 3px rgba(0,0,0,.85); backdrop-filter:blur(5px) saturate(125%); -webkit-backdrop-filter:blur(5px) saturate(125%); cursor:pointer; opacity:.82; transition:opacity .16s ease,border-color .16s ease,background-color .16s ease; }
+.ghud-pill:hover { opacity:1; border-color:rgba(255,255,255,.38); background:rgba(10,15,22,.56); }
+.ghud-pill-dot { width:6px; height:6px; border-radius:50%; background:#38bdf8; flex:none; box-shadow:0 0 4px rgba(0,0,0,.6); }
+.ghud-pill-lbl { color:#d4e0ee; font-weight:700; letter-spacing:.04em; }
+.ghud-pill-val { color:#fff; font-weight:700; min-width:28px; text-align:right; }
+.ghud { width:206px; padding:7px 9px 6px; border-radius:10px; border:1px solid rgba(255,255,255,.17); background:rgba(8,12,18,.36); box-shadow:0 2px 10px rgba(0,0,0,.22); color:#fff; text-shadow:0 1px 3px rgba(0,0,0,.9),0 0 6px rgba(0,0,0,.45); backdrop-filter:blur(5px) saturate(125%); -webkit-backdrop-filter:blur(5px) saturate(125%); box-sizing:border-box; transition:background-color .18s ease,border-color .18s ease; }
+.ghud:hover { background:rgba(8,12,18,.5); border-color:rgba(255,255,255,.26); }
+.ghud-head { display:flex; align-items:center; justify-content:space-between; gap:5px; margin-bottom:4px; }
+.ghud-title { display:inline-flex; align-items:center; gap:4px; min-width:0; }
+.ghud-dot { width:5.5px; height:5.5px; border-radius:50%; background:#38bdf8; flex:none; box-shadow:0 0 4px rgba(0,0,0,.65); transition:background-color .15s ease; }
+.ghud-tag { font-size:9px; font-weight:700; letter-spacing:.07em; color:rgba(226,236,248,.82); white-space:nowrap; }
+.ghud-total { font:700 12.5px/1 ui-monospace,Consolas,system-ui,sans-serif; font-variant-numeric:tabular-nums; color:#fff; white-space:nowrap; }
+.ghud-unit { height:17px; padding:0 4px; margin-left:1px; border-radius:4px; border:1px solid rgba(255,255,255,.22); background:rgba(255,255,255,.1); color:#e8f1fb; font:600 9.5px/1 ui-monospace,Consolas,system-ui,sans-serif; text-shadow:0 1px 2px rgba(0,0,0,.8); cursor:pointer; white-space:nowrap; transition:background-color .14s ease,border-color .14s ease,color .14s ease; }
+.ghud-unit:hover { background:rgba(255,255,255,.22); border-color:rgba(255,255,255,.4); color:#fff; }
+.ghud-ctrls { display:inline-flex; align-items:center; gap:3px; flex:none; }
+.ghud-btn { display:inline-flex; align-items:center; justify-content:center; width:19px; height:18px; padding:0; border-radius:4px; border:1px solid rgba(255,255,255,.16); background:rgba(255,255,255,.08); color:#e2ecf8; font:600 10px/1 system-ui,-apple-system,sans-serif; text-shadow:0 1px 2px rgba(0,0,0,.8); cursor:pointer; transition:background-color .14s ease,color .14s ease,border-color .14s ease; }
+.ghud-btn:hover { background:rgba(255,255,255,.2); color:#fff; border-color:rgba(255,255,255,.36); }
+.ghud-btn svg { width:10.5px; height:10.5px; }
+.ghud-main { display:flex; align-items:center; gap:6px; }
+.ghud-canvas { display:block; width:116px; height:88px; flex:none; }
+.ghud-metrics { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
+.ghud-m { display:flex; align-items:baseline; justify-content:space-between; gap:3px; font-size:10px; line-height:1.15; }
+.ghud-mk { color:rgba(222,233,246,.84); white-space:nowrap; }
+.ghud-mv { font:600 11px/1.1 ui-monospace,Consolas,system-ui,sans-serif; font-variant-numeric:tabular-nums; color:#fff; text-align:right; white-space:nowrap; }
+.ghud-m-peak { margin-top:1px; padding-top:4px; border-top:1px solid rgba(255,255,255,.15); }
+.ghud-wave-row { display:flex; align-items:center; gap:4px; margin-top:4px; padding-top:4px; border-top:1px solid rgba(255,255,255,.14); }
+.ghud-wlbl { font:700 9px/1 ui-monospace,Consolas,monospace; color:rgba(222,233,246,.84); flex:none; }
+.ghud-wave { display:block; flex:1; min-width:0; height:18px; }
+.ghud-wpeak { font:600 10px/1 ui-monospace,Consolas,system-ui,sans-serif; font-variant-numeric:tabular-nums; color:#eef5fc; min-width:26px; text-align:right; flex:none; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .ghud-wrap,.player.expanded .ghud-wrap { right:18px; bottom:106px; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .ghud-wrap[data-pos="bl"],.player.expanded .ghud-wrap[data-pos="bl"] { right:auto; left:18px; bottom:106px; top:auto; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .ghud-wrap[data-pos="tr"],.player.expanded .ghud-wrap[data-pos="tr"] { right:18px; left:auto; top:72px; bottom:auto; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player.fs-idle .ghud-wrap,.player.expanded.fs-idle .ghud-wrap { bottom:16px; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player.fs-idle .ghud-wrap[data-pos="bl"],.player.expanded.fs-idle .ghud-wrap[data-pos="bl"] { bottom:16px; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player.fs-idle .ghud-wrap[data-pos="tr"],.player.expanded.fs-idle .ghud-wrap[data-pos="tr"] { top:16px; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player.fs-idle .ghud-wrap.collapsed,.player.expanded.fs-idle .ghud-wrap.collapsed { opacity:0; pointer-events:none; }
+html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-shadow:2px 2px 0 rgba(0,0,0,.55); backdrop-filter:none; -webkit-backdrop-filter:none; background:rgba(8,12,18,.58); }
+@media (max-width:600px) {
+  .ghud-wrap { right:6px; bottom:6px; }
+  .ghud-wrap[data-pos="bl"] { left:6px; bottom:6px; }
+  .ghud-wrap[data-pos="tr"] { right:6px; top:6px; }
+  .ghud { width:154px; padding:5px 7px 5px; border-radius:8px; background:rgba(8,12,18,.32); }
+  .ghud-head { margin-bottom:3px; gap:3px; }
+  .ghud-tag { display:none; }
+  .ghud-total { font-size:11px; }
+  .ghud-unit { height:16px; padding:0 3.5px; font-size:9px; }
+  .ghud-btn { width:17px; height:16px; font-size:9.5px; }
+  .ghud-btn svg { width:9.5px; height:9.5px; }
+  .ghud-main { gap:4px; }
+  .ghud-canvas { width:88px; height:66px; }
+  .ghud-metrics { gap:2.5px; }
+  .ghud-m { font-size:9px; }
+  .ghud-mv { font-size:9.5px; }
+  .ghud-m-peak { margin-top:1px; padding-top:2.5px; }
+  .ghud-wave-row { margin-top:3px; padding-top:3px; gap:3px; }
+  .ghud-wlbl { font-size:8.5px; }
+  .ghud-wave { height:14px; }
+  .ghud-wpeak { font-size:9px; min-width:22px; }
+  .ghud-pill { height:24px; padding:0 8px; font-size:10.5px; }
+  :is(:root:fullscreen,:root:-webkit-full-screen) .player .ghud-wrap,.player.expanded .ghud-wrap { right:10px; bottom:114px; }
+  :is(:root:fullscreen,:root:-webkit-full-screen) .player .ghud-wrap[data-pos="bl"],.player.expanded .ghud-wrap[data-pos="bl"] { left:10px; bottom:114px; }
+  :is(:root:fullscreen,:root:-webkit-full-screen) .player .ghud-wrap[data-pos="tr"],.player.expanded .ghud-wrap[data-pos="tr"] { right:10px; top:70px; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .ghud-wrap,.ghud,.ghud-pill,.ghud-dot,.ghud-btn,.ghud-unit { transition:none; }
+}
 </style><script>
 /* 版本自检: 服务端升级后, 若当前页面仍是旧版本就自动重载 (看片时不打断, 最多 2 次防死循环) */
 (function () {
@@ -2512,6 +2583,41 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
     <div class="vwrap">
       <button type="button" class="startmask" id="startmask">▶ 轻触播放</button>
       <div class="vgrid" id="vgrid"></div>
+      <div class="ghud-wrap" id="ghud-wrap" data-pos="br" hidden>
+        <button type="button" class="ghud-pill" id="ghud-pill" onclick="toggleGforceHud(true, event)" aria-label="展开 G 值悬浮仪表" title="展开 G 值悬浮仪表" hidden>
+          <span class="ghud-pill-dot" id="ghud-pill-dot"></span>
+          <span class="ghud-pill-lbl" id="ghud-pill-lbl">G</span>
+          <span class="ghud-pill-val" id="ghud-pill-val">0.00</span>
+        </button>
+        <section class="ghud" id="ghud" aria-label="三轴加速度悬浮仪表">
+          <div class="ghud-head">
+            <span class="ghud-title">
+              <span class="ghud-dot" id="ghud-dot"></span>
+              <span class="ghud-tag">G-FORCE</span>
+              <strong class="ghud-total" id="ghud-total">0.00</strong>
+              <button type="button" class="ghud-unit" id="ghud-unit" onclick="toggleGforceUnit(event)" title="点击切换单位 G / m/s²">G</button>
+            </span>
+            <span class="ghud-ctrls">
+              <button type="button" class="ghud-btn" id="ghud-pos" onclick="cycleGforcePos(event)" title="切换角落位置" aria-label="切换角落位置"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3h3v3M6 13H3v-3M13 3L9.5 6.5M3 13l3.5-3.5"/></svg></button>
+              <button type="button" class="ghud-btn" id="ghud-min" onclick="toggleGforceHud(false, event)" title="收起悬浮仪表" aria-label="收起悬浮仪表">×</button>
+            </span>
+          </div>
+          <div class="ghud-main">
+            <canvas class="ghud-canvas" id="ghud-canvas" width="232" height="176"></canvas>
+            <div class="ghud-metrics">
+              <div class="ghud-m"><span class="ghud-mk">前后</span><b class="ghud-mv" id="ghud-ay">0.00</b></div>
+              <div class="ghud-m"><span class="ghud-mk">横向</span><b class="ghud-mv" id="ghud-ax">0.00</b></div>
+              <div class="ghud-m"><span class="ghud-mk">垂直</span><b class="ghud-mv" id="ghud-az">0.00</b></div>
+              <div class="ghud-m ghud-m-peak"><span class="ghud-mk">峰值</span><b class="ghud-mv" id="ghud-pk">0.00</b></div>
+            </div>
+          </div>
+          <div class="ghud-wave-row">
+            <span class="ghud-wlbl">Z</span>
+            <canvas class="ghud-wave" id="ghud-wave" width="320" height="40"></canvas>
+            <span class="ghud-wpeak" id="ghud-zpk">0.00</span>
+          </div>
+        </section>
+      </div>
     </div>
     <section class="transport" aria-label="回放控制">
       <div class="clockline"><output id="ptime">--:--:--</output><button id="trigger-marker" hidden>触发时刻</button><span id="track-end"></span></div>
@@ -5154,6 +5260,7 @@ function resetHud() {
   q('tp-st').classList.remove('ap-on');
   q('tp-st').title = '—'; q('tp-st').querySelector('svg').style.transform = '';
   renderTelDetails(null, null);
+  if (typeof resetGforceHud === 'function') resetGforceHud();
 }
 function loadTelemetry(url, meta) {
   const current = currentClip();
@@ -5389,8 +5496,456 @@ function updateHud(t) {
     if (fr[mid][0] <= t) { ans = fr[mid]; lo = mid + 1; } else { hi = mid - 1; }
   }
   renderHud(ans);
+  if (typeof syncGforceHud === 'function') syncGforceHud(t);
 }
-window.addEventListener('resize', () => { if (document.getElementById('player').classList.contains('open')) layoutPlayer(); });
+
+/* ---------- F1 悬浮三轴加速度 HUD (摩擦圆 + 垂直冲击标尺 + 5s 颠簸波形) ---------- */
+const G_ACCEL = 9.80665;
+const GHUD_POSITIONS = ['br', 'bl', 'tr'];
+let ghudEnabled = (typeof localStorage !== 'undefined' && localStorage.getItem('tsf_ghud')) !== 'off';
+let ghudUnit = (typeof localStorage !== 'undefined' && localStorage.getItem('tsf_ghud_unit')) === 'mps2' ? 'mps2' : 'g';
+let ghudPos = (typeof localStorage !== 'undefined' && GHUD_POSITIONS.includes(localStorage.getItem('tsf_ghud_pos'))) ? localStorage.getItem('tsf_ghud_pos') : 'br';
+let ghudRaf = 0, ghudRippleAt = 0, ghudLastShock = 0, ghudLastTime = 0;
+
+function gforceVector(frame) {
+  // 经 F50 实车 SEI 标定: ax<0 左转 / ax>0 右转, ay>0 制动 / ay<0 加速, az 已扣除重力。
+  // 转换为保时捷 / F1 惯性体感方向 (碗中小球): 制动向上(+gy), 加速向下(-gy), 左转甩向右(+gx), 右转甩向左(-gx)。
+  const ax = Number(frame && frame[11]) || 0;
+  const ay = Number(frame && frame[12]) || 0;
+  const az = Number(frame && frame[13]) || 0;
+  const gx = -ax / G_ACCEL;
+  const gy = ay / G_ACCEL;
+  const gz = az / G_ACCEL;
+  return { ax, ay, az, gx, gy, gz, total: Math.hypot(gx, gy) };
+}
+
+function gforceZoneColor(g) {
+  if (g >= 0.45) return '#f43f5e';
+  if (g >= 0.25) return '#f59e0b';
+  return '#38bdf8';
+}
+
+function gforceShockColor(absGz) {
+  if (absGz >= 0.28) return '#f43f5e';
+  if (absGz >= 0.16) return '#f59e0b';
+  return '#38bdf8';
+}
+
+function gforceSlice(frames, t, windowSec = 5.0, trailSec = 1.6) {
+  if (!frames || !frames.length) return null;
+  let lo = 0, hi = frames.length - 1, idx = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (frames[mid][0] <= t) { idx = mid; lo = mid + 1; } else { hi = mid - 1; }
+  }
+  const f0 = frames[idx], f1 = frames[idx + 1];
+  let cur;
+  if (f1 && f1[0] > f0[0] && f1[0] - f0[0] <= 0.35 && t >= f0[0]) {
+    const ratio = Math.max(0, Math.min(1, (t - f0[0]) / (f1[0] - f0[0])));
+    cur = gforceVector([
+      t, f0[1], f0[2], f0[3], f0[4], f0[5], f0[6], f0[7], f0[8], f0[9], f0[10],
+      (Number(f0[11]) || 0) + ((Number(f1[11]) || 0) - (Number(f0[11]) || 0)) * ratio,
+      (Number(f0[12]) || 0) + ((Number(f1[12]) || 0) - (Number(f0[12]) || 0)) * ratio,
+      (Number(f0[13]) || 0) + ((Number(f1[13]) || 0) - (Number(f0[13]) || 0)) * ratio
+    ]);
+  } else {
+    cur = gforceVector(f0);
+  }
+  const trail = [], zWave = [];
+  const trailMin = t - trailSec, waveMin = t - windowSec;
+  let brake = 0, accel = 0, left = 0, right = 0, xy = 0, zPos = 0, zNeg = 0;
+  for (let i = 0; i <= idx; i++) {
+    const fr = frames[i];
+    const v = gforceVector(fr);
+    if (v.gy > brake) brake = v.gy;
+    if (-v.gy > accel) accel = -v.gy;
+    if (-v.gx > left) left = -v.gx;
+    if (v.gx > right) right = v.gx;
+    if (v.total > xy) xy = v.total;
+    if (v.gz > zPos) zPos = v.gz;
+    if (-v.gz > zNeg) zNeg = -v.gz;
+    const ft = fr[0];
+    if (ft >= trailMin && ft <= t) {
+      trail.push({ gx: v.gx, gy: v.gy, age: trailSec > 0 ? Math.max(0, Math.min(1, (ft - trailMin) / trailSec)) : 1 });
+    }
+    if (ft >= waveMin && ft <= t) {
+      zWave.push({ dt: ft - t, gz: v.gz });
+    }
+  }
+  if (cur.gy > brake) brake = cur.gy;
+  if (-cur.gy > accel) accel = -cur.gy;
+  if (-cur.gx > left) left = -cur.gx;
+  if (cur.gx > right) right = cur.gx;
+  if (cur.total > xy) xy = cur.total;
+  if (cur.gz > zPos) zPos = cur.gz;
+  if (-cur.gz > zNeg) zNeg = -cur.gz;
+  trail.push({ gx: cur.gx, gy: cur.gy, age: 1 });
+  zWave.push({ dt: 0, gz: cur.gz });
+  const refMax = Math.max(xy, cur.total);
+  const scaleG = refMax <= 0.46 ? 0.5 : (refMax <= 0.94 ? 1.0 : 1.5);
+  return {
+    current: cur,
+    trail,
+    zWave,
+    peaks: { brake, accel, left, right, lat: Math.max(left, right), xy, z: Math.max(zPos, zNeg), zPos, zNeg },
+    scaleG
+  };
+}
+
+function fmtGVal(g, signed) {
+  const num = ghudUnit === 'mps2' ? g * G_ACCEL : g;
+  const fixed = ghudUnit === 'mps2' ? num.toFixed(1) : num.toFixed(2);
+  if (!signed) return fixed;
+  if (Math.abs(num) < (ghudUnit === 'mps2' ? 0.05 : 0.005)) return ghudUnit === 'mps2' ? '0.0' : '0.00';
+  return (num > 0 ? '+' : '') + fixed;
+}
+
+function stopGforceLoop() {
+  if (ghudRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(ghudRaf);
+  ghudRaf = 0;
+}
+
+function applyGforcePrefs() {
+  const wrap = document.getElementById('ghud-wrap');
+  const box = document.getElementById('ghud');
+  const pill = document.getElementById('ghud-pill');
+  const ubtn = document.getElementById('ghud-unit');
+  if (wrap) {
+    wrap.dataset.pos = ghudPos;
+    wrap.classList.toggle('collapsed', !ghudEnabled);
+  }
+  if (box) box.hidden = !ghudEnabled;
+  if (pill) pill.hidden = ghudEnabled;
+  if (ubtn) ubtn.textContent = ghudUnit === 'mps2' ? 'm/s²' : 'G';
+}
+
+function resetGforceHud() {
+  stopGforceLoop();
+  ghudRippleAt = 0;
+  ghudLastShock = 0;
+  ghudLastTime = 0;
+  const wrap = document.getElementById('ghud-wrap');
+  if (wrap) wrap.hidden = true;
+}
+
+function toggleGforceHud(open, e) {
+  if (e) e.stopPropagation();
+  ghudEnabled = open === undefined ? !ghudEnabled : !!open;
+  try { if (typeof localStorage !== 'undefined') localStorage.setItem('tsf_ghud', ghudEnabled ? 'on' : 'off'); } catch {}
+  applyGforcePrefs();
+  if (ghudEnabled) syncGforceHud(typeof playbackOffset === 'function' ? playbackOffset() : ghudLastTime);
+  else stopGforceLoop();
+}
+
+function toggleGforceUnit(e) {
+  if (e) e.stopPropagation();
+  ghudUnit = ghudUnit === 'g' ? 'mps2' : 'g';
+  try { if (typeof localStorage !== 'undefined') localStorage.setItem('tsf_ghud_unit', ghudUnit); } catch {}
+  applyGforcePrefs();
+  syncGforceHud(typeof playbackOffset === 'function' ? playbackOffset() : ghudLastTime);
+}
+
+function cycleGforcePos(e) {
+  if (e) e.stopPropagation();
+  ghudPos = GHUD_POSITIONS[(GHUD_POSITIONS.indexOf(ghudPos) + 1) % GHUD_POSITIONS.length];
+  try { if (typeof localStorage !== 'undefined') localStorage.setItem('tsf_ghud_pos', ghudPos); } catch {}
+  applyGforcePrefs();
+}
+
+function drawGforceCanvas(slice, nowMs) {
+  const canvas = document.getElementById('ghud-canvas');
+  if (!canvas || typeof canvas.getContext !== 'function') return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cssW = canvas.clientWidth || 116, cssH = canvas.clientHeight || 88;
+  const pxW = Math.round(cssW * dpr), pxH = Math.round(cssH * dpr);
+  if (canvas.width !== pxW || canvas.height !== pxH) { canvas.width = pxW; canvas.height = pxH; }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  // 左侧摩擦圆 + 右侧 Az 垂直冲击标尺 (高通透背景下加微弱投影保清晰)
+  const dialSize = Math.min(cssH, Math.round(cssW * 0.74));
+  const cx = Math.round(dialSize / 2), cy = Math.round(cssH / 2);
+  const R = Math.max(22, Math.floor(dialSize / 2) - 5);
+  const { current, trail, peaks, scaleG } = slice;
+  const zoneCol = gforceZoneColor(current.total);
+
+  ctx.shadowColor = 'rgba(0,0,0,0.85)';
+  ctx.shadowBlur = 2.5;
+
+  // 外环与内环刻度
+  ctx.strokeStyle = 'rgba(255,255,255,0.34)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+
+  ctx.save();
+  ctx.setLineDash([2, 2.5]);
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.beginPath(); ctx.arc(cx, cy, R * 0.5, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+
+  // 十字准星
+  ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+  ctx.beginPath();
+  ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy);
+  ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R);
+  ctx.stroke();
+
+  // 中心极简俯视车身轮廓
+  const cw = Math.max(5, R * 0.17), ch = Math.max(10, R * 0.36);
+  ctx.strokeStyle = 'rgba(255,255,255,0.32)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect ? ctx.roundRect(cx - cw / 2, cy - ch / 2, cw, ch, cw * 0.42) : ctx.rect(cx - cw / 2, cy - ch / 2, cw, ch);
+  ctx.stroke();
+
+  // 四向极值包络多边形 (Porsche / 小米 SU7 风格)
+  const clampR = g => Math.min(1, Math.max(0, g / scaleG)) * R;
+  const pTop = clampR(peaks.brake), pBot = clampR(peaks.accel), pLeft = clampR(peaks.left), pRight = clampR(peaks.right);
+  if (pTop > 1 || pBot > 1 || pLeft > 1 || pRight > 1) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - pTop);
+    ctx.lineTo(cx + pRight, cy);
+    ctx.lineTo(cx, cy + pBot);
+    ctx.lineTo(cx - pLeft, cy);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(56,189,248,0.16)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(125,211,252,0.58)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    // 轴向峰值小刻度钉
+    ctx.fillStyle = 'rgba(186,230,253,0.92)';
+    [[cx, cy - pTop, pTop], [cx, cy + pBot, pBot], [cx - pLeft, cy, pLeft], [cx + pRight, cy, pRight]].forEach(([px, py, mag]) => {
+      if (mag > 2) { ctx.beginPath(); ctx.arc(px, py, 1.5, 0, Math.PI * 2); ctx.fill(); }
+    });
+  }
+
+  // Z 轴强烈颠簸涟漪 (底盘滤震联动, 遵循 reduced-motion)
+  const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion:reduce)').matches;
+  if (!reducedMotion && ghudRippleAt && nowMs - ghudRippleAt < 460) {
+    const p = (nowMs - ghudRippleAt) / 460;
+    ctx.strokeStyle = 'rgba(245,158,11,' + ((1 - p) * 0.72).toFixed(3) + ')';
+    ctx.lineWidth = 1.6 * (1 - p * 0.5);
+    ctx.beginPath(); ctx.arc(cx, cy, R * (0.72 + p * 0.34), 0, Math.PI * 2); ctx.stroke();
+  }
+
+  // 方位标注与当前量程 (随单位按钮同步, 不重复加单位字)
+  ctx.font = '600 ' + (R < 30 ? 7 : 8) + 'px system-ui,-apple-system,sans-serif';
+  ctx.fillStyle = 'rgba(232,240,250,0.88)';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(t('制'), cx, cy - R + 6.5);
+  ctx.fillText(t('加'), cx, cy + R - 6.5);
+  ctx.fillText(t('左'), cx - R + 6.5, cy);
+  ctx.fillText(t('右'), cx + R - 6.5, cy);
+  ctx.font = '600 ' + (R < 30 ? 6.5 : 7.2) + 'px ui-monospace,Consolas,monospace';
+  ctx.fillStyle = 'rgba(220,232,246,0.85)';
+  ctx.textAlign = 'right';
+  const scaleLbl = ghudUnit === 'mps2' ? (scaleG * G_ACCEL).toFixed(1) : scaleG.toFixed(1);
+  ctx.fillText(scaleLbl, cx + R + 1, cy - R + 2);
+
+  // 彗星拖尾残影 (最近 1.6s)
+  const mapPt = (gx, gy) => {
+    const mag = Math.hypot(gx, gy);
+    const lim = mag > scaleG ? scaleG / mag : 1;
+    return [cx + (gx * lim / scaleG) * R, cy - (gy * lim / scaleG) * R];
+  };
+  if (trail.length > 1) {
+    for (let i = 1; i < trail.length; i++) {
+      const a = trail[i - 1], b = trail[i];
+      const [x0, y0] = mapPt(a.gx, a.gy), [x1, y1] = mapPt(b.gx, b.gy);
+      ctx.strokeStyle = zoneCol;
+      ctx.globalAlpha = Math.pow(b.age, 1.7) * 0.72;
+      ctx.lineWidth = 1.0 + b.age * 2.0;
+      ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // 矢量连线 + 发光 G-Ball 核心
+  const [bx, by] = mapPt(current.gx, current.gy);
+  ctx.strokeStyle = zoneCol;
+  ctx.globalAlpha = 0.45;
+  ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(bx, by); ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  const grad = ctx.createRadialGradient(bx, by, 0.5, bx, by, 9);
+  grad.addColorStop(0, zoneCol);
+  grad.addColorStop(1, 'rgba(56,189,248,0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath(); ctx.arc(bx, by, 9, 0, Math.PI * 2); ctx.fill();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(bx, by, 3.1, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = zoneCol;
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // 右侧垂直冲击标尺 (Az: 中轴 0, 上 +Z / 下 -Z, 量程 ±0.45G)
+  const barX = dialSize + Math.max(6, Math.round((cssW - dialSize - 8) / 2));
+  const barW = 6, barTop = cy - R + 6, barH = (R - 6) * 2, barMid = cy;
+  ctx.fillStyle = 'rgba(255,255,255,0.1)';
+  ctx.beginPath();
+  ctx.roundRect ? ctx.roundRect(barX, barTop, barW, barH, 3) : ctx.rect(barX, barTop, barW, barH);
+  ctx.fill();
+  // 中线 0
+  ctx.strokeStyle = 'rgba(255,255,255,0.38)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(barX - 2, barMid); ctx.lineTo(barX + barW + 2, barMid); ctx.stroke();
+  // 峰值刻度线
+  const zMax = 0.45;
+  const zp = Math.min(1, peaks.zPos / zMax) * (barH / 2);
+  const zn = Math.min(1, peaks.zNeg / zMax) * (barH / 2);
+  ctx.fillStyle = 'rgba(245,158,11,0.75)';
+  if (zp > 1.5) ctx.fillRect(barX - 1, barMid - zp, barW + 2, 1.5);
+  if (zn > 1.5) ctx.fillRect(barX - 1, barMid + zn - 1.5, barW + 2, 1.5);
+  // 实时 Az 填充条
+  const zFrac = Math.max(-1, Math.min(1, current.gz / zMax));
+  const zLen = zFrac * (barH / 2);
+  ctx.fillStyle = gforceShockColor(Math.abs(current.gz));
+  if (Math.abs(zLen) >= 0.8) {
+    ctx.fillRect(barX, zLen > 0 ? barMid - zLen : barMid, barW, Math.abs(zLen));
+  }
+  ctx.font = '700 7px ui-monospace,Consolas,monospace';
+  ctx.fillStyle = 'rgba(159,176,198,0.72)';
+  ctx.textAlign = 'center';
+  ctx.fillText('+Z', barX + barW / 2, barTop - 5);
+  ctx.fillText('-Z', barX + barW / 2, barTop + barH + 6);
+  ctx.restore();
+}
+
+function drawGforceWave(slice) {
+  const canvas = document.getElementById('ghud-wave');
+  if (!canvas || typeof canvas.getContext !== 'function') return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cssW = canvas.clientWidth || 152, cssH = canvas.clientHeight || 20;
+  const pxW = Math.round(cssW * dpr), pxH = Math.round(cssH * dpr);
+  if (canvas.width !== pxW || canvas.height !== pxH) { canvas.width = pxW; canvas.height = pxH; }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, cssW, cssH);
+  ctx.shadowColor = 'rgba(0,0,0,0.85)';
+  ctx.shadowBlur = 2.5;
+  const mid = cssH / 2, zRange = Math.max(0.35, Math.min(0.65, slice.peaks.z * 1.15));
+
+  ctx.save();
+  ctx.setLineDash([2, 2]);
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, mid); ctx.lineTo(cssW, mid); ctx.stroke();
+  ctx.restore();
+
+  const pts = slice.zWave;
+  if (pts.length > 1) {
+    const mapX = dt => Math.max(0, Math.min(cssW, ((dt + 5.0) / 5.0) * (cssW - 3)));
+    const mapY = gz => Math.max(1.5, Math.min(cssH - 1.5, mid - (gz / zRange) * (mid - 2)));
+    // 极淡波形面积填充
+    ctx.beginPath();
+    ctx.moveTo(mapX(pts[0].dt), mid);
+    for (let i = 0; i < pts.length; i++) ctx.lineTo(mapX(pts[i].dt), mapY(pts[i].gz));
+    ctx.lineTo(mapX(pts[pts.length - 1].dt), mid);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(56,189,248,0.13)';
+    ctx.fill();
+    // 分段着色的尖峰心电图
+    ctx.lineWidth = 1.35;
+    ctx.lineJoin = 'round';
+    for (let i = 1; i < pts.length; i++) {
+      const p0 = pts[i - 1], p1 = pts[i];
+      ctx.strokeStyle = gforceShockColor(Math.max(Math.abs(p0.gz), Math.abs(p1.gz)));
+      ctx.beginPath();
+      ctx.moveTo(mapX(p0.dt), mapY(p0.gz));
+      ctx.lineTo(mapX(p1.dt), mapY(p1.gz));
+      ctx.stroke();
+    }
+    const last = pts[pts.length - 1];
+    const lx = mapX(last.dt), ly = mapY(last.gz);
+    ctx.fillStyle = gforceShockColor(Math.abs(last.gz));
+    ctx.beginPath(); ctx.arc(lx, ly, 2.2, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function renderGforceHud(t) {
+  const wrap = document.getElementById('ghud-wrap');
+  if (!wrap) return;
+  if (!TEL || !TEL.frames || !TEL.frames.length || libraryCat === 'SentryClips') {
+    wrap.hidden = true;
+    stopGforceLoop();
+    return;
+  }
+  wrap.hidden = false;
+  applyGforcePrefs();
+  const slice = gforceSlice(TEL.frames, t);
+  if (!slice) return;
+  ghudLastTime = t;
+  const { current, peaks } = slice;
+  const col = gforceZoneColor(current.total);
+  const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (Math.abs(current.gz) >= 0.18 && nowMs - ghudLastShock > 360) {
+    ghudRippleAt = nowMs;
+    ghudLastShock = nowMs;
+  }
+  const pillVal = document.getElementById('ghud-pill-val');
+  const pillLbl = document.getElementById('ghud-pill-lbl');
+  const pillDot = document.getElementById('ghud-pill-dot');
+  if (pillVal) pillVal.textContent = fmtGVal(current.total, false);
+  if (pillLbl) pillLbl.textContent = ghudUnit === 'mps2' ? 'm/s²' : 'G';
+  if (pillDot) pillDot.style.backgroundColor = col;
+  if (!ghudEnabled) return;
+
+  const dot = document.getElementById('ghud-dot');
+  if (dot) dot.style.backgroundColor = col;
+  const tot = document.getElementById('ghud-total');
+  if (tot) tot.textContent = fmtGVal(current.total, false);
+  const ayEl = document.getElementById('ghud-ay');
+  const axEl = document.getElementById('ghud-ax');
+  const azEl = document.getElementById('ghud-az');
+  const pkEl = document.getElementById('ghud-pk');
+  const zpkEl = document.getElementById('ghud-zpk');
+  if (ayEl) ayEl.textContent = fmtGVal(current.gy, true);
+  if (axEl) axEl.textContent = fmtGVal(current.gx, true);
+  if (azEl) azEl.textContent = fmtGVal(current.gz, true);
+  if (pkEl) {
+    pkEl.textContent = fmtGVal(peaks.xy, false);
+    pkEl.style.color = peaks.xy >= 0.25 ? gforceZoneColor(peaks.xy) : '#f4f7fb';
+  }
+  if (zpkEl) {
+    zpkEl.textContent = fmtGVal(peaks.z, false);
+    zpkEl.style.color = peaks.z >= 0.18 ? gforceShockColor(peaks.z) : '#cbd6e4';
+  }
+  drawGforceCanvas(slice, nowMs);
+  drawGforceWave(slice);
+}
+
+function gforceLoop() {
+  ghudRaf = 0;
+  if (!ghudEnabled || !TEL || !TEL.frames || !TEL.frames.length || libraryCat === 'SentryClips' || !wantedPlay || atEnd || (typeof document !== 'undefined' && document.hidden)) return;
+  renderGforceHud(typeof playbackOffset === 'function' ? playbackOffset() : ghudLastTime);
+  if (typeof requestAnimationFrame === 'function') ghudRaf = requestAnimationFrame(gforceLoop);
+}
+
+function syncGforceHud(t) {
+  renderGforceHud(t);
+  if (ghudEnabled && TEL && TEL.frames && TEL.frames.length && libraryCat !== 'SentryClips' && wantedPlay && !atEnd && !(typeof document !== 'undefined' && document.hidden)) {
+    if (!ghudRaf && typeof requestAnimationFrame === 'function') ghudRaf = requestAnimationFrame(gforceLoop);
+  } else {
+    stopGforceLoop();
+  }
+}
+
+const _ghudWrapEl = document.getElementById('ghud-wrap');
+if (_ghudWrapEl && typeof _ghudWrapEl.addEventListener === 'function') {
+  _ghudWrapEl.addEventListener('dblclick', e => e.stopPropagation());
+  _ghudWrapEl.addEventListener('click', e => e.stopPropagation());
+}
+window.addEventListener('resize', () => { if (document.getElementById('player').classList.contains('open')) { layoutPlayer(); if (TEL && typeof renderGforceHud === 'function') renderGforceHud(playbackOffset()); } });
 
 let liveTimer = null, liveReading = false, liveStream = null, liveDirty = false, liveSignature = '';
 function newClientId() {
@@ -6384,6 +6939,7 @@ function playAll() {
   if (atEnd) { showClip(liveMode && followLatest ? curClips.length - 1 : 0, 0); return; }
   activeVideos().forEach(tryPlay); updateControls();
   if (isImmersivePlayer()) bumpFullscreenControls();
+  if (typeof syncGforceHud === 'function') syncGforceHud(playbackOffset());
 }
 
 function pauseAll() {
@@ -6398,6 +6954,7 @@ function pauseAll() {
   });
   updateControls();
   if (isImmersivePlayer()) bumpFullscreenControls();
+  if (typeof syncGforceHud === 'function') syncGforceHud(clipOffset);
 }
 
 function toggleSpeed(e) {
