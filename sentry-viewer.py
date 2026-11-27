@@ -204,7 +204,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.39"
+APP_VERSION = "26.0.40"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -4012,6 +4012,7 @@ function bufferedPosition(video, time) {
 }
 
 function releaseVideo(v) {
+  if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
   if (v._streamAbort) { v._streamAbort.abort(); v._streamAbort = null; }
   v._onStreamFail = null;
   v.pause();
@@ -4411,7 +4412,10 @@ function previewStream(video, file, seconds, quality, signal, failed) {
   const managed = !!(!hasStdMse && MediaSourceCtor);
   // Apple WebKit ManagedMediaSource (iOS 17.1+ Edge/Safari/Chrome) silently refuses to fire
   // sourceopen unless remote playback is disabled before attaching the object URL.
-  if (managed) video.disableRemotePlayback = true;
+  if (managed) {
+    video.disableRemotePlayback = true;
+    if (video.setAttribute) video.setAttribute('disableRemotePlayback', '');
+  }
   const source = new MediaSourceCtor(), url = URL.createObjectURL(source);
   let buffer, timer, fetching = null, stopped = false, retryAt = 0;
   let fetchingIndex = -1, fetchingPriority = 2, fetchingSeekRevision = 0;
@@ -4638,6 +4642,12 @@ function previewStream(video, file, seconds, quality, signal, failed) {
 function makeVideo() {
   const v = document.createElement('video');
   v.muted = true; v.defaultMuted = true; v.playsInline = true;
+  if (v.setAttribute) {
+    v.setAttribute('muted', '');
+    v.setAttribute('playsinline', '');
+    v.setAttribute('webkit-playsinline', 'true');
+    v.setAttribute('x5-playsinline', 'true');
+  }
   v.preload = 'auto';
   return v;
 }
@@ -4790,23 +4800,185 @@ function syncOverview(videos) {
   return true;
 }
 
+function isWeChatBrowser() {
+  return typeof navigator !== 'undefined' && /MicroMessenger/i.test(navigator.userAgent || '');
+}
+
+function wechatKickPlay(cb) {
+  if (!isWeChatBrowser() || typeof cb !== 'function') return;
+  const invoke = () => {
+    let called = false;
+    const once = () => { if (!called) { called = true; cb(); } };
+    try {
+      const bridge = typeof window !== 'undefined' && window.WeixinJSBridge;
+      if (bridge && typeof bridge.invoke === 'function') {
+        bridge.invoke('getNetworkType', {}, once);
+        setTimeout(once, 300);
+        return;
+      }
+    } catch (e) {}
+    once();
+  };
+  if (typeof window !== 'undefined' && window.WeixinJSBridge && typeof window.WeixinJSBridge.invoke === 'function') {
+    invoke();
+  } else if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    let fired = false;
+    const onReady = () => { if (!fired) { fired = true; invoke(); } };
+    document.addEventListener('WeixinJSBridgeReady', onReady, {once: true});
+    setTimeout(onReady, 800);
+  } else {
+    invoke();
+  }
+}
+
+function clearPlayWatch(v) {
+  if (!v) return;
+  if (v._playWatch) { clearTimeout(v._playWatch); v._playWatch = null; }
+  if (v._loadWatch) { clearTimeout(v._loadWatch); v._loadWatch = null; }
+  v._decodeWaitSince = 0;
+  if (v.dataset) delete v.dataset.playPending;
+}
+
+function showAutoplayFallback() {
+  if (!wantedPlay) return;
+  pauseAll();
+  activeVideos().forEach(v => {
+    const status = v.parentElement?.querySelector?.('.cload');
+    if (status && !v.dataset.outside && !v.dataset.loadFailed && !v.error) status.hidden = true;
+  });
+  const mask = byId('startmask');
+  if (mask) mask.classList.add('show');
+}
+
 function tryPlay(v, synchronized = false) {
   if (!wantedPlay || (camSel === 'all' && synchronized !== true) || v.ended || v.error || v.dataset.loadFailed ||
       v.dataset.outside || !v.getAttribute('src')) return;
   if (v.dataset.startBuffer) {
+    const leadReady = !v.seeking && !v.dataset.positioning && hasPreviewLead(v);
     if (!previewReadyToPlay(v)) {
-      v.parentElement.querySelector('.cload').hidden = false;
-      return;
+      if (v.dataset.mse && leadReady && v.readyState === 1) {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (!v._decodeWaitSince) v._decodeWaitSince = now;
+        if (now - v._decodeWaitSince < 1200) {
+          const status = v.parentElement?.querySelector?.('.cload');
+          if (status) status.hidden = false;
+          return;
+        }
+      } else {
+        v._decodeWaitSince = 0;
+        const status = v.parentElement?.querySelector?.('.cload');
+        if (status) status.hidden = false;
+        return;
+      }
     }
+    v._decodeWaitSince = 0;
     delete v.dataset.startBuffer;
     if (curQ === '720p') v.dataset.previewLead = String(PREVIEW_HD_RECOVERY_SECONDS);
   }
-  const play = v.play();
-  if (play) play.catch(e => {
-    if (e.name === 'NotAllowedError' && v.isConnected && wantedPlay) {
-      pauseAll(); byId('startmask').classList.add('show');
+  if (v.dataset.playPending && !v.paused) {
+    clearPlayWatch(v);
+    return;
+  }
+  if (v.dataset.playPending) return;
+  const playGen = (v._playGen || 0) + 1;
+  v._playGen = playGen;
+  v.dataset.playPending = '1';
+  const hideLoadingIfReady = () => {
+    const status = v.parentElement?.querySelector?.('.cload');
+    if (status && !v.dataset.outside && !v.dataset.startBuffer && !v.dataset.loadFailed && !v.error &&
+        v.readyState >= 2) {
+      status.hidden = true;
     }
-  });
+  };
+  const handleBlocked = (fromReject = false) => {
+    if (v._playGen !== playGen || !v.isConnected || !wantedPlay || (!fromReject && !v.paused)) return;
+    clearPlayWatch(v);
+    if (typeof isWeChatBrowser === 'function' && isWeChatBrowser() && !v.dataset.wxRetried) {
+      v.dataset.wxRetried = '1';
+      wechatKickPlay(() => {
+        if (!v.isConnected || !wantedPlay || !v.paused || v.ended || v.error || v.dataset.loadFailed) return;
+        if (v.readyState === 0 && !v.dataset.mse) { try { v.load(); } catch (e) {} }
+        tryPlay(v, synchronized);
+      });
+      return;
+    }
+    if (typeof showAutoplayFallback === 'function') showAutoplayFallback();
+    else { pauseAll(); byId('startmask').classList.add('show'); }
+  };
+  const scheduleWatch = (delay, waited) => {
+    if (v._playWatch) clearTimeout(v._playWatch);
+    v._playWatch = setTimeout(() => {
+      v._playWatch = null;
+      if (v._playGen !== playGen) return;
+      if (!v.isConnected || !wantedPlay || !v.paused || v.ended || v.error || v.dataset.loadFailed) {
+        delete v.dataset.playPending;
+        if (!v.paused) hideLoadingIfReady();
+        return;
+      }
+      if (v.seeking) {
+        if (waited < 6000) scheduleWatch(1000, waited + delay);
+        else delete v.dataset.playPending;
+        return;
+      }
+      if (v.readyState >= 2) {
+        handleBlocked(false);
+        return;
+      }
+      if (v.networkState === 2) {
+        if (waited < 15000) scheduleWatch(1200, waited + delay);
+        else delete v.dataset.playPending;
+        return;
+      }
+      if (waited + delay < 1800) {
+        scheduleWatch(600, waited + delay);
+        return;
+      }
+      handleBlocked(false);
+    }, delay);
+  };
+  let play;
+  try {
+    play = v.play();
+  } catch (e) {
+    delete v.dataset.playPending;
+    if (e && e.name === 'NotAllowedError') handleBlocked(true);
+    return;
+  }
+  if (play && typeof play.then === 'function') {
+    scheduleWatch(1200, 0);
+    play.then(() => {
+      if (v._playGen !== playGen) return;
+      clearPlayWatch(v);
+      if (!v.isConnected || !wantedPlay) return;
+      if (!v.paused) {
+        delete v.dataset.wxRetried;
+        hideLoadingIfReady();
+      } else if (v.readyState >= 2 && !v.seeking) {
+        handleBlocked(false);
+      }
+    }, e => {
+      if (v._playGen !== playGen) return;
+      clearPlayWatch(v);
+      if (!v.isConnected || !wantedPlay) return;
+      if (e && e.name === 'NotAllowedError') {
+        handleBlocked(true);
+        return;
+      }
+      if (v.dataset.mse) {
+        v.dataset.startBuffer = '1';
+      } else if (v.paused) {
+        v._playWatch = setTimeout(() => {
+          v._playWatch = null;
+          if (v._playGen === playGen && v.isConnected && wantedPlay && v.paused && !v.error && !v.dataset.loadFailed) {
+            tryPlay(v, synchronized);
+          }
+        }, 150);
+      }
+    });
+  } else {
+    delete v.dataset.playPending;
+    if (!v.paused) hideLoadingIfReady();
+  }
 }
 
 function retryCamera(cam) {
@@ -4887,8 +5059,15 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     if (wantedPlay) tryPlay(v);
   };
   if (!reused) v.addEventListener('loadedmetadata', position, {once: true});
-  v.onloadeddata = v.oncanplay = v.onplaying = () => {
+  v.onloadeddata = v.oncanplay = () => {
     if (generation !== renderId) return;
+    if (v._loadWatch) { clearTimeout(v._loadWatch); v._loadWatch = null; }
+    if (!v.dataset.outside && (!v.dataset.startBuffer || !wantedPlay)) status.hidden = true;
+  };
+  v.onplaying = () => {
+    if (generation !== renderId) return;
+    if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
+    delete v.dataset.wxRetried;
     if (!v.dataset.outside && (!v.dataset.startBuffer || !wantedPlay)) status.hidden = true;
   };
   v.onwaiting = () => {
@@ -4928,6 +5107,28 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   };
   v.onerror = failed;
   v._onStreamFail = failed;
+  const armSourceStart = () => {
+    if (generation !== renderId || signal.aborted || !wantedPlay) return;
+    if (!v.dataset.mse && typeof isWeChatBrowser === 'function' && isWeChatBrowser()) {
+      wechatKickPlay(() => {
+        if (generation !== renderId || signal.aborted || !wantedPlay || !v.isConnected || v.error || v.dataset.loadFailed) return;
+        if (v.readyState === 0) { try { v.load(); } catch (e) {} }
+        if (camSel !== 'all' && v.paused) tryPlay(v);
+      });
+    }
+    if (v._loadWatch) clearTimeout(v._loadWatch);
+    v._loadWatch = setTimeout(() => {
+      v._loadWatch = null;
+      if (generation !== renderId || signal.aborted || !wantedPlay || !v.isConnected || v.error || v.dataset.loadFailed) return;
+      if (v.readyState < 2 && v.paused && v.networkState !== 2 && !v.dataset.playPending) {
+        if (camSel === 'all') {
+          if (typeof showAutoplayFallback === 'function') showAutoplayFallback();
+        } else {
+          tryPlay(v);
+        }
+      }
+    }, v.dataset.mse ? 2000 : 1500);
+  };
   if (reused) {
     v.playbackRate = baseRate;
     status.hidden = v.readyState >= 2 && (!v.dataset.startBuffer || !wantedPlay);
@@ -4938,6 +5139,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     status.hidden = v.readyState >= 2;
   } else if (curQ === 'orig') {
     v.src = file.url + '?watch=' + watchId;
+    setTimeout(armSourceStart, 0);
   } else {
     const streamFailed = () => { if (v._onStreamFail) v._onStreamFail(); };
     const resolve = async () => {
@@ -4945,7 +5147,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
         const openParts = usesPreviewParts(file) ? (seconds, quality) => previewStream(v, file, seconds, quality, signal, streamFailed) : null;
         const url = await readySource(file, curQ, signal, openParts);
         if (signal.aborted) return;
-        if (url) v.src = url;
+        if (url) { v.src = url; setTimeout(armSourceStart, 0); }
         else setTimeout(() => { if (!signal.aborted) resolve(); }, 1500);
       } catch (e) { if (!signal.aborted) streamFailed(); }
     };
@@ -6979,7 +7181,24 @@ function playAll() {
   byId('startmask').classList.remove('show');
   if (!curClips.length) { updateControls(); return; }
   if (atEnd) { showClip(liveMode && followLatest ? curClips.length - 1 : 0, 0); return; }
-  activeVideos().forEach(tryPlay); updateControls();
+  const videos = activeVideos();
+  videos.forEach(v => {
+    if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
+    delete v.dataset.wxRetried;
+    if (v.readyState === 0 && !v.dataset.mse && v.getAttribute('src')) {
+      try { v.load(); } catch (e) {}
+    }
+    const status = v.parentElement?.querySelector?.('.cload');
+    if (status && !v.dataset.outside && !v.dataset.loadFailed && !v.error &&
+        (v.readyState < 2 || v.dataset.startBuffer)) {
+      status.classList.add('buffering');
+      status.textContent = '缓冲中…';
+      status.hidden = false;
+    }
+  });
+  if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(videos);
+  else videos.forEach(v => tryPlay(v));
+  updateControls();
   if (isImmersivePlayer()) bumpFullscreenControls();
   if (typeof syncGforceHud === 'function') syncGforceHud(playbackOffset());
 }
@@ -6991,8 +7210,13 @@ function pauseAll() {
   updateDemand();
   if (liveMode) followLatest = false;
   activeVideos().forEach(v => {
+    if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
     v.pause();
-    if (v.dataset.startBuffer && v.readyState >= 2 && !v.seeking) v.parentElement.querySelector('.cload').hidden = true;
+    const status = v.parentElement?.querySelector?.('.cload');
+    if (status && !v.dataset.outside && !v.dataset.loadFailed && !v.error &&
+        v.readyState >= 2 && !v.seeking) {
+      status.hidden = true;
+    }
   });
   updateControls();
   if (isImmersivePlayer()) bumpFullscreenControls();

@@ -1,5 +1,17 @@
 # 版本记录
 
+## 26.0.40 — 2026-11-27
+
+修复 iPhone 微信内置浏览器（`MicroMessenger` WKWebView）直接点开推送直达链接（`/?ev=...`）时画面持续卡在「缓冲中…」且需手动暂停再播放才出画面的问题：
+
+- **补齐 iOS/微信 `<video>` 内联静音 HTML 属性**：`makeVideo()` 同步写入 `muted`、`playsinline`、`webkit-playsinline="true"`、`x5-playsinline="true"` HTML 属性，`previewStream()` 在 iOS `ManagedMediaSource` 路径同步写入 `disableRemotePlayback` 属性，满足 WKWebView 无手势内联起播前置条件。
+- **微信 `WeixinJSBridge` 自动解锁与挂起预加载唤醒**：新增 `isWeChatBrowser()` / `wechatKickPlay()`，仅在 `MicroMessenger` 环境内通过 `WeixinJSBridge.invoke('getNetworkType', ...)` / `WeixinJSBridgeReady` 唤醒视频加载与起播，尽量实现点开推送链接零点击直接播放。
+- **`tryPlay()` 挂起 Promise 看门狗与无死锁降级**：
+  - 修复原代码在调用 `v.play()` 前先删除 `v.dataset.startBuffer`，导致 `NotAllowedError` 或微信 `WKWebView` 下 `v.play()` Promise 永久挂起 / `AbortError` 时 `缓冲中…` 永不消失、且 `tick()` 不再重试的死锁；
+  - 新增 `1200ms` 播放状态看门狗（在慢网 `networkState === 2` 持续下载期间不误触发），在自动播放受限时自动经 `WeixinJSBridge` 重试一次，若系统仍严格禁止无手势播放（如 iOS 低电量模式），自动清理 `缓冲中…` 并展示居中「▶ 轻触播放」遮罩（单点即可播放）；
+  - 兼容 MSE 瞬时 `AbortError`（恢复 `startBuffer` 供下个 `tick` 重试）及 `readyState === 1` 解码等待破冰；同步优化 `playAll()` 在四路 `全览` 下于用户手势内直接调用 `syncOverview()` 保留 iOS 手势上下文，以及 `pauseAll()` / `releaseVideo()` 清理计时器与残留 `缓冲中…` 提示。
+- **回归测试与真机双端验收**：新增 [test_autoplay_recovery.cjs](tests/test_autoplay_recovery.cjs)（8 组用例覆盖 HTML 属性、`parts` 模式 `NotAllowedError` 清理、微信挂起 Promise 自动解锁与降级、Slow 4G 防误触发、`AbortError` 恢复与四路手势播放），7 套 Node 前端单测全通；已在 F50 真机与 Edge 模拟微信/严控自动播放及桌面深链、四路全览完成验收，全程 0 应用 JS 错误。详见[验收记录](docs/VERIFY-26.0.40.md)。
+
 ## 26.0.39 — 2026-11-27
 
 修复推送消息中侧摄像头名称与页面不一致的问题，并优化回看链接自动预填与通道启用防漏开体验：
