@@ -204,7 +204,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.43"
+APP_VERSION = "26.0.44"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2892,7 +2892,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
     <div class="storage-policy" id="storage-policy">
       <div class="storage-policy-head"><h4>录像归档策略</h4><button class="storage-help" type="button" aria-label="录像归档策略说明" aria-expanded="false" aria-controls="storage-tip" data-help="policy">?</button></div>
       <div class="policy-row"><div class="policy-meta"><span class="policy-name">行车记录</span><small>强制保存到盒子归档区，按行车记录上限循环覆盖，不允许关闭</small></div><div class="policy-ctrl"><span class="policy-lock-tag">始终归档</span><input class="policy-switch" id="policy-drive" type="checkbox" checked disabled data-locked="1" aria-label="行车记录始终归档"></div></div>
-      <div class="policy-row"><div class="policy-meta"><label for="policy-sentry">哨兵录像</label><small>开启时同步保存到归档区；关闭后仅直读车机 U 盘镜像（不触发推送与后台预热）</small></div><div class="policy-ctrl"><input class="policy-switch" id="policy-sentry" type="checkbox"></div></div>
+      <div class="policy-row"><div class="policy-meta"><label for="policy-sentry">哨兵录像</label><small>开启时同步保存到归档区；关闭后仅直读车机 U 盘镜像（微信推送仍直读 U 盘即时触发，仅不后台预热）</small></div><div class="policy-ctrl"><input class="policy-switch" id="policy-sentry" type="checkbox"></div></div>
       <div class="policy-row"><div class="policy-meta"><label for="policy-saved">手动保存</label><small>开启时同步保存到归档区；关闭后仅直读车机 U 盘镜像，随车机 U 盘循环覆盖</small></div><div class="policy-ctrl"><input class="policy-switch" id="policy-saved" type="checkbox"></div></div>
       <div class="policy-row"><div class="policy-meta"><label for="policy-recent">最近 1 小时</label><small>默认关闭（零拷贝直读 U 盘镜像，节省空间与写盘寿命）；开启后同步拷贝到归档区</small></div><div class="policy-ctrl"><input class="policy-switch" id="policy-recent" type="checkbox"></div></div>
     </div>
@@ -2997,7 +2997,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
   </div>
   <div id="tab-notify" style="display:none">
     <form onsubmit="event.preventDefault();ntSave()">
-    <div class="hint">哨兵触发时自动推送时间、位置与触发原因到微信（PushPlus）或飞书，两种通道可单独开启或同时使用。</div>
+    <div class="hint">每 5 秒直读车机 U 盘检测新哨兵事件，读到事件信息后即时推送到微信（PushPlus，无需等待视频归档）；飞书通道按下方延迟等待视频片段就绪。</div>
     <label class="nrow"><span>启用自动推送</span><input type="checkbox" id="nt-en"></label>
     <label class="nrow"><span>也推手动保存</span><input type="checkbox" id="nt-saved"></label>
     <div class="eyebar">
@@ -3008,7 +3008,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
       <input class="ninput" id="nt-url" style="flex:1 1 auto;width:auto;min-width:0;margin:0" placeholder="查看链接前缀 (微信与飞书共用，如 WireGuard 地址): http://10.10.1.240:8080">
       <button type="button" class="mini" id="nt-url-fill" style="flex:none;padding:0 12px;white-space:nowrap" onclick="ntFillOrigin()">填入当前地址</button>
     </div>
-    <div class="nrow"><span>延迟推送</span><input class="ninput num" id="nt-delay" type="number" min="5" max="600"> <span class="hint2">秒 (等片段写完再推)</span></div>
+    <div class="nrow"><span>延迟推送</span><input class="ninput num" id="nt-delay" type="number" min="5" max="600"> <span class="hint2">秒 (仅飞书等片段写完；微信直读 U 盘事件即时推)</span></div>
 
     <div class="storage-policy" style="margin-top:12px">
       <div class="policy-row" style="border-bottom:0;padding:4px 0 8px">
@@ -12784,12 +12784,19 @@ def _notify_event_info(conf, cat, name, test=False, meta_override=None, cam_coun
     except Exception:
         pass
     loc = " ".join(x for x in (meta.get("city") or "", meta.get("street") or "") if x).strip() or "位置未知"
-    nclip = cam_count if cam_count is not None else (len(_ev_files(d)) if d and os.path.isdir(d) else 0)
+    nclip = cam_count
+    if nclip is None:
+        if d and os.path.isdir(d):
+            nclip = len(_ev_files(d))
+        elif name and cat in image_media.CATS:
+            nclip = len(IMAGE_INDEX.get_event_files(cat, name) or {})
+        else:
+            nclip = 0
     title = ("🧪 [测试] " if test else "🚨 ") + cat_name + (" · " + cam if cam else "")
     fields = [("时间", when), ("位置", loc), ("触发原因", detail)]
     if cam:
         fields.append(("触发镜头", "%s (#%s)" % (cam, cam_id)))
-    if nclip > 0 or not test:
+    if nclip > 0:
         fields.append(("片段", "%d 路画面" % nclip))
     base_url = (conf.get("public_url") or "").strip().rstrip("/")
     ev_url = ""
@@ -12992,11 +12999,14 @@ def _feishu_send_dm(conf, card):
     return True
 
 
-def notify_push(cat, name, test=False, channel=None, meta_override=None):
+NOTIFY_POLL_SECONDS = 5
+
+
+def notify_push(cat, name, test=False, channel=None, meta_override=None, cam_count=None):
     """推送一条告警到已启用通道 (微信 PushPlus / 飞书); channel 可指定单通道测试"""
     conf = notify_conf()
     if channel == "pushplus":
-        return _pushplus_send(conf, cat, name, test=test, meta_override=meta_override)
+        return _pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
     if channel == "feishu":
         return _feishu_push_one(conf, cat, name, test=test)
     do_pp = _pushplus_ready(conf)
@@ -13005,7 +13015,7 @@ def notify_push(cat, name, test=False, channel=None, meta_override=None):
         return False, "未配置可用推送通道: 请先开启并配置微信 (PushPlus) 或飞书"
     results = []
     if do_pp:
-        results.append(_pushplus_send(conf, cat, name, test=test, meta_override=meta_override))
+        results.append(_pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count))
     if do_fs:
         results.append(_feishu_push_one(conf, cat, name, test=test))
     if len(results) == 1:
@@ -13024,9 +13034,11 @@ def _ev_ts(name):
 
 
 def notify_scan():
-    """扫一遍归档, 把新出现的哨兵事件推给已启用通道 (微信 PushPlus / 飞书); 返回本轮推送条数"""
+    """直接扫描车机 U 盘镜像中的新哨兵事件 (无镜像时回退扫描归档), 读到 event.json 即推微信; 返回本轮推送条数"""
     conf = notify_conf()
-    if not conf.get("enabled") or not (_feishu_active(conf) or _pushplus_ready(conf)):
+    do_pp = _pushplus_ready(conf)
+    do_fs = _feishu_active(conf)
+    if not conf.get("enabled") or not (do_pp or do_fs):
         return 0
     st = _nstate_load()
     seen = st.setdefault("seen", {})
@@ -13035,57 +13047,97 @@ def notify_scan():
     delay = max(5, int(conf.get("delay") or 20))
     cats = ["SentryClips"] + (["SavedClips"] if conf.get("saved") else [])
     sent = 0
-    for cat in cats:
-        if sent >= 3:
-            break
-        base = os.path.join(ARCHIVE, cat)
-        if not os.path.isdir(base):
-            continue
-        for name in sorted(os.listdir(base)):
-            if not re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", name):
-                continue
-            key = cat + "/" + name
-            if key in seen:
-                continue
-            d = os.path.join(base, name)
-            newest = 0.0
-            try:
-                for f in os.listdir(d):
-                    newest = max(newest, os.path.getmtime(os.path.join(d, f)))
-            except OSError:
-                continue
-            now = time.time()
-            if now - newest < delay:
-                continue                     # 还在同步写入, 下一轮再看
-            # 两道判定:
-            # (1) 目录名里的日期 = 事件真实发生时间(车机时钟)。车机U盘循环覆盖后
-            #     tesla-sync 会把旧片段重新归档, 复制出来的文件 mtime 是"复制时刻",
-            #     只看 mtime 会把几天前的事件当新事件推出去。所以超过 24h 的直接记账不推
-            #     (留 24h 余量足以吸收车机与盒子的时区偏差)。
-            # (2) 新鲜度仍按 mtime: 保留"还在写入就不推""超过 6h 不补"的原语义。
-            ev_ts = _ev_ts(name)
-            if ev_ts and now - ev_ts > 24 * 3600:
-                seen[key] = int(now)         # 历史回灌(一天以前的片段), 不推
-                continue
-            if first or now - newest > 6 * 3600:
-                seen[key] = int(now)         # 首次启用不补历史; 太旧的(>6h)也不补
-                continue
-            ok, msg = notify_push(cat, name)
-            st["last"] = {"at": int(time.time()), "ok": ok, "msg": msg, "ev": key}
-            if ok:
-                sent += 1
-                seen[key] = int(now)
-                tries.pop(key, None)
-            else:
-                tries[key] = tries.get(key, 0) + 1
-                if tries[key] >= 3:
-                    seen[key] = int(now)      # 连推 3 次都失败就放弃, 防止卡住队列
-                    tries.pop(key, None)
+    usb_events = IMAGE_INDEX.scan_event_metas(cats)
+    if usb_events is not None:
+        # U 盘镜像可用时仅直读 U 盘事件，避免重复扫描归档区并消除归档拷贝延迟
+        for cat in cats:
             if sent >= 3:
                 break
+            cmap = usb_events.get(cat) or {}
+            for name in sorted(cmap):
+                if not re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", name):
+                    continue
+                key = cat + "/" + name
+                if key in seen:
+                    continue
+                ev_info = cmap[name]
+                now = time.time()
+                ev_ts = _ev_ts(name)
+                if ev_ts and now - ev_ts > 24 * 3600:
+                    seen[key] = int(now)         # 历史事件(>24h), 不推
+                    continue
+                if first or (ev_ts and now - ev_ts > 6 * 3600):
+                    seen[key] = int(now)         # 首次启用或超过 6h 的旧事件不补推
+                    continue
+                # 飞书通道需抽帧/视频，按 delay 等片段写稳；纯微信 PushPlus 读到 event.json 即时推送
+                if do_fs:
+                    newest = ev_info.get("newest_mtime") or ev_info.get("mtime") or 0
+                    if newest and now - newest < delay:
+                        continue
+                ok, msg = notify_push(
+                    cat, name,
+                    meta_override=ev_info.get("meta"),
+                    cam_count=ev_info.get("video_count") or 0,
+                )
+                st["last"] = {"at": int(time.time()), "ok": ok, "msg": msg, "ev": key}
+                if ok:
+                    sent += 1
+                    seen[key] = int(now)
+                    tries.pop(key, None)
+                else:
+                    tries[key] = tries.get(key, 0) + 1
+                    if tries[key] >= 3:
+                        seen[key] = int(now)
+                        tries.pop(key, None)
+                if sent >= 3:
+                    break
+    else:
+        # 无车机 U 盘镜像时的归档目录兜底扫描
+        for cat in cats:
+            if sent >= 3:
+                break
+            base = os.path.join(ARCHIVE, cat)
+            if not os.path.isdir(base):
+                continue
+            for name in sorted(os.listdir(base)):
+                if not re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", name):
+                    continue
+                key = cat + "/" + name
+                if key in seen:
+                    continue
+                d = os.path.join(base, name)
+                newest = 0.0
+                try:
+                    for f in os.listdir(d):
+                        newest = max(newest, os.path.getmtime(os.path.join(d, f)))
+                except OSError:
+                    continue
+                now = time.time()
+                if now - newest < delay:
+                    continue
+                ev_ts = _ev_ts(name)
+                if ev_ts and now - ev_ts > 24 * 3600:
+                    seen[key] = int(now)
+                    continue
+                if first or now - newest > 6 * 3600:
+                    seen[key] = int(now)
+                    continue
+                ok, msg = notify_push(cat, name)
+                st["last"] = {"at": int(time.time()), "ok": ok, "msg": msg, "ev": key}
+                if ok:
+                    sent += 1
+                    seen[key] = int(now)
+                    tries.pop(key, None)
+                else:
+                    tries[key] = tries.get(key, 0) + 1
+                    if tries[key] >= 3:
+                        seen[key] = int(now)
+                        tries.pop(key, None)
+                if sent >= 3:
+                    break
     if first:
         st["init"] = 1
-    if len(seen) > 3000:                       # 防止状态文件无限膨胀
+    if len(seen) > 3000:
         for k in sorted(seen, key=lambda x: seen.get(x) or 0)[:len(seen) - 2000]:
             seen.pop(k, None)
     _nstate_save(st)
@@ -13093,13 +13145,13 @@ def notify_scan():
 
 
 def notify_loop():
-    time.sleep(25)
+    time.sleep(NOTIFY_POLL_SECONDS)
     while True:
         try:
             notify_scan()
         except Exception:
             pass
-        time.sleep(30)
+        time.sleep(NOTIFY_POLL_SECONDS)
 
 
 def notify_status():
@@ -16723,14 +16775,24 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": "不支持的推送通道"}, 400)
                 return
             cat, name = "SentryClips", ""
-            try:
-                base = os.path.join(ARCHIVE, "SentryClips")
-                cands = sorted(e for e in os.listdir(base)
-                               if re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", e))
-                name = cands[-1] if cands else ""
-            except OSError:
-                pass
             meta_override = None
+            cam_count = None
+            usb_metas = IMAGE_INDEX.scan_event_metas(("SentryClips",))
+            if usb_metas:
+                usb_cands = sorted(e for e in (usb_metas.get("SentryClips") or {})
+                                   if re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", e))
+                if usb_cands:
+                    name = usb_cands[-1]
+                    meta_override = usb_metas["SentryClips"][name].get("meta")
+                    cam_count = usb_metas["SentryClips"][name].get("video_count") or 0
+            if not name:
+                try:
+                    base = os.path.join(ARCHIVE, "SentryClips")
+                    cands = sorted(e for e in os.listdir(base)
+                                   if re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", e))
+                    name = cands[-1] if cands else ""
+                except OSError:
+                    pass
             if not name:
                 if channel == "pushplus" or (channel is None and _pushplus_ready(notify_conf()) and not _feishu_active(notify_conf())):
                     meta_override = {
@@ -16742,7 +16804,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self._json({"ok": False, "msg": "归档里还没有哨兵事件, 无法生成测试卡片"}, 400)
                     return
-            ok, msg = notify_push(cat, name, test=True, channel=channel, meta_override=meta_override)
+            ok, msg = notify_push(cat, name, test=True, channel=channel, meta_override=meta_override, cam_count=cam_count)
             self._json({"ok": ok, "msg": msg})
             return
         if urllib.parse.urlsplit(self.path).path == "/api/push/upload":

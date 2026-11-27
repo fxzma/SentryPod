@@ -638,6 +638,92 @@ class ImageIndex:
         info = self.list_category(cat, event=event).get(event)
         return info.get("meta_entry") if info else None
 
+    def scan_event_metas(self, cats=("SentryClips", "SavedClips")):
+        """Lightweight read-only scan of TeslaCam/<cat>/<event>/event.json directly from USB image.
+        Returns {cat: {ev_name: {'meta': dict, 'mtime': int, 'newest_mtime': int, 'video_count': int}}}
+        or None if the USB image is unavailable/busy/mounted.
+        Skips MP4 box parsing and RecentClips so 5s polling stays fast and low-overhead."""
+        if self._busy_fn() or self._mounted_fn():
+            return None
+        img_path = self._img_path_fn()
+        if not img_path or not os.path.isfile(img_path):
+            return None
+        result = {c: {} for c in cats if c in CATS and c != "RecentClips"}
+        if not result:
+            return result
+        fd = -1
+        try:
+            fd = os.open(img_path, os.O_RDONLY | O_BINARY)
+            volume = exfat_volume.detect_volume(fd)
+            vol_id = volume["identity"]
+            scanner = _ExFatScanner(fd, volume)
+            root = scanner.list_dir(scanner.root_cl)
+            cam = scanner.find(root, "TeslaCam")
+            if not cam or not cam[1]:
+                return result
+            cat_list = scanner.list_dir(cam[2], cam[3], cam[6])
+            with self._lock:
+                meta_cache = dict(self._meta_cache)
+            new_meta_cache = {}
+            for cat in result:
+                cdir = scanner.find(cat_list, cat)
+                if not cdir or not cdir[1]:
+                    continue
+                cmap = result[cat]
+                for ev_name, is_dir, ev_cl, ev_sz, _, ev_mtime, ev_nfc, ev_ok in scanner.list_dir(cdir[2], cdir[3], cdir[6]):
+                    if not is_dir or not ev_ok:
+                        continue
+                    meta = None
+                    meta_mtime = 0
+                    newest_mtime = ev_mtime or 0
+                    video_count = 0
+                    for fname, f_dir, first, size, vdl, mtime, nfc, valid in scanner.list_dir(ev_cl, ev_sz, ev_nfc):
+                        if f_dir or not valid or size <= 0:
+                            continue
+                        if mtime > newest_mtime:
+                            newest_mtime = mtime
+                        low = fname.lower()
+                        if low == "event.json" and size <= 65536 and vdl >= size:
+                            meta_mtime = mtime
+                            mkey = (vol_id, first, size, mtime)
+                            cached_meta = meta_cache.get(mkey)
+                            if cached_meta is None:
+                                extents = scanner.extents_for(first, size, nfc)
+                                if extents:
+                                    raw = _read_extents(fd, extents, size, 0, size)
+                                    try:
+                                        parsed = json.loads(raw.decode("utf-8", errors="ignore"))
+                                        cached_meta = parsed if isinstance(parsed, dict) else {}
+                                    except Exception:
+                                        cached_meta = {}
+                                else:
+                                    cached_meta = {}
+                            if cached_meta:
+                                new_meta_cache[mkey] = cached_meta
+                                meta = cached_meta
+                        elif low.endswith(".mp4") and vdl >= size:
+                            video_count += 1
+                    if meta:
+                        cmap[ev_name] = {
+                            "meta": dict(meta),
+                            "mtime": meta_mtime or newest_mtime,
+                            "newest_mtime": newest_mtime,
+                            "video_count": video_count,
+                        }
+            if new_meta_cache:
+                with self._lock:
+                    self._meta_cache.update(new_meta_cache)
+                    self._trim_caches_locked()
+            return result
+        except (OSError, ValueError):
+            return None
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
     def get_file(self, cat, event, filename):
         if cat not in CATS:
             return None

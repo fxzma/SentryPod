@@ -1,5 +1,13 @@
 # 版本记录
 
+## 26.0.44 — 2026-11-27
+
+大幅压缩哨兵告警推送端到端延迟，并解耦「哨兵录像归档」与自动推送：
+
+- **直读车机 U 盘 `event.json` 即时触发推送**：在 [image_media.py](image_media.py) 新增轻量级只读扫描 `ImageIndex.scan_event_metas()`，直接读取车机 U 盘镜像内的 `SentryClips / SavedClips` 事件 `event.json`（不解析 MP4 盒结构、不扫 `RecentClips`，F50 实测单次耗时仅 ~15 ms）；U 盘可用时仅直读 U 盘，不再重复扫描归档区，关闭「哨兵录像」归档也能照常自动推送。
+- **读到事件即推、固定 5 秒轮询**：将 `notify_loop()` 轮询周期固定为 **5 秒**（`NOTIFY_POLL_SECONDS = 5`）；微信 PushPlus 通道读到有效 `event.json` 后立即推送（不等 1 GB 视频落盘、不受 `delay` 阻塞），飞书通道继续按 `delay` 等待抽帧/片段就绪；测试推送接口同步优先读取 U 盘最新哨兵事件，无视频片段时自动省略「0 路画面」行。
+- **单测与真机验收**：扩展 [test_pushplus_notify.py](tests/test_pushplus_notify.py)（9/9 PASS，覆盖 U 盘直读秒推、>6h 历史事件防刷屏、飞书延迟保留与无镜像兜底），全部 18 项 Python 单测与 10 套 Node 单测全通；已在 F50 真机实测 15 ms 扫描并自动补推 U 盘实车哨兵事件至微信，用户确认验收通过。详见[验收记录](docs/VERIFY-26.0.44.md)。
+
 ## 26.0.43 — 2026-11-27
 
 全面重构「设置 → 存储分配」可视化交互界面，让空间去向、可录时长与调整后果一眼看懂：
