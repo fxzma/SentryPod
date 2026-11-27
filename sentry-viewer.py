@@ -10,6 +10,7 @@ import datetime
 import json
 import os
 import re
+import html
 import hmac
 import hashlib
 from functools import lru_cache
@@ -203,7 +204,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.36"
+APP_VERSION = "26.0.37"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2893,40 +2894,79 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
   </div>
   <div id="tab-notify" style="display:none">
     <form onsubmit="event.preventDefault();ntSave()">
-    <div class="hint">哨兵触发时把时间/位置/触发原因和触发画面推到飞书。默认走自建应用私聊(只有你本人可见)；也可切到群机器人 webhook(群里都能看到)。视频推送只支持私聊。</div>
-    <label class="nrow"><span>启用推送</span><input type="checkbox" id="nt-en"></label>
+    <div class="hint">哨兵触发时自动推送时间、位置与触发原因到微信（WxPusher）或飞书，两种通道可单独开启或同时使用。</div>
+    <label class="nrow"><span>启用自动推送</span><input type="checkbox" id="nt-en"></label>
     <label class="nrow"><span>也推手动保存</span><input type="checkbox" id="nt-saved"></label>
-    <select class="ninput" id="nt-mode">
-      <option value="dm">私聊推送 — 只有我本人能看到</option>
-      <option value="group">群机器人 — 群里所有人都能看到</option>
-    </select>
     <div class="eyebar">
       <span class="lbl" id="nt-eyetip">敏感信息已隐藏（截图安全）</span>
       <button type="button" class="mini" id="nt-eye" onclick="ntToggleEye()"><svg class="ic"><use href="#i-eye"/></svg>显示</button>
     </div>
-    <input class="ninput" id="nt-to" placeholder="接收人: 你的 open_id (ou_ 开头) 或飞书登录邮箱">
-    <select class="ninput" id="nt-media" onchange="ntMediaUI()">
-      <option value="thumb">推送内容：封面卡片（触发那帧图 + 信息，最快）</option>
-      <option value="video">推送内容：触发摄像头视频（可回放）</option>
-    </select>
-    <div id="nt-vwrap" style="display:none">
-      <select class="ninput" id="nt-quality">
-        <option value="720p">视频清晰度：720p（约 5MB / 30 秒）</option>
-        <option value="480p">视频清晰度：480p（约 3MB / 30 秒）</option>
-        <option value="360p">视频清晰度：360p（约 1.8MB / 30 秒）</option>
-      </select>
-      <div class="nrow"><span>视频时长</span><input class="ninput num" id="nt-vdur" type="number" min="10" max="60"> <span class="hint2">秒（从触发前 5 秒开始截）</span></div>
-    </div>
-    <input class="ninput" id="nt-appid" autocomplete="username" placeholder="App ID — cli_ 开头">
-    <input class="ninput" id="nt-secret" type="password" autocomplete="new-password" placeholder="App Secret (已保存则留空表示不修改)">
-    <input class="ninput" id="nt-hook" placeholder="群机器人 webhook (仅群推送需要): https://open.feishu.cn/open-apis/bot/v2/hook/...">
-    <input class="ninput" id="nt-url" placeholder="查看链接前缀 (可选): http://你的域名:端口">
+    <input class="ninput" id="nt-url" placeholder="查看链接前缀 (微信与飞书共用，如 WireGuard 地址): http://10.10.1.240:8080">
     <div class="nrow"><span>延迟推送</span><input class="ninput num" id="nt-delay" type="number" min="5" max="600"> <span class="hint2">秒 (等片段写完再推)</span></div>
-    <div class="updbtns">
-      <button type="submit" class="mini primary">保存设置</button>
-      <button type="button" class="mini" onclick="ntTest()">发送测试</button>
+
+    <div class="storage-policy" style="margin-top:12px">
+      <div class="policy-row" style="border-bottom:0;padding:4px 0 8px">
+        <div class="policy-meta">
+          <label for="nt-wp-en">微信推送（WxPusher）</label>
+          <small>免费无广告（2000 条/天），直达个人微信；点击消息内链接即可经 WireGuard / 家庭网络回看四路视频。</small>
+        </div>
+        <div class="policy-ctrl">
+          <input class="policy-switch" id="nt-wp-en" type="checkbox" onchange="ntChannelUI()">
+        </div>
+      </div>
+      <div id="nt-wp-fields" style="display:none">
+        <input class="ninput" id="nt-wp-token" type="password" autocomplete="new-password" placeholder="AppToken — AT_ 开头 (已保存则留空表示不修改)">
+        <input class="ninput" id="nt-wp-uids" placeholder="接收用户 UID (UID_ 开头，多人用逗号分隔)">
+        <input class="ninput" id="nt-wp-topics" placeholder="主题 Topic ID (可选，群发家人用，数字逗号分隔)">
+        <div class="hint" style="margin-bottom:8px">获取方式：登录 <b>wxpusher.zjiecode.com</b> 创建应用获取 AppToken，微信扫码关注应用即可获得 UID（填 UID 或主题 ID 至少一项）。</div>
+        <div class="updbtns" style="margin-bottom:4px">
+          <button type="button" class="mini" id="nt-wp-test" style="flex:none;padding:0 16px" onclick="ntTest('wxpusher')">发送微信测试</button>
+        </div>
+      </div>
     </div>
-    <div class="hint" id="nt-msg"></div>
+
+    <div class="storage-policy" style="margin-top:12px">
+      <div class="policy-row" style="border-bottom:0;padding:4px 0 8px">
+        <div class="policy-meta">
+          <label for="nt-fs-en">飞书推送</label>
+          <small>支持自建应用私聊（可直传触发封面图或 30 秒 MP4 视频）或群机器人 Webhook。</small>
+        </div>
+        <div class="policy-ctrl">
+          <input class="policy-switch" id="nt-fs-en" type="checkbox" onchange="ntChannelUI()">
+        </div>
+      </div>
+      <div id="nt-fs-fields" style="display:none">
+        <select class="ninput" id="nt-mode">
+          <option value="dm">私聊推送 — 只有我本人能看到</option>
+          <option value="group">群机器人 — 群里所有人都能看到</option>
+        </select>
+        <input class="ninput" id="nt-to" placeholder="接收人: 你的 open_id (ou_ 开头) 或飞书登录邮箱">
+        <select class="ninput" id="nt-media" onchange="ntMediaUI()">
+          <option value="thumb">推送内容：封面卡片（触发那帧图 + 信息，最快）</option>
+          <option value="video">推送内容：触发摄像头视频（可回放）</option>
+        </select>
+        <div id="nt-vwrap" style="display:none">
+          <select class="ninput" id="nt-quality">
+            <option value="720p">视频清晰度：720p（约 5MB / 30 秒）</option>
+            <option value="480p">视频清晰度：480p（约 3MB / 30 秒）</option>
+            <option value="360p">视频清晰度：360p（约 1.8MB / 30 秒）</option>
+          </select>
+          <div class="nrow"><span>视频时长</span><input class="ninput num" id="nt-vdur" type="number" min="10" max="60"> <span class="hint2">秒（从触发前 5 秒开始截）</span></div>
+        </div>
+        <input class="ninput" id="nt-appid" autocomplete="username" placeholder="App ID — cli_ 开头">
+        <input class="ninput" id="nt-secret" type="password" autocomplete="new-password" placeholder="App Secret (已保存则留空表示不修改)">
+        <input class="ninput" id="nt-hook" placeholder="群机器人 webhook (仅群推送需要): https://open.feishu.cn/open-apis/bot/v2/hook/...">
+        <div class="updbtns" style="margin-bottom:4px">
+          <button type="button" class="mini" id="nt-fs-test" style="flex:none;padding:0 16px" onclick="ntTest('feishu')">发送飞书测试</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="updbtns" style="margin-top:14px">
+      <button type="submit" class="mini primary">保存设置</button>
+      <button type="button" class="mini" onclick="ntTest()">测试全部已启用通道</button>
+    </div>
+    <div class="hint" id="nt-msg" role="status" aria-live="polite"></div>
     </form>
   </div>
   <div id="tab-auth" style="display:none">
@@ -7517,9 +7557,9 @@ async function storageResize() {
   } catch (error) { storageMessage(error.message, true); storageDisable(false); }
 }
 
-/* ---------- 飞书推送 ---------- */
-const NT_SENS = ['nt-to', 'nt-appid', 'nt-hook', 'nt-url'];
-let ntHidden = true;            // 默认隐藏, 截图安全
+/* ---------- 推送通知 (微信 WxPusher / 飞书) ---------- */
+const NT_SENS = ['nt-to', 'nt-appid', 'nt-hook', 'nt-url', 'nt-wp-uids', 'nt-wp-topics'];
+let ntHidden = true;            // 默认隐藏已有敏感信息, 截图安全; 空白字段始终可直接输入
 function ntMask(v) {
   v = (v || '').trim();
   if (!v) return '';
@@ -7546,10 +7586,18 @@ function ntSetEye(hide) {
     const el = document.getElementById(id);
     if (!el) return;
     if (ntHidden) {
-      if (el.dataset.real === undefined) el.dataset.real = el.value || '';
-      el.value = id === 'nt-url' ? ntMaskUrl(el.dataset.real) : ntMask(el.dataset.real);
-      el.readOnly = true;
-      el.classList.add('masked');
+      const raw = el.dataset.real !== undefined ? el.dataset.real : (el.value || '');
+      if (raw.trim()) {
+        el.dataset.real = raw;
+        el.value = id === 'nt-url' ? ntMaskUrl(raw) : ntMask(raw);
+        el.readOnly = true;
+        el.classList.add('masked');
+      } else {
+        delete el.dataset.real;
+        el.value = '';
+        el.readOnly = false;
+        el.classList.remove('masked');
+      }
     } else {
       if (el.dataset.real !== undefined) { el.value = el.dataset.real; delete el.dataset.real; }
       el.readOnly = false;
@@ -7557,31 +7605,49 @@ function ntSetEye(hide) {
     }
   });
   const sec = document.getElementById('nt-secret');
-  if (sec) sec.placeholder = ntHidden ? 'App Secret ••••••••••'
+  if (sec) sec.placeholder = ntHidden && sec.dataset.has === '1' ? 'App Secret ••••••••••'
     : (sec.dataset.has === '1' ? 'App Secret 已保存, 留空表示不修改' : 'App Secret');
+  const wpt = document.getElementById('nt-wp-token');
+  if (wpt) wpt.placeholder = ntHidden && wpt.dataset.has === '1' ? 'AppToken ••••••••••'
+    : (wpt.dataset.has === '1' ? 'AppToken 已保存, 留空表示不修改' : 'AppToken — AT_ 开头');
   const btn = document.getElementById('nt-eye'), tip = document.getElementById('nt-eyetip');
   if (btn) btn.innerHTML = '<svg class="ic"><use href="#' + (ntHidden ? 'i-eye' : 'i-eye-off') + '"/></svg>'
     + (ntHidden ? '显示' : '隐藏');
   if (tip) tip.textContent = ntHidden ? '敏感信息已隐藏（截图安全）' : '敏感信息已明文显示，注意别外发';
 }
 function ntToggleEye() { ntSetEye(!ntHidden); }
+function ntChannelUI() {
+  const wp = document.getElementById('nt-wp-en')?.checked;
+  const fs = document.getElementById('nt-fs-en')?.checked;
+  const wpBox = document.getElementById('nt-wp-fields');
+  const fsBox = document.getElementById('nt-fs-fields');
+  if (wpBox) wpBox.style.display = wp ? '' : 'none';
+  if (fsBox) fsBox.style.display = fs ? '' : 'none';
+}
 
 async function ntLoad() {
   try {
     const j = await (await fetch('/api/notify', { cache: 'no-store' })).json();
     document.getElementById('nt-en').checked = !!j.enabled;
     document.getElementById('nt-saved').checked = !!j.saved;
+    document.getElementById('nt-wp-en').checked = !!j.wxpusher_enabled;
+    document.getElementById('nt-fs-en').checked = !!j.feishu_enabled;
     document.getElementById('nt-mode').value = j.mode || 'dm';
     document.getElementById('nt-media').value = j.media || 'thumb';
     document.getElementById('nt-quality').value = j.quality || '480p';
     document.getElementById('nt-vdur').value = j.vdur || 30;
     ntMediaUI();
+    ntChannelUI();
     ntClearReal();
     document.getElementById('nt-to').value = j.receive_id || '';
     document.getElementById('nt-hook').value = j.webhook || '';
     document.getElementById('nt-appid').value = j.app_id || '';
     document.getElementById('nt-secret').value = '';
     document.getElementById('nt-secret').dataset.has = j.has_secret ? '1' : '0';
+    document.getElementById('nt-wp-token').value = '';
+    document.getElementById('nt-wp-token').dataset.has = j.has_wxpusher_token ? '1' : '0';
+    document.getElementById('nt-wp-uids').value = j.wxpusher_uids || '';
+    document.getElementById('nt-wp-topics').value = j.wxpusher_topics || '';
     document.getElementById('nt-url').value = j.public_url || '';
     document.getElementById('nt-delay').value = j.delay || 20;
     ntSetEye(ntHidden);
@@ -7590,14 +7656,29 @@ async function ntLoad() {
       m.textContent = t('最近一次') + ': ' + (j.last.ok ? '✅ ' : '❌ ') + j.last.msg + ' (' + new Date(j.last.at * 1000).toLocaleString() + ')';
       m.style.color = j.last.ok ? 'var(--success-text)' : 'var(--danger-text)';
     } else if (!j.enabled) { m.textContent = t('未启用'); m.style.color = ''; }
-    else if (j.dm_ready) { m.textContent = t('已启用私聊推送, 等下一个哨兵事件'); m.style.color = ''; }
-    else { m.textContent = t('已启用, 但接收人/应用凭据未配全'); m.style.color = 'var(--warning-text)'; }
+    else {
+      const ready = [];
+      if (j.wxpusher_ready) ready.push('微信 (WxPusher)');
+      if (j.feishu_ready) ready.push('飞书');
+      if (ready.length) {
+        m.textContent = t('已启用') + ' ' + ready.join(' + ') + '，' + t('等待下一个哨兵事件');
+        m.style.color = '';
+      } else {
+        m.textContent = t('已启用总开关，但尚未配置可用的微信或飞书通道');
+        m.style.color = 'var(--warning-text)';
+      }
+    }
   } catch (e) { document.getElementById('nt-msg').textContent = t('读取设置失败') + ': ' + e; }
 }
 async function ntSave() {
   const body = {
     enabled: document.getElementById('nt-en').checked,
     saved: document.getElementById('nt-saved').checked,
+    wxpusher_enabled: document.getElementById('nt-wp-en').checked,
+    wxpusher_token: document.getElementById('nt-wp-token').value.trim(),
+    wxpusher_uids: ntReal('nt-wp-uids'),
+    wxpusher_topics: ntReal('nt-wp-topics'),
+    feishu_enabled: document.getElementById('nt-fs-en').checked,
     mode: document.getElementById('nt-mode').value,
     media: document.getElementById('nt-media').value,
     quality: document.getElementById('nt-quality').value,
@@ -7609,11 +7690,21 @@ async function ntSave() {
     public_url: ntReal('nt-url'),
     delay: +document.getElementById('nt-delay').value || 20,
   };
-  if (body.enabled) {
+  if (body.wxpusher_enabled) {
+    const wpSaved = document.getElementById('nt-wp-token').dataset.has === '1';
+    if (!body.wxpusher_token && !wpSaved) { toast('请先填 WxPusher 的 AppToken (AT_ 开头)'); return; }
+    if (!body.wxpusher_uids && !body.wxpusher_topics) { toast('请至少填接收人 UID 或主题 Topic ID'); return; }
+    if (body.wxpusher_topics && !/^[\d\s,，;；]+$/.test(body.wxpusher_topics)) { toast('主题 Topic ID 需为数字，多个用逗号分隔'); return; }
+  }
+  if (body.enabled && body.feishu_enabled) {
     const secSaved = document.getElementById('nt-secret').dataset.has === '1';
     const hasApp = body.app_id && (body.app_secret || secSaved);
-    if (body.mode === 'dm' && (!hasApp || !body.receive_id)) { toast('私聊需要 App ID / Secret + 接收人'); return; }
-    if (body.mode === 'group' && !body.webhook) { toast('请先填群机器人 webhook'); return; }
+    if (body.mode === 'dm' && (!hasApp || !body.receive_id)) { toast('飞书私聊需要 App ID / Secret + 接收人'); return; }
+    if (body.mode === 'group' && !body.webhook) { toast('飞书群推送请先填群机器人 webhook'); return; }
+  }
+  if (body.enabled && !body.wxpusher_enabled && !body.feishu_enabled) {
+    toast('请至少开启微信 (WxPusher) 或飞书其中一种推送通道');
+    return;
   }
   const m = document.getElementById('nt-msg');
   m.textContent = t('保存中…');
@@ -7624,11 +7715,17 @@ async function ntSave() {
     if (j.ok) { ntLoad(); loadFeishuReady(true); }
   } catch (e) { m.textContent = t('保存失败') + ': ' + e; m.style.color = 'var(--danger-text)'; }
 }
-async function ntTest() {
+async function ntTest(channel) {
   const m = document.getElementById('nt-msg');
-  m.textContent = t('正在发送测试卡片…'); m.style.color = '';
+  const label = channel === 'wxpusher' ? '微信 (WxPusher)' : channel === 'feishu' ? '飞书' : '已启用通道';
+  m.textContent = t('正在向') + ' ' + label + ' ' + t('发送测试消息…'); m.style.color = '';
   try {
-    const j = await (await fetch('/api/notify/test', { method: 'POST' })).json();
+    const opts = { method: 'POST' };
+    if (channel) {
+      opts.headers = { 'Content-Type': 'application/json' };
+      opts.body = JSON.stringify({ channel });
+    }
+    const j = await (await fetch('/api/notify/test', opts)).json();
     m.textContent = (j.ok ? '✅ ' : '❌ ') + j.msg;
     m.style.color = j.ok ? 'var(--success-text)' : 'var(--danger-text)';
   } catch (e) { m.textContent = t('发送失败') + ': ' + e; m.style.color = 'var(--danger-text)'; }
@@ -11067,10 +11164,12 @@ def disk_guard():
 NOTIFY_CONF = os.environ.get("TSF_NOTIFY_CONF", "/opt/tesla-sentry/notify.json")
 NOTIFY_STATE = os.environ.get("TSF_NOTIFY_STATE", "/opt/tesla-sentry/notify-state.json")
 FEISHU_API = "https://open.feishu.cn/open-apis"
+WXPUSHER_API = "https://wxpusher.zjiecode.com/api/send/message"
 _NC_DEFAULT = {
-    "enabled": False, "mode": "dm", "webhook": "", "app_id": "", "app_secret": "",
+    "enabled": False, "feishu_enabled": False, "mode": "dm", "webhook": "", "app_id": "", "app_secret": "",
     "receive_id": "", "receive_id_type": "", "public_url": "", "saved": False, "delay": 20,
     "media": "thumb", "quality": "480p", "vdur": 30,
+    "wxpusher_enabled": False, "wxpusher_token": "", "wxpusher_uids": "", "wxpusher_topics": "",
 }
 _TOK = {"v": "", "exp": 0}
 CAM_NUM = {0: "前视", 3: "左B柱", 4: "右B柱", 5: "左翼子板", 6: "右翼子板", 7: "后视"}
@@ -11097,6 +11196,12 @@ def notify_conf():
             j = json.load(f)
         if isinstance(j, dict):
             c.update(j)
+            # 向后兼容旧版 notify.json (无 feishu_enabled 字段时, 只要配了飞书凭据或 webhook 即自动视为启用飞书)
+            if "feishu_enabled" not in j:
+                c["feishu_enabled"] = bool(
+                    (c.get("receive_id") and c.get("app_id") and c.get("app_secret"))
+                    or str(c.get("webhook") or "").strip()
+                )
     except Exception:
         pass
     return c
@@ -11985,11 +12090,11 @@ def _feishu_send_media(conf, file_key, image_key=""):
     return True
 
 
-def _feishu_card(conf, cat, name, img_key=None, test=False, meta_override=None, cam_count=None):
-    """拼一张飞书卡片 (标题/时间/位置/原因/镜头/封面/查看按钮)"""
-    d = os.path.join(ARCHIVE, cat, name)
+def _notify_event_info(conf, cat, name, test=False, meta_override=None, cam_count=None):
+    """提取告警事件通用元数据，供飞书卡片与 WxPusher 微信卡片复用"""
+    d = os.path.join(ARCHIVE, cat, name) if name else ""
     meta = dict(meta_override) if isinstance(meta_override, dict) else {}
-    if not meta:
+    if not meta and d:
         try:
             with open(os.path.join(d, "event.json"), encoding="utf-8", errors="ignore") as f:
                 meta = json.load(f) or {}
@@ -12003,87 +12108,164 @@ def _feishu_card(conf, cat, name, img_key=None, test=False, meta_override=None, 
         cat_name, color = "行车记录", "blue"
     elif cat == "RecentClips":
         cat_name, color = "最近 1 小时", "blue"
-    cam = CAM_NUM.get(int(meta["camera"])) if str(meta.get("camera", "")).strip().isdigit() else None
-    when = str(meta.get("timestamp") or name)[:19].replace("T", " ").replace("_", " ")
+    cam_id = str(meta.get("camera", "")).strip()
+    cam = CAM_NUM.get(int(cam_id)) if cam_id.isdigit() else None
+    when = str(meta.get("timestamp") or name or datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))[:19].replace("T", " ").replace("_", " ")
     try:
         dt = datetime.datetime.strptime(when, "%Y-%m-%d %H:%M:%S")
         when = "%d月%d日 %02d:%02d:%02d" % (dt.month, dt.day, dt.hour, dt.minute, dt.second)
     except Exception:
         pass
     loc = " ".join(x for x in (meta.get("city") or "", meta.get("street") or "") if x).strip() or "位置未知"
-    nclip = cam_count if cam_count is not None else len(_ev_files(d))
+    nclip = cam_count if cam_count is not None else (len(_ev_files(d)) if d and os.path.isdir(d) else 0)
     title = ("🧪 [测试] " if test else "🚨 ") + cat_name + (" · " + cam if cam else "")
     fields = [("时间", when), ("位置", loc), ("触发原因", detail)]
     if cam:
-        fields.append(("触发镜头", "%s (#%s)" % (cam, meta.get("camera"))))
-    fields.append(("片段", "%d 路画面" % nclip))
+        fields.append(("触发镜头", "%s (#%s)" % (cam, cam_id)))
+    if nclip > 0 or not test:
+        fields.append(("片段", "%d 路画面" % nclip))
+    base_url = (conf.get("public_url") or "").strip().rstrip("/")
+    ev_url = ""
+    if base_url:
+        ev_url = ("%s/?ev=%s/%s" % (base_url, urllib.parse.quote(cat), urllib.parse.quote(name))) if name else base_url
+    return {
+        "cat_name": cat_name, "color": color, "detail": detail, "cam": cam, "cam_id": cam_id,
+        "when": when, "loc": loc, "nclip": nclip, "title": title, "fields": fields,
+        "ev_url": ev_url,
+    }
+
+
+def _feishu_card(conf, cat, name, img_key=None, test=False, meta_override=None, cam_count=None):
+    """拼一张飞书卡片 (标题/时间/位置/原因/镜头/封面/查看按钮)"""
+    info = _notify_event_info(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
     els = []
     if img_key:
         els.append({"tag": "img", "img_key": img_key, "alt": {"tag": "plain_text", "content": "触发画面"}})
+    fields = info["fields"]
     for i in range(0, len(fields), 2):
         els.append({"tag": "div", "fields": [
             {"is_short": True, "text": {"tag": "lark_md", "content": "**%s**\n%s" % (k, v)}}
             for k, v in fields[i:i + 2]]})
-    link = (conf.get("public_url") or "").rstrip("/")
-    acts = []
-    if link:
-        acts.append({"tag": "button", "text": {"tag": "plain_text", "content": "查看录像"},
-                     "url": "%s/?ev=%s/%s" % (link, urllib.parse.quote(cat), urllib.parse.quote(name)),
-                     "type": "primary"})
-    if acts:
-        els.append({"tag": "action", "actions": acts})
+    if info["ev_url"]:
+        els.append({"tag": "action", "actions": [
+            {"tag": "button", "text": {"tag": "plain_text", "content": "查看录像"},
+             "url": info["ev_url"], "type": "primary"}]})
     if test:
         els.append({"tag": "note", "elements": [{"tag": "plain_text", "content": "这是一条测试推送"}]})
     return {
         "config": {"wide_screen": True},
-        "header": {"template": color, "title": {"tag": "plain_text", "content": title}},
+        "header": {"template": info["color"], "title": {"tag": "plain_text", "content": info["title"]}},
         "elements": els,
     }
 
 
-def _dm_target(conf):
-    """返回 (receive_id, receive_id_type); 没配返回 (None, None)。
-    自动识别: ou_/on_ → open_id, oc_ → chat_id, 含 @ → email"""
-    rid = str(conf.get("receive_id") or "").strip()
-    if not rid:
-        return None, None
-    t = str(conf.get("receive_id_type") or "").strip()
-    if not t:
-        if rid.startswith("oc_"):
-            t = "chat_id"
-        elif "@" in rid:
-            t = "email"
-        else:
-            t = "open_id"
-    return rid, t
+def _wxpusher_targets(conf):
+    """解析 WxPusher 接收人 UIDs 与主题 Topic IDs"""
+    raw_uids = str(conf.get("wxpusher_uids") or "")
+    uids = [u for u in re.split(r"[\s,，;；]+", raw_uids.strip()) if u]
+    raw_topics = str(conf.get("wxpusher_topics") or "")
+    topics = []
+    for tok in re.split(r"[\s,，;；]+", raw_topics.strip()):
+        if tok.isdigit() and int(tok) > 0:
+            topics.append(int(tok))
+    return uids, topics
 
 
-def _dm_ready(conf):
-    rid, _t = _dm_target(conf)
-    return bool(rid and conf.get("app_id") and conf.get("app_secret"))
+def _wxpusher_ready(conf):
+    uids, topics = _wxpusher_targets(conf)
+    return bool(conf.get("wxpusher_enabled") and str(conf.get("wxpusher_token") or "").strip() and (uids or topics))
 
 
-def _feishu_send_dm(conf, card):
-    """用自建应用机器人给指定用户发卡片 — 只进你和机器人的单聊, 别人看不到"""
-    rid, rtype = _dm_target(conf)
-    url = FEISHU_API + "/im/v1/messages?receive_id_type=" + urllib.parse.quote(rtype)
-    payload = {"receive_id": rid, "msg_type": "interactive",
-               "content": json.dumps(card, ensure_ascii=False)}
-    j = _post_json(url, payload, timeout=20,
-                   headers={"Authorization": "Bearer " + _feishu_token(conf)})
-    if j.get("code") != 0:
-        raise RuntimeError("%s (code=%s)" % (j.get("msg") or "发送失败", j.get("code")))
-    return True
+def _feishu_active(conf):
+    return bool(conf.get("feishu_enabled") and (_dm_ready(conf) or str(conf.get("webhook") or "").strip()))
 
 
-def notify_push(cat, name, test=False):
-    """推一条到飞书; 返回 (成功?, 提示)"""
-    conf = notify_conf()
+def _wxpusher_payload(conf, cat, name, test=False, meta_override=None, cam_count=None):
+    """构造 WxPusher 微信 HTML 告警卡片 (路径1: 精美信息卡片 + F50 跳转回看链接)"""
+    info = _notify_event_info(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
+    accent = {"red": "#dc2626", "orange": "#d97706", "blue": "#087fa1", "grey": "#475569"}.get(info["color"], "#087fa1")
+    summary = info["title"]
+    if info["detail"] and info["detail"] not in summary:
+        summary = "%s · %s" % (summary, info["detail"])
+    rows_html = []
+    for k, v in info["fields"]:
+        rows_html.append(
+            "<tr>"
+            "<td style=\"padding:7px 10px 7px 0;color:#64748b;font-size:13px;white-space:nowrap;vertical-align:top;\">%s</td>"
+            "<td style=\"padding:7px 0;color:#0f172a;font-size:14px;font-weight:600;word-break:break-word;\">%s</td>"
+            "</tr>" % (html.escape(str(k)), html.escape(str(v)))
+        )
+    link_block = ""
+    if info["ev_url"]:
+        safe_url = html.escape(info["ev_url"], quote=True)
+        link_block = (
+            "<div style=\"margin-top:16px;\">"
+            "<a href=\"%s\" style=\"display:block;text-align:center;padding:11px 16px;border-radius:8px;"
+            "background:%s;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;\">打开 F50 查看完整录像</a>"
+            "<div style=\"margin-top:8px;font-size:12px;color:#64748b;line-height:1.5;word-break:break-all;\">"
+            "需连接家庭 Wi-Fi 或开启 WireGuard；若微信拦截可复制或右上角用系统浏览器打开：<br>%s</div>"
+            "</div>" % (safe_url, accent, safe_url)
+        )
+    foot = "<div style=\"margin-top:14px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;\">这是一条来自 F50 的测试推送</div>" if test else ""
+    body_html = (
+        "<div style=\"font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Segoe UI',sans-serif;max-width:520px;margin:0 auto;padding:4px 2px;\">"
+        "<div style=\"background:%s;color:#ffffff;padding:12px 14px;border-radius:10px 10px 0 0;font-size:16px;font-weight:700;\">%s</div>"
+        "<div style=\"background:#ffffff;border:1px solid #e2e8f0;border-top:0;border-radius:0 0 10px 10px;padding:12px 14px;\">"
+        "<table style=\"width:100%%;border-collapse:collapse;\">%s</table>"
+        "%s%s"
+        "</div></div>" % (accent, html.escape(info["title"]), "".join(rows_html), link_block, foot)
+    )
+    uids, topics = _wxpusher_targets(conf)
+    payload = {
+        "appToken": str(conf.get("wxpusher_token") or "").strip(),
+        "content": body_html,
+        "summary": summary[:100],
+        "contentType": 2,
+    }
+    if uids:
+        payload["uids"] = uids
+    if topics:
+        payload["topicIds"] = topics
+    if info["ev_url"]:
+        payload["url"] = info["ev_url"][:1000]
+    return payload
+
+
+def _wxpusher_send(conf, cat, name, test=False, meta_override=None, cam_count=None):
+    """发送一条 WxPusher 微信告警消息; 返回 (成功?, 提示)"""
+    token = str(conf.get("wxpusher_token") or "").strip()
+    uids, topics = _wxpusher_targets(conf)
+    if not token or not (uids or topics):
+        return False, "微信 (WxPusher) 未配置: 需要 AppToken 和至少一个 UID 或主题 ID"
+    payload = _wxpusher_payload(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
+    try:
+        j = _post_json(WXPUSHER_API, payload, timeout=20)
+        code = j.get("code")
+        if code != 1000:
+            raise RuntimeError("%s (code=%s)" % (j.get("msg") or "发送失败", code))
+        items = j.get("data")
+        if isinstance(items, list) and items:
+            ok_items = [it for it in items if isinstance(it, dict) and it.get("code") == 1000]
+            if not ok_items:
+                first = items[0] if isinstance(items[0], dict) else {}
+                raise RuntimeError("%s (code=%s)" % (first.get("status") or "接收目标无效", first.get("code")))
+    except Exception as ex:
+        return False, "微信推送失败: %s" % str(ex)[:140]
+    parts = []
+    if uids:
+        parts.append("%d 人" % len(uids))
+    if topics:
+        parts.append("%d 主题" % len(topics))
+    return True, "已推送到微信 (WxPusher · %s)" % " · ".join(parts)
+
+
+def _feishu_push_one(conf, cat, name, test=False):
+    """执行单通道飞书推送; 返回 (成功?, 提示)"""
     dm = _dm_ready(conf)
     hook = str(conf.get("webhook") or "").strip()
     use_dm = dm and (conf.get("mode") != "group" or not hook)
     if not use_dm and not hook:
-        return False, "未配置: 需要 App ID/Secret + 接收人 (私聊), 或群机器人 webhook"
+        return False, "飞书未配置: 需要 App ID/Secret + 接收人 (私聊), 或群机器人 webhook"
     img_key = None
     warn = ""
     if conf.get("app_id") and conf.get("app_secret"):
@@ -12125,8 +12307,66 @@ def notify_push(cat, name, test=False):
         if code not in (0, None):
             raise RuntimeError("%s (code=%s)" % (j.get("msg") or j.get("StatusMessage") or "发送失败", code))
     except Exception as ex:
-        return False, "推送失败: %s" % str(ex)[:140]
+        return False, "飞书推送失败: %s" % str(ex)[:140]
     return True, "已推送到飞书群" + warn
+
+
+def _dm_target(conf):
+    """返回 (receive_id, receive_id_type); 没配返回 (None, None)。
+    自动识别: ou_/on_ → open_id, oc_ → chat_id, 含 @ → email"""
+    rid = str(conf.get("receive_id") or "").strip()
+    if not rid:
+        return None, None
+    t = str(conf.get("receive_id_type") or "").strip()
+    if not t:
+        if rid.startswith("oc_"):
+            t = "chat_id"
+        elif "@" in rid:
+            t = "email"
+        else:
+            t = "open_id"
+    return rid, t
+
+
+def _dm_ready(conf):
+    rid, _t = _dm_target(conf)
+    return bool(rid and conf.get("app_id") and conf.get("app_secret"))
+
+
+def _feishu_send_dm(conf, card):
+    """用自建应用机器人给指定用户发卡片 — 只进你和机器人的单聊, 别人看不到"""
+    rid, rtype = _dm_target(conf)
+    url = FEISHU_API + "/im/v1/messages?receive_id_type=" + urllib.parse.quote(rtype)
+    payload = {"receive_id": rid, "msg_type": "interactive",
+               "content": json.dumps(card, ensure_ascii=False)}
+    j = _post_json(url, payload, timeout=20,
+                   headers={"Authorization": "Bearer " + _feishu_token(conf)})
+    if j.get("code") != 0:
+        raise RuntimeError("%s (code=%s)" % (j.get("msg") or "发送失败", j.get("code")))
+    return True
+
+
+def notify_push(cat, name, test=False, channel=None, meta_override=None):
+    """推送一条告警到已启用通道 (微信 WxPusher / 飞书); channel 可指定单通道测试"""
+    conf = notify_conf()
+    if channel == "wxpusher":
+        return _wxpusher_send(conf, cat, name, test=test, meta_override=meta_override)
+    if channel == "feishu":
+        return _feishu_push_one(conf, cat, name, test=test)
+    do_wp = _wxpusher_ready(conf)
+    do_fs = _feishu_active(conf)
+    if not do_wp and not do_fs:
+        return False, "未配置可用推送通道: 请先开启并配置微信 (WxPusher) 或飞书"
+    results = []
+    if do_wp:
+        results.append(_wxpusher_send(conf, cat, name, test=test, meta_override=meta_override))
+    if do_fs:
+        results.append(_feishu_push_one(conf, cat, name, test=test))
+    if len(results) == 1:
+        return results[0]
+    any_ok = any(ok for ok, _m in results)
+    summary = "；".join(msg for _ok, msg in results)
+    return any_ok, summary
 
 
 def _ev_ts(name):
@@ -12138,9 +12378,9 @@ def _ev_ts(name):
 
 
 def notify_scan():
-    """扫一遍归档, 把新出现的哨兵事件推给飞书; 返回本轮推送条数"""
+    """扫一遍归档, 把新出现的哨兵事件推给已启用通道 (微信 WxPusher / 飞书); 返回本轮推送条数"""
     conf = notify_conf()
-    if not conf.get("enabled") or not (_dm_ready(conf) or str(conf.get("webhook") or "").strip()):
+    if not conf.get("enabled") or not (_feishu_active(conf) or _wxpusher_ready(conf)):
         return 0
     st = _nstate_load()
     seen = st.setdefault("seen", {})
@@ -12222,6 +12462,13 @@ def notify_status():
     rid, rtype = _dm_target(conf)
     return {
         "enabled": bool(conf.get("enabled")),
+        "feishu_enabled": bool(conf.get("feishu_enabled")),
+        "feishu_ready": _feishu_active(conf),
+        "wxpusher_enabled": bool(conf.get("wxpusher_enabled")),
+        "wxpusher_ready": _wxpusher_ready(conf),
+        "has_wxpusher_token": bool(conf.get("wxpusher_token")),
+        "wxpusher_uids": conf.get("wxpusher_uids") or "",
+        "wxpusher_topics": conf.get("wxpusher_topics") or "",
         "mode": conf.get("mode") or "dm",
         "webhook": conf.get("webhook") or "",
         "app_id": conf.get("app_id") or "",
@@ -15782,15 +16029,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": "参数错误"}, 400)
                 return
             patch = {}
-            for k in ("enabled", "saved"):
+            for k in ("enabled", "saved", "feishu_enabled", "wxpusher_enabled"):
                 if k in body:
                     patch[k] = bool(body.get(k))
             for k in ("mode", "media", "quality", "webhook", "app_id", "receive_id",
-                      "receive_id_type", "public_url"):
+                      "receive_id_type", "public_url", "wxpusher_uids", "wxpusher_topics"):
                 if k in body:
                     patch[k] = str(body.get(k) or "").strip()
             if str(body.get("app_secret") or "").strip():
                 patch["app_secret"] = str(body["app_secret"]).strip()
+            if str(body.get("wxpusher_token") or "").strip():
+                patch["wxpusher_token"] = str(body["wxpusher_token"]).strip()
             if "delay" in body:
                 try:
                     patch["delay"] = max(5, min(600, int(body["delay"])))
@@ -15806,15 +16055,28 @@ class Handler(BaseHTTPRequestHandler):
             if str(patch.get("media") or "") not in ("thumb", "video"):
                 patch.pop("media", None)
             conf = notify_save(patch)
-            if _dm_ready(conf):
-                warn = "" if (conf.get("public_url") or "").strip() else "私聊已可用; 填「查看链接前缀」后卡片上会有查看按钮"
-            elif str(conf.get("webhook") or "").strip():
-                warn = "私聊未就绪 (需 App ID/Secret + 接收人), 当前会推到群里"
-            else:
-                warn = "还没配接收人: 私聊需要 App ID/Secret + 接收人, 或填群机器人 webhook"
+            warns = []
+            if conf.get("wxpusher_enabled") and not _wxpusher_ready(conf):
+                warns.append("微信 (WxPusher) 需填 AppToken 和至少一个 UID 或主题 ID")
+            if conf.get("feishu_enabled") and not _feishu_active(conf):
+                warns.append("飞书需填 App ID/Secret + 接收人 (私聊) 或群机器人 webhook")
+            if not warns and (_wxpusher_ready(conf) or _feishu_active(conf)) and not (conf.get("public_url") or "").strip():
+                warns.append("填「查看链接前缀」(如 WireGuard 内网地址) 后，消息内可一键打开对应录像")
+            elif not warns and conf.get("enabled") and not (_wxpusher_ready(conf) or _feishu_active(conf)):
+                warns.append("总开关已开启，但尚未启用可用的微信或飞书通道")
+            warn = "；".join(warns)
             self._json({"ok": True, "msg": "已保存", "status": notify_status(), "warn": warn})
             return
         if path == "/api/notify/test":
+            body = {}
+            if int(self.headers.get("Content-Length", 0) or 0) > 0:
+                parsed = self._read_json()
+                if isinstance(parsed, dict):
+                    body = parsed
+            channel = str(body.get("channel") or "").strip() or None
+            if channel not in (None, "wxpusher", "feishu"):
+                self._json({"ok": False, "msg": "不支持的推送通道"}, 400)
+                return
             cat, name = "SentryClips", ""
             try:
                 base = os.path.join(ARCHIVE, "SentryClips")
@@ -15823,10 +16085,19 @@ class Handler(BaseHTTPRequestHandler):
                 name = cands[-1] if cands else ""
             except OSError:
                 pass
+            meta_override = None
             if not name:
-                self._json({"ok": False, "msg": "归档里还没有哨兵事件, 无法生成测试卡片"}, 400)
-                return
-            ok, msg = notify_push(cat, name, test=True)
+                if channel == "wxpusher" or (channel is None and _wxpusher_ready(notify_conf()) and not _feishu_active(notify_conf())):
+                    meta_override = {
+                        "reason": "sentry_aware_object_detection",
+                        "camera": 6,
+                        "city": "测试位置",
+                        "street": "哨兵推送连通性测试",
+                    }
+                else:
+                    self._json({"ok": False, "msg": "归档里还没有哨兵事件, 无法生成测试卡片"}, 400)
+                    return
+            ok, msg = notify_push(cat, name, test=True, channel=channel, meta_override=meta_override)
             self._json({"ok": ok, "msg": msg})
             return
         if urllib.parse.urlsplit(self.path).path == "/api/push/upload":
