@@ -204,7 +204,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.41"
+APP_VERSION = "26.0.42"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -1003,7 +1003,8 @@ html[data-style="pixel"][data-theme="light"], html[data-theme="light"] .stylepic
   --amberbg:rgba(255,236,39,.42); --amber:#7a5f00; --amberb:#5c4700; --amberline:#c2a000;
 }
 html { background-color:var(--bg); overflow-y:auto; scrollbar-gutter:stable; }
-html.overlay-open { overflow:hidden; scrollbar-gutter:stable; }
+html.overlay-open { overflow-y:auto; scrollbar-gutter:stable; overscroll-behavior:none; }
+:is(:root:fullscreen,:root:-webkit-full-screen,:root:has(.player.expanded)) { overflow:hidden; scrollbar-gutter:auto; }
 </style>"""
 
 
@@ -2327,14 +2328,10 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
 }
 .system-status { order:2; display:flex; align-items:center; gap:12px; color:var(--muted); font:12px -apple-system,"Segoe UI","Microsoft YaHei",sans-serif; white-space:nowrap; letter-spacing:normal; font-variant-numeric:tabular-nums; flex-shrink:0; }
 .system-status strong { display:inline-grid; grid-template-columns:var(--number-width) max-content; color:var(--text); font-weight:500; }
-.system-status strong.is-empty,
-.system-status strong:has(.reading-fraction:empty) { grid-template-columns:max-content max-content; }
 .system-status strong > :first-child { min-width:0; text-align:right; }
 .system-status strong > :last-child { text-align:left; }
 .system-readings { --number-width:3.5ch; --fraction-width:1.5ch; --compact-digits:2.34; font-kerning:none; }
 .system-readings strong > :first-child { margin-inline-start:-.5ch; }
-.system-readings strong.is-empty > :first-child,
-.system-readings strong:has(.reading-fraction:empty) > :first-child { margin-inline-start:0; }
 .system-status .reading-fraction:not(:empty) { display:inline-block; width:var(--fraction-width); text-align:left; }
 #sys-mem { --number-width:2ch; }
 /* 只收紧较长的整数，小数点和单位各自对齐。 */
@@ -3456,7 +3453,15 @@ function renderLibrary() {
     b.className = 'tab' + (!liveOpen && c === currentCat ? ' active' : '');
     b.dataset.category = c;
     b.innerHTML = `<span class="tl">${t(CATS_NAME[c] || c)}</span><span class="tn">${data[c].length}</span>`;
-    b.onclick = () => { closePanel(); closePlayer(); document.querySelectorAll('.tab').forEach(t => t.classList.remove('active')); b.classList.add('active'); currentCat = c; reasonFilter = 'all'; dateFilter = 'all'; render(c); };
+    b.onclick = () => {
+      closePanel();
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      b.classList.add('active');
+      currentCat = c; reasonFilter = 'all'; dateFilter = 'all';
+      closePlayer(true);
+      render(c);
+      window.scrollTo(0, 0);
+    };
     tabs.appendChild(b);
   }
   /* 实时预览与分类页签同级 */
@@ -3464,7 +3469,13 @@ function renderLibrary() {
   lv.className = 'tab' + (liveOpen ? ' active' : '');
   lv.id = 'tab-live';
   lv.innerHTML = `<span class="tl">${t('实时预览')}</span>`;   // 与其它页签同结构 (单行分段控件里才不会错位)
-  lv.onclick = () => { closePanel(); document.querySelectorAll('.tab').forEach(x => x.classList.remove('active')); lv.classList.add('active'); openLive(); };
+  lv.onclick = () => {
+    closePanel();
+    document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
+    lv.classList.add('active');
+    if (liveMode && byId('player')?.classList.contains('open')) return;
+    openLive();
+  };
   tabs.appendChild(lv);
   document.getElementById('stat').textContent = `${t('归档')} ${Object.values(data).reduce((a, v) => a + v.length, 0)} ${t('条')}`;
   renderQSel();
@@ -7432,7 +7443,7 @@ function closePlayback() {
   updateControls();
 }
 
-function closePlayer() {
+function closePlayer(skipRender = false) {
   closeExport(); closeQ();
   if (!byId('player').classList.contains('open')) return;
   watchId = ''; trafficSample = null;
@@ -7446,13 +7457,15 @@ function closePlayer() {
   byId('player').classList.remove('has-live-bar');
   document.body.classList.remove('watching');
   syncOverlayScroll();
-  const liveTab = byId('tab-live');
-  if (liveTab && liveTab.classList.contains('active')) {
-    liveTab.classList.remove('active');
-    const ix = Object.keys(data).indexOf(currentCat);
-    if (ix >= 0) byId('tabs').children[ix].classList.add('active');
+  if (!skipRender) {
+    const liveTab = byId('tab-live');
+    if (liveTab && liveTab.classList.contains('active')) {
+      liveTab.classList.remove('active');
+      const ix = Object.keys(data).indexOf(currentCat);
+      if (ix >= 0) byId('tabs').children[ix].classList.add('active');
+    }
+    render(currentCat); window.scrollTo(0, listScroll);
   }
-  render(currentCat); window.scrollTo(0, listScroll);
 }
 
 byId('ppbtn').onclick = () => wantedPlay && !atEnd ? pauseAll() : playAll();

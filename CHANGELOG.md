@@ -1,5 +1,14 @@
 # 版本记录
 
+## 26.0.42 — 2026-11-27
+
+彻底消除顶部菜单栏在最右侧「实时预览」与左侧 4 个录像分类（哨兵录像 / 手动保存 / 最近1小时 / 行车记录）之间切换时的画面晃动与水平位移：
+
+- **修复滚动条占位槽在切换浮层时失效导致 17px 横向跳动**：`html.overlay-open` 原先设置为 `overflow: hidden`，按 CSS Overflow 4 规范会导致浏览器取消 `scrollbar-gutter: stable` 预留槽，切换「实时预览」瞬间视口骤增 17px、切回列表又骤减 17px；改为保留 `overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: none;`（仅在真全屏/网页全屏下收起滚动槽以保持满屏），因浮层打开时 `.library-page` 已隐藏，既无多余滚动条又不发生宽度跳变。
+- **锁定顶栏实时网速与系统状态列宽，消除「0.00 ↔ —」双次抖动**：移除 `.system-status strong.is-empty` 将列宽收缩为 `max-content` 的覆盖规则，固定使用 `var(--number-width)`，点击「实时预览」初始化 `play-rate` 为 `—` 及 1 秒后收到真实速率时，桌面与手机端顶栏及居中页签均保持 **0px 位移**。
+- **单趟切页 + 重复点击防重刷**：`closePlayer(skipRender)` 在从「实时预览」切回左侧分类页签时跳过多余的旧分类重绘与旧滚动位置恢复，避免闪回旧分类；已在「实时预览」页签时重复点击不再重建播放器。
+- **单测与像素级真机双端验收**：新增 [test_header_stability.cjs](tests/test_header_stability.cjs)，9 套 Node 前端单测 + 6 项推送单测全通；已在 F50 真机与 Edge 桌面 `1440×900`（`2442×1521` 物理像素实测 `firstTabX=617 / lastTabX=1255 / gearRightX=2355 / whiteHeaderRightX=2415` 全部 **0px 偏移**）及手机 `390×844`（`activeUnderlineMaxY=263 / statusRightX=639` **0px 偏移**）完成切换与行车播放回归验收。详见[验收记录](docs/VERIFY-26.0.42.md)。
+
 ## 26.0.41 — 2026-11-27
 
 修复手机端（iOS Safari / Edge / 微信内置浏览器及部分安卓 WebView）点击日期筛选「选择日期…」无反应的问题，并升级为跨端内置可视化日历弹窗：
