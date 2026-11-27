@@ -204,7 +204,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.38"
+APP_VERSION = "26.0.39"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2901,7 +2901,10 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
       <span class="lbl" id="nt-eyetip">敏感信息已隐藏（截图安全）</span>
       <button type="button" class="mini" id="nt-eye" onclick="ntToggleEye()"><svg class="ic"><use href="#i-eye"/></svg>显示</button>
     </div>
-    <input class="ninput" id="nt-url" placeholder="查看链接前缀 (微信与飞书共用，如 WireGuard 地址): http://10.10.1.240:8080">
+    <div style="display:flex;gap:8px;align-items:stretch;margin-bottom:8px">
+      <input class="ninput" id="nt-url" style="flex:1 1 auto;width:auto;min-width:0;margin:0" placeholder="查看链接前缀 (微信与飞书共用，如 WireGuard 地址): http://10.10.1.240:8080">
+      <button type="button" class="mini" id="nt-url-fill" style="flex:none;padding:0 12px;white-space:nowrap" onclick="ntFillOrigin()">填入当前地址</button>
+    </div>
     <div class="nrow"><span>延迟推送</span><input class="ninput num" id="nt-delay" type="number" min="5" max="600"> <span class="hint2">秒 (等片段写完再推)</span></div>
 
     <div class="storage-policy" style="margin-top:12px">
@@ -2911,7 +2914,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
           <small>直达个人微信公众号（免装其他 App，实名免费 200 条/天）；点击消息内链接即可经 WireGuard / 家庭网络回看四路视频。</small>
         </div>
         <div class="policy-ctrl">
-          <input class="policy-switch" id="nt-pp-en" type="checkbox" onchange="ntChannelUI()">
+          <input class="policy-switch" id="nt-pp-en" type="checkbox" onchange="ntChannelUI(true)">
         </div>
       </div>
       <div id="nt-pp-fields" style="display:none">
@@ -2931,7 +2934,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
           <small>支持自建应用私聊（可直传触发封面图或 30 秒 MP4 视频）或群机器人 Webhook。</small>
         </div>
         <div class="policy-ctrl">
-          <input class="policy-switch" id="nt-fs-en" type="checkbox" onchange="ntChannelUI()">
+          <input class="policy-switch" id="nt-fs-en" type="checkbox" onchange="ntChannelUI(true)">
         </div>
       </div>
       <div id="nt-fs-fields" style="display:none">
@@ -7615,12 +7618,25 @@ function ntSetEye(hide) {
   if (tip) tip.textContent = ntHidden ? '敏感信息已隐藏（截图安全）' : '敏感信息已明文显示，注意别外发';
 }
 function ntToggleEye() { ntSetEye(!ntHidden); }
-function ntChannelUI() {
+function ntFillOrigin() {
+  const el = document.getElementById('nt-url');
+  if (!el || !/^https?:\/\//i.test(location.origin || '')) return;
+  delete el.dataset.real;
+  el.readOnly = false;
+  el.classList.remove('masked');
+  el.value = location.origin;
+  toast('已填入当前访问地址，记得点「保存设置」');
+}
+function ntChannelUI(fromUser) {
   const pp = document.getElementById('nt-pp-en')?.checked;
   const fs = document.getElementById('nt-fs-en')?.checked;
-  const ppBox = document.getElementById('nt-pp-fields');
+  if (fromUser && (pp || fs)) {
+    const en = document.getElementById('nt-en');
+    if (en && !en.checked) en.checked = true;
+  }
+  const wpBox = document.getElementById('nt-pp-fields');
   const fsBox = document.getElementById('nt-fs-fields');
-  if (ppBox) ppBox.style.display = pp ? '' : 'none';
+  if (wpBox) wpBox.style.display = pp ? '' : 'none';
   if (fsBox) fsBox.style.display = fs ? '' : 'none';
 }
 
@@ -7636,7 +7652,7 @@ async function ntLoad() {
     document.getElementById('nt-quality').value = j.quality || '480p';
     document.getElementById('nt-vdur').value = j.vdur || 30;
     ntMediaUI();
-    ntChannelUI();
+    ntChannelUI(false);
     ntClearReal();
     document.getElementById('nt-to').value = j.receive_id || '';
     document.getElementById('nt-hook').value = j.webhook || '';
@@ -7646,9 +7662,20 @@ async function ntLoad() {
     document.getElementById('nt-pp-token').value = '';
     document.getElementById('nt-pp-token').dataset.has = j.has_pushplus_token ? '1' : '0';
     document.getElementById('nt-pp-topic').value = j.pushplus_topic || '';
-    document.getElementById('nt-url').value = j.public_url || '';
+    const hasSavedUrl = !!(j.public_url || '').trim();
+    document.getElementById('nt-url').value = hasSavedUrl ? j.public_url : '';
     document.getElementById('nt-delay').value = j.delay || 20;
     ntSetEye(ntHidden);
+    // 尚未保存链接前缀时自动填入当前访问地址 (明文可编辑, 点保存即生效)
+    if (!hasSavedUrl && /^https?:\/\//i.test(location.origin || '')) {
+      const urlEl = document.getElementById('nt-url');
+      if (urlEl) {
+        delete urlEl.dataset.real;
+        urlEl.readOnly = false;
+        urlEl.classList.remove('masked');
+        urlEl.value = location.origin;
+      }
+    }
     const m = document.getElementById('nt-msg');
     if (j.last && j.last.msg) {
       m.textContent = t('最近一次') + ': ' + (j.last.ok ? '✅ ' : '❌ ') + j.last.msg + ' (' + new Date(j.last.at * 1000).toLocaleString() + ')';
@@ -11167,7 +11194,7 @@ _NC_DEFAULT = {
     "pushplus_enabled": False, "pushplus_token": "", "pushplus_topic": "",
 }
 _TOK = {"v": "", "exp": 0}
-CAM_NUM = {0: "前视", 3: "左B柱", 4: "右B柱", 5: "左翼子板", 6: "右翼子板", 7: "后视"}
+CAM_NUM = {0: "前视", 3: "左B柱", 4: "右B柱", 5: "左前翼", 6: "右前翼", 7: "后视"}
 CAM_SUFFIX = {0: "front", 3: "left_pillar", 4: "right_pillar",
               5: "left_repeater", 6: "right_repeater", 7: "back"}
 REASON_DETAIL = {
@@ -12183,11 +12210,12 @@ def _pushplus_payload(conf, cat, name, test=False, meta_override=None, cam_count
         safe_url = html.escape(info["ev_url"], quote=True)
         link_block = (
             "<div style=\"margin-top:16px;\">"
-            "<a href=\"%s\" style=\"display:block;text-align:center;padding:11px 16px;border-radius:8px;"
+            "<a href=\"%s\" target=\"_blank\" rel=\"noopener\" style=\"display:block;text-align:center;padding:11px 16px;border-radius:8px;"
             "background:%s;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;\">打开 F50 查看完整录像</a>"
             "<div style=\"margin-top:8px;font-size:12px;color:#64748b;line-height:1.5;word-break:break-all;\">"
-            "需连接家庭 Wi-Fi 或开启 WireGuard；若微信拦截可复制或右上角用系统浏览器打开：<br>%s</div>"
-            "</div>" % (safe_url, accent, safe_url)
+            "需连接家庭 Wi-Fi 或开启 WireGuard；若微信拦截可点右上角「在默认浏览器打开」或复制下方链接：<br>"
+            "<a href=\"%s\" target=\"_blank\" rel=\"noopener\" style=\"color:%s;text-decoration:underline;user-select:all;-webkit-user-select:all;\">%s</a></div>"
+            "</div>" % (safe_url, accent, safe_url, accent, safe_url)
         )
     foot = "<div style=\"margin-top:14px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;\">这是一条来自 F50 的测试推送</div>" if test else ""
     body_html = (
