@@ -414,8 +414,12 @@ class PushPlusNotifyTest(unittest.TestCase):
         self.assertIn("左前翼", sent_payload["title"])
         self.assertEqual(sent_payload["url"], f"http://10.10.1.240:8080/?ev=SentryClips/{ev_name}")
 
-        # Verify standalone Bark UI elements exist in HTML
+        # Verify standalone Bark UI elements & distinct channel cards exist in HTML
         for token in (
+            'id="nt-card-pp"',
+            'id="nt-card-bark"',
+            'id="nt-card-fs"',
+            'id="nt-ch-summary"',
             'id="nt-bark-en"',
             'id="nt-bark-fields"',
             'id="nt-bark-url" type="password"',

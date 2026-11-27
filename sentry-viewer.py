@@ -204,7 +204,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.45"
+APP_VERSION = "26.0.46"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2097,6 +2097,84 @@ html[data-theme="dark"] .storage-usb-chip.on { color:#57c4e5; border-color:#57c4
 .policy-lock-tag { font-size:11.5px; color:var(--muted); padding:2px 7px; border-radius:4px; background:var(--panel2); border:1px solid var(--line); white-space:nowrap; }
 .policy-switch { width:18px; height:18px; margin:0; accent-color:var(--accent); cursor:pointer; }
 .policy-switch:disabled { cursor:not-allowed; opacity:.7; }
+#tab-notify > form { max-width:820px; }
+.nt-card { background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden; transition:border-color .16s ease,background-color .16s ease; }
+.nt-card-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 18px; border-bottom:1px solid var(--line); }
+.nt-card-head h4 { margin:0; font-size:14.5px; font-weight:600; color:var(--text); }
+.nt-card-body { padding:14px 18px 16px; }
+.nt-eye-wrap { display:inline-flex; align-items:center; gap:10px; margin-left:auto; flex-wrap:wrap; justify-content:flex-end; }
+.nt-eye-wrap .lbl { font-size:12px; color:var(--muted); }
+.nt-eye-wrap .mini { min-height:30px; padding:4px 10px; font-size:12px; }
+.nt-toggle-list { display:flex; flex-direction:column; }
+.nt-toggle-row { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:10px 0; border-bottom:1px solid var(--line); cursor:pointer; }
+.nt-toggle-row:first-child { padding-top:2px; }
+.nt-toggle-row:last-child { border-bottom:0; padding-bottom:12px; }
+.nt-toggle-meta { min-width:0; flex:1; }
+.nt-toggle-meta strong { display:block; font-size:13.5px; font-weight:600; color:var(--text); line-height:1.35; }
+.nt-toggle-meta small { display:block; margin-top:2px; font-size:12px; color:var(--muted); line-height:1.45; }
+.nt-switch { -webkit-appearance:none; appearance:none; position:relative; flex:none; width:42px; height:24px; margin:0; border-radius:999px; border:1px solid var(--line); background:var(--panel2); cursor:pointer; transition:background-color .16s ease,border-color .16s ease; }
+.nt-switch::after { content:''; position:absolute; top:2px; left:2px; width:18px; height:18px; border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.22); transition:transform .16s cubic-bezier(.22,1,.36,1); }
+.nt-switch:checked { background:var(--nt-brand,var(--accent)); border-color:var(--nt-brand,var(--accent)); }
+.nt-switch:checked::after { transform:translateX(18px); }
+.nt-switch:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.nt-sec-head { display:flex; align-items:baseline; justify-content:space-between; gap:10px; margin:22px 0 12px; flex-wrap:wrap; }
+.nt-sec-head h4 { margin:0; font-size:14.5px; font-weight:600; color:var(--text); }
+.nt-sec-head small { font-size:12px; color:var(--muted); }
+.nt-sec-pill { font-size:12px; font-weight:600; color:var(--accent-text); background:var(--selected); border:1px solid var(--line); padding:2px 10px; border-radius:999px; font-variant-numeric:tabular-nums; }
+.nt-channels { display:flex; flex-direction:column; gap:14px; }
+.nt-ch { --nt-brand:var(--accent); --nt-tint:var(--selected); background:var(--bg); }
+.nt-ch.is-active { background:var(--panel); border-color:var(--nt-brand-line,var(--accent)); }
+.nt-ch-pp { --nt-brand:#07c160; --nt-tint:rgba(7,193,96,.12); --nt-brand-line:rgba(7,193,96,.42); }
+.nt-ch-bark { --nt-brand:#e85d04; --nt-tint:rgba(232,93,4,.12); --nt-brand-line:rgba(232,93,4,.42); }
+.nt-ch-fs { --nt-brand:#3370ff; --nt-tint:rgba(51,112,255,.12); --nt-brand-line:rgba(51,112,255,.42); }
+html[data-theme="dark"] .nt-ch-pp { --nt-tint:rgba(7,193,96,.18); --nt-brand-line:rgba(52,211,153,.45); }
+html[data-theme="dark"] .nt-ch-bark { --nt-brand:#fb923c; --nt-tint:rgba(251,146,60,.18); --nt-brand-line:rgba(251,146,60,.45); }
+html[data-theme="dark"] .nt-ch-fs { --nt-brand:#60a5fa; --nt-tint:rgba(96,165,250,.18); --nt-brand-line:rgba(96,165,250,.45); }
+.nt-ch-head { display:flex; align-items:center; gap:12px; padding:14px 18px; }
+.nt-ch-ico { flex:none; width:36px; height:36px; border-radius:9px; display:grid; place-items:center; background:var(--nt-tint); color:var(--nt-brand); }
+.nt-ch-ico svg { width:19px; height:19px; display:block; }
+.nt-ch:not(.is-active) .nt-ch-ico { opacity:.72; }
+.nt-ch-meta { min-width:0; flex:1; }
+.nt-ch-title { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.nt-ch-title label { font-size:14.5px; font-weight:600; color:var(--text); cursor:pointer; }
+.nt-ch-meta small { display:block; margin-top:3px; font-size:12px; color:var(--muted); line-height:1.45; }
+.nt-badge { display:inline-flex; align-items:center; padding:1px 8px; border-radius:999px; font-size:11.5px; font-weight:600; line-height:1.5; white-space:nowrap; }
+.nt-badge.on { background:rgba(7,193,96,.13); color:#0a7a3e; }
+.nt-badge.warn { background:rgba(217,119,6,.13); color:#b45309; }
+.nt-badge.off { background:var(--panel2); color:var(--muted); border:1px solid var(--line); font-weight:500; }
+html[data-theme="dark"] .nt-badge.on { background:rgba(52,211,153,.18); color:#6ee7b7; }
+html[data-theme="dark"] .nt-badge.warn { background:rgba(251,191,36,.18); color:#fcd34d; }
+.nt-tag { display:inline-flex; align-items:center; padding:1px 7px; border-radius:4px; font-size:11px; color:var(--muted); background:var(--panel2); border:1px solid var(--line); white-space:nowrap; }
+.nt-ch-body { border-top:1px solid var(--line); padding:15px 18px 16px; background:var(--panel); }
+.nt-field { display:flex; flex-direction:column; gap:5px; margin-bottom:12px; min-width:0; }
+.nt-field:last-child { margin-bottom:0; }
+.nt-flabel { font-size:12.5px; font-weight:500; color:var(--text); display:flex; align-items:baseline; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.nt-flabel small { font-size:11.5px; font-weight:400; color:var(--muted); }
+.nt-field .ninput { margin:0; }
+.nt-url-row { display:flex; gap:8px; align-items:stretch; }
+.nt-url-row .ninput { flex:1 1 auto; width:auto; min-width:0; margin:0; }
+.nt-grid-2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-bottom:12px; }
+.nt-grid-2 .nt-field { margin-bottom:0; }
+.nt-ch-foot { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-top:14px; padding-top:12px; border-top:1px dashed var(--line); }
+.nt-ch-foot .hint { margin:0; flex:1 1 240px; min-width:0; }
+.nt-ch-foot .mini { flex:none; padding:0 16px; }
+.nt-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:18px; }
+.nt-actions .mini { flex:1 1 180px; }
+#nt-msg:not(:empty) { margin-top:10px; padding:9px 12px; border-radius:8px; background:var(--panel); border:1px solid var(--line); font-size:12.5px; }
+@media (max-width:640px) {
+  .nt-card-head,.nt-card-body,.nt-ch-head,.nt-ch-body { padding-left:14px; padding-right:14px; }
+  .nt-ch-head { align-items:flex-start; }
+  .nt-ch-head .nt-switch { margin-top:2px; }
+  .nt-grid-2 { grid-template-columns:1fr; gap:10px; }
+  .nt-ch-foot { flex-direction:column; align-items:stretch; }
+  .nt-ch-foot .hint { flex:none; }
+  .nt-ch-foot .mini { width:100%; }
+  .nt-url-row { flex-direction:column; }
+  .nt-eye-wrap .lbl { display:none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nt-card,.nt-switch,.nt-switch::after { transition:none; }
+}
 #storage-usage > summary { font-size:17px; color:var(--text); font-weight:600; padding:0 0 18px; }
 .storage-usage { display:block; font-size:13px; }
 .usage-row { display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px; margin:0 0 20px; }
@@ -2997,104 +3075,205 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
   </div>
   <div id="tab-notify" style="display:none">
     <form onsubmit="event.preventDefault();ntSave()">
-    <div class="hint">每 5 秒直读车机 U 盘检测新哨兵事件，读到事件信息后即时推送到微信（PushPlus）或 Bark（iOS），无需等待视频归档；飞书通道按下方延迟等待视频片段就绪。</div>
-    <label class="nrow"><span>启用自动推送</span><input type="checkbox" id="nt-en"></label>
-    <label class="nrow"><span>也推手动保存</span><input type="checkbox" id="nt-saved"></label>
-    <div class="eyebar">
-      <span class="lbl" id="nt-eyetip">敏感信息已隐藏（截图安全）</span>
-      <button type="button" class="mini" id="nt-eye" onclick="ntToggleEye()"><svg class="ic"><use href="#i-eye"/></svg>显示</button>
-    </div>
-    <div style="display:flex;gap:8px;align-items:stretch;margin-bottom:8px">
-      <input class="ninput" id="nt-url" style="flex:1 1 auto;width:auto;min-width:0;margin:0" placeholder="查看链接前缀 (各推送通道共用，如 WireGuard 地址): http://10.10.1.240:8080">
-      <button type="button" class="mini" id="nt-url-fill" style="flex:none;padding:0 12px;white-space:nowrap" onclick="ntFillOrigin()">填入当前地址</button>
-    </div>
-    <div class="nrow"><span>延迟推送</span><input class="ninput num" id="nt-delay" type="number" min="5" max="600"> <span class="hint2">秒 (仅飞书等片段写完；微信 / Bark 直读 U 盘事件即时推)</span></div>
-
-    <div class="storage-policy" style="margin-top:12px">
-      <div class="policy-row" style="border-bottom:0;padding:4px 0 8px">
-        <div class="policy-meta">
-          <label for="nt-pp-en">微信推送（PushPlus）</label>
-          <small>直达个人微信公众号（免装其他 App，实名免费 200 条/天）；点击消息内链接即可经 WireGuard / 家庭网络回看四路视频。</small>
-        </div>
-        <div class="policy-ctrl">
-          <input class="policy-switch" id="nt-pp-en" type="checkbox" onchange="ntChannelUI(true)">
+    <div class="nt-card">
+      <div class="nt-card-head">
+        <h4>通用设置</h4>
+        <div class="nt-eye-wrap">
+          <span class="lbl" id="nt-eyetip">敏感信息已隐藏（截图安全）</span>
+          <button type="button" class="mini" id="nt-eye" onclick="ntToggleEye()"><svg class="ic"><use href="#i-eye"/></svg>显示</button>
         </div>
       </div>
-      <div id="nt-pp-fields" style="display:none">
-        <input class="ninput" id="nt-pp-token" type="password" autocomplete="new-password" placeholder="Token (已保存则留空表示不修改)">
-        <input class="ninput" id="nt-pp-topic" placeholder="群组编码 topic (可选，留空只发给自己，填群组码同时发给家人)">
-        <div class="hint" style="margin-bottom:8px">获取方式：微信扫码登录 <b>pushplus.plus</b> 完成实名并关注公众号，复制「一对一推送」中的 Token 填入即可。</div>
-        <div class="updbtns" style="margin-bottom:4px">
-          <button type="button" class="mini" id="nt-pp-test" style="flex:none;padding:0 16px" onclick="ntTest('pushplus')">发送微信测试</button>
+      <div class="nt-card-body">
+        <div class="nt-toggle-list">
+          <label class="nt-toggle-row" for="nt-en">
+            <div class="nt-toggle-meta">
+              <strong>启用自动推送</strong>
+              <small>每 5 秒直读车机 U 盘新哨兵事件，微信 / Bark 读到事件即推，无需等待视频归档。</small>
+            </div>
+            <input class="nt-switch" type="checkbox" id="nt-en">
+          </label>
+          <label class="nt-toggle-row" for="nt-saved">
+            <div class="nt-toggle-meta">
+              <strong>也推手动保存</strong>
+              <small>除哨兵事件外，手动保存与按喇叭触发的录像也同步推送通知。</small>
+            </div>
+            <input class="nt-switch" type="checkbox" id="nt-saved">
+          </label>
         </div>
-      </div>
-    </div>
-
-    <div class="storage-policy" style="margin-top:12px">
-      <div class="policy-row" style="border-bottom:0;padding:4px 0 8px">
-        <div class="policy-meta">
-          <label for="nt-bark-en">Bark 推送（iOS）</label>
-          <small>iOS 原生 APNs 弹窗直达（支持穿透专注模式，点通知直接用浏览器打开 F50 回看录像，支持自建服务器）。</small>
-        </div>
-        <div class="policy-ctrl">
-          <input class="policy-switch" id="nt-bark-en" type="checkbox" onchange="ntChannelUI(true)">
-        </div>
-      </div>
-      <div id="nt-bark-fields" style="display:none">
-        <input class="ninput" id="nt-bark-url" type="password" autocomplete="new-password" placeholder="推送地址或 Device Key (已保存则留空不修改)">
-        <input class="ninput" id="nt-bark-group" placeholder="消息分组 group (可选，默认：哨兵监控)">
-        <select class="ninput" id="nt-bark-level">
-          <option value="timeSensitive">提醒级别：时效性通知（默认，穿透专注模式）</option>
-          <option value="auto">提醒级别：自动分级（碰撞/拉门发重要警告，其余为时效性）</option>
-          <option value="active">提醒级别：普通通知（跟随系统专注模式）</option>
-          <option value="critical">提醒级别：重要警告（穿透静音与勿扰，需在 Bark 中开启）</option>
-          <option value="passive">提醒级别：静默通知（仅入通知中心，不亮屏）</option>
-        </select>
-        <div class="hint" style="margin-bottom:8px">获取方式：在 iPhone 打开 <b>Bark</b>，复制推送地址（如 <b>https://api.day.app/你的Key</b>，多台设备用逗号分隔）填入即可。</div>
-        <div class="updbtns" style="margin-bottom:4px">
-          <button type="button" class="mini" id="nt-bark-test" style="flex:none;padding:0 16px" onclick="ntTest('bark')">发送 Bark 测试</button>
+        <div class="nt-field">
+          <label class="nt-flabel" for="nt-url">查看链接前缀 <small>各推送通道共用，如 WireGuard 或家庭内网地址</small></label>
+          <div class="nt-url-row">
+            <input class="ninput" id="nt-url" placeholder="http://10.10.1.240:8080">
+            <button type="button" class="mini" id="nt-url-fill" style="flex:none;padding:0 14px;white-space:nowrap" onclick="ntFillOrigin()">填入当前地址</button>
+          </div>
         </div>
       </div>
     </div>
 
-    <div class="storage-policy" style="margin-top:12px">
-      <div class="policy-row" style="border-bottom:0;padding:4px 0 8px">
-        <div class="policy-meta">
-          <label for="nt-fs-en">飞书推送</label>
-          <small>支持自建应用私聊（可直传触发封面图或 30 秒 MP4 视频）或群机器人 Webhook。</small>
+    <div class="nt-sec-head">
+      <div>
+        <h4>推送通道</h4>
+        <small>各通道完全独立，可同时启用多个，单通道异常不影响其余通道。</small>
+      </div>
+      <span class="nt-sec-pill" id="nt-ch-summary">已开启 0 / 3</span>
+    </div>
+
+    <div class="nt-channels">
+      <div class="nt-card nt-ch nt-ch-pp" id="nt-card-pp">
+        <div class="nt-ch-head">
+          <div class="nt-ch-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+          </div>
+          <div class="nt-ch-meta">
+            <div class="nt-ch-title">
+              <label for="nt-pp-en">微信推送（PushPlus）</label>
+              <span class="nt-badge off" id="nt-pp-state">未启用</span>
+              <span class="nt-tag">即时推送</span>
+            </div>
+            <small>直达个人微信公众号（免装其他 App，实名免费 200 条/天），点击消息内链接回看录像。</small>
+          </div>
+          <input class="nt-switch" id="nt-pp-en" type="checkbox" onchange="ntChannelUI(true)">
         </div>
-        <div class="policy-ctrl">
-          <input class="policy-switch" id="nt-fs-en" type="checkbox" onchange="ntChannelUI(true)">
+        <div class="nt-ch-body" id="nt-pp-fields" style="display:none">
+          <div class="nt-grid-2">
+            <div class="nt-field">
+              <label class="nt-flabel" for="nt-pp-token">PushPlus Token</label>
+              <input class="ninput" id="nt-pp-token" type="password" autocomplete="new-password" placeholder="Token (已保存则留空表示不修改)" oninput="ntSyncCardStates()">
+            </div>
+            <div class="nt-field">
+              <label class="nt-flabel" for="nt-pp-topic">群组编码 topic <small>可选，留空仅发本人</small></label>
+              <input class="ninput" id="nt-pp-topic" placeholder="填群组码可同时发给家人">
+            </div>
+          </div>
+          <div class="nt-ch-foot">
+            <div class="hint">获取方式：微信扫码登录 <b>pushplus.plus</b> 完成实名并关注公众号，复制「一对一推送」Token。</div>
+            <button type="button" class="mini" id="nt-pp-test" onclick="ntTest('pushplus')">发送微信测试</button>
+          </div>
         </div>
       </div>
-      <div id="nt-fs-fields" style="display:none">
-        <select class="ninput" id="nt-mode">
-          <option value="dm">私聊推送 — 只有我本人能看到</option>
-          <option value="group">群机器人 — 群里所有人都能看到</option>
-        </select>
-        <input class="ninput" id="nt-to" placeholder="接收人: 你的 open_id (ou_ 开头) 或飞书登录邮箱">
-        <select class="ninput" id="nt-media" onchange="ntMediaUI()">
-          <option value="thumb">推送内容：封面卡片（触发那帧图 + 信息，最快）</option>
-          <option value="video">推送内容：触发摄像头视频（可回放）</option>
-        </select>
-        <div id="nt-vwrap" style="display:none">
-          <select class="ninput" id="nt-quality">
-            <option value="720p">视频清晰度：720p（约 5MB / 30 秒）</option>
-            <option value="480p">视频清晰度：480p（约 3MB / 30 秒）</option>
-            <option value="360p">视频清晰度：360p（约 1.8MB / 30 秒）</option>
-          </select>
-          <div class="nrow"><span>视频时长</span><input class="ninput num" id="nt-vdur" type="number" min="10" max="60"> <span class="hint2">秒（从触发前 5 秒开始截）</span></div>
+
+      <div class="nt-card nt-ch nt-ch-bark" id="nt-card-bark">
+        <div class="nt-ch-head">
+          <div class="nt-ch-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          </div>
+          <div class="nt-ch-meta">
+            <div class="nt-ch-title">
+              <label for="nt-bark-en">Bark 推送（iOS）</label>
+              <span class="nt-badge off" id="nt-bark-state">未启用</span>
+              <span class="nt-tag">iOS APNs 即时推送</span>
+            </div>
+            <small>原生弹窗直达（支持穿透专注模式，轻点通知直接用浏览器打开 F50 回看，支持自建服务器）。</small>
+          </div>
+          <input class="nt-switch" id="nt-bark-en" type="checkbox" onchange="ntChannelUI(true)">
         </div>
-        <input class="ninput" id="nt-appid" autocomplete="username" placeholder="App ID — cli_ 开头">
-        <input class="ninput" id="nt-secret" type="password" autocomplete="new-password" placeholder="App Secret (已保存则留空表示不修改)">
-        <input class="ninput" id="nt-hook" placeholder="群机器人 webhook (仅群推送需要): https://open.feishu.cn/open-apis/bot/v2/hook/...">
-        <div class="updbtns" style="margin-bottom:4px">
-          <button type="button" class="mini" id="nt-fs-test" style="flex:none;padding:0 16px" onclick="ntTest('feishu')">发送飞书测试</button>
+        <div class="nt-ch-body" id="nt-bark-fields" style="display:none">
+          <div class="nt-field">
+            <label class="nt-flabel" for="nt-bark-url">推送地址 / Device Key <small>多台设备用逗号分隔</small></label>
+            <input class="ninput" id="nt-bark-url" type="password" autocomplete="new-password" placeholder="推送地址或 Device Key (已保存则留空不修改)" oninput="ntSyncCardStates()">
+          </div>
+          <div class="nt-grid-2">
+            <div class="nt-field">
+              <label class="nt-flabel" for="nt-bark-group">消息分组 group <small>可选，默认：哨兵监控</small></label>
+              <input class="ninput" id="nt-bark-group" placeholder="哨兵监控">
+            </div>
+            <div class="nt-field">
+              <label class="nt-flabel" for="nt-bark-level">提醒级别</label>
+              <select class="ninput" id="nt-bark-level">
+                <option value="timeSensitive">时效性通知（默认，穿透专注模式）</option>
+                <option value="auto">自动分级（碰撞/拉门重要警告，其余时效性）</option>
+                <option value="active">普通通知（跟随系统专注模式）</option>
+                <option value="critical">重要警告（穿透静音与勿扰，需在 Bark 开启）</option>
+                <option value="passive">静默通知（仅入通知中心，不亮屏）</option>
+              </select>
+            </div>
+          </div>
+          <div class="nt-ch-foot">
+            <div class="hint">获取方式：在 iPhone 打开 <b>Bark</b>，复制推送地址（如 <b>https://api.day.app/你的Key</b>）填入即可。</div>
+            <button type="button" class="mini" id="nt-bark-test" onclick="ntTest('bark')">发送 Bark 测试</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="nt-card nt-ch nt-ch-fs" id="nt-card-fs">
+        <div class="nt-ch-head">
+          <div class="nt-ch-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+          </div>
+          <div class="nt-ch-meta">
+            <div class="nt-ch-title">
+              <label for="nt-fs-en">飞书推送</label>
+              <span class="nt-badge off" id="nt-fs-state">未启用</span>
+              <span class="nt-tag">支持封面 / 视频</span>
+            </div>
+            <small>支持自建应用私聊（可直传触发封面图或 30 秒 MP4 视频）或群机器人 Webhook。</small>
+          </div>
+          <input class="nt-switch" id="nt-fs-en" type="checkbox" onchange="ntChannelUI(true)">
+        </div>
+        <div class="nt-ch-body" id="nt-fs-fields" style="display:none">
+          <div class="nt-grid-2">
+            <div class="nt-field">
+              <label class="nt-flabel" for="nt-mode">推送方式</label>
+              <select class="ninput" id="nt-mode" onchange="ntSyncCardStates()">
+                <option value="dm">私聊推送 — 只有我本人能看到</option>
+                <option value="group">群机器人 — 群里所有人都能看到</option>
+              </select>
+            </div>
+            <div class="nt-field">
+              <label class="nt-flabel" for="nt-media">推送内容</label>
+              <select class="ninput" id="nt-media" onchange="ntMediaUI()">
+                <option value="thumb">封面卡片（触发帧截图 + 信息，最快）</option>
+                <option value="video">触发摄像头视频（可回放）</option>
+              </select>
+            </div>
+          </div>
+          <div class="nt-grid-2" id="nt-vwrap" style="display:none">
+            <div class="nt-field">
+              <label class="nt-flabel" for="nt-quality">视频清晰度</label>
+              <select class="ninput" id="nt-quality">
+                <option value="720p">720p（约 5MB / 30 秒）</option>
+                <option value="480p">480p（约 3MB / 30 秒）</option>
+                <option value="360p">360p（约 1.8MB / 30 秒）</option>
+              </select>
+            </div>
+            <div class="nt-field">
+              <label class="nt-flabel" for="nt-vdur">视频时长 <small>秒，从触发前 5 秒截取</small></label>
+              <input class="ninput" id="nt-vdur" type="number" min="10" max="60">
+            </div>
+          </div>
+          <div class="nt-grid-2">
+            <div class="nt-field">
+              <label class="nt-flabel" for="nt-to">接收人 <small>open_id (ou_ 开头) 或邮箱</small></label>
+              <input class="ninput" id="nt-to" placeholder="ou_xxxx 或飞书登录邮箱" oninput="ntSyncCardStates()">
+            </div>
+            <div class="nt-field">
+              <label class="nt-flabel" for="nt-delay">延迟推送 <small>秒，等视频片段写完</small></label>
+              <input class="ninput" id="nt-delay" type="number" min="5" max="600">
+            </div>
+          </div>
+          <div class="nt-grid-2">
+            <div class="nt-field">
+              <label class="nt-flabel" for="nt-appid">App ID</label>
+              <input class="ninput" id="nt-appid" autocomplete="username" placeholder="cli_ 开头" oninput="ntSyncCardStates()">
+            </div>
+            <div class="nt-field">
+              <label class="nt-flabel" for="nt-secret">App Secret</label>
+              <input class="ninput" id="nt-secret" type="password" autocomplete="new-password" placeholder="App Secret (已保存则留空表示不修改)" oninput="ntSyncCardStates()">
+            </div>
+          </div>
+          <div class="nt-field">
+            <label class="nt-flabel" for="nt-hook">群机器人 Webhook <small>仅群推送需要</small></label>
+            <input class="ninput" id="nt-hook" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." oninput="ntSyncCardStates()">
+          </div>
+          <div class="nt-ch-foot">
+            <div class="hint">仅飞书需按延迟等待片段写完；不影响微信与 Bark 即时触发。</div>
+            <button type="button" class="mini" id="nt-fs-test" onclick="ntTest('feishu')">发送飞书测试</button>
+          </div>
         </div>
       </div>
     </div>
 
-    <div class="updbtns" style="margin-top:14px">
+    <div class="nt-actions">
       <button type="submit" class="mini primary">保存设置</button>
       <button type="button" class="mini" onclick="ntTest()">测试全部已启用通道</button>
     </div>
@@ -8302,6 +8481,33 @@ function ntFillOrigin() {
   el.value = location.origin;
   toast('已填入当前访问地址，记得点「保存设置」');
 }
+function ntSyncCardStates() {
+  const pp = !!document.getElementById('nt-pp-en')?.checked;
+  const bk = !!document.getElementById('nt-bark-en')?.checked;
+  const fs = !!document.getElementById('nt-fs-en')?.checked;
+  const ppEl = document.getElementById('nt-pp-token');
+  const bkEl = document.getElementById('nt-bark-url');
+  const secEl = document.getElementById('nt-secret');
+  const ppReady = pp && !!(ppEl?.value.trim() || ppEl?.dataset.has === '1');
+  const bkReady = bk && !!(bkEl?.value.trim() || bkEl?.dataset.has === '1');
+  const mode = document.getElementById('nt-mode')?.value || 'dm';
+  const hasApp = !!(ntReal('nt-appid') && (secEl?.value.trim() || secEl?.dataset.has === '1'));
+  const fsReady = fs && (mode === 'group' ? !!ntReal('nt-hook') : (hasApp && !!ntReal('nt-to')));
+  const setCard = (cardId, badgeId, on, ready) => {
+    const card = document.getElementById(cardId);
+    const badge = document.getElementById(badgeId);
+    if (card) card.classList.toggle('is-active', on);
+    if (badge) {
+      badge.className = 'nt-badge ' + (!on ? 'off' : (ready ? 'on' : 'warn'));
+      badge.textContent = !on ? '未启用' : (ready ? '已启用' : '待填配置');
+    }
+  };
+  setCard('nt-card-pp', 'nt-pp-state', pp, ppReady);
+  setCard('nt-card-bark', 'nt-bark-state', bk, bkReady);
+  setCard('nt-card-fs', 'nt-fs-state', fs, fsReady);
+  const sum = document.getElementById('nt-ch-summary');
+  if (sum) sum.textContent = '已开启 ' + ((pp ? 1 : 0) + (bk ? 1 : 0) + (fs ? 1 : 0)) + ' / 3';
+}
 function ntChannelUI(fromUser) {
   const pp = document.getElementById('nt-pp-en')?.checked;
   const bk = document.getElementById('nt-bark-en')?.checked;
@@ -8316,6 +8522,7 @@ function ntChannelUI(fromUser) {
   if (wpBox) wpBox.style.display = pp ? '' : 'none';
   if (bkBox) bkBox.style.display = bk ? '' : 'none';
   if (fsBox) fsBox.style.display = fs ? '' : 'none';
+  ntSyncCardStates();
 }
 
 async function ntLoad() {
@@ -8349,6 +8556,7 @@ async function ntLoad() {
     document.getElementById('nt-url').value = hasSavedUrl ? j.public_url : '';
     document.getElementById('nt-delay').value = j.delay || 20;
     ntSetEye(ntHidden);
+    ntSyncCardStates();
     // 尚未保存链接前缀时自动填入当前访问地址 (明文可编辑, 点保存即生效)
     if (!hasSavedUrl && /^https?:\/\//i.test(location.origin || '')) {
       const urlEl = document.getElementById('nt-url');
