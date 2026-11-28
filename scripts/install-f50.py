@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install into a fresh F50/OpenWrt system with an already mounted ext4 data card."""
+"""Install or safely upgrade Tesla Sentry F50 on an ARM64 F50/OpenWrt device."""
 import argparse
 import hashlib
 import json

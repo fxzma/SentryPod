@@ -1,5 +1,5 @@
 #!/bin/sh
-# 按外置 device.env（不入库）自动配置 F50 的 WireGuard、DDNS 抗脏缓存看门狗、
+# 按外置设备配置文件（切勿提交到版本库）自动配置 F50 的 WireGuard、DDNS 抗脏缓存看门狗、
 # dnsmasq 定向转发、可选 sing-box/autossh 备用救援通道、推送与存储策略。
 #
 # 用法：
@@ -15,7 +15,7 @@ FORCE_CONFIG=0
 usage() {
     cat <<'EOF'
 用法：sh scripts/setup-remote-access.sh --env <device.env> [--check|--apply] [--force-config]
-  --env <file>     必填，个人外置配置文件（参考 scripts/device.env.example）
+  --env <file>     必填，外置设备配置文件（参考 scripts/device.env.example）
   --check          仅校验配置，不写入设备（默认）
   --apply          写入 UCI/dnsmasq/cron/服务配置并生效
   --force-config   覆盖已存在的 notify.json / storage.json（默认保留已有文件）

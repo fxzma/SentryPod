@@ -41,7 +41,7 @@ usage() {
 
 常用选项：
   --start              安装或升级后立即启动/重启服务并校验健康接口
-  --env <device.env>   可选，附加个人外置配置（WG/DDNS/SSH反代/推送/存储，不入库）
+  --env <device.env>   可选，附加外置设备配置（WG/DDNS/SSH反代/推送/存储，切勿提交到仓库）
   --force-config       与 --env 一起使用，覆盖已有 notify.json / storage.json
   --update-init        与 --upgrade 一起使用，同步更新 /etc/init.d 服务脚本
   --data-mount <path>  数据盘挂载点（默认 /mnt/mmc）
@@ -292,7 +292,7 @@ fi
 
 ensure_font
 
-# 6. 可选外置个人配置（WireGuard / DDNS / SSH 反代 / 推送 / 存储策略）
+# 6. 可选外置设备配置（WireGuard / DDNS / SSH 反代 / 推送 / 存储策略）
 if [ -n "$ENV_FILE" ] && [ "$MODE" != "check" ]; then
     set -- sh "$TSF_SOURCE/scripts/setup-remote-access.sh" --env "$ENV_FILE" --apply
     [ "$FORCE_CONFIG" = "1" ] && set -- "$@" --force-config

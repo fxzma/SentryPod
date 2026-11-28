@@ -314,6 +314,7 @@ class PreviewQueueTest(unittest.TestCase):
                 p = Path(folder) / f"2026-11-19_14-00-00-{name}.mp4"
                 p.write_bytes(name.encode())
                 cams[name] = str(p)
+            front_started = threading.Event()
             gate = threading.Event()
             order = []
 
@@ -321,6 +322,7 @@ class PreviewQueueTest(unittest.TestCase):
                 cam = viewer.cam_of(os.path.basename(fp))
                 order.append(cam)
                 if cam == "front":
+                    front_started.set()
                     gate.wait(timeout=3)
                 Path(f"{prefix}{index}.{transport}").write_bytes(cam.encode())
 
@@ -328,15 +330,14 @@ class PreviewQueueTest(unittest.TestCase):
                   patch.object(viewer, "_encode_preview_parts", side_effect=encode),
                   ThreadPoolExecutor(max_workers=3) as pool):
                 f1 = pool.submit(viewer.preview_part, cams["front"], "720p", 0, 10, "mp4", True, lambda: True, lead_ds=50)
-                with viewer._part_queue_changed:
-                    viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 1, timeout=3)
+                self.assertTrue(front_started.wait(timeout=3))
                 # Queue back (healthy 6.0s lead) before left_repeater (urgent 0.8s lead).
                 f2 = pool.submit(viewer.preview_part, cams["back"], "720p", 0, 10, "mp4", True, lambda: True, lead_ds=60)
                 with viewer._part_queue_changed:
-                    viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 2, timeout=3)
+                    self.assertTrue(viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 2, timeout=3))
                 f3 = pool.submit(viewer.preview_part, cams["left_repeater"], "720p", 0, 10, "mp4", True, lambda: True, lead_ds=8)
                 with viewer._part_queue_changed:
-                    viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 3, timeout=3)
+                    self.assertTrue(viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 3, timeout=3))
                 gate.set()
                 self.assertEqual(f1.result(timeout=3), b"front")
                 self.assertEqual(f3.result(timeout=3), b"left_repeater")

@@ -1,1 +1,20 @@
+# 统一跨平台文本换行符，确保 OpenWrt / BusyBox 脚本始终为 LF
 * text=auto eol=lf
+
+*.sh text eol=lf
+openwrt/init.d/* text eol=lf
+*.py text eol=lf
+*.cjs text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.ttf binary
+*.otf binary
+
+docs/verification/** linguist-documentation

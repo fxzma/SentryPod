@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the verified bundled FFmpeg tools at fixed system paths."""
+"""Verify and install AArch64 FFmpeg/FFprobe binaries at fixed system paths."""
 import argparse
 import hashlib
 import json

@@ -1,79 +1,162 @@
-# F50 TeslaCam 设备源码
+# Tesla Sentry F50
 
-本仓库的初始版本是 2026-11-20 从 F50 读取的 `2.8.42-replay.20`。查看器提供哨兵录像、手动保存、最近一小时、行车记录、实时预览与导出。设备文件的路径、执行权限、SHA-256 和启动链接记在 [snapshot.json](snapshot.json)。
+[![CI](https://github.com/fxzma/f50-device-source/actions/workflows/verify.yml/badge.svg)](https://github.com/fxzma/f50-device-source/actions/workflows/verify.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Platform](https://img.shields.io/badge/Platform-ARM64%20%2F%20OpenWrt-2ea44f)
+![Python](https://img.shields.io/badge/Python-3.11%2B%20stdlib-3776ab)
 
-当前版本见 [CHANGELOG.md](CHANGELOG.md)。全新设备使用含 `runtime/` 和 `media/` 的离线完整包，已包含 Python、FFmpeg、FFprobe、磁盘工具和中文字体，无需联网准备这些依赖。脚本将 FFmpeg、FFprobe 固定安装到 `/usr/bin`。按 [F50 安装说明](docs/INSTALL-F50.md) 核对固件和数据盘，再执行 `sh install.sh --check`、`sh install.sh --apply --start`。安装器只支持全新 ARM64 F50/OpenWrt，拒绝覆盖旧安装；默认关闭上游自动更新。历史快照中的 UUID、开机及定时任务片段不可直接照搬到新设备。
+面向中兴 F50（ARM64 / OpenWrt）的特斯拉行车记录仪与哨兵模式一体化套件：将设备模拟为车机虚拟 exFAT U 盘，在不卸载、不打断录制的条件下实时直读与归档多路录像，并提供跨端 Web 多路播放器、SEI 行车遥测仪表、带水印视频导出以及微信 / Bark / 飞书实时告警。
 
-| 仓库位置 | 用途 |
-| --- | --- |
-| [sentry-viewer.py](sentry-viewer.py) | 查看器服务、内嵌网页、公共播放器、转码、导出及归档管理 |
-| [tesla-live-sync.py](tesla-live-sync.py) | 车载录像同步与归档 |
-| [storage_allocation.py](storage_allocation.py)、[storage_resize.py](storage_resize.py) | 存储额度校验、设置持久化与 U 盘容量调整 |
-| [scripts](scripts) | 设备的 USB Gadget、镜像、同步、自检和自愈脚本 |
-| [openwrt](openwrt) | 四个 init 服务、开机及定时任务的项目片段、设备配置示例 |
-| [tests](tests) | 与该查看器版本配套的开发机回归测试，使用临时测试目录 |
+> 当前版本：`v26.0.47` · 完整变更见 [CHANGELOG.md](CHANGELOG.md) · 详细部署与运维见 [安装与运维指南](docs/INSTALL-F50.md)
 
-## 页面操作
+---
 
-顶部分类可切换哨兵录像、手动保存、最近一小时、行车记录和实时预览。录像按日期排列，可筛选日期与触发原因。播放器上方切换摄像头并显示行车状态，时间轴下方提供播放、暂停、前后十秒、锁定、删除、画质、倍速和全屏。浅色开锁表示未锁定，红色闭锁表示已锁定。
+## 核心特性
 
-顶部状态栏每 10 秒更新 CPU 温度、CPU 占用和内存使用比例；悬停内存指标可查看已用／总量。容量区保留 U 盘、盒子归档及展开后的整盘占用；容量设置从右上角“设置”进入。
+- **虚拟车载 U 盘与零挂载直读归档**
+  - 通过 Linux USB Gadget（`usb_f_mass_storage`）将稀疏 exFAT 镜像暴露给特斯拉车机，内嵌 MU300 启动防竞态协调与定时掉盘自愈。
+  - 纯 Python 标准库只读解析 exFAT 卷（兼容裸卷、MBR 与 GPT），支持「最近 1 小时零拷贝直读镜像 + 哨兵 / 手动保存 / 行车记录按策略异步归档」，全程不挂载、不打断车机录制。
+- **跨端多路 Web 播放器与实时预览**
+  - 自适应 4 / 6 路车载镜头，支持单路与四路全览无缝复用切换、360p / 480p / 720p / 原画流式分片转码、进度条浏览器缓存带、缺录区间标注与自动无缝跨过。
+  - 针对桌面浏览器、iOS Safari（含 `ManagedMediaSource` 与原生/网页全屏拖动）及微信内置浏览器深度优化；支持跨端日历选日、深浅主题与四套界面风格、10 国语言。
+- **SEI 行车遥测、三轴 G 值 HUD 与水印导出**
+  - 解析特斯拉 MP4 内嵌 SEI 元数据（挡位、车速、油门/刹车、转向灯、方向盘转角、自动驾驶状态），内置 60fps 三轴加速度悬浮仪表（摩擦圆 + 垂直冲击 + 5 秒路面波形）。
+  - 支持单路原片直下、零 `/tmp` 占用的流式 ZIP 打包，以及支持跨分钟裁剪、0.1 秒平滑车速水印、后台等待与随时取消的服务端合成导出。
+- **多通道秒级哨兵告警**
+  - 以 5 秒周期只读扫描车机 U 盘 `event.json`（毫秒级开销），支持 **微信（PushPlus）**、**Bark（iOS APNs）**、**飞书** 三通道独立开关、并发容错与一键直达对应录像回放；凭据以 `0600` 权限仅存于设备本地，接口严格脱敏。
+- **可视化存储管理与录像保护**
+  - 网页端全景容量条与场景预设，在线调整归档总额、行车记录配额、归档策略与低空间保护；支持行车记录自动行程分组与按最旧行程循环清理，支持锁定重要哨兵、手动保存及整段行程免受自动清理。
+  - 支持网页端在线重设车机 U 盘容量（1–128 GiB，带明确清空确认、互斥锁保护与异常回退机制）。
+- **一键部署、安全原地升级与可选远程通道**
+  - 提供 [bootstrap-f50.sh](bootstrap-f50.sh) 一键引导脚本，联网即可自动安装系统依赖、校验 ARM64 静态 FFmpeg、完成部署或无损原地升级；同时支持构建完全离线的 ARM64 完整安装包。
+  - 附带可复用的外置配置模板，可选一键启用 WireGuard 远端回连、DDNS 权威解析看门狗、dnsmasq 防脏缓存转发与备用 SSH 救援通道。
 
-哨兵录像、手动保存和行车记录可在播放页锁定、解锁或删除。行车记录按整段行程操作，包含所有片段与视角；锁定行程后追加的连续片段也受保护。锁定录像不参与自动清理，删除前须解锁并确认。删除仅影响盒子副本，车机 U 盘内容保留，已删除的录像不会再次自动同步。最近一小时、实时预览沿用循环录像方式，不提供锁定或删除。
+---
 
-锁定状态保存在归档根目录的 `.recording-locks.json`，删除记录保存在 `.pruned`。两者不可通过文件管理器删除或覆盖。锁定状态异常时仍可回放，管理和清理操作会拒绝执行；锁定录像仍占用归档容量。
+## 快速开始
 
-播放器左上角的文件夹按钮可收起或展开录像列表；手机端打开抽屉，选择录像后自动关闭。右上角“设置”打开独立页面；手机端先选择设置分类，再通过左上角“设置”返回分类列表。
+目标设备为已刷入兼容 OpenWrt / procd 固件（如 MU300-Linux）的 ARM64 F50，并已准备 ext4 数据分区（默认挂载点 `/mnt/mmc`）。
 
-## 行车记录
+### 1. 联网一键部署（推荐）
 
-行车记录按录像连续性分组：相邻片段间隔超过 10 秒，或片段起始日期改变时，另起一组。列表显示每组起止时间，播放、拖动和预加载均限定在所选组内，播完后停止。
-
-行车记录默认保留 12 GiB，可在“设置 → 存储分配”调整，未保存页面配置时使用 `TSF_DRIVE_MAX_GB`。新增完整四路片段后超过配额时，按录像时间从最旧行程开始清理，保留较新的行程。若最新一趟行程本身超过配额，则从该行程最早的分钟片段开始清理，保留最新部分。单个四路片段超过整个配额时跳过该片段，不因此清空已有归档。清理范围仅为 `DriveClips`，已清理的旧片段不会从“最近一小时”重复归档；不改动车机 U 盘中的录像。
-
-原片缺录元数据按各摄像头分别判断，优先读取原片首尾的 Tesla 帧序号和实际帧间隔。序号不连续时估算缺失时长；序号重置、异常或帧率变化明显时不强行匹配。无可靠帧序号时，用文件名和片长估算明显断档，并扣除一秒的时间精度不确定量后判断。该方法无法保证识别无帧序号录像中的所有亚秒缺失。
-
-所有播放页面的白色区域按播放器时间轴上的可播放区间计算：使用片段起点、实际片长和切段边界，覆盖超过 0.5 秒的无画面区间。白色与进度条等高，宽度按该区间占整条时间轴的比例绘制，不设最大宽度；不足 1 像素时保留 1 像素并对齐区间右边界。单路显示所选摄像头的缺口，全览合并各路缺口，包含整个片段缺少某个镜头及首尾无画面的情况。悬停或轻点可查看时间轴缺口时长和对应摄像头。白色区域与拖动定位使用相同时间依据；文件时间精度可能使时间轴空档与原片帧序号推算的缺录时长不同。
-
-分组不移动或改写原视频。旧片段直达链接会定位到所属组中的原片段，下载和导出仍针对当前片段。`/api/events` 中的行车记录条目增加 `clips`（原目录名列表）和 `end`（结束时间）；`/api/timeline?cat=DriveClips&event=...` 接受组内任一原目录名，只返回该组片段，必须提供 `event`。
-
-`/api/timeline` 的视频条目可带 `gap_before`：`previous` 为同摄像头的前一片段，`basis` 为 `sequence`（帧序号）、`clock`（粗略时间）或 `unknown`（证据不足）。可用时返回估计秒数 `seconds` 和用于显示阈值的 `minimum`；帧序号结果还包含 `missing_frames`。`unknown` 不代表已经确认录像连续。
-
-播放页请求 `/api/timeline` 时使用 `gaps=0`，只返回片段、时长等起播所需信息，不等待原片帧序号分析；白色缺失区域仍按实际播放时间轴绘制。省略该参数或使用 `gaps=1` 时保留原有的 `gap_before` 分析结果。加载期间点击播放或暂停会立即更新按钮，录像就绪后遵循最后一次操作。
-
-## 存储分配
-
-设置页支持调整车机 U 盘容量、归档总容量、行车记录容量、安全预留和最低空闲空间，每项右侧的问号提供说明。容量单位为 GiB；存储卡实际容量自动读取。行车记录包含在归档总额内，归档额度属于共享数据盘上的使用限制，不创建物理分区。
-
-“保存归档设置”在线生效，清理和同步在下一轮使用新额度，无需重启播放器。降低额度或提高空闲空间要求时，页面会确认旧录像清理影响。设置写入程序目录的 `storage.json`，优先于环境变量；可用 `TSF_STORAGE_SETTINGS` 指定其他路径。
-
-首次部署直接创建指定容量的空白 U 盘。已部署设备通过“调整 U 盘容量”修改，支持 1～128 GiB；确认后清空车机 U 盘中的全部内容并创建空盘，盒子归档保留，取消不会改动。调整期间车机暂停录像，请保持供电。无需迁移录像或向内部存储暂存视频。具体限制及故障恢复见 [安装说明](docs/INSTALL-F50.md#存储分配与容量调整)。
-
-## 在云端继续开发
-
-交付顺序为：修改 → 部署到 F50 → 从实际网页验收相关功能并做播放回归 → 验证通过后提交、推送 Git 和打包归档。本机与模拟器测试用于提前发现问题；设备验证尚未完成的版本不能标记为已验收。
-
-在已获该私有仓库权限的 Linux 云端开发环境检出 `main`。如果环境已经打开仓库，可从第二步开始。
+在 F50 的 SSH 终端拉取仓库后执行：
 
 ```sh
 git clone https://github.com/fxzma/f50-device-source.git
 cd f50-device-source
+
+# 1) 只读预检（不修改设备）
+sh bootstrap-f50.sh --check
+
+# 2) 全新安装并启动服务（如 /mnt/mmc 尚未挂载，可附带 --card-dev 或 --card-uuid）
+sh bootstrap-f50.sh --apply --start --card-dev /dev/mmcblk1p1
 ```
 
-使用 Python 3.11 或更高版本，在仓库根目录执行模块自检和标准库测试。测试使用合成数据，覆盖行车记录分组、导出片段、画质选择、切镜头和温控暂停恢复。
+### 2. 安全原地升级
+
+保留现有登录凭据、推送与存储配置、虚拟 U 盘镜像与全部历史录像，仅更新程序与脚本：
 
 ```sh
-python3 -B sentry-viewer.py --ota-check
-python3 -B -m unittest discover -s tests -p test_export_regressions.py -v
-python3 -B -m unittest discover -s tests -p test_sentry_resume.py -v
-python3 -B -m unittest discover -s tests -p test_drive_trips.py -v
-python3 -B -m unittest discover -s tests -p test_drive_retention.py -v
-python3 -B -m unittest discover -s tests -p test_recording_management.py -v
-python3 -B -m unittest discover -s tests -p test_clip_continuity.py -v
-python3 -B -m unittest discover -s tests -p 'test_storage_*.py' -v
+sh bootstrap-f50.sh --upgrade --start
 ```
 
-如需验证页面、时间轴和连续播放，另准备 Python 包 `playwright`、带 H.264 编码器的 FFmpeg，以及支持 H.264 播放的 Chrome。下方命令会生成测试视频，在本机回环地址启动临时查看器并打开浏览器执行回归。
+### 3. 可选：附带外置配置（远程通道 / 推送 / 存储策略）
+
+参考 [scripts/device.env.example](scripts/device.env.example) 在本机填写 `device.env`（切勿提交到仓库）并传至设备后，可在引导时一并应用或单独执行：
+
+```sh
+sh bootstrap-f50.sh --apply --start --card-dev /dev/mmcblk1p1 --env /root/device.env
+# 或单独应用远程与配置模板
+sh scripts/setup-remote-access.sh --env /root/device.env --apply
+```
+
+### 4. 离线完整包部署
+
+无外网环境可使用包含 `runtime/` 与 `media/` 的离线安装包 `f50-offline-*.tar.gz`（构建脚本见 [scripts/build-offline-package.py](scripts/build-offline-package.py)）：
+
+```sh
+cd /mnt/mmc
+tar -xzf f50-offline-<version>.tar.gz
+cd f50-device-source
+sh install.sh --check
+sh install.sh --apply --start
+```
+
+部署完成后通过 `http://<设备IP>:8080` 访问 Web 界面（默认用户名 `admin`，首次安装生成的随机密码位于 `/opt/tesla-sentry/auth.conf`，权限 `0600`）。更多参数、小容量卡配额、U 盘调容及故障排查请查阅 [安装与运维指南](docs/INSTALL-F50.md)。
+
+---
+
+## 系统架构
+
+系统由 1 个启动门控服务、3 个核心运行服务与定时维护任务协同工作，所有运行时路径与配额由 `/etc/tesla-sentry.conf` 统一管理：
+
+| 组件 | 安装位置 | 职责 |
+| --- | --- | --- |
+| 启动门控 | `/etc/init.d/tsf-mount` | 开机按分区 UUID 校验并挂载 ext4 数据盘，就绪后拉起其余服务 |
+| 虚拟 U 盘 | `/etc/init.d/tesla-gadget` + `tesla-usb-start.sh` | 协调 MU300 USB 初始化并将 `teslacam.img` 绑定至 `mass_storage` |
+| 在线同步 | `/etc/init.d/tesla-live` + `tesla-live-sync.py` | 零挂载只读解析 exFAT，按策略归档录像并推送实时就绪事件 |
+| Web 查看器 | `/etc/init.d/tesla-viewer` + `sentry-viewer.py` | 内嵌前端、多路转码/直读接口、SEI 遥测、导出、存储与告警推送 |
+| 定时维护 | `/etc/crontabs/root` + `tsf-maintenance.sh` | 锁车音效同步（`tesla-sync.sh`）与虚拟 U 盘掉盘自愈（`usb-selfheal.sh`） |
+
+---
+
+## 目录结构
+
+| 路径 | 说明 |
+| --- | --- |
+| [bootstrap-f50.sh](bootstrap-f50.sh) | 联网一键环境引导、依赖安装与原地升级入口 |
+| [install.sh](install.sh) | 安装器 Shell 入口（兼容离线 `runtime/` 与系统 Python） |
+| [sentry-viewer.py](sentry-viewer.py) | Web 查看器服务、内嵌前端界面、流式转码、导出、存储与多通道告警 |
+| [tesla-live-sync.py](tesla-live-sync.py) | 零挂载 exFAT 在线同步与归档守护进程 |
+| [exfat_volume.py](exfat_volume.py)、[image_media.py](image_media.py) | exFAT 分区定位、只读媒体索引与零拷贝随机读取模块 |
+| [storage_allocation.py](storage_allocation.py)、[storage_resize.py](storage_resize.py) | 存储配额校验、策略持久化与在线 U 盘镜像重建模块 |
+| [scripts/](scripts) | 安装器核心、FFmpeg 校验、离线包构建、USB 协调/自愈及远程访问模板 |
+| [openwrt/](openwrt) | OpenWrt `init.d` 服务脚本与 `/etc/tesla-sentry.conf` 配置示例 |
+| [docs/](docs) | [部署与运维指南](docs/INSTALL-F50.md) 及[历史验收记录归档](docs/verification/README.md) |
+| [tests/](tests) | Python 单元测试、Node 前端回归测试、Linux chroot 启动与浏览器验证脚本 |
+
+---
+
+## 核心功能说明
+
+### 录像分类与锁定保护
+
+- 顶部分类提供 **哨兵录像**、**手动保存**、**最近 1 小时**、**行车记录** 与 **实时预览**，支持按日期（日历圆点标注有录像日期）与触发原因筛选。
+- 哨兵录像、手动保存和行车记录支持在播放页锁定、解锁与删除：行车记录按整段行程统一操作（锁定行程后续追加的连续片段自动继承保护）；锁定录像免受所有自动清理，删除仅移除盒子归档副本且不修改车机 U 盘内容。
+- 锁定状态记录在归档根目录 `.recording-locks.json`，删除墓碑记录在 `.pruned`，避免已删除录像被重复同步。
+
+### 行车记录分组与时间轴缺口
+
+- 行车记录按时间连续性与 SEI 驻车状态（P 档及静止挂挡累计超过 5 分钟）自动拆分为独立行程，并按设定配额从最旧行程循环淘汰。
+- 时间轴白色区域按播放时间轴的实际无画面区间绘制（自动过滤车机正常切段缝隙，覆盖单路缺镜头与首尾空档），正常播放遇缺口时自动无缝跳过衔接，点击或悬停可查看缺口时长与对应摄像头。
+
+### 存储分配与在线调容
+
+- 「设置 → 存储分配」自动读取数据盘总容量，提供全景容量条与场景预设（均衡 / 行车优先 / 哨兵优先），在线调整总归档额度、行车记录上限、归档策略及低空间保护，写入 `/opt/tesla-sentry/storage.json` 并热生效，无需重启服务。
+- 「调整 U 盘容量」支持 1–128 GiB，在用户明确确认后清空并重建稀疏 exFAT 镜像（保留盒子归档区），全程持有跨进程 USB 互斥锁并在异常时自动回退保护。
+
+---
+
+## 开发与测试
+
+本地开发与回归测试只需 Python 3.11+ 和 Node.js（前端 `.cjs` 单测）；无需前端构建工具链。
+
+### 运行单元测试
+
+```sh
+# 模块自检
+python3 -B sentry-viewer.py --ota-check
+
+# Python 单元测试
+python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+
+# 前端交互、时间轴、实时预览与 UI 回归测试
+for f in tests/*.cjs; do node "$f"; done
+```
+
+### 运行浏览器与隔离 Linux 回归（可选）
+
+安装 `playwright`、带 `libx264` 的 `ffmpeg` 以及 Chrome/Chromium 后，可在本地回环地址运行端到端浏览器测试：
 
 ```sh
 python3 tests/replay_browser.py --ffmpeg "$(command -v ffmpeg)" --chrome "$(command -v google-chrome)"
@@ -81,4 +164,21 @@ python3 tests/recording_browser.py --ffmpeg "$(command -v ffmpeg)" --chrome "$(c
 python3 tests/storage_browser.py --chrome "$(command -v google-chrome)" --output /tmp/f50-storage-browser
 ```
 
-设备使用的 FFmpeg、USB 控制器、存储镜像和真实录像由 F50 提供。涉及车机枚举、真实温控或设备转码耗时的修改需在 F50 验证。设备登录配置、用户设置和录像均留在设备上。开机与定时任务文件只包含本项目的片段。
+Linux 环境下还可使用 `busybox-static` 运行一次性 chroot 服务启动验证：
+
+```sh
+sudo python3 -B tests/install_shell_linux.py /bin/busybox
+```
+
+每次推送与 PR 均通过 [GitHub Actions](.github/workflows/verify.yml) 自动执行全量单测、chroot 启动测试、`--ota-check` 与 `libx264` 编码自检。
+
+---
+
+## 版本规范与更新日志
+
+- 本项目采用三段式版本号（`主.次.修订`，如 `26.0.47`），发布历史详见 [CHANGELOG.md](CHANGELOG.md)。
+- 历史版本的回归测试与实机验收报告归档于 [docs/verification/](docs/verification/README.md)。
+
+## 致谢与开源协议
+
+本项目基于 [baicyber/tesla-sentry-f50](https://github.com/baicyber/tesla-sentry-f50) 深度演进而来，沿用 [MIT License](LICENSE) 开源协议。
