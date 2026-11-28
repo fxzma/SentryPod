@@ -337,7 +337,7 @@ class PushPlusNotifyTest(unittest.TestCase):
         payload_empty = SV._bark_payload(conf, "SentryClips", "", test=True, meta_override={"reason": "sentry_aware_handle", "camera": 6})
         self.assertNotIn("image", payload_empty)
 
-        # Routine motion event stays timeSensitive in auto mode; has_thumb=True picks .png extension
+        # Routine motion event stays timeSensitive in auto mode; signed URL defaults to HD .jpg
         payload_lo = SV._bark_payload(
             conf, "SentryClips", "2026-11-27_09-00-00",
             meta_override={"reason": "sentry_aware_object_detection", "camera": 0, "city": "示例市"},
@@ -348,7 +348,7 @@ class PushPlusNotifyTest(unittest.TestCase):
         self.assertEqual(payload_lo["subtitle"], "侦测到物体移动")
         self.assertNotIn("0 路画面", payload_lo["body"])
         self.assertTrue(payload_lo["image"].startswith(
-            "http://10.10.1.240:8080/api/notify/thumb/SentryClips/2026-11-27_09-00-00/trigger.png?exp="
+            "http://10.10.1.240:8080/api/notify/thumb/SentryClips/2026-11-27_09-00-00/trigger.jpg?exp="
         ))
 
         # Explicit custom group & passive level
@@ -476,8 +476,8 @@ class PushPlusNotifyTest(unittest.TestCase):
         port = srv.server_address[1]
         t = threading.Thread(target=srv.serve_forever, daemon=True)
         t.start()
-        self.addCleanup(srv.shutdown)
         self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
 
         def fetch(method, path):
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -494,54 +494,99 @@ class PushPlusNotifyTest(unittest.TestCase):
             img_url = payload["image"]
             u = urllib.parse.urlsplit(img_url)
             valid_path = u.path + "?" + u.query
-            self.assertTrue(u.path.endswith("/trigger.png"))
+            self.assertTrue(u.path.endswith("/trigger.jpg"))
 
-            # 1. Valid signed URL bypasses login gate and returns archive thumb.png
-            st, hdrs, body = fetch("GET", valid_path)
+            # 1. HD MP4 trigger frame takes priority over low-res 128x96 thumb.png when available
+            fake_jpg = self.base / "hd_frame.jpg"
+            fake_jpg.write_bytes(jpg_bytes)
+            with mock.patch.object(SV, "_trigger_frame", return_value=(str(fake_jpg), {})) as tf_mock:
+                st_hd, hdrs_hd, body_hd = fetch("GET", valid_path)
+            self.assertEqual(st_hd, 200)
+            self.assertEqual(hdrs_hd.get("Content-Type"), "image/jpeg")
+            self.assertEqual(body_hd, jpg_bytes)
+            tf_mock.assert_called_once_with("SentryClips", "2026-11-27_09-00-00", hd=True)
+
+            # 2. When no MP4 is available, valid signed URL falls back cleanly to archive thumb.png
+            with mock.patch.object(SV, "_trigger_frame", return_value=(None, {})):
+                st, hdrs, body = fetch("GET", valid_path)
             self.assertEqual(st, 200)
             self.assertEqual(hdrs.get("Content-Type"), "image/png")
             self.assertEqual(body, png_bytes)
 
-            # 2. HEAD works without returning a body
-            st_h, hdrs_h, body_h = fetch("HEAD", valid_path)
+            # 3. HEAD works without returning a body (also backward-compatible with /trigger.png URLs)
+            png_path = u.path.replace("/trigger.jpg", "/trigger.png") + "?" + u.query
+            with mock.patch.object(SV, "_trigger_frame", return_value=(None, {})):
+                st_h, hdrs_h, body_h = fetch("HEAD", png_path)
             self.assertEqual(st_h, 200)
             self.assertEqual(hdrs_h.get("Content-Length"), str(len(png_bytes)))
             self.assertEqual(body_h, b"")
 
-            # 3. Missing / tampered / expired / cross-event signatures are rejected with 403
+            # 4. Missing / tampered / expired / cross-event signatures are rejected with 403
             self.assertEqual(fetch("GET", u.path)[0], 403)
             self.assertEqual(fetch("GET", u.path + "?exp=9999999999&sig=deadbeef")[0], 403)
             old_exp = int(SV.time.time()) - 10
             old_sig = SV._notify_thumb_sig("SentryClips", "2026-11-27_09-00-00", old_exp, conf=conf)
             self.assertEqual(fetch("GET", f"{u.path}?exp={old_exp}&sig={old_sig}")[0], 403)
-            other_path = f"/api/notify/thumb/SentryClips/2026-11-28_10-00-00/trigger.png?{u.query}"
+            other_path = f"/api/notify/thumb/SentryClips/2026-11-28_10-00-00/trigger.jpg?{u.query}"
             self.assertEqual(fetch("GET", other_path)[0], 403)
             self.assertEqual(fetch("HEAD", u.path)[0], 403)
 
-            # 4. USB-direct thumb.png works when event is NOT in archive
+            # 5. USB-direct thumb.png fallback works when event is NOT in archive and MP4 unavailable
             usb_ev = "2026-11-28_12-00-00"
             usb_png = b"\x89PNG\r\n\x1a\n" + b"\x01" * 32
             usb_payload = SV._bark_payload(conf, "SentryClips", usb_ev, has_thumb=True)
             uu = urllib.parse.urlsplit(usb_payload["image"])
-            with mock.patch.object(SV.IMAGE_INDEX, "get_event_thumb", return_value=usb_png):
+            with mock.patch.object(SV, "_trigger_frame", return_value=(None, {})), \
+                    mock.patch.object(SV.IMAGE_INDEX, "get_event_thumb", return_value=usb_png):
                 st_u, hdrs_u, body_u = fetch("GET", uu.path + "?" + uu.query)
             self.assertEqual(st_u, 200)
             self.assertEqual(hdrs_u.get("Content-Type"), "image/png")
             self.assertEqual(body_u, usb_png)
 
-            # 5. Falls back to ffmpeg trigger frame JPEG when thumb.png is absent
-            (ev_dir / "thumb.png").unlink()
-            fake_jpg = self.base / "frame.jpg"
-            fake_jpg.write_bytes(jpg_bytes)
-            with mock.patch.object(SV.IMAGE_INDEX, "get_event_thumb", return_value=None), \
-                    mock.patch.object(SV, "_trigger_frame", return_value=(str(fake_jpg), {})):
-                st_j, hdrs_j, body_j = fetch("GET", valid_path)
-            self.assertEqual(st_j, 200)
-            self.assertEqual(hdrs_j.get("Content-Type"), "image/jpeg")
-            self.assertEqual(body_j, jpg_bytes)
+            # 6. Fresh event retries with IMAGE_INDEX.refresh(force=True) to upgrade thumb.png -> HD JPEG
+            fresh_ev = SV.datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+            fresh_payload = SV._bark_payload(conf, "SentryClips", fresh_ev, has_thumb=True)
+            fu = urllib.parse.urlsplit(fresh_payload["image"])
+            calls = {"n": 0}
+            def fake_tf(cat, name, hd=False):
+                calls["n"] += 1
+                return (str(fake_jpg), {}) if calls["n"] >= 2 else (None, {})
+            with mock.patch.object(SV, "_NOTIFY_THUMB_WAIT_INTERVAL", 0.01), \
+                    mock.patch.object(SV, "_trigger_frame", side_effect=fake_tf), \
+                    mock.patch.object(SV.IMAGE_INDEX, "get_event_thumb", return_value=usb_png), \
+                    mock.patch.object(SV.IMAGE_INDEX, "refresh") as refresh_mock:
+                st_f, hdrs_f, body_f = fetch("GET", fu.path + "?" + fu.query)
+            self.assertEqual(st_f, 200)
+            self.assertEqual(hdrs_f.get("Content-Type"), "image/jpeg")
+            self.assertEqual(body_f, jpg_bytes)
+            refresh_mock.assert_called_with(force=True)
 
-            # 6. Normal /thumb/ endpoint remains protected by login gate
+            # 7. Normal /thumb/ endpoint remains protected by login gate
             self.assertIn(fetch("GET", "/thumb/SentryClips/2026-11-27_09-00-00/2026-11-27_09-00-00-front.mp4")[0], (302, 401))
+
+    def test_thumb_file_hd_uses_min_1280_filter_and_separate_cache_key(self):
+        mp4 = self.base / "clip.mp4"
+        mp4.write_bytes(b"fake-mp4-data")
+        captured = []
+
+        def fake_run(cmd, **kw):
+            captured.append(list(cmd))
+            out_path = Path(cmd[-1])
+            out_path.write_bytes(b"\xff\xd8\xff\xe0" + b"x" * 20)
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(SV.subprocess, "run", side_effect=fake_run):
+            low = SV.thumb_file(str(mp4), 1.0)
+            hd = SV.thumb_file(str(mp4), 1.0, width=SV.NOTIFY_THUMB_MAX_W, quality=SV.NOTIFY_THUMB_QUALITY)
+
+        self.assertIsNotNone(low)
+        self.assertIsNotNone(hd)
+        self.assertNotEqual(low, hd)
+        self.assertEqual(len(captured), 2)
+        self.assertIn(f"scale={SV.THUMB_W}:-2", captured[0])
+        self.assertIn("7", captured[0])
+        self.assertIn(f"scale=min(iw\\,{SV.NOTIFY_THUMB_MAX_W}):-2", captured[1])
+        self.assertIn(str(SV.NOTIFY_THUMB_QUALITY), captured[1])
 
 
 if __name__ == "__main__":

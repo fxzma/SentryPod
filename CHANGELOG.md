@@ -6,6 +6,18 @@
 
 ---
 
+## [26.0.49] - 2026-11-28
+
+### 优化
+- **告警推送触发封面升级为原片高清抽帧（最高 `1280px` JPEG）**：
+  - [sentry-viewer.py](sentry-viewer.py) 扩展 `thumb_file()` 支持高清参数（`NOTIFY_THUMB_MAX_W = 1280`、`NOTIFY_THUMB_QUALITY = 4`，使用独立缓存键与 `scale=min(iw\,1280):-2`，既保留 HW3 原生 `1280×960` 清晰度又约束 HW4 图片体积，列表缩略图继续保持 `400px q=7` 不变）；
+  - `_event_trigger_image()` 改为**优先从触发镜头原片 MP4 抽取高清 JPEG**（实机冷抽约 `176 ms` / `104 KB`，命中缓存 `4.6 ms`，像素数为车机自带 `128×96 thumb.png` 的 **100 倍**），Bark（iOS）、飞书与 PushPlus 通道同步受益；
+  - `_notify_thumb_url()` 默认输出 `.jpg` 扩展名以匹配 iOS 通知附件类型（`/trigger.png` 继续向下兼容）；新事件（90 秒内）若原片暂未落盘，`_serve_notify_thumb()` 会自动强刷 `IMAGE_INDEX.refresh(force=True)` 短等重试，仍不可用时自动回落车机自带 `thumb.png`，保证推送不丢图、不拖慢告警触发。
+
+> 验收记录：[VERIFY-26.0.49.md](docs/verification/VERIFY-26.0.49.md)
+
+---
+
 ## [26.0.48] - 2026-11-28
 
 ### 新增

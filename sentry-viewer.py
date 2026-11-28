@@ -204,7 +204,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.48"
+APP_VERSION = "26.0.49"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -11601,16 +11601,28 @@ MEDIA_ACTIVE = [0]        # 正在推送的视频流数量: 自动升级要等�
 THUMB_DIR = os.environ.get("TSF_CACHE", "/opt/mu300") + "/thumbs"
 THUMB_SEM = threading.BoundedSemaphore(2)
 THUMB_W = 400
+NOTIFY_THUMB_MAX_W = 1280               # 推送触发封面最大宽度 (HW3 原生 1280x960 无损保留, HW4 等比压到 1280px 控体积)
+NOTIFY_THUMB_QUALITY = 4                # 推送封面 JPEG 质量 (实测 F50 1280x960 约 100KB / 110ms)
 
 
-def thumb_file(fp, ss_t=1.0):
+def thumb_file(fp, ss_t=1.0, width=None, quality=7):
     """抽指定秒数那一帧并缓存在 eMMC, 返回 jpg 路径; 抽不出来返回 None。
-    列表缩略图 (/thumb) 和飞书推送封面共用。"""
+    默认供列表缩略图 (/thumb, 400px q=7) 使用; 传入 width/quality 时供高清推送封面缓存复用。"""
     try:
         ident, sz, _mtime_ns, mtime = _media_stat_key(fp)
     except OSError:
         return None
-    key = hashlib.md5(("%s|%d|%d|%g" % (ident, sz, int(mtime), ss_t)).encode()).hexdigest()
+    custom = (width is not None and int(width) != THUMB_W) or int(quality) != 7
+    if custom:
+        w = max(64, int(width or THUMB_W))
+        q = max(2, min(31, int(quality)))
+        raw_key = "%s|%d|%d|%g|w%d|q%d" % (ident, sz, int(mtime), ss_t, w, q)
+        vf = "scale=min(iw\\,%d):-2" % w
+    else:
+        q = 7
+        raw_key = "%s|%d|%d|%g" % (ident, sz, int(mtime), ss_t)
+        vf = "scale=%d:-2" % THUMB_W
+    key = hashlib.md5(raw_key.encode()).hexdigest()
     out = os.path.join(THUMB_DIR, key + ".jpg")
     try:                               # 0 字节是上次 ffmpeg 失败留下的残骸, 视为无效缓存
         if os.path.getsize(out) == 0:
@@ -11640,7 +11652,7 @@ def thumb_file(fp, ss_t=1.0):
                     os.remove(tmp)
                 subprocess.run([FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y",
                                 "-ss", ss, "-i", inp, "-frames:v", "1",
-                                "-vf", "scale=%d:-2" % THUMB_W, "-q:v", "7", tmp],
+                                "-vf", vf, "-q:v", str(q), tmp],
                                capture_output=True, timeout=30)
                 if os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
                     os.replace(tmp, out)
@@ -12585,30 +12597,42 @@ def _event_thumb_png(cat, name, max_bytes=2 * 1024 * 1024):
     return None, None
 
 
-def _trigger_frame(cat, name):
-    """触发摄像头那一帧的封面图; 返回 (jpg 路径, meta)"""
+def _trigger_frame(cat, name, hd=False):
+    """触发摄像头那一帧的封面图; hd=True 时按原片最高 1280px 高清抽取, 返回 (jpg 路径, meta)"""
     fp, off, meta = _pick_clip(cat, name, allow_image=True)
     if not fp:
         return None, meta
+    if hd:
+        return thumb_file(fp, off, width=NOTIFY_THUMB_MAX_W, quality=NOTIFY_THUMB_QUALITY), meta
     return thumb_file(fp, off), meta
 
 
-def _event_trigger_image(cat, name):
-    """获取事件触发封面图: 优先直读车机自带 thumb.png (秒级、零抽帧), 缺失时回落 ffmpeg 抽触发镜头帧。"""
-    data, ct = _event_thumb_png(cat, name)
-    if data and ct:
-        return data, ct
-    jpg, _meta = _trigger_frame(cat, name)
+def _event_trigger_image_with_quality(cat, name):
+    """获取事件触发封面图: 优先从触发镜头原片抽高清帧 (最高 1280px JPEG, 缓存复用),
+    原片暂不可用时回落车机自带 thumb.png (128x96)。返回 (bytes, content_type, is_hd)。"""
+    try:
+        jpg, _meta = _trigger_frame(cat, name, hd=True)
+    except TypeError:
+        jpg, _meta = _trigger_frame(cat, name)
     if jpg:
         try:
             with open(jpg, "rb") as f:
                 data = f.read(2 * 1024 * 1024 + 1)
             ct, _ext = _sniff_image_type(data)
             if ct:
-                return data, ct
+                return data, ct, True
         except OSError:
             pass
-    return None, None
+    data, ct = _event_thumb_png(cat, name)
+    if data and ct:
+        return data, ct, False
+    return None, None, False
+
+
+def _event_trigger_image(cat, name):
+    """获取事件触发封面图: 优先高清原片抽帧, 缺失时回落车机自带 thumb.png。"""
+    data, ct, _is_hd = _event_trigger_image_with_quality(cat, name)
+    return data, ct
 
 
 def _post_json(url, payload, timeout=12, headers=None):
@@ -13436,24 +13460,14 @@ def _notify_thumb_sig_ok(cat, name, exp_raw, sig, conf=None):
 
 
 def _notify_thumb_url(conf, cat, name, has_thumb=None):
-    """生成带短期 HMAC 签名的触发缩略图地址，供 Bark (WireGuard/局域网) 等免 Cookie 拉取单张封面。"""
+    """生成带短期 HMAC 签名的触发封面地址，供 Bark (WireGuard/局域网) 等免 Cookie 拉取单张高清触发图。"""
     base_url = (conf.get("public_url") or "").strip().rstrip("/")
     if not base_url or not name or cat not in CATS or safe_name(name) != name or name in (".", ".."):
         return ""
-    if has_thumb is True:
-        fname = "trigger.png"
-    else:
-        arc_dir = os.path.join(ARCHIVE, cat, name)
-        if os.path.isfile(os.path.join(arc_dir, "thumb.png")):
-            fname = "trigger.png"
-        elif os.path.isdir(arc_dir) and _ev_files(arc_dir):
-            fname = "trigger.jpg"
-        else:
-            fname = "trigger.png"
     exp = int(time.time()) + NOTIFY_THUMB_TTL
     sig = _notify_thumb_sig(cat, name, exp, conf=conf)
-    return "%s/api/notify/thumb/%s/%s/%s?exp=%d&sig=%s" % (
-        base_url, urllib.parse.quote(cat), urllib.parse.quote(name), fname, exp, sig,
+    return "%s/api/notify/thumb/%s/%s/trigger.jpg?exp=%d&sig=%s" % (
+        base_url, urllib.parse.quote(cat), urllib.parse.quote(name), exp, sig,
     )
 
 
@@ -17403,15 +17417,22 @@ class Handler(BaseHTTPRequestHandler):
         if not _notify_thumb_sig_ok(cat, name, exp_raw, sig):
             _err(403, b"forbidden")
             return
-        data, ct = _event_trigger_image(cat, name)
-        if not data and cat in ("SentryClips", "SavedClips"):
+        data, ct, is_hd = _event_trigger_image_with_quality(cat, name)
+        if not is_hd and cat in ("SentryClips", "SavedClips"):
             ev_ts = _ev_ts(name)
             if ev_ts and 0 <= time.time() - ev_ts <= 90:
                 for _ in range(_NOTIFY_THUMB_WAIT_RETRIES):
                     time.sleep(_NOTIFY_THUMB_WAIT_INTERVAL)
-                    data, ct = _event_trigger_image(cat, name)
-                    if data:
+                    try:
+                        IMAGE_INDEX.refresh(force=True)
+                    except Exception:
+                        pass
+                    hd_data, hd_ct, hd_ok = _event_trigger_image_with_quality(cat, name)
+                    if hd_ok and hd_data:
+                        data, ct, is_hd = hd_data, hd_ct, True
                         break
+                    if not data and hd_data:
+                        data, ct = hd_data, hd_ct
         if not data or not ct:
             _err(404, b"no thumb")
             return
