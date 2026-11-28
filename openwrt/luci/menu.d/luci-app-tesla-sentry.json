@@ -1,0 +1,13 @@
+{
+  "admin/services/tesla-sentry": {
+    "title": "Tesla Sentry F50",
+    "order": 60,
+    "action": {
+      "type": "view",
+      "path": "tesla-sentry/status"
+    },
+    "depends": {
+      "acl": [ "luci-app-tesla-sentry" ]
+    }
+  }
+}

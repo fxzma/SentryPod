@@ -27,40 +27,52 @@
 - **可视化存储管理与录像保护**
   - 网页端全景容量条与场景预设，在线调整归档总额、行车记录配额、归档策略与低空间保护；支持行车记录自动行程分组与按最旧行程循环清理，支持锁定重要哨兵、手动保存及整段行程免受自动清理。
   - 支持网页端在线重设车机 U 盘容量（1–128 GiB，带明确清空确认、互斥锁保护与异常回退机制）。
-- **一键部署、安全原地升级与可选远程通道**
-  - 提供 [bootstrap-f50.sh](bootstrap-f50.sh) 一键引导脚本，联网即可自动安装系统依赖、校验 ARM64 静态 FFmpeg、完成部署或无损原地升级；同时支持构建完全离线的 ARM64 完整安装包。
-  - 附带可复用的外置配置模板，可选一键启用 WireGuard 远端回连、DDNS 权威解析看门狗、dnsmasq 防脏缓存转发与备用 SSH 救援通道。
+- **向导式开箱安装、单文件安装包与 OpenWrt 原生集成**
+  - 内置 **Web 图形首次安装向导**（含 6 位一次性配对码、自动识别外置 TF 卡与硬屏蔽机身内置闪存、二次确认安全分区格式化为 ext4、按卡容量自动推荐并可视化微调 U 盘/归档配额、自设管理员密码、实时安装进度流），并兼容纯 SSH 终端向导（`--cli`）。
+  - 支持构建约 520 KB 的 **单文件自解压安装器（`.run`）**、**OpenWrt 25.12 原生 `.apk`（含 LuCI 菜单入口）** 与完全离线 ARM64 完整包；已有设备自动走无损原地升级（`--upgrade`），附带可选远程通道（WireGuard + DDNS 看门狗 + SSH 反代）自动化模板。
 
 ---
 
 ## 快速开始
 
-目标设备为已刷入兼容 OpenWrt / procd 固件（如 MU300-Linux）的 ARM64 F50，并已准备 ext4 数据分区（默认挂载点 `/mnt/mmc`）。
+目标设备为已刷入兼容 OpenWrt / procd 固件（如 MU300-Linux）的 ARM64 F50；**全新出厂 exFAT / 未分区 TF 卡直接插入设备即可**，安装向导会在多重硬件护栏保护下引导完成分区、格式化为 ext4、挂载、虚拟 U 盘创建与服务启动。
 
-### 1. 联网一键部署（推荐）
+### 1. 方式一：单文件安装包 + 浏览器图形向导（最省心）
 
-在 F50 的 SSH 终端拉取仓库后执行：
+从构建产物或本地构建（`python3 -B scripts/build-run-installer.py`）获取单文件 `tesla-sentry-f50-<版本>.run`，上传至 F50（如 `/tmp/`）运行：
+
+```sh
+sh /tmp/tesla-sentry-f50-<版本>.run
+```
+
+运行后自动启动 **Web 首次安装向导**（默认端口 `8088`），终端会打印访问地址与 **6 位安装配对码**；在电脑或手机浏览器中打开 `http://<设备IP>:8088`，按 5 步向导点“下一步”即可完成全新初始化（支持纯 SSH 终端向导 `--cli` 或已有设备原地升级 `--upgrade --start`）。
+
+### 2. 方式二：OpenWrt 25.12 原生 `.apk`（含 LuCI 入口）
+
+使用由 [build-openwrt-apk.py](scripts/build-openwrt-apk.py) 或 Release 工作流构建的 `.apk` 安装包（或在 LuCI「系统 → 软件包」上传安装）：
+
+```sh
+apk add --allow-untrusted /tmp/tesla-sentry-f50-<版本>-r1.apk
+```
+
+全新设备装完包后会自动拉起首次向导服务，点击 LuCI 菜单 **服务 → Tesla Sentry F50** 或访问 `http://<设备IP>:8088` 即可完成向导初始化；已有设备装包则自动执行安全原地升级。
+
+### 3. 方式三：从仓库直接引导 / 原地升级
 
 ```sh
 git clone https://github.com/fxzma/f50-device-source.git
 cd f50-device-source
 
-# 1) 只读预检（不修改设备）
+# 1) 启动 Web 图形向导（推荐全新设备，也支持 --cli 终端向导）
+sh bootstrap-f50.sh --wizard
+
+# 2) 非交互只读预检 / 全新安装 / 安全原地升级
 sh bootstrap-f50.sh --check
-
-# 2) 全新安装并启动服务（如 /mnt/mmc 尚未挂载，可附带 --card-dev 或 --card-uuid）
 sh bootstrap-f50.sh --apply --start --card-dev /dev/mmcblk1p1
-```
-
-### 2. 安全原地升级
-
-保留现有登录凭据、推送与存储配置、虚拟 U 盘镜像与全部历史录像，仅更新程序与脚本：
-
-```sh
 sh bootstrap-f50.sh --upgrade --start
 ```
 
-### 3. 可选：附带外置配置（远程通道 / 推送 / 存储策略）
+### 4. 可选：附带外置配置（远程通道 / 推送 / 存储策略）
 
 参考 [scripts/device.env.example](scripts/device.env.example) 在本机填写 `device.env`（切勿提交到仓库）并传至设备后，可在引导时一并应用或单独执行：
 
@@ -70,7 +82,7 @@ sh bootstrap-f50.sh --apply --start --card-dev /dev/mmcblk1p1 --env /root/device
 sh scripts/setup-remote-access.sh --env /root/device.env --apply
 ```
 
-### 4. 离线完整包部署
+### 5. 离线完整包部署
 
 无外网环境可使用包含 `runtime/` 与 `media/` 的离线安装包 `f50-offline-*.tar.gz`（构建脚本见 [scripts/build-offline-package.py](scripts/build-offline-package.py)）：
 
@@ -82,7 +94,7 @@ sh install.sh --check
 sh install.sh --apply --start
 ```
 
-部署完成后通过 `http://<设备IP>:8080` 访问 Web 界面（默认用户名 `admin`，首次安装生成的随机密码位于 `/opt/tesla-sentry/auth.conf`，权限 `0600`）。更多参数、小容量卡配额、U 盘调容及故障排查请查阅 [安装与运维指南](docs/INSTALL-F50.md)。
+部署完成后通过 `http://<设备IP>:8080` 访问 Web 界面（默认用户名 `admin`，向导模式直接使用你设置的密码；非交互模式生成的随机密码位于 `/opt/tesla-sentry/auth.conf`，权限 `0600`）。更多参数、安全防误格规则、U 盘调容及故障排查请查阅 [安装与运维指南](docs/INSTALL-F50.md)。
 
 ---
 

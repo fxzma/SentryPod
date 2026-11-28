@@ -13,7 +13,7 @@ jobs:
           sudo apt-get install -y busybox-static ffmpeg
       - name: Python regression tests
         run: |
-          for pattern in test_exfat_partitions.py test_partition_mounts.py test_install_f50.py test_ffmpeg_system.py test_deploy_layer1.py test_pushplus_notify.py test_export_regressions.py test_sentry_resume.py test_drive_trips.py test_drive_retention.py test_clip_continuity.py test_storage_allocation.py test_storage_resize.py test_storage_api.py; do
+          for pattern in test_exfat_partitions.py test_partition_mounts.py test_install_f50.py test_ffmpeg_system.py test_deploy_layer1.py test_setup_wizard.py test_pushplus_notify.py test_export_regressions.py test_sentry_resume.py test_drive_trips.py test_drive_retention.py test_clip_continuity.py test_storage_allocation.py test_storage_resize.py test_storage_api.py; do
             python3 -B -m unittest discover -s tests -p "$pattern" -v
           done
       - name: OpenWrt startup in disposable chroot
@@ -24,6 +24,14 @@ jobs:
             echo "=== $f ==="
             node "$f"
           done
+      - name: Self-extracting .run installer smoke check
+        run: |
+          python3 -B scripts/build-run-installer.py --allow-dirty --output "$RUNNER_TEMP/tsf-test.run"
+          sh "$RUNNER_TEMP/tsf-test.run" --help
+          sh "$RUNNER_TEMP/tsf-test.run" --extract-only "$RUNNER_TEMP/tsf-extracted"
+          busybox ash -n "$RUNNER_TEMP/tsf-extracted/bootstrap-f50.sh"
+          busybox ash -n "$RUNNER_TEMP/tsf-extracted/openwrt/init.d/tesla-setup"
+          test -f "$RUNNER_TEMP/tsf-extracted/scripts/setup-wizard.py"
       - name: Viewer module and encoder checks
         run: |
           export TSF_CACHE="$RUNNER_TEMP/tsf-cache" TSF_ARCHIVE="$RUNNER_TEMP/tsf-archive"

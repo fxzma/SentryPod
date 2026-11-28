@@ -11,7 +11,7 @@
 - **架构与系统**：AArch64 / ARM64，运行兼容 OpenWrt / procd 的固件（支持 `/etc/rc.common`、procd、cron），且可通过 SSH 以 `root` 登录。
 - **内核能力**：已内建或加载 `ext4`、`exfat`、`configfs`、`loop`、`usb_f_mass_storage` 支持，并具备可用的 USB Device 控制器（UDC）与基础 USB Gadget 配置（安装器保留固件原有的网卡、串口等功能，仅挂载 `mass_storage`）。
 - **基础工具**：`blkid`、`flock`、`mount`、`umount`、`readlink`、`setsid`、`losetup`（联网安装模式由 `bootstrap-f50.sh` 自动补齐，离线完整包由 `runtime/` 自带）。
-- **数据存储**：已准备好的 ext4 数据分区（推荐 128 GiB 及以上 TF 卡或大容量分区，默认挂载点 `/mnt/mmc`）。
+- **数据存储**：插入一张外置 TF 卡（推荐 64 GiB 及以上，128 GiB 以上更佳）。**无需提前在电脑上格式化为 ext4**——全新出厂的 exFAT / FAT32 / 未分区 TF 卡可直接通过 Web 安装向导（或终端向导）在硬件防误格护栏保护下自动完成 MBR 单分区、ext4 格式化与挂载。
 
 可先在设备 SSH 终端核对基础环境：
 
@@ -25,28 +25,44 @@ cat /proc/mounts
 
 ---
 
-## 2. 方式一：联网一键部署与原地升级（推荐）
+## 2. 方式一：单文件 `.run` 安装器 / Web 图形安装向导（推荐）
 
-设备可访问互联网时，直接拉取仓库并运行 [bootstrap-f50.sh](../bootstrap-f50.sh) 即可自动完成：
-
-1. 通过 `apk`（OpenWrt 25.12+）或 `opkg` 自动补齐 `python3`、`flock`、`blkid`、`losetup`、`ca-bundle`、`curl` 等缺失系统依赖；
-2. 校验或自动下载 ARM64 静态 `ffmpeg` / `ffprobe` 并安装到 `/usr/bin`（优先复用随包 `media/` 或已达标的系统版本，支持自定义镜像源与 SHA-256 校验）；
-3. 检查或按参数挂载已有 ext4 数据分区到 `/mnt/mmc`（绝不自动格式化）；
-4. 调用 `install.sh` 完成全新安装或安全原地升级，并可选安装水印中文字体 `NotoSansSC.ttf`；
-5. 若传入 `--env <device.env>`，自动配置 WireGuard、DDNS 看门狗、dnsmasq 转发、备用 SSH 反代、推送与存储策略。
-
-### 全新安装
+最接近手机/路由器装插件的零门槛方式：下载单个自解压文件 `tesla-sentry-f50-<版本>.run`（约 520 KB，也可通过 `python3 -B scripts/build-run-installer.py` 本地构建），上传到 F50 的 `/tmp/` 目录后直接运行：
 
 ```sh
-git clone https://github.com/fxzma/f50-device-source.git
-cd f50-device-source
+sh /tmp/tesla-sentry-f50-<版本>.run
+```
 
-# 1) 只读预检（不写入设备、不修改服务或 USB）
+> 若已在设备上拉取仓库，直接执行 `sh bootstrap-f50.sh --wizard` 效果完全一致。
+
+### Web 图形首次安装向导流程
+
+1. 运行后自动补齐 Python 运行环境并启动临时 Web 向导（默认监听 `8088` 端口），终端会打印访问地址与一次性 **6 位安装配对码**（同时以 `0600` 权限写入 `/tmp/tsf-setup-token`）。
+2. 在手机或电脑浏览器打开 `http://<F50-IP>:8088/`，输入 6 位配对码解锁：
+   - **第 1 步 · 环境自检**：自动核对架构、OpenWrt/procd、USB Gadget/UDC 与基础工具状态；若检测到已有安装，直接提供「安全原地升级」入口，绝不误触发格式化。
+   - **第 2 步 · 外置 TF 卡识别与初始化**：
+     - 后端通过 [prepare-card.py](../scripts/prepare-card.py) **硬屏蔽机身内置 eMMC、系统根/overlay/opt 所在盘、只读卡、小于 16 GiB 磁盘以及安装程序自身所在磁盘**，绝不会误格机身闪存；
+     - 已有 ext4 分区可一键直接挂载；新卡（exFAT / 未分区）在明确警示并**准确输入设备名（如 `mmcblk1`）二次确认**后，自动创建 MBR 单分区 `/dev/mmcblk1p1` + `ext4`（卷标 `TSF_DATA`，保留块 1%）并挂载至 `/mnt/mmc`。
+   - **第 3 步 · 可视化容量分配**：自动读取 TF 卡真实可用容量，提供「均衡推荐 / 行车记录优先 / 哨兵留存优先」一键预设与联动滑块，实时换算可存行车小时数与哨兵条数。
+   - **第 4 步 · 账号与服务配置**：直接自定义 `admin` 登录密码（或勾选自动生成随机强密码）、Web 监听端口（默认 `8080`）、可选水印中文字体与可选推送通知（PushPlus / Bark / 飞书）。
+   - **第 5 步 · 实时安装进度与跳转**：实时展示依赖安装、FFmpeg 校验下载、`teslacam.img` 虚拟 U 盘创建与服务启动日志；完成后永久锁定向导接口并提供一键打开主界面的入口。
+
+### 纯 SSH 终端向导与命令行模式
+
+无浏览器环境可使用相同的安全护栏跑 SSH 终端交互向导，或走非交互命令：
+
+```sh
+# 1) SSH 终端交互向导（一步步选卡、确认格式化、设容量与密码）
+sh bootstrap-f50.sh --cli
+
+# 2) 只读预检（不写入设备）
 sh bootstrap-f50.sh --check
 
-# 2) 执行全新安装并启动服务
-# 若 /mnt/mmc 尚未挂载，可用 --card-dev 或 --card-uuid 指定已有 ext4 分区
+# 3) 命令行全新安装（已有 ext4 分区）
 sh bootstrap-f50.sh --apply --start --card-dev /dev/mmcblk1p1
+
+# 4) 命令行显式确认格式化外置 TF 卡并安装（谨慎：清空目标卡全部数据）
+sh bootstrap-f50.sh --apply --start --format-card mmcblk1 --confirm-wipe mmcblk1
 ```
 
 ### 安全原地升级
@@ -54,8 +70,8 @@ sh bootstrap-f50.sh --apply --start --card-dev /dev/mmcblk1p1
 对已安装设备升级程序与脚本，保留 `auth.conf`、`notify.json`、`storage.json`、`settings.json`、`/etc/tesla-sentry.conf`、`teslacam.img` 与全部历史录像，且不中断当前车机 USB 导出：
 
 ```sh
-cd f50-device-source
-git pull
+sh /tmp/tesla-sentry-f50-<版本>.run --upgrade --start
+# 或在仓库目录内执行：
 sh bootstrap-f50.sh --upgrade --start
 ```
 
@@ -65,16 +81,35 @@ sh bootstrap-f50.sh --upgrade --start
 
 | 参数 | 说明 |
 | --- | --- |
-| `--check` | 默认模式；仅预检环境、依赖与容量，不改动设备 |
-| `--apply` | 在全新设备上安装并生成配置、凭据与 exFAT 镜像 |
+| `--wizard` / `--web` | 启动 Web 图形首次安装向导（默认端口 `8088`，`.run` 安装器无参数默认模式） |
+| `--cli` | 启动 SSH 终端交互安装向导 |
+| `--check` | 只读预检环境、依赖与容量，不改动设备（`bootstrap-f50.sh` 默认模式） |
+| `--apply` | 在全新设备上非交互安装并生成配置、凭据与 exFAT 镜像 |
 | `--upgrade` | 在已有设备上安全原地升级代码与脚本 |
 | `--start` | 安装或升级完成后立即启动/重启服务并检查健康接口 |
+| `--wizard-port <N>` | 自定义 Web 安装向导监听端口（默认 `8088`） |
 | `--card-dev <dev>` / `--card-uuid <uuid>` | `/mnt/mmc` 未挂载时自动挂载指定已有 ext4 分区 |
+| `--format-card <disk> --confirm-wipe <disk>` | 非交互初始化外置 TF 卡为 MBR 单分区 ext4（须通过硬件防误格护栏且确认词精确匹配磁盘名） |
 | `--size-gb <N>` / `--archive-gb <N>` / `--drive-gb <N>` | 自定义 U 盘容量、归档总额与行车记录配额（单位 GiB） |
 | `--port <N>` / `--data-mount <path>` | 自定义 Web 监听端口（默认 `8080`）与数据盘挂载点（默认 `/mnt/mmc`） |
 | `--ffmpeg-url <url> --ffmpeg-sha256 <hash>` | 指定自定义 ARM64 静态 FFmpeg 下载地址与 SHA-256 |
 | `--env <file> [--force-config]` | 应用外置设备配置文件（见第 4 节） |
 | `--skip-pkgs` / `--skip-font` / `--no-download` | 跳过包管理、字体安装或禁止联网下载 |
+
+---
+
+## 2.5 OpenWrt 25.12 原生 `.apk` 安装包（含 LuCI 入口）
+
+除单文件 `.run` 外，项目提供 [scripts/build-openwrt-apk.py](../scripts/build-openwrt-apk.py) 与 GitHub Actions 工作流 [.github/workflows/release-packages.yml](../.github/workflows/release-packages.yml)，可直接构建 OpenWrt 25.12 原生 `.apk` 包（内置依赖声明、首次向导服务 `tesla-setup` 及 LuCI 菜单「服务 → Tesla Sentry F50」）：
+
+```sh
+# 在 F50 SSH 中安装（或通过 LuCI「系统 -> 软件包」上传安装）
+apk add --allow-untrusted /tmp/tesla-sentry-f50-<版本>-r1.apk
+```
+
+- **全新设备**：安装后自动启用 `tesla-setup` 启动 Web 安装向导，点击 LuCI 菜单 **服务 → Tesla Sentry F50** 或打开 `http://<F50-IP>:8088/` 即可一步步完成初始化；完成后 `tesla-setup` 自动禁用退出。
+- **已安装设备**：`post-install` 检测到 `/etc/tesla-sentry.conf` 或 `installation.json` 后自动走安全原地升级，不触碰数据盘和录像。
+- **卸载保护**：`apk del tesla-sentry-f50` 仅停止向导服务并移除安装器文件，不会删除 `/mnt/mmc` 上的录像与配置。
 
 ---
 

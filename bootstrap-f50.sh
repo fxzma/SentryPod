@@ -21,6 +21,9 @@ FORCE_CONFIG=0
 ENV_FILE=""
 CARD_DEV=""
 CARD_UUID=""
+FORMAT_CARD=""
+CONFIRM_WIPE=""
+WIZARD_PORT="8088"
 DATA_MOUNT="/mnt/mmc"
 SIZE_GB="64"
 ARCHIVE_GB="34"
@@ -35,18 +38,23 @@ usage() {
 用法：sh bootstrap-f50.sh [模式] [选项]
 
 模式（默认 --check）：
+  --wizard             启动 Web 图形首次安装向导（浏览器一步步完成 TF 卡初始化、容量分配、设密码与安装）
+  --cli                启动 SSH 终端交互向导（无浏览器环境下逐步引导安装）
   --check              只检查本机条件与依赖，不写入任何文件
   --apply              在全新 F50 上自动补齐依赖并完整安装
   --upgrade            在已有 F50 上安全原地升级程序与脚本（不碰录像、凭据与用户配置）
 
 常用选项：
   --start              安装或升级后立即启动/重启服务并校验健康接口
+  --wizard-port <N>    Web 安装向导监听端口（默认 8088）
   --env <device.env>   可选，附加外置设备配置（WG/DDNS/SSH反代/推送/存储，切勿提交到仓库）
   --force-config       与 --env 一起使用，覆盖已有 notify.json / storage.json
   --update-init        与 --upgrade 一起使用，同步更新 /etc/init.d 服务脚本
   --data-mount <path>  数据盘挂载点（默认 /mnt/mmc）
   --card-dev <dev>     数据盘未挂载时自动挂载指定已有 ext4 分区（如 /dev/mmcblk1p1）
   --card-uuid <uuid>   数据盘未挂载时按 UUID 自动挂载已有 ext4 分区
+  --format-card <disk> 非交互格式化指定外置 TF 卡（如 mmcblk1，须配合 --confirm-wipe）
+  --confirm-wipe <d>   与 --format-card 配合，须精确等于磁盘名以确认清空数据
   --size-gb <N>        车机虚拟 U 盘镜像容量 GiB（默认 64）
   --archive-gb <N>     归档总额度 GiB（默认 34）
   --drive-gb <N>       行车记录配额 GiB（默认 12）
@@ -61,6 +69,8 @@ EOF
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --wizard|--web) MODE="wizard" ;;
+        --cli) MODE="cli" ;;
         --check) MODE="check" ;;
         --apply) MODE="apply" ;;
         --upgrade) MODE="upgrade" ;;
@@ -70,9 +80,12 @@ while [ "$#" -gt 0 ]; do
         --skip-font) SKIP_FONT=1 ;;
         --no-download) NO_DOWNLOAD=1 ;;
         --force-config) FORCE_CONFIG=1 ;;
+        --wizard-port) shift; WIZARD_PORT="${1:-8088}" ;;
         --env) shift; ENV_FILE="${1:-}" ;;
         --card-dev) shift; CARD_DEV="${1:-}" ;;
         --card-uuid) shift; CARD_UUID="${1:-}" ;;
+        --format-card) shift; FORMAT_CARD="${1:-}" ;;
+        --confirm-wipe) shift; CONFIRM_WIPE="${1:-}" ;;
         --data-mount) shift; DATA_MOUNT="${1:-}" ;;
         --size-gb) shift; SIZE_GB="${1:-}" ;;
         --archive-gb) shift; ARCHIVE_GB="${1:-}" ;;
@@ -108,6 +121,9 @@ ensure_packages() {
     [ -d "$TSF_SOURCE/runtime" ] && { say "检测到离线 runtime/，跳过基础 Python 包安装"; return 0; }
 
     local pkgs="python3 python3-lzma python3-openssl python3-urllib blkid flock ca-bundle"
+    if [ -n "$FORMAT_CARD" ] || [ "$MODE" = "wizard" ] || [ "$MODE" = "cli" ]; then
+        pkgs="$pkgs e2fsprogs"
+    fi
     if [ -n "$ENV_FILE" ]; then
         # 读取是否启用了 WG / sing-box / autossh（只读判断）
         local want_wg want_sb want_as
@@ -167,6 +183,15 @@ ensure_data_mount() {
     fi
     if [ "$MODE" = "check" ]; then
         say "注意：$DATA_MOUNT 尚未以 ext4 挂载；执行 --apply 前请先挂载，或传入 --card-dev /dev/mmcblk1p1 / --card-uuid <UUID>"
+        return 0
+    fi
+    if [ -n "$FORMAT_CARD" ]; then
+        local py="$TSF_SOURCE/runtime/bin/python3"
+        [ -x "$py" ] || py=$(command -v python3 || die "缺少 python3，无法执行 TF 卡初始化")
+        say "按显式确认参数初始化外置 TF 卡：$FORMAT_CARD"
+        "$py" -B "$TSF_SOURCE/scripts/prepare-card.py" \
+            --format "$FORMAT_CARD" --confirm "$CONFIRM_WIPE" \
+            --data-mount "$DATA_MOUNT" --source-path "$TSF_SOURCE"
         return 0
     fi
     local dev=""
@@ -263,6 +288,25 @@ PY
         say "中文字体下载未完成（非致命，后续可在网页导出页一键下载）"
     fi
 }
+
+if [ "$MODE" = "wizard" ] || [ "$MODE" = "cli" ]; then
+    ensure_packages
+    py="$TSF_SOURCE/runtime/bin/python3"
+    [ -x "$py" ] || py=$(command -v python3 || die "缺少 python3，无法启动安装向导")
+    set -- "$py" -B "$TSF_SOURCE/scripts/setup-wizard.py" --source "$TSF_SOURCE" --data-mount "$DATA_MOUNT" --target-port "$PORT"
+    if [ "$MODE" = "cli" ]; then
+        set -- "$@" --cli
+    else
+        set -- "$@" --port "$WIZARD_PORT"
+    fi
+    [ -n "$ENV_FILE" ] && set -- "$@" --env "$ENV_FILE"
+    [ -n "$FFMPEG_URL" ] && set -- "$@" --ffmpeg-url "$FFMPEG_URL"
+    [ -n "$FFMPEG_SHA256" ] && set -- "$@" --ffmpeg-sha256 "$FFMPEG_SHA256"
+    [ "$NO_DOWNLOAD" = "1" ] && set -- "$@" --no-download
+    [ "$SKIP_PKGS" = "1" ] && set -- "$@" --skip-pkgs
+    [ "$SKIP_FONT" = "1" ] && set -- "$@" --skip-font
+    exec "$@"
+fi
 
 ensure_packages
 ensure_data_mount

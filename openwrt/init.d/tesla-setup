@@ -1,0 +1,25 @@
+#!/bin/sh /etc/rc.common
+# First-run Web setup wizard service (installed by OpenWrt .apk package).
+# Automatically exits once /etc/tesla-sentry.conf or installation.json exists.
+
+START=98
+STOP=10
+USE_PROCD=1
+
+INSTALLER_DIR="/usr/share/tesla-sentry-installer"
+WIZARD_PORT="8088"
+
+start_service() {
+    [ -f /etc/tesla-sentry.conf ] && return 0
+    [ -f /opt/tesla-sentry/installation.json ] && return 0
+    [ -f "$INSTALLER_DIR/scripts/setup-wizard.py" ] || return 0
+    [ -x /usr/bin/python3 ] || return 0
+
+    procd_open_instance
+    procd_set_param command /usr/bin/python3 -B "$INSTALLER_DIR/scripts/setup-wizard.py" \
+        --source "$INSTALLER_DIR" --port "$WIZARD_PORT" --target-port 8080
+    procd_set_param respawn 3600 5 3
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+}

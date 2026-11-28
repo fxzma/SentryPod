@@ -1,0 +1,47 @@
+name: Build Release Installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build single-file .run installer
+        run: |
+          mkdir -p dist
+          python3 -B scripts/build-run-installer.py
+          ls -lh dist/
+          sh dist/tesla-sentry-f50-*.run --help
+          sh dist/tesla-sentry-f50-*.run --extract-only /tmp/tsf-run-verify
+          test -f /tmp/tsf-run-verify/bootstrap-f50.sh
+          test -f /tmp/tsf-run-verify/scripts/setup-wizard.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tesla-sentry-f50-run-installer
+          path: dist/*.run*
+
+  build-openwrt-apk:
+    runs-on: ubuntu-latest
+    container:
+      image: alpine:edge
+    steps:
+      - name: Install build tools
+        run: apk add --no-cache python3 git apk-tools
+      - uses: actions/checkout@v4
+      - name: Build OpenWrt 25.12 .apk package
+        run: |
+          mkdir -p dist
+          python3 -B scripts/build-openwrt-apk.py --arch aarch64_generic
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tesla-sentry-f50-openwrt-apk
+          path: dist/*.apk*

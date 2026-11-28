@@ -48,6 +48,8 @@ def arguments(argv=None):
     parser.add_argument('--archive-gb', type=int, default=34)
     parser.add_argument('--drive-gb', type=int, default=12)
     parser.add_argument('--port', type=int, default=8080)
+    parser.add_argument('--password-file', default=None,
+                        help='可选：从指定文件读取初始管理员密码（不通过命令行明文传参）')
     return parser.parse_args(argv)
 
 
@@ -365,7 +367,19 @@ class Installer:
             for dest, src in self.payload().items():
                 if dest.startswith(APP + '/'):
                     write(app_stage / Path(dest).name, src.read_text(encoding='utf-8'), 0o755)
-            password = secrets.token_urlsafe(18)
+            password = None
+            pw_file = getattr(self.args, 'password_file', None)
+            if pw_file:
+                raw_pw = Path(pw_file).read_text(encoding='utf-8')
+                if raw_pw.endswith('\n'):
+                    raw_pw = raw_pw[:-1]
+                if raw_pw.endswith('\r'):
+                    raw_pw = raw_pw[:-1]
+                if not 6 <= len(raw_pw) <= 128 or '\n' in raw_pw or '\r' in raw_pw:
+                    raise InstallError('自定义管理员密码须为 6～128 位单行字符')
+                password = raw_pw
+            if not password:
+                password = secrets.token_urlsafe(18)
             write(app_stage / 'auth.conf', 'user=admin\npass=%s\nsecret=%s\nttl=2592000\n' %
                   (password, secrets.token_hex(32)), 0o600)
             write(app_stage / 'settings.json', '{"auto_update": false}\n', 0o600)

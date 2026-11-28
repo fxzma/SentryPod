@@ -10,3 +10,6 @@ storage.json
 device.env
 *.mp4
 *.img
+dist/
+*.run
+*.apk
