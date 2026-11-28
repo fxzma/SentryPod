@@ -2,8 +2,11 @@ __pycache__/
 *.py[cod]
 .venv/
 auth.conf
+notify.json
 settings.json
 storage.json
 .env
+*.env
+device.env
 *.mp4
 *.img

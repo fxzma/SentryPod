@@ -2,7 +2,29 @@
 
 本流程安装当前仓库的查看器、录像同步、虚拟 U 盘和开机服务。目标是已能通过 SSH 登录的 ARM64 F50，运行兼容的 OpenWrt/procd 固件。仓库不包含刷机、解锁或内核安装程序；原厂系统尚未具备这些条件时，需先完成固件环境准备。
 
-`install.sh` 默认只检查。指定 `--apply` 才写入文件，`--apply --start` 在安装后启动服务。脚本不分区、不格式化物理存储卡、不替换已有安装、不重启设备。请在**新 F50** 上执行，勿把现役设备地址作为安装目标。
+`install.sh` 默认只检查。指定 `--apply` 才写入文件，`--apply --start` 在安装后启动服务，`--upgrade --start` 可在不改动录像、凭据与用户配置的前提下原地升级已有安装。脚本不分区、不格式化物理存储卡、不重启设备。请在**新 F50** 上执行全新安装，勿把现役设备地址误作全新安装目标。
+
+## 0. 直接从仓库一键部署（推荐：联网新机 / 原地升级）
+
+如果新 F50 已刷好 MU300-Linux（OpenWrt/procd）并可联网，直接拉取仓库后使用 [bootstrap-f50.sh](../bootstrap-f50.sh) 即可自动完成系统依赖安装（`apk`/`opkg`）、ARM64 静态 FFmpeg/FFprobe 下载校验、中文字体安装、数据盘挂载检查与主程序部署：
+
+```sh
+# 1) 只读预检（不改动设备）
+sh bootstrap-f50.sh --check
+
+# 2) 全新 F50 一键部署（若 /mnt/mmc 尚未挂载，可附带 --card-dev /dev/mmcblk1p1 挂载已有 ext4 分区）
+sh bootstrap-f50.sh --apply --start --card-dev /dev/mmcblk1p1
+
+# 3) 可选：附带不入库的个人外置配置（自动配齐 WireGuard、DDNS 权威看门狗、dnsmasq 防脏缓存转发、备用 SSH 反代、推送与存储策略）
+# 先在本机按 scripts/device.env.example 填写 device.env 并安全传到设备，切勿提交到 Git
+sh bootstrap-f50.sh --apply --start --card-dev /dev/mmcblk1p1 --env /root/device.env
+
+# 4) 已有 F50 安全原地升级（保留录像、auth.conf、notify.json、storage.json 与当前 USB 导出）
+sh bootstrap-f50.sh --upgrade --start
+```
+
+- 联网受限或希望完全离线时，仍可使用下方第 1 节的离线完整包 `f50-offline-*.tar.gz`（`bootstrap-f50.sh` 检测到随包 `media/` 或 `runtime/` 时会自动优先走离线校验安装）。
+- 自定义 FFmpeg 下载源可用 `--ffmpeg-url <tar.xz/tar.gz URL> --ffmpeg-sha256 <SHA256>`。
 
 ## 1. 选择离线完整包
 

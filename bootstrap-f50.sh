@@ -1,0 +1,302 @@
+#!/bin/sh
+# F50 一键环境引导与部署入口（面向已刷 MU300-Linux / OpenWrt 的 ARM64 F50）
+#
+# 功能：
+#   1. 自动检测并安装缺失系统依赖包（支持 OpenWrt 25.12 apk 与旧版 opkg）
+#   2. 自动确保 /usr/bin/ffmpeg 与 /usr/bin/ffprobe 达标（随包 media/ -> 复用系统版 -> 下载静态包）
+#   3. 检查或按 --card-dev / --card-uuid 挂载 ext4 数据盘到 /mnt/mmc（绝不自动格式化）
+#   4. 调用 install.sh 完成全新安装（--apply）或安全原地升级（--upgrade）
+#   5. 可选下载/同步水印中文字体 NotoSansSC.ttf
+#   6. 可选读取外置 device.env 自动配置 WireGuard、DDNS 看门狗、SSH 反代、推送与存储策略
+set -eu
+
+TSF_SOURCE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+MODE="check"
+DO_START=0
+UPDATE_INIT=0
+SKIP_PKGS=0
+SKIP_FONT=0
+NO_DOWNLOAD=0
+FORCE_CONFIG=0
+ENV_FILE=""
+CARD_DEV=""
+CARD_UUID=""
+DATA_MOUNT="/mnt/mmc"
+SIZE_GB="64"
+ARCHIVE_GB="34"
+DRIVE_GB="12"
+PORT="8080"
+FFMPEG_URL="${TSF_FFMPEG_URL:-}"
+FFMPEG_SHA256="${TSF_FFMPEG_SHA256:-}"
+FONT_URL="${TSF_FONT_URL:-https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf}"
+
+usage() {
+    cat <<'EOF'
+用法：sh bootstrap-f50.sh [模式] [选项]
+
+模式（默认 --check）：
+  --check              只检查本机条件与依赖，不写入任何文件
+  --apply              在全新 F50 上自动补齐依赖并完整安装
+  --upgrade            在已有 F50 上安全原地升级程序与脚本（不碰录像、凭据与用户配置）
+
+常用选项：
+  --start              安装或升级后立即启动/重启服务并校验健康接口
+  --env <device.env>   可选，附加个人外置配置（WG/DDNS/SSH反代/推送/存储，不入库）
+  --force-config       与 --env 一起使用，覆盖已有 notify.json / storage.json
+  --update-init        与 --upgrade 一起使用，同步更新 /etc/init.d 服务脚本
+  --data-mount <path>  数据盘挂载点（默认 /mnt/mmc）
+  --card-dev <dev>     数据盘未挂载时自动挂载指定已有 ext4 分区（如 /dev/mmcblk1p1）
+  --card-uuid <uuid>   数据盘未挂载时按 UUID 自动挂载已有 ext4 分区
+  --size-gb <N>        车机虚拟 U 盘镜像容量 GiB（默认 64）
+  --archive-gb <N>     归档总额度 GiB（默认 34）
+  --drive-gb <N>       行车记录配额 GiB（默认 12）
+  --port <N>           Web 端口（默认 8080）
+  --ffmpeg-url <url>   自定义 ARM64 静态 FFmpeg tar.xz/tar.gz 下载地址
+  --ffmpeg-sha256 <h>  校验 FFmpeg 下载包的 SHA-256
+  --no-download        禁止联网下载 FFmpeg 或字体（仅使用随包或系统已有工具）
+  --skip-pkgs          跳过 apk/opkg 系统包安装步骤
+  --skip-font          跳过中文字体检查/安装步骤
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --check) MODE="check" ;;
+        --apply) MODE="apply" ;;
+        --upgrade) MODE="upgrade" ;;
+        --start) DO_START=1 ;;
+        --update-init) UPDATE_INIT=1 ;;
+        --skip-pkgs) SKIP_PKGS=1 ;;
+        --skip-font) SKIP_FONT=1 ;;
+        --no-download) NO_DOWNLOAD=1 ;;
+        --force-config) FORCE_CONFIG=1 ;;
+        --env) shift; ENV_FILE="${1:-}" ;;
+        --card-dev) shift; CARD_DEV="${1:-}" ;;
+        --card-uuid) shift; CARD_UUID="${1:-}" ;;
+        --data-mount) shift; DATA_MOUNT="${1:-}" ;;
+        --size-gb) shift; SIZE_GB="${1:-}" ;;
+        --archive-gb) shift; ARCHIVE_GB="${1:-}" ;;
+        --drive-gb) shift; DRIVE_GB="${1:-}" ;;
+        --port) shift; PORT="${1:-}" ;;
+        --ffmpeg-url) shift; FFMPEG_URL="${1:-}" ;;
+        --ffmpeg-sha256) shift; FFMPEG_SHA256="${1:-}" ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "未知参数：$1" >&2; usage >&2; exit 2 ;;
+    esac
+    shift || true
+done
+
+say() { printf '[bootstrap-f50] %s\n' "$*"; }
+die() { printf '[bootstrap-f50] 错误：%s\n' "$*" >&2; exit 1; }
+
+[ "$(uname -s)" = "Linux" ] || die "请在 ARM64 Linux F50 设备上执行"
+case "$(uname -m)" in
+    aarch64|arm64) ;;
+    *) die "仅支持 ARM64/AArch64 架构，当前为 $(uname -m)" ;;
+esac
+[ "$(id -u)" -eq 0 ] || die "请用 root 执行"
+[ -f /etc/rc.common ] || die "需要 OpenWrt/MU300-Linux (procd) 基础固件，请先完成系统刷机"
+
+if [ -n "$ENV_FILE" ]; then
+    [ -f "$ENV_FILE" ] || die "指定的 --env 文件不存在：$ENV_FILE"
+    sh "$TSF_SOURCE/scripts/setup-remote-access.sh" --env "$ENV_FILE" --check
+fi
+
+# 1. 系统依赖包（apk / opkg）
+ensure_packages() {
+    [ "$SKIP_PKGS" = "1" ] && { say "跳过系统软件包安装（--skip-pkgs）"; return 0; }
+    [ -d "$TSF_SOURCE/runtime" ] && { say "检测到离线 runtime/，跳过基础 Python 包安装"; return 0; }
+
+    local pkgs="python3 python3-lzma python3-openssl python3-urllib blkid flock ca-bundle"
+    if [ -n "$ENV_FILE" ]; then
+        # 读取是否启用了 WG / sing-box / autossh（只读判断）
+        local want_wg want_sb want_as
+        want_wg=$(sh -c ". \"\$1\"; echo \"\${WG_ENABLED:-0}\"" _ "$ENV_FILE")
+        want_sb=$(sh -c ". \"\$1\"; echo \"\${SINGBOX_ENABLED:-0}\"" _ "$ENV_FILE")
+        want_as=$(sh -c ". \"\$1\"; echo \"\${AUTOSSH_ENABLED:-0}\"" _ "$ENV_FILE")
+        [ "$want_wg" = "1" ] && pkgs="$pkgs kmod-wireguard wireguard-tools luci-proto-wireguard"
+        [ "$want_sb" = "1" ] && pkgs="$pkgs sing-box"
+        [ "$want_as" = "1" ] && pkgs="$pkgs autossh"
+    fi
+
+    if command -v apk >/dev/null 2>&1; then
+        local missing="" p
+        for p in $pkgs; do
+            apk info -e "$p" >/dev/null 2>&1 || missing="$missing $p"
+        done
+        if [ -z "$missing" ]; then
+            say "apk 系统依赖已齐全"
+            return 0
+        fi
+        if [ "$MODE" = "check" ]; then
+            say "待安装 apk 软件包：$missing"
+            return 0
+        fi
+        say "安装缺失 apk 软件包：$missing"
+        apk update || true
+        # shellcheck disable=SC2086
+        apk add $missing
+    elif command -v opkg >/dev/null 2>&1; then
+        local missing="" p
+        for p in $pkgs; do
+            opkg status "$p" 2>/dev/null | grep -q "Status:.*installed" || missing="$missing $p"
+        done
+        if [ -z "$missing" ]; then
+            say "opkg 系统依赖已齐全"
+            return 0
+        fi
+        if [ "$MODE" = "check" ]; then
+            say "待安装 opkg 软件包：$missing"
+            return 0
+        fi
+        say "安装缺失 opkg 软件包：$missing"
+        opkg update || true
+        # shellcheck disable=SC2086
+        opkg install $missing
+    else
+        say "未检测到 apk/opkg，跳过系统包安装"
+    fi
+}
+
+# 2. 数据盘挂载检查（仅在显式提供 --card-dev 或 --card-uuid 时挂载已有 ext4 分区，绝不格式化）
+ensure_data_mount() {
+    [ "$MODE" = "upgrade" ] && return 0
+    if awk -v m="$DATA_MOUNT" '$2 == m && $3 == "ext4" { found=1 } END { exit !found }' /proc/mounts; then
+        say "数据盘已以 ext4 挂载在 $DATA_MOUNT"
+        return 0
+    fi
+    if [ "$MODE" = "check" ]; then
+        say "注意：$DATA_MOUNT 尚未以 ext4 挂载；执行 --apply 前请先挂载，或传入 --card-dev /dev/mmcblk1p1 / --card-uuid <UUID>"
+        return 0
+    fi
+    local dev=""
+    if [ -n "$CARD_UUID" ]; then
+        dev=$(blkid -U "$CARD_UUID" 2>/dev/null || true)
+        [ -n "$dev" ] || die "找不到 UUID 为 $CARD_UUID 的分区"
+    elif [ -n "$CARD_DEV" ]; then
+        dev="$CARD_DEV"
+        [ -b "$dev" ] || die "指定的数据盘设备不存在：$dev"
+    else
+        die "$DATA_MOUNT 尚未以 ext4 挂载。请先确认 TF 卡已格式化为 ext4，再传入 --card-dev /dev/mmcblk1p1（或手工挂载后重试）。"
+    fi
+    local fstype
+    fstype=$(blkid -o value -s TYPE "$dev" 2>/dev/null || true)
+    [ "$fstype" = "ext4" ] || die "分区 $dev 文件系统为 '${fstype:-未知}'，不是 ext4；本脚本不会自动格式化物理存储卡"
+    mkdir -p "$DATA_MOUNT"
+    mount -t ext4 -o noatime "$dev" "$DATA_MOUNT"
+    say "已挂载 $dev -> $DATA_MOUNT (ext4, noatime)"
+}
+
+# 3. 确保 FFmpeg / FFprobe 达标
+ensure_ffmpeg() {
+    local py="$TSF_SOURCE/runtime/bin/python3"
+    [ -x "$py" ] || py=$(command -v python3 || true)
+    [ -n "$py" ] || {
+        [ "$MODE" = "check" ] && { say "待安装 python3 后检查 FFmpeg"; return 0; }
+        die "缺少 python3，无法校验/安装 FFmpeg"
+    }
+    if [ "$MODE" = "check" ]; then
+        if [ -f "$TSF_SOURCE/media/manifest.json" ]; then
+            "$py" -B "$TSF_SOURCE/scripts/ffmpeg-system.py" --bundle-check
+        elif "$py" -B "$TSF_SOURCE/scripts/ffmpeg-system.py" >/dev/null 2>&1; then
+            say "系统 /usr/bin/ffmpeg 与 /usr/bin/ffprobe 已达标"
+        else
+            say "系统尚未安装达标 FFmpeg；执行 --apply 时将自动下载并校验 ARM64 静态构建"
+        fi
+        return 0
+    fi
+    set -- "$py" -B "$TSF_SOURCE/scripts/ffmpeg-system.py" --ensure
+    [ -n "$FFMPEG_URL" ] && set -- "$@" --url "$FFMPEG_URL"
+    [ -n "$FFMPEG_SHA256" ] && set -- "$@" --sha256 "$FFMPEG_SHA256"
+    [ "$NO_DOWNLOAD" = "1" ] && set -- "$@" --no-download
+    "$@"
+}
+
+# 4. 水印中文字体（可选非致命）
+ensure_font() {
+    [ "$SKIP_FONT" = "1" ] && return 0
+    [ "$MODE" = "check" ] && return 0
+    local font_dir="/opt/tesla-sentry/fonts"
+    local target="$font_dir/NotoSansSC.ttf"
+    [ -s "$target" ] && { say "中文字体已就绪：$target"; return 0; }
+    mkdir -p "$font_dir"
+    if [ -s "$TSF_SOURCE/runtime/fonts/NotoSansSC.ttf" ]; then
+        cp -f "$TSF_SOURCE/runtime/fonts/NotoSansSC.ttf" "$target"
+        chmod 644 "$target"
+        say "已从离线包复制中文字体"
+        return 0
+    fi
+    if [ "$NO_DOWNLOAD" = "1" ]; then
+        say "未启用联网下载，跳过中文字体安装（可在网页导出面板中按需下载）"
+        return 0
+    fi
+    local py="$TSF_SOURCE/runtime/bin/python3"
+    [ -x "$py" ] || py=$(command -v python3 || echo /usr/bin/python3)
+    say "下载导出水印中文字体（如网络慢失败不影响主程序运行）..."
+    if "$py" - "$FONT_URL" "$target" <<'PY'
+import os, sys, urllib.request
+url, dst = sys.argv[1], sys.argv[2]
+tmp = dst + '.part'
+try:
+    req = urllib.request.Request(url, headers={'User-Agent': 'f50-bootstrap/1.0'})
+    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, 'wb') as out:
+        while True:
+            chunk = r.read(262144)
+            if not chunk:
+                break
+            out.write(chunk)
+    if os.path.getsize(tmp) < 100000:
+        raise RuntimeError('font file too small')
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, dst)
+except Exception as exc:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    print('字体下载跳过：', exc, file=sys.stderr)
+    sys.exit(1)
+PY
+    then
+        say "中文字体已安装：$target"
+    else
+        say "中文字体下载未完成（非致命，后续可在网页导出页一键下载）"
+    fi
+}
+
+ensure_packages
+ensure_data_mount
+ensure_ffmpeg
+
+# 5. 执行主程序安装或升级
+set -- sh "$TSF_SOURCE/install.sh"
+if [ "$MODE" = "apply" ]; then
+    set -- "$@" --apply --data-mount "$DATA_MOUNT" --size-gb "$SIZE_GB" --archive-gb "$ARCHIVE_GB" --drive-gb "$DRIVE_GB" --port "$PORT"
+    [ ! -f "$TSF_SOURCE/media/manifest.json" ] && set -- "$@" --allow-system-ffmpeg
+    [ "$DO_START" = "1" ] && set -- "$@" --start
+elif [ "$MODE" = "upgrade" ]; then
+    set -- "$@" --upgrade --port "$PORT"
+    [ "$UPDATE_INIT" = "1" ] && set -- "$@" --update-init
+    [ "$DO_START" = "1" ] && set -- "$@" --start
+else
+    set -- "$@" --check --data-mount "$DATA_MOUNT" --size-gb "$SIZE_GB" --archive-gb "$ARCHIVE_GB" --drive-gb "$DRIVE_GB" --port "$PORT"
+    [ ! -f "$TSF_SOURCE/media/manifest.json" ] && set -- "$@" --allow-system-ffmpeg
+fi
+
+if [ "$MODE" = "check" ] && ! command -v python3 >/dev/null 2>&1 && [ ! -d "$TSF_SOURCE/runtime" ]; then
+    say "检查提示：当前设备尚未安装 python3，执行 --apply 时会自动通过 apk/opkg 安装并运行完整预检"
+    exit 0
+fi
+
+"$@"
+
+ensure_font
+
+# 6. 可选外置个人配置（WireGuard / DDNS / SSH 反代 / 推送 / 存储策略）
+if [ -n "$ENV_FILE" ] && [ "$MODE" != "check" ]; then
+    set -- sh "$TSF_SOURCE/scripts/setup-remote-access.sh" --env "$ENV_FILE" --apply
+    [ "$FORCE_CONFIG" = "1" ] && set -- "$@" --force-config
+    "$@"
+fi
+
+say "全部步骤完成。"

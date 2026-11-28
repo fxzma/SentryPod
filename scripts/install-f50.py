@@ -22,7 +22,7 @@ import storage_allocation
 APP = '/opt/tesla-sentry'
 CONF = '/etc/tesla-sentry.conf'
 SERVICES = ('tsf-mount', 'tesla-gadget', 'tesla-live', 'tesla-viewer')
-SCRIPTS = ('mkexfat.py', 'tesla-gadget.sh', 'tesla-img.sh', 'tesla-sync.sh',
+SCRIPTS = ('mkexfat.py', 'tesla-gadget.sh', 'tesla-usb-start.sh', 'tesla-img.sh', 'tesla-sync.sh',
            'usb-selfheal.sh', 'tsf-check.sh', 'tsf-storage.sh', 'tsf-maintenance.sh', 'ffmpeg-system.py')
 GIB = 1 << 30
 MARKER = 'installation.json'
@@ -37,7 +37,12 @@ def arguments(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true', help='只检查（默认）')
     mode.add_argument('--apply', action='store_true', help='安装到全新设备')
-    parser.add_argument('--start', action='store_true', help='安装成功后启动；仅与 --apply 一起使用')
+    mode.add_argument('--upgrade', action='store_true', help='原地升级已有设备上的程序与脚本（保留录像、凭据与用户配置）')
+    parser.add_argument('--start', action='store_true', help='安装或升级成功后启动/重启服务')
+    parser.add_argument('--allow-system-ffmpeg', action='store_true',
+                        help='无随包 media/ 时允许使用已通过能力校验的系统 /usr/bin/ffmpeg 与 /usr/bin/ffprobe')
+    parser.add_argument('--update-init', action='store_true',
+                        help='与 --upgrade 一起使用，同步更新 /etc/init.d 服务脚本')
     parser.add_argument('--data-mount', default='/mnt/mmc')
     parser.add_argument('--size-gb', type=int, default=64)
     parser.add_argument('--archive-gb', type=int, default=34)
@@ -124,8 +129,8 @@ class Installer:
                                                 free_min_gib=4, free_target_gib=10), self.args.size_gb)
         if not 1 <= self.args.port <= 65535:
             raise InstallError('端口须在 1～65535 范围内')
-        if self.args.start and not self.args.apply:
-            raise InstallError('--start 需要同时指定 --apply')
+        if self.args.start and not (self.args.apply or self.args.upgrade):
+            raise InstallError('--start 需要同时指定 --apply 或 --upgrade')
 
     def required_bytes(self):
         # Cache budget plus free-space target are reserved even for sparse images.
@@ -164,7 +169,10 @@ class Installer:
             except (OSError, ValueError, KeyError):
                 matches = False
             if matches:
-                run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--verify-installed'], timeout=120)
+                ffmpeg_args = ([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')]
+                               if (getattr(self.args, 'allow_system_ffmpeg', False) and not (self.source / 'media/manifest.json').is_file())
+                               else [self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--verify-installed'])
+                run(ffmpeg_args, timeout=120)
                 return True
             raise InstallError('已有安装与当前代码或参数不同；本脚本仅用于全新安装，不覆盖现有安装')
         targets = [APP, CONF, self.data_home] + ['/etc/init.d/' + name for name in SERVICES]
@@ -302,7 +310,10 @@ class Installer:
         self.device = dict(uuid=uuid, gadget='/' + gadget.relative_to(self.root).as_posix(),
                            gadget_config=configs[0], udc=udc, losetup=losetup, loop=loop)
         if not install_media:
-            run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--bundle-check'], timeout=120)
+            if getattr(self.args, 'allow_system_ffmpeg', False) and not (self.source / 'media/manifest.json').is_file():
+                run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')], timeout=120)
+            else:
+                run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--bundle-check'], timeout=120)
         with socket.socket() as probe:
             try:
                 probe.bind(('0.0.0.0', self.args.port))
@@ -334,7 +345,10 @@ class Installer:
             # Recheck under the install lock before publishing any files.
             if self.existing_install():
                 return False
-            run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--install'], timeout=420)
+            if getattr(self.args, 'allow_system_ffmpeg', False) and not (self.source / 'media/manifest.json').is_file():
+                run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')], timeout=120)
+            else:
+                run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--install'], timeout=420)
             app_stage = Path(tempfile.mkdtemp(prefix='.tsf-app-', dir=self.path('/opt')))
             stages.append(app_stage)
             data_stage = Path(tempfile.mkdtemp(prefix='.tsf-data-', dir=self.path(self.args.data_mount)))
@@ -418,6 +432,87 @@ class Installer:
         print('启动命令：/etc/init.d/tsf-mount start；网页端口：%s' % self.args.port)
         return True
 
+    def upgrade(self):
+        """Upgrade application code & scripts in-place without touching recordings, USB export, or user configs."""
+        if platform.system() != 'Linux' or platform.machine() not in ('aarch64', 'arm64'):
+            raise InstallError('升级目标须为 ARM64 Linux F50；本机测试请运行 tests/test_deploy_layer1.py')
+        if os.geteuid() != 0:
+            raise InstallError('请用 root 执行')
+        app_dir = self.path(APP)
+        if not app_dir.is_dir():
+            raise InstallError('未发现已有安装 %s；全新安装请改用 --apply' % APP)
+        run([self.python() if self.runtime else '/usr/bin/python3', '-c',
+             'import sys,ssl,fcntl,http.server,zipfile,threading; assert sys.version_info >= (3,11)'])
+        for dest, src in self.payload().items():
+            if not src.is_file():
+                raise InstallError('源码包缺少：' + str(src))
+            if dest.endswith('.py'):
+                compile(src.read_text(encoding='utf-8'), str(src), 'exec')
+        if (self.source / 'media/manifest.json').is_file():
+            run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--install'], timeout=420)
+        else:
+            run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')], timeout=120)
+        lock = self.path('/tmp/tsf-install.lock')
+        try:
+            lock.mkdir()
+        except FileExistsError as exc:
+            raise InstallError('另一安装或升级任务正在执行，或上次中断留下 /tmp/tsf-install.lock') from exc
+        updated = []
+        try:
+            for dest, src in self.payload().items():
+                if dest.startswith(APP + '/'):
+                    target = self.path(dest)
+                    tmp = target.with_name('.' + target.name + '.new-' + secrets.token_hex(4))
+                    write(tmp, src.read_text(encoding='utf-8'), 0o755)
+                    tmp.replace(target)
+                    updated.append(dest)
+                elif dest.startswith('/etc/init.d/') and (getattr(self.args, 'update_init', False) or (app_dir / MARKER).is_file()):
+                    target = self.path(dest)
+                    tmp = target.with_name('.' + target.name + '.new-' + secrets.token_hex(4))
+                    write(tmp, src.read_text(encoding='utf-8'), 0o755)
+                    tmp.replace(target)
+                    updated.append(dest)
+            marker = app_dir / MARKER
+            if marker.is_file():
+                try:
+                    saved = json.loads(marker.read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    saved = {}
+                saved['files'] = self.source_hashes()
+                tmp = marker.with_name('.installation.json.new-' + secrets.token_hex(4))
+                write(tmp, json.dumps(saved, indent=2) + '\n', 0o644)
+                tmp.replace(marker)
+        finally:
+            if lock.exists():
+                lock.rmdir()
+        print('升级完成，共更新 %d 个文件（已保留凭据、推送/存储配置、镜像与全部录像）。' % len(updated))
+        return True
+
+    def restart_upgraded(self):
+        """Restart viewer & live-sync services without disturbing active USB export."""
+        for svc in ('tesla-live', 'tesla-viewer'):
+            init_script = self.path('/etc/init.d/' + svc)
+            if init_script.is_file():
+                run([str(init_script), 'restart'], timeout=30)
+        port = self.args.port
+        conf = self.path(CONF)
+        if conf.is_file():
+            for line in conf.read_text(encoding='utf-8', errors='ignore').splitlines():
+                if line.startswith('TSF_PORT='):
+                    val = line.split('=', 1)[1].strip().strip('"\'')
+                    if val.isdigit():
+                        port = int(val)
+        for _ in range(20):
+            try:
+                with urllib.request.urlopen('http://127.0.0.1:%s/api/ver' % port, timeout=2) as response:
+                    if response.status == 200:
+                        print('升级后服务健康检查通过：' + response.read().decode('utf-8', 'replace').strip())
+                        return
+            except (OSError, urllib.error.URLError):
+                pass
+            time.sleep(1)
+        raise InstallError('升级后查看器健康检查超时；请检查 logread')
+
     def start(self):
         # Installation remains intact if startup fails; no blind reinstall or USB rollback.
         run(['/etc/init.d/tsf-mount', 'start'], timeout=90)
@@ -446,6 +541,10 @@ def main(argv=None):
             installed = installer.install()
             if installed and installer.args.start:
                 installer.start()
+        elif installer.args.upgrade:
+            installer.upgrade()
+            if installer.args.start:
+                installer.restart_upgraded()
         elif installer.preflight():
             print('检查通过。需要 %d GiB 数据盘空闲空间；尚未写入文件或启动服务。' %
                   (installer.required_bytes() // GIB))

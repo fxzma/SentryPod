@@ -1,5 +1,26 @@
 # 版本记录
 
+## 26.0.47 — 2026-11-28
+
+全面修复 iPhone 全屏拖动、录像缺失闪黑提示、实时预览续播不连贯三项播放体验问题，并补齐面向全新 F50 的「第一层一键部署」能力：
+
+- **修复 iPhone 全屏拖动时间轴失效与回弹**：
+  - 网页全屏（`.player.expanded`）下为 `.timeline` / `#seek` 补齐 `touch-action: none`、触控热区加高至 `44px`、工具栏改用带 `env(safe-area-inset-*)` 的绝对定位并保持横屏单行布局；新增 non-passive `touchstart`/`touchmove`/`touchend`/`touchcancel` 拖动接管（边缘触发 `touchcancel` 时提交末次拖动值，忽略 WebKit 合成的 `touch` 类 `pointercancel`），同时保留桌面鼠标 Pointer Capture；
+  - 单路原生全屏（`webkitEnterFullscreen` + iOS `ManagedMediaSource`）下修复 `previewStream()` / `mountCell()` 的外部 `seeking`/`seeked`/`play`/`pause`/`webkitendfullscreen` 同步，拖动原生进度条时正确更新 `seekTarget` 与 `seekRevision`，不再被旧目标拉回起点。
+- **消除播放缺失黑屏与居中「此时段无画面」提示，改为自动跳过衔接**：
+  - 彻底移除 `mountCell()` 与 `v.onended` 的暗色遮罩与居中「此时段无画面」提示；
+  - 新增 `clipPlayableFiles()` / `findPlayableClip()` / `resolvePlayableTarget()`：单路视角遇到镜头提前结束或整段缺失该镜头时，`advanceClip()` / `prepareNext()` / `seekWall()` / `showClip()` 自动无缝跳至下一段有效录像（借助 `canvas.hold` 承接末帧不闪黑）；4 路全览下某路提前结束时静默停于末帧，所有在播镜头结束后立即切段；实时预览最新段等待新镜头写入时不误置结束态。
+- **修复实时预览最新段播完后不自动续播与手动播放跳回最早片段**：
+  - `showAutoplayFallback()` 改为 `pauseAll(true)` 保留 `followLatest`，`_loadWatch` 不再把正在 `startBuffer` 转码拉片的 MSE 视频误判为自动播放受阻；在播放态自然追平到最新段或最新段恢复播放时自动重新开启 `followLatest = true`；
+  - 实时预览在 `atEnd` 点击手动播放时，优先直接播放已刷新出的下一段新录像，尚无新段时立即以 `?fresh=1` 触发服务端新鲜检测（绕过 `IMAGE_INDEX` 15 秒 `mtime` 缓存）并保持 2.5 秒短轮询等待续播，绝不再跳回 1 小时前最早片段；
+  - SSE 断线重连或页面切回前台时主动核对最新片段，并在当前段末提前 `prepareNext()` 预热刚到达的新片段。
+- **第一层一键部署与原地升级能力（零个人密钥/私密域名）**：
+  - 新增 [bootstrap-f50.sh](bootstrap-f50.sh) 一键引导脚本（自动通过 `apk`/`opkg` 补齐依赖、确保达标 ARM64 静态 FFmpeg、按 `--card-dev`/`--card-uuid` 挂载已有 `ext4` 数据盘且不自动格式化、可选安装水印字体并接入外置 `--env device.env`）；
+  - [scripts/ffmpeg-system.py](scripts/ffmpeg-system.py) 新增 `--ensure`（随包 `media/` → 复用达标系统版 → 联网下载并校验 ARM64 静态包）；[scripts/install-f50.py](scripts/install-f50.py) 新增 `--allow-system-ffmpeg` 与安全原地升级 `--upgrade`（保留凭据、推送/存储配置、镜像与全部录像，不中断 USB 导出）；
+  - 合入现役已验证的 MU300 USB 启动防竞态脚本 [scripts/tesla-usb-start.sh](scripts/tesla-usb-start.sh) 及 `tsf-mount` / `tesla-gadget` / `usb-selfheal.sh` 协调逻辑；
+  - 新增完全脱敏的远程运维模板 [scripts/wg-home-watchdog.sh](scripts/wg-home-watchdog.sh)、[scripts/setup-remote-access.sh](scripts/setup-remote-access.sh)、[scripts/device.env.example](scripts/device.env.example) 与 [.gitignore](.gitignore) 防误提交规则，并同步更新 [docs/INSTALL-F50.md](docs/INSTALL-F50.md) 与 CI [.github/workflows/verify.yml](.github/workflows/verify.yml)。
+- **单测与真机验收**：新增 [test_seek_drag.cjs](tests/test_seek_drag.cjs)、[test_missing_skip.cjs](tests/test_missing_skip.cjs)、[test_live_follow.cjs](tests/test_live_follow.cjs)、[test_deploy_layer1.py](tests/test_deploy_layer1.py)，全量 77 项 Python 单测 + 13 套 Node 前端单测 + F50 实机 BusyBox `ash -n` / FFmpeg / bootstrap 只读检测与实机播放验收全部通过。详见[验收记录](docs/VERIFY-26.0.47.md)。
+
 ## 26.0.46 — 2026-11-27
 
 全面重构「设置 → 推送」页面布局与视觉分层，让微信（PushPlus）、Bark（iOS）、飞书 3 种推送通道的边界、启用状态与字段归属一眼分清：

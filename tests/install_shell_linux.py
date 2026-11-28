@@ -78,7 +78,7 @@ esac
                               env={'PATH': '/bin'})
 
     def test_all_shell_sources_parse_with_busybox_ash(self):
-        paths = [REPO / 'install.sh', *list((REPO / 'scripts').glob('*.sh')),
+        paths = [REPO / 'install.sh', REPO / 'bootstrap-f50.sh', *list((REPO / 'scripts').glob('*.sh')),
                  *list((REPO / 'openwrt/init.d').iterdir())]
         for source in paths:
             with self.subTest(file=source.name):

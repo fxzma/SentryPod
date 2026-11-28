@@ -494,7 +494,7 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
             page.locator("#cambar").get_by_text("全览", exact=True).click()
             seek(10.4)
             assert page.locator("#vgrid video").count() == 3
-            assert page.locator("#vgrid").get_by_text("此时段无画面").count() == 1
+            assert page.locator("#vgrid").get_by_text("此时段无画面").count() == 0
             page.locator("#cambar").get_by_text("前视", exact=True).click()
             seek(0)
             page.wait_for_function("activeVideos()[0]?.readyState >= 2")
@@ -607,7 +607,8 @@ def main(root, ffmpeg, chrome, viewer_path, minute_clips=False):
             record("RecentClips", key(0), 0, "back")
             page.evaluate("liveTick(true)")
             page.locator("#cambar").get_by_text("后视", exact=True).click()
-            assert page.locator("#vgrid").get_by_text("此时段无画面").is_visible()
+            assert page.locator("#vgrid video").count() == 0
+            assert page.locator("#vgrid").get_by_text("此时段无画面").count() == 0
             record("RecentClips", key(6), 6, "back")
             page.evaluate("liveTick(true)")
             page.wait_for_function("activeVideos()[0]?.dataset.cam === 'back' && activeVideos()[0]?.readyState >= 2")

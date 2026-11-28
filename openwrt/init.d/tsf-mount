@@ -23,7 +23,9 @@ ensure_configfs() {
 
 start_apps() {
     ensure_configfs
-    if [ -x "$TSF_DIR/tesla-gadget.sh" ]; then
+    if [ -f /etc/mu300/usb-storage-boot ] && [ -x "$TSF_DIR/tesla-usb-start.sh" ]; then
+        sh "$TSF_DIR/tesla-usb-start.sh" || return 1
+    elif [ -x "$TSF_DIR/tesla-gadget.sh" ]; then
         sh "$TSF_DIR/tesla-gadget.sh" on || return 1
     else
         /etc/init.d/tesla-gadget start || return 1
