@@ -6,6 +6,18 @@
 
 ---
 
+## [26.0.48] - 2026-11-28
+
+### 新增
+- **Bark（iOS）触发画面带图推送（支持 WireGuard / 局域网）**：[image_media.py](image_media.py) 新增 `ImageIndex.get_event_thumb()` 与 `scan_event_metas()` 的 `has_thumb` 标记，直接从车机 exFAT 镜像只读提取特斯拉自带 `thumb.png`（MP4 尚未写完也能毫秒级出图）；[sentry-viewer.py](sentry-viewer.py) 新增 24 小时 HMAC-SHA256 短期签名接口 `/api/notify/thumb/<cat>/<event>/trigger.(png|jpg)`（免登录 Cookie 仅放行单张签名封面，原 `/thumb/` 仍受登录保护），Bark 推送自动附带 `image` 字段，由 iPhone 本机经 WireGuard / 局域网拉图并在锁屏展示；飞书通道同步升级为优先直读 `thumb.png` 并支持 U 盘镜像抽帧回落；PushPlus 微信卡片在配置 `https://` 回看地址时自动内嵌签名触发图。
+
+### 优化
+- **精简推送正文**：移除 Bark 通知中的「已录 x 路画面」及飞书 / PushPlus 微信卡片中的「片段：x 路画面」字段，避免将 `.mp4` 片段文件总数误标为摄像头路数，同时消除推送构造时的冗余目录统计。
+
+> 验收记录：[VERIFY-26.0.48.md](docs/verification/VERIFY-26.0.48.md)
+
+---
+
 ## [26.0.47] - 2026-11-28
 
 ### 新增

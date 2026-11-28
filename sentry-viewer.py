@@ -204,7 +204,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.47"
+APP_VERSION = "26.0.48"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -3199,7 +3199,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
             </div>
           </div>
           <div class="nt-ch-foot">
-            <div class="hint">获取方式：在 iPhone 打开 <b>Bark</b>，复制推送地址（如 <b>https://api.day.app/你的Key</b>）填入即可。</div>
+            <div class="hint">获取方式：在 iPhone 打开 <b>Bark</b>，复制推送地址（如 <b>https://api.day.app/你的Key</b>）填入即可。填好下方回看地址且手机连着 WireGuard / 局域网时，通知会自动带触发缩略图。</div>
             <button type="button" class="mini" id="nt-bark-test" onclick="ntTest('bark')">发送 Bark 测试</button>
           </div>
         </div>
@@ -12509,8 +12509,8 @@ def _ev_files(d):
         return []
 
 
-def _pick_clip(cat, name):
-    """按 event.json 的 camera + timestamp 找出触发摄像头那一路的 mp4, 返回 (文件路径, 触发偏移秒, meta);
+def _pick_clip(cat, name, allow_image=False):
+    """按 event.json 的 camera + timestamp 找出触发摄像头那一路的 mp4, 返回 (文件路径或 ImageEntry, 触发偏移秒, meta);
     对不上时回落到前视。找不到任何片段返回 (None, 0, meta)。"""
     d = os.path.join(ARCHIVE, cat, name)
     meta = {}
@@ -12520,6 +12520,12 @@ def _pick_clip(cat, name):
     except Exception:
         meta = {}
     files = _ev_files(d)
+    img_map = None
+    if not files and allow_image and name and cat in image_media.CATS:
+        img_map = IMAGE_INDEX.get_event_files(cat, name) or {}
+        files = sorted(img_map.keys())
+        if not meta:
+            meta = IMAGE_INDEX.get_event_meta(cat, name) or {}
     if not files:
         return None, 0.0, meta
     cam_key = CAM_SUFFIX.get(int(meta.get("camera")) if str(meta.get("camera", "")).strip().isdigit() else -1)
@@ -12528,6 +12534,8 @@ def _pick_clip(cat, name):
         ts = datetime.datetime.strptime(str(meta.get("timestamp"))[:19], "%Y-%m-%dT%H:%M:%S")
     except Exception:
         ts = None
+    def _resolve(fn):
+        return img_map[fn] if img_map is not None else os.path.join(d, fn)
     if ts is not None:
         for f in files:                       # 文件名前 19 位是片段开始时间, 与 timestamp 同一时基
             try:
@@ -12536,17 +12544,71 @@ def _pick_clip(cat, name):
                 continue
             off = (ts - s).total_seconds()
             if 0 <= off <= 70 and f.rsplit("-", 1)[-1][:-4] == cam_key:
-                return os.path.join(d, f), max(0.0, min(off, 60.0)), meta
+                return _resolve(f), max(0.0, min(off, 60.0)), meta
     front = [f for f in files if f.endswith("-front.mp4")]
-    return os.path.join(d, front[0] if front else files[0]), 1.0, meta
+    return _resolve(front[0] if front else files[0]), 1.0, meta
+
+
+def _sniff_image_type(data):
+    """校验 PNG/JPEG 文件头, 防止把半截损坏文件发给推送通道。"""
+    if not data or len(data) < 12:
+        return None, None
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", "jpg"
+    return None, None
+
+
+def _event_thumb_png(cat, name, max_bytes=2 * 1024 * 1024):
+    """优先读取车机自带的 event thumb.png (归档优先, 其次直读车机 U 盘镜像), 返回 (bytes, content_type)。"""
+    if cat not in CATS or not name or safe_name(name) != name or name in (".", ".."):
+        return None, None
+    fp = safe_archive_path(os.path.join(ARCHIVE, cat, name, "thumb.png"))
+    if fp:
+        try:
+            sz = os.path.getsize(fp)
+            if 0 < sz <= max_bytes:
+                with open(fp, "rb") as f:
+                    data = f.read(max_bytes + 1)
+                ct, _ext = _sniff_image_type(data)
+                if ct and len(data) == sz:
+                    return data, ct
+        except OSError:
+            pass
+    if cat in image_media.CATS:
+        thumb_fn = getattr(IMAGE_INDEX, "get_event_thumb", None)
+        data = thumb_fn(cat, name, max_bytes=max_bytes) if callable(thumb_fn) else None
+        ct, _ext = _sniff_image_type(data)
+        if ct:
+            return data, ct
+    return None, None
 
 
 def _trigger_frame(cat, name):
     """触发摄像头那一帧的封面图; 返回 (jpg 路径, meta)"""
-    fp, off, meta = _pick_clip(cat, name)
+    fp, off, meta = _pick_clip(cat, name, allow_image=True)
     if not fp:
         return None, meta
     return thumb_file(fp, off), meta
+
+
+def _event_trigger_image(cat, name):
+    """获取事件触发封面图: 优先直读车机自带 thumb.png (秒级、零抽帧), 缺失时回落 ffmpeg 抽触发镜头帧。"""
+    data, ct = _event_thumb_png(cat, name)
+    if data and ct:
+        return data, ct
+    jpg, _meta = _trigger_frame(cat, name)
+    if jpg:
+        try:
+            with open(jpg, "rb") as f:
+                data = f.read(2 * 1024 * 1024 + 1)
+            ct, _ext = _sniff_image_type(data)
+            if ct:
+                return data, ct
+        except OSError:
+            pass
+    return None, None
 
 
 def _post_json(url, payload, timeout=12, headers=None):
@@ -12622,14 +12684,14 @@ def _feishu_token(conf):
     return _TOK["v"]
 
 
-def _feishu_upload(conf, jpg):
-    """上传封面图, 返回 image_key (失败抛异常)"""
-    with open(jpg, "rb") as f:
-        data = f.read()
-    bd = "----tsf%s" % hashlib.md5(("%s%.6f" % (jpg, time.time())).encode()).hexdigest()
+def _feishu_upload_bytes(conf, data, content_type="image/jpeg"):
+    """上传封面图字节 (JPEG/PNG), 返回 image_key (失败抛异常)"""
+    ext = "png" if content_type == "image/png" else "jpg"
+    ct = "image/png" if ext == "png" else "image/jpeg"
+    bd = "----tsf%s" % hashlib.md5(("%d%.6f" % (len(data), time.time())).encode()).hexdigest()
     pre = ("--%s\r\nContent-Disposition: form-data; name=\"image_type\"\r\n\r\nmessage\r\n"
-           "--%s\r\nContent-Disposition: form-data; name=\"image\"; filename=\"cover.jpg\"\r\n"
-           "Content-Type: image/jpeg\r\n\r\n" % (bd, bd)).encode()
+           "--%s\r\nContent-Disposition: form-data; name=\"image\"; filename=\"cover.%s\"\r\n"
+           "Content-Type: %s\r\n\r\n" % (bd, bd, ext, ct)).encode()
     body = pre + data + ("\r\n--%s--\r\n" % bd).encode()
     raw = _http_post(FEISHU_API + "/im/v1/images", body, {
         "Authorization": "Bearer " + _feishu_token(conf),
@@ -12640,6 +12702,14 @@ def _feishu_upload(conf, jpg):
     if j.get("code") != 0 or not key:
         raise RuntimeError("上传封面失败: %s" % (j.get("msg") or j))
     return key
+
+
+def _feishu_upload(conf, jpg):
+    """上传封面图文件, 返回 image_key (失败抛异常)"""
+    with open(jpg, "rb") as f:
+        data = f.read()
+    ct, _ext = _sniff_image_type(data)
+    return _feishu_upload_bytes(conf, data, ct or "image/jpeg")
 
 
 VID_Q = {"720p": (720, 1500), "480p": (480, 800), "360p": (360, 500)}   # 输出高度, 目标码率 kbps
@@ -13330,7 +13400,64 @@ def _feishu_send_media(conf, file_key, image_key=""):
     return True
 
 
-def _notify_event_info(conf, cat, name, test=False, meta_override=None, cam_count=None):
+NOTIFY_THUMB_TTL = 24 * 3600
+_NOTIFY_THUMB_WAIT_RETRIES = 2
+_NOTIFY_THUMB_WAIT_INTERVAL = 0.8
+
+
+def _notify_thumb_secret(conf=None):
+    c = conf if isinstance(conf, dict) else notify_conf()
+    parts = [
+        str(AUTH_SECRET or ""),
+        "notify-thumb-v1",
+        str(c.get("bark_url") or ""),
+        str(c.get("pushplus_token") or ""),
+        str(c.get("app_secret") or ""),
+    ]
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+
+
+def _notify_thumb_sig(cat, name, exp, conf=None):
+    raw = "%s/%s/%d" % (cat, name, int(exp))
+    return hmac.new(_notify_thumb_secret(conf).encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+
+
+def _notify_thumb_sig_ok(cat, name, exp_raw, sig, conf=None):
+    if cat not in CATS or not name or safe_name(name) != name or name in (".", ".."):
+        return False
+    try:
+        exp = int(exp_raw)
+    except (TypeError, ValueError):
+        return False
+    if exp < int(time.time()):
+        return False
+    expected = _notify_thumb_sig(cat, name, exp, conf=conf)
+    return hmac.compare_digest(str(sig or ""), expected)
+
+
+def _notify_thumb_url(conf, cat, name, has_thumb=None):
+    """生成带短期 HMAC 签名的触发缩略图地址，供 Bark (WireGuard/局域网) 等免 Cookie 拉取单张封面。"""
+    base_url = (conf.get("public_url") or "").strip().rstrip("/")
+    if not base_url or not name or cat not in CATS or safe_name(name) != name or name in (".", ".."):
+        return ""
+    if has_thumb is True:
+        fname = "trigger.png"
+    else:
+        arc_dir = os.path.join(ARCHIVE, cat, name)
+        if os.path.isfile(os.path.join(arc_dir, "thumb.png")):
+            fname = "trigger.png"
+        elif os.path.isdir(arc_dir) and _ev_files(arc_dir):
+            fname = "trigger.jpg"
+        else:
+            fname = "trigger.png"
+    exp = int(time.time()) + NOTIFY_THUMB_TTL
+    sig = _notify_thumb_sig(cat, name, exp, conf=conf)
+    return "%s/api/notify/thumb/%s/%s/%s?exp=%d&sig=%s" % (
+        base_url, urllib.parse.quote(cat), urllib.parse.quote(name), fname, exp, sig,
+    )
+
+
+def _notify_event_info(conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
     """提取告警事件通用元数据，供飞书卡片、PushPlus 微信卡片与 Bark 通知复用"""
     d = os.path.join(ARCHIVE, cat, name) if name else ""
     meta = dict(meta_override) if isinstance(meta_override, dict) else {}
@@ -13357,28 +13484,19 @@ def _notify_event_info(conf, cat, name, test=False, meta_override=None, cam_coun
     except Exception:
         pass
     loc = " ".join(x for x in (meta.get("city") or "", meta.get("street") or "") if x).strip() or "位置未知"
-    nclip = cam_count
-    if nclip is None:
-        if d and os.path.isdir(d):
-            nclip = len(_ev_files(d))
-        elif name and cat in image_media.CATS:
-            nclip = len(IMAGE_INDEX.get_event_files(cat, name) or {})
-        else:
-            nclip = 0
     title = ("🧪 [测试] " if test else "🚨 ") + cat_name + (" · " + cam if cam else "")
     fields = [("时间", when), ("位置", loc), ("触发原因", detail)]
     if cam:
         fields.append(("触发镜头", "%s (#%s)" % (cam, cam_id)))
-    if nclip > 0:
-        fields.append(("片段", "%d 路画面" % nclip))
     base_url = (conf.get("public_url") or "").strip().rstrip("/")
     ev_url = ""
     if base_url:
         ev_url = ("%s/?ev=%s/%s" % (base_url, urllib.parse.quote(cat), urllib.parse.quote(name))) if name else base_url
+    img_url = _notify_thumb_url(conf, cat, name, has_thumb=has_thumb)
     return {
         "cat_name": cat_name, "color": color, "detail": detail, "cam": cam, "cam_id": cam_id,
-        "when": when, "loc": loc, "nclip": nclip, "title": title, "fields": fields,
-        "ev_url": ev_url,
+        "when": when, "loc": loc, "title": title, "fields": fields,
+        "ev_url": ev_url, "img_url": img_url,
     }
 
 
@@ -13414,9 +13532,9 @@ def _feishu_active(conf):
     return bool(conf.get("feishu_enabled") and (_dm_ready(conf) or str(conf.get("webhook") or "").strip()))
 
 
-def _pushplus_payload(conf, cat, name, test=False, meta_override=None, cam_count=None):
+def _pushplus_payload(conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
     """构造 PushPlus 微信公众号 HTML 告警卡片 (含清晰标题 + 信息表 + F50 回看链接)"""
-    info = _notify_event_info(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
+    info = _notify_event_info(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
     accent = {"red": "#dc2626", "orange": "#d97706", "blue": "#087fa1", "grey": "#475569"}.get(info["color"], "#087fa1")
     # 免费实名版微信模板消息卡片优先展示 title, 把触发原因直接放进 title 一眼可见
     title = info["title"]
@@ -13429,6 +13547,14 @@ def _pushplus_payload(conf, cat, name, test=False, meta_override=None, cam_count
             "<td style=\"padding:7px 10px 7px 0;color:#64748b;font-size:13px;white-space:nowrap;vertical-align:top;\">%s</td>"
             "<td style=\"padding:7px 0;color:#0f172a;font-size:14px;font-weight:600;word-break:break-word;\">%s</td>"
             "</tr>" % (html.escape(str(k)), html.escape(str(v)))
+        )
+    img_block = ""
+    if info["img_url"].lower().startswith("https://"):
+        safe_img = html.escape(info["img_url"], quote=True)
+        img_block = (
+            "<div style=\"margin-bottom:10px;\">"
+            "<img src=\"%s\" alt=\"触发画面\" style=\"display:block;width:100%%;border-radius:8px;background:#0f172a;\">"
+            "</div>" % safe_img
         )
     link_block = ""
     if info["ev_url"]:
@@ -13447,9 +13573,9 @@ def _pushplus_payload(conf, cat, name, test=False, meta_override=None, cam_count
         "<div style=\"font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Segoe UI',sans-serif;max-width:520px;margin:0 auto;padding:4px 2px;\">"
         "<div style=\"background:%s;color:#ffffff;padding:12px 14px;border-radius:10px 10px 0 0;font-size:16px;font-weight:700;\">%s</div>"
         "<div style=\"background:#ffffff;border:1px solid #e2e8f0;border-top:0;border-radius:0 0 10px 10px;padding:12px 14px;\">"
-        "<table style=\"width:100%%;border-collapse:collapse;\">%s</table>"
+        "%s<table style=\"width:100%%;border-collapse:collapse;\">%s</table>"
         "%s%s"
-        "</div></div>" % (accent, html.escape(info["title"]), "".join(rows_html), link_block, foot)
+        "</div></div>" % (accent, html.escape(info["title"]), img_block, "".join(rows_html), link_block, foot)
     )
     payload = {
         "token": str(conf.get("pushplus_token") or "").strip(),
@@ -13464,12 +13590,12 @@ def _pushplus_payload(conf, cat, name, test=False, meta_override=None, cam_count
     return payload
 
 
-def _pushplus_send(conf, cat, name, test=False, meta_override=None, cam_count=None):
+def _pushplus_send(conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
     """发送一条 PushPlus 微信公众号告警消息; 返回 (成功?, 提示)"""
     token = str(conf.get("pushplus_token") or "").strip()
     if not token:
         return False, "微信 (PushPlus) 未配置: 请先填写 Token"
-    payload = _pushplus_payload(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
+    payload = _pushplus_payload(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
     try:
         j = _post_json(PUSHPLUS_API, payload, timeout=20)
         code = j.get("code")
@@ -13524,9 +13650,9 @@ def _bark_ready(conf):
     return bool(conf.get("bark_enabled") and _bark_targets(conf.get("bark_url")))
 
 
-def _bark_payload(conf, cat, name, test=False, meta_override=None, cam_count=None):
+def _bark_payload(conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
     """构造 Bark (iOS) POST JSON 推送载荷"""
-    info = _notify_event_info(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
+    info = _notify_event_info(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
     level = str(conf.get("bark_level") or "timeSensitive").strip()
     if level not in BARK_LEVELS:
         level = "timeSensitive"
@@ -13534,8 +13660,6 @@ def _bark_payload(conf, cat, name, test=False, meta_override=None, cam_count=Non
         level = "critical" if info["color"] in ("red", "orange") else "timeSensitive"
     group = str(conf.get("bark_group") or "").strip() or "哨兵监控"
     lines = ["%s · %s" % (info["when"], info["loc"])]
-    if info["nclip"] > 0:
-        lines.append("已录 %d 路画面" % info["nclip"])
     if info["ev_url"]:
         lines.append("轻点通知打开 F50 查看录像")
     if test:
@@ -13551,15 +13675,17 @@ def _bark_payload(conf, cat, name, test=False, meta_override=None, cam_count=Non
         payload["subtitle"] = info["detail"]
     if info["ev_url"]:
         payload["url"] = info["ev_url"]
+    if info["img_url"]:
+        payload["image"] = info["img_url"]
     return payload
 
 
-def _bark_send(conf, cat, name, test=False, meta_override=None, cam_count=None):
+def _bark_send(conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
     """发送一条 Bark (iOS) 告警通知; 返回 (成功?, 提示)"""
     targets = _bark_targets(conf.get("bark_url"))
     if not targets:
         return False, "Bark 未配置: 请先填写推送地址或 Device Key"
-    payload = _bark_payload(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
+    payload = _bark_payload(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
     ok_cnt = 0
     errs = []
     for target in targets:
@@ -13591,9 +13717,9 @@ def _feishu_push_one(conf, cat, name, test=False):
     warn = ""
     if conf.get("app_id") and conf.get("app_secret"):
         try:
-            jpg, _m = _trigger_frame(cat, name)
-            if jpg:
-                img_key = _feishu_upload(conf, jpg)
+            img_data, img_ct = _event_trigger_image(cat, name)
+            if img_data and img_ct:
+                img_key = _feishu_upload_bytes(conf, img_data, img_ct)
             else:
                 warn = " (没抽到封面帧)"
         except Exception as ex:
@@ -13670,13 +13796,13 @@ def _feishu_send_dm(conf, card):
 NOTIFY_POLL_SECONDS = 5
 
 
-def notify_push(cat, name, test=False, channel=None, meta_override=None, cam_count=None):
+def notify_push(cat, name, test=False, channel=None, meta_override=None, cam_count=None, has_thumb=None):
     """推送一条告警到已启用通道 (微信 PushPlus / Bark / 飞书); channel 可指定单通道测试"""
     conf = notify_conf()
     if channel == "pushplus":
-        return _pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
+        return _pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
     if channel == "bark":
-        return _bark_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
+        return _bark_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
     if channel == "feishu":
         return _feishu_push_one(conf, cat, name, test=test)
     do_pp = _pushplus_ready(conf)
@@ -13686,9 +13812,9 @@ def notify_push(cat, name, test=False, channel=None, meta_override=None, cam_cou
         return False, "未配置可用推送通道: 请先开启并配置微信 (PushPlus)、Bark 或飞书"
     results = []
     if do_pp:
-        results.append(_pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count))
+        results.append(_pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
     if do_bark:
-        results.append(_bark_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count))
+        results.append(_bark_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
     if do_fs:
         results.append(_feishu_push_one(conf, cat, name, test=test))
     if len(results) == 1:
@@ -13752,6 +13878,7 @@ def notify_scan():
                     cat, name,
                     meta_override=ev_info.get("meta"),
                     cam_count=ev_info.get("video_count") or 0,
+                    has_thumb=ev_info.get("has_thumb"),
                 )
                 st["last"] = {"at": int(time.time()), "ok": ok, "msg": msg, "ev": key}
                 if ok:
@@ -16653,6 +16780,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/internal/img":
             self._serve_internal_img(head_only=True)
             return
+        if path.startswith("/api/notify/thumb/"):
+            self._serve_notify_thumb(path, head_only=True)
+            return
         if not self._gate():
             return
         if self._viewer_text(path):
@@ -16738,6 +16868,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
             self.end_headers()
             self.wfile.write(body)
+            return
+        if path.startswith("/api/notify/thumb/"):
+            self._serve_notify_thumb(path, head_only=False)
             return
         if not self._gate():
             return
@@ -17248,6 +17381,51 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             _live_ready_slots.release()
 
+    def _serve_notify_thumb(self, path, head_only=False):
+        """推送封面短期签名直出接口: 供 Bark (iOS NotificationServiceExtension) 经 WireGuard/局域网免 Cookie 拉取单张触发缩略图。"""
+        def _err(code, body):
+            self.send_response(code)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(body)
+
+        m = re.match(r"^/api/notify/thumb/(SentryClips|SavedClips|DriveClips|RecentClips)/([^/]+)/trigger\.(png|jpg)$", path)
+        if not m:
+            _err(404, b"not found")
+            return
+        cat, name = m.group(1), m.group(2)
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        exp_raw = q.get("exp", [""])[0]
+        sig = q.get("sig", [""])[0]
+        if not _notify_thumb_sig_ok(cat, name, exp_raw, sig):
+            _err(403, b"forbidden")
+            return
+        data, ct = _event_trigger_image(cat, name)
+        if not data and cat in ("SentryClips", "SavedClips"):
+            ev_ts = _ev_ts(name)
+            if ev_ts and 0 <= time.time() - ev_ts <= 90:
+                for _ in range(_NOTIFY_THUMB_WAIT_RETRIES):
+                    time.sleep(_NOTIFY_THUMB_WAIT_INTERVAL)
+                    data, ct = _event_trigger_image(cat, name)
+                    if data:
+                        break
+        if not data or not ct:
+            _err(404, b"no thumb")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ct)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.end_headers()
+        if not head_only:
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
     def _serve_thumb(self, path):
         """列表缩略图: 用 ffmpeg 抽指定秒数一帧 (?t=秒, 默认 1), 结果按 (路径/镜像标识+大小+mtime+t) 哈希缓存在 eMMC"""
         parts = path[len("/thumb/"):].split("/")
@@ -17469,6 +17647,7 @@ class Handler(BaseHTTPRequestHandler):
             cat, name = "SentryClips", ""
             meta_override = None
             cam_count = None
+            has_thumb = None
             usb_metas = IMAGE_INDEX.scan_event_metas(("SentryClips",))
             if usb_metas:
                 usb_cands = sorted(e for e in (usb_metas.get("SentryClips") or {})
@@ -17477,6 +17656,7 @@ class Handler(BaseHTTPRequestHandler):
                     name = usb_cands[-1]
                     meta_override = usb_metas["SentryClips"][name].get("meta")
                     cam_count = usb_metas["SentryClips"][name].get("video_count") or 0
+                    has_thumb = usb_metas["SentryClips"][name].get("has_thumb")
             if not name:
                 try:
                     base = os.path.join(ARCHIVE, "SentryClips")
@@ -17499,7 +17679,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self._json({"ok": False, "msg": "归档里还没有哨兵事件, 无法生成测试卡片"}, 400)
                     return
-            ok, msg = notify_push(cat, name, test=True, channel=channel, meta_override=meta_override, cam_count=cam_count)
+            ok, msg = notify_push(cat, name, test=True, channel=channel, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
             self._json({"ok": ok, "msg": msg})
             return
         if urllib.parse.urlsplit(self.path).path == "/api/push/upload":

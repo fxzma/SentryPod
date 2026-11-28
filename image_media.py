@@ -534,6 +534,7 @@ class ImageIndex:
                             vids = {}
                             meta = {}
                             meta_entry = None
+                            thumb_entry = None
                             for name, f_dir, first, size, vdl, mtime, nfc, valid in scanner.list_dir(ev_cl, ev_sz, ev_nfc):
                                 if f_dir or not valid or size <= 0:
                                     continue
@@ -559,6 +560,13 @@ class ImageIndex:
                                             cached_meta = {}
                                         meta_cache[mkey] = cached_meta
                                     meta = cached_meta
+                                elif low == "thumb.png" and size <= 2 * 1024 * 1024 and vdl >= size:
+                                    extents = scanner.extents_for(first, size, nfc)
+                                    if extents:
+                                        thumb_entry = ImageEntry(
+                                            cat, ev_name, name, img_path, fst.st_ino, vol_id,
+                                            size, vdl, mtime, first, nfc, extents,
+                                        )
                                 elif low.endswith(".mp4") and vdl >= size:
                                     extents = scanner.extents_for(first, size, nfc)
                                     if not extents:
@@ -578,7 +586,10 @@ class ImageIndex:
                                         size, vdl, mtime, first, nfc, extents, duration=cached[1],
                                     )
                             if vids:
-                                cat_map[ev_name] = {"videos": vids, "meta": meta, "meta_entry": meta_entry}
+                                cat_map[ev_name] = {
+                                    "videos": vids, "meta": meta,
+                                    "meta_entry": meta_entry, "thumb_entry": thumb_entry,
+                                }
         except (OSError, ValueError):
             with self._lock:
                 self._clear_locked()
@@ -619,11 +630,13 @@ class ImageIndex:
                     "videos": dict(item["videos"]),
                     "meta": dict(item["meta"]),
                     "meta_entry": item.get("meta_entry"),
+                    "thumb_entry": item.get("thumb_entry"),
                 }}
             return {k: {
                 "videos": dict(v["videos"]),
                 "meta": dict(v["meta"]),
                 "meta_entry": v.get("meta_entry"),
+                "thumb_entry": v.get("thumb_entry"),
             } for k, v in cmap.items()}
 
     def get_event_files(self, cat, event):
@@ -637,6 +650,62 @@ class ImageIndex:
     def get_event_meta_entry(self, cat, event):
         info = self.list_category(cat, event=event).get(event)
         return info.get("meta_entry") if info else None
+
+    def get_event_thumb(self, cat, event, max_bytes=2 * 1024 * 1024):
+        """Read Tesla's event thumb.png directly from the USB exFAT image (even before MP4s finish)."""
+        if cat not in CATS or cat == "RecentClips" or not event:
+            return None
+        if self._busy_fn() or self._mounted_fn():
+            return None
+        with self._lock:
+            item = (self._cats.get(cat) or {}).get(event)
+            entry = item.get("thumb_entry") if item else None
+        if isinstance(entry, ImageEntry) and 0 < entry.size <= max_bytes and self.verify_entry(entry):
+            try:
+                with ImageStream(entry) as src:
+                    data = src.read(max_bytes + 1)
+                if data and len(data) == entry.size:
+                    return data
+            except OSError:
+                pass
+        img_path = self._img_path_fn()
+        if not img_path or not os.path.isfile(img_path):
+            return None
+        fd = -1
+        try:
+            fd = os.open(img_path, os.O_RDONLY | O_BINARY)
+            volume = exfat_volume.detect_volume(fd)
+            scanner = _ExFatScanner(fd, volume)
+            root = scanner.list_dir(scanner.root_cl)
+            cam = scanner.find(root, "TeslaCam")
+            if not cam or not cam[1]:
+                return None
+            cat_list = scanner.list_dir(cam[2], cam[3], cam[6])
+            cdir = scanner.find(cat_list, cat)
+            if not cdir or not cdir[1]:
+                return None
+            ev_list = scanner.list_dir(cdir[2], cdir[3], cdir[6])
+            edir = scanner.find(ev_list, event)
+            if not edir or not edir[1]:
+                return None
+            for fname, f_dir, first, size, vdl, _mtime, nfc, valid in scanner.list_dir(edir[2], edir[3], edir[6]):
+                if f_dir or not valid or size <= 0 or size > max_bytes or vdl < size:
+                    continue
+                if fname.lower() == "thumb.png":
+                    extents = scanner.extents_for(first, size, nfc)
+                    if not extents:
+                        return None
+                    data = _read_extents(fd, extents, size, 0, size)
+                    return data if len(data) == size else None
+            return None
+        except (OSError, ValueError):
+            return None
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
     def scan_event_metas(self, cats=("SentryClips", "SavedClips")):
         """Lightweight read-only scan of TeslaCam/<cat>/<event>/event.json directly from USB image.
@@ -677,6 +746,7 @@ class ImageIndex:
                     meta_mtime = 0
                     newest_mtime = ev_mtime or 0
                     video_count = 0
+                    has_thumb = False
                     for fname, f_dir, first, size, vdl, mtime, nfc, valid in scanner.list_dir(ev_cl, ev_sz, ev_nfc):
                         if f_dir or not valid or size <= 0:
                             continue
@@ -701,6 +771,8 @@ class ImageIndex:
                             if cached_meta:
                                 new_meta_cache[mkey] = cached_meta
                                 meta = cached_meta
+                        elif low == "thumb.png" and size <= 2 * 1024 * 1024 and vdl >= size:
+                            has_thumb = True
                         elif low.endswith(".mp4") and vdl >= size:
                             video_count += 1
                     if meta:
@@ -709,6 +781,7 @@ class ImageIndex:
                             "mtime": meta_mtime or newest_mtime,
                             "newest_mtime": newest_mtime,
                             "video_count": video_count,
+                            "has_thumb": has_thumb,
                         }
             if new_meta_cache:
                 with self._lock:

@@ -94,6 +94,18 @@ class PushPlusNotifyTest(unittest.TestCase):
         self.assertIn('href="http://10.10.1.240:8080/?ev=SentryClips/2026-11-27_09-00-00" target="_blank"', payload["content"])
         self.assertIn("打开 F50 查看完整录像", payload["content"])
         self.assertIn("WireGuard", payload["content"])
+        self.assertNotIn("<img ", payload["content"])
+        self.assertNotIn("路画面", payload["content"])
+        self.assertNotIn("片段", payload["content"])
+        card_json = json.dumps(SV._feishu_card(conf, "SentryClips", "2026-11-27_09-00-00"), ensure_ascii=False)
+        self.assertNotIn("路画面", card_json)
+        self.assertNotIn("片段", card_json)
+
+        # HTTPS public_url embeds signed trigger image in PushPlus HTML card
+        conf_https = SV.notify_save({"public_url": "https://car.example.com/"})
+        payload_https = SV._pushplus_payload(conf_https, "SentryClips", "2026-11-27_09-00-00")
+        self.assertIn('<img src="https://car.example.com/api/notify/thumb/SentryClips/2026-11-27_09-00-00/trigger.jpg?', payload_https["content"])
+        SV.notify_save({"public_url": "http://10.10.1.240:8080/"})
 
         # Empty topic is omitted from payload for 1-to-1 delivery
         conf2 = SV.notify_save({"pushplus_topic": ""})
@@ -314,16 +326,30 @@ class PushPlusNotifyTest(unittest.TestCase):
         self.assertEqual(payload_hi["subtitle"], "门把手被拉动")
         self.assertIn("西安 <测试> 科技路", payload_hi["body"])
         self.assertIn("测试推送", payload_hi["body"])
+        self.assertNotIn("已录", payload_hi["body"])
+        self.assertNotIn("路画面", payload_hi["body"])
+        self.assertIn("image", payload_hi)
+        self.assertTrue(payload_hi["image"].startswith(
+            "http://10.10.1.240:8080/api/notify/thumb/SentryClips/2026-11-27_09-00-00/trigger.jpg?exp="
+        ))
 
-        # Routine motion event stays timeSensitive in auto mode
+        # Synthetic test push with empty event name omits image URL
+        payload_empty = SV._bark_payload(conf, "SentryClips", "", test=True, meta_override={"reason": "sentry_aware_handle", "camera": 6})
+        self.assertNotIn("image", payload_empty)
+
+        # Routine motion event stays timeSensitive in auto mode; has_thumb=True picks .png extension
         payload_lo = SV._bark_payload(
             conf, "SentryClips", "2026-11-27_09-00-00",
             meta_override={"reason": "sentry_aware_object_detection", "camera": 0, "city": "示例市"},
             cam_count=0,
+            has_thumb=True,
         )
         self.assertEqual(payload_lo["level"], "timeSensitive")
         self.assertEqual(payload_lo["subtitle"], "侦测到物体移动")
         self.assertNotIn("0 路画面", payload_lo["body"])
+        self.assertTrue(payload_lo["image"].startswith(
+            "http://10.10.1.240:8080/api/notify/thumb/SentryClips/2026-11-27_09-00-00/trigger.png?exp="
+        ))
 
         # Explicit custom group & passive level
         conf2 = SV.notify_save({"bark_group": "ModelY哨兵", "bark_level": "passive"})
@@ -428,6 +454,94 @@ class PushPlusNotifyTest(unittest.TestCase):
             "ntTest('bark')",
         ):
             self.assertIn(token, SV.HTML)
+
+    def test_signed_notify_thumb_endpoint_serves_image_with_auth_on_and_rejects_bad_sigs(self):
+        import http.client
+        import threading
+        import urllib.parse
+        from http.server import ThreadingHTTPServer
+
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40
+        jpg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 40
+        ev_dir = self.archive / "SentryClips" / "2026-11-27_09-00-00"
+        (ev_dir / "thumb.png").write_bytes(png_bytes)
+
+        conf = SV.notify_save({
+            "enabled": True,
+            "bark_enabled": True,
+            "bark_url": "https://api.day.app/BarkThumbKey123",
+            "public_url": "http://10.10.1.240:8080",
+        })
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), SV.Handler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+
+        def fetch(method, path):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request(method, path)
+                resp = conn.getresponse()
+                return resp.status, dict(resp.getheaders()), resp.read()
+            finally:
+                conn.close()
+
+        with mock.patch.object(SV, "AUTH_ON", True), \
+                mock.patch.object(SV, "AUTH_SECRET", "strong-test-secret"):
+            payload = SV._bark_payload(conf, "SentryClips", "2026-11-27_09-00-00")
+            img_url = payload["image"]
+            u = urllib.parse.urlsplit(img_url)
+            valid_path = u.path + "?" + u.query
+            self.assertTrue(u.path.endswith("/trigger.png"))
+
+            # 1. Valid signed URL bypasses login gate and returns archive thumb.png
+            st, hdrs, body = fetch("GET", valid_path)
+            self.assertEqual(st, 200)
+            self.assertEqual(hdrs.get("Content-Type"), "image/png")
+            self.assertEqual(body, png_bytes)
+
+            # 2. HEAD works without returning a body
+            st_h, hdrs_h, body_h = fetch("HEAD", valid_path)
+            self.assertEqual(st_h, 200)
+            self.assertEqual(hdrs_h.get("Content-Length"), str(len(png_bytes)))
+            self.assertEqual(body_h, b"")
+
+            # 3. Missing / tampered / expired / cross-event signatures are rejected with 403
+            self.assertEqual(fetch("GET", u.path)[0], 403)
+            self.assertEqual(fetch("GET", u.path + "?exp=9999999999&sig=deadbeef")[0], 403)
+            old_exp = int(SV.time.time()) - 10
+            old_sig = SV._notify_thumb_sig("SentryClips", "2026-11-27_09-00-00", old_exp, conf=conf)
+            self.assertEqual(fetch("GET", f"{u.path}?exp={old_exp}&sig={old_sig}")[0], 403)
+            other_path = f"/api/notify/thumb/SentryClips/2026-11-28_10-00-00/trigger.png?{u.query}"
+            self.assertEqual(fetch("GET", other_path)[0], 403)
+            self.assertEqual(fetch("HEAD", u.path)[0], 403)
+
+            # 4. USB-direct thumb.png works when event is NOT in archive
+            usb_ev = "2026-11-28_12-00-00"
+            usb_png = b"\x89PNG\r\n\x1a\n" + b"\x01" * 32
+            usb_payload = SV._bark_payload(conf, "SentryClips", usb_ev, has_thumb=True)
+            uu = urllib.parse.urlsplit(usb_payload["image"])
+            with mock.patch.object(SV.IMAGE_INDEX, "get_event_thumb", return_value=usb_png):
+                st_u, hdrs_u, body_u = fetch("GET", uu.path + "?" + uu.query)
+            self.assertEqual(st_u, 200)
+            self.assertEqual(hdrs_u.get("Content-Type"), "image/png")
+            self.assertEqual(body_u, usb_png)
+
+            # 5. Falls back to ffmpeg trigger frame JPEG when thumb.png is absent
+            (ev_dir / "thumb.png").unlink()
+            fake_jpg = self.base / "frame.jpg"
+            fake_jpg.write_bytes(jpg_bytes)
+            with mock.patch.object(SV.IMAGE_INDEX, "get_event_thumb", return_value=None), \
+                    mock.patch.object(SV, "_trigger_frame", return_value=(str(fake_jpg), {})):
+                st_j, hdrs_j, body_j = fetch("GET", valid_path)
+            self.assertEqual(st_j, 200)
+            self.assertEqual(hdrs_j.get("Content-Type"), "image/jpeg")
+            self.assertEqual(body_j, jpg_bytes)
+
+            # 6. Normal /thumb/ endpoint remains protected by login gate
+            self.assertIn(fetch("GET", "/thumb/SentryClips/2026-11-27_09-00-00/2026-11-27_09-00-00-front.mp4")[0], (302, 401))
 
 
 if __name__ == "__main__":

@@ -708,6 +708,39 @@ class ImageMediaTest(unittest.TestCase):
         self.assertFalse((self.archive / "SentryClips").exists())
         self.assertFalse((self.archive / "RecentClips").exists())
 
+    def test_scan_event_metas_and_get_event_thumb_before_mp4_ready(self):
+        thumb_png = b"\x89PNG\r\n\x1a\n" + b"TESLA_THUMB_DATA" * 8
+        meta_bytes = json.dumps({
+            "timestamp": "2026-11-28T15:30:00",
+            "city": "西安",
+            "reason": "sentry_aware_handle",
+            "camera": 5,
+        }).encode("utf-8")
+        ev = "2026-11-28_15-30-00"
+        b = ExFatBuilder(serial=0x26025099)
+        m_cl, m_nfc = b.write_file_data(meta_bytes, fragmented=False)
+        t_cl, t_nfc = b.write_file_data(thumb_png, fragmented=True)
+        ev_cl, ev_sz, ev_nfc = b.write_dir([
+            ("event.json", m_cl, len(meta_bytes), False, m_nfc, len(meta_bytes), encode_dos_time()),
+            ("thumb.png", t_cl, len(thumb_png), False, t_nfc, len(thumb_png), encode_dos_time()),
+        ])
+        s_cl, s_sz, s_nfc = b.write_dir([
+            (ev, ev_cl, ev_sz, True, ev_nfc, ev_sz, encode_dos_time()),
+        ])
+        c_cl, c_sz, c_nfc = b.write_dir([
+            ("SentryClips", s_cl, s_sz, True, s_nfc, s_sz, encode_dos_time()),
+        ])
+        self.img_path.write_bytes(b.finalize([
+            ("TeslaCam", c_cl, c_sz, True, c_nfc, c_sz, encode_dos_time()),
+        ], layout="mbr"))
+
+        idx = self.viewer.image_media.ImageIndex(lambda: str(self.img_path))
+        metas = idx.scan_event_metas(("SentryClips",))
+        self.assertIn(ev, metas["SentryClips"])
+        self.assertTrue(metas["SentryClips"][ev]["has_thumb"])
+        self.assertEqual(metas["SentryClips"][ev]["video_count"], 0)
+        self.assertEqual(idx.get_event_thumb("SentryClips", ev), thumb_png)
+
     def test_ota_sidecar_installs_missing_image_media(self):
         app = self.root / "app"
         app.mkdir()
