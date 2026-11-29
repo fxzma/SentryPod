@@ -588,6 +588,72 @@ class PushPlusNotifyTest(unittest.TestCase):
         self.assertIn(f"scale=min(iw\\,{SV.NOTIFY_THUMB_MAX_W}):-2", captured[1])
         self.assertIn(str(SV.NOTIFY_THUMB_QUALITY), captured[1])
 
+    def test_bark_icon_follows_brand_logo_and_serves_without_auth(self):
+        import http.client
+        import threading
+        import urllib.parse
+        from http.server import ThreadingHTTPServer
+
+        logo_png = b"\x89PNG\r\n\x1a\n" + b"\x42" * 48
+        brand_dir = self.base / "brand"
+        brand_dir.mkdir(parents=True, exist_ok=True)
+        (brand_dir / "logo.png").write_bytes(logo_png)
+
+        conf = SV.notify_save({
+            "enabled": True,
+            "bark_enabled": True,
+            "bark_url": "https://api.day.app/BarkIconKey123",
+            "public_url": "http://10.10.1.240:8080/",
+        })
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), SV.Handler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        def fetch(method, path):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request(method, path)
+                resp = conn.getresponse()
+                return resp.status, dict(resp.getheaders()), resp.read()
+            finally:
+                conn.close()
+
+        with mock.patch.object(SV, "SETTINGS_FILE", str(self.base / "settings.json")), \
+                mock.patch.object(SV, "BRAND_DIR", str(brand_dir)), \
+                mock.patch.object(SV, "AUTH_ON", True):
+            # Default icon without custom brand logo -> .jpg?v=d
+            p_def = SV._bark_payload(conf, "SentryClips", "2026-11-27_09-00-00", test=True)
+            self.assertEqual(p_def["icon"], "http://10.10.1.240:8080/api/brand/logo.jpg?v=d")
+            self.assertIn("打开 F50 查看录像", p_def["body"])
+
+            # Custom brand name + logo.png -> .png?v=<mtime> and brand name in body
+            SV.save_settings({"brand_name": "SentryPod", "brand_logo": "logo.png"})
+            p_custom = SV._bark_payload(conf, "SentryClips", "2026-11-27_09-00-00", test=True)
+            u = urllib.parse.urlsplit(p_custom["icon"])
+            self.assertEqual(u.path, "/api/brand/logo.png")
+            self.assertTrue(u.query.startswith("v="))
+            self.assertNotEqual(u.query, "v=d")
+            self.assertIn("打开 SentryPod 查看录像", p_custom["body"])
+            self.assertIn("来自 SentryPod 的测试推送", p_custom["body"])
+
+            # GET and HEAD work without login cookie when AUTH_ON=True
+            st_g, hdrs_g, body_g = fetch("GET", u.path + "?" + u.query)
+            self.assertEqual(st_g, 200)
+            self.assertEqual(hdrs_g.get("Content-Type"), "image/png")
+            self.assertEqual(body_g, logo_png)
+            st_h, hdrs_h, body_h = fetch("HEAD", u.path + "?" + u.query)
+            self.assertEqual(st_h, 200)
+            self.assertEqual(hdrs_h.get("Content-Type"), "image/png")
+            self.assertEqual(hdrs_h.get("Content-Length"), str(len(logo_png)))
+            self.assertEqual(body_h, b"")
+
+            # No public_url -> icon omitted
+            conf_no_url = dict(conf, public_url="")
+            self.assertNotIn("icon", SV._bark_payload(conf_no_url, "SentryClips", "2026-11-27_09-00-00"))
+
 
 if __name__ == "__main__":
     unittest.main()

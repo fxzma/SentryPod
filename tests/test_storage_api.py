@@ -116,6 +116,16 @@ class StorageIntegrationTest(unittest.TestCase):
         self.assertEqual((self.root / 'image').read_bytes(), b'image')
         self.assertEqual(self.viewer.storage_job()['state'], 'idle')
 
+    def test_storage_bar_uses_segmented_container_water_level_style(self):
+        html = self.viewer.HTML
+        self.assertIn('.storage-bar { display:flex; gap:4px;', html)
+        self.assertIn('.storage-bar > span > i.seg-used { position:absolute; left:0; top:0; bottom:0; height:100%;', html)
+        self.assertIn('实色 = 实际已用', html)
+        self.assertIn('浅色底槽 = 分配上限', html)
+        self.assertNotIn('色块底部深色条', html)
+        self.assertIn('seg.hidden = !visible;', html)
+        self.assertIn('seg.style.flexGrow = visible ? String(val) : \'0\';', html)
+
 
 if __name__ == '__main__':
     unittest.main()

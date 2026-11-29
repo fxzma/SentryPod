@@ -204,7 +204,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.49"
+APP_VERSION = "26.0.50"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2019,17 +2019,34 @@ body.settings-open { overflow:hidden; }
 .panel .hint { color:var(--muted); font-size:12px; line-height:1.6; }
 #storage-plan { background:var(--selected); border:1px solid var(--line); border-radius:10px; padding:16px 18px 14px; margin:12px 0 8px; transition:opacity .18s ease; }
 #storage-plan.is-invalid { opacity:.58; }
-.storage-bar { display:flex; height:24px; overflow:hidden; border-radius:6px; background:var(--panel2); border:1px solid var(--line); }
-.storage-bar > span { position:relative; flex-shrink:0; min-width:0; transition:width .18s ease-out; overflow:hidden; }
-.storage-bar > span > i.seg-used { position:absolute; left:0; bottom:0; height:6px; width:0; background:rgba(0,0,0,.32); pointer-events:none; transition:width .18s ease-out; }
-html[data-theme="dark"] .storage-bar > span > i.seg-used { background:rgba(255,255,255,.38); }
+.storage-bar { display:flex; gap:4px; height:22px; overflow:visible; border-radius:0; background:transparent; border:0; }
+.storage-bar > span { position:relative; flex:0 1 0; min-width:0; height:100%; border-radius:6px; overflow:hidden; transition:flex-grow .18s ease-out; box-sizing:border-box; }
+.storage-bar > span[hidden] { display:none; }
+.storage-bar > span > i.seg-used { position:absolute; left:0; top:0; bottom:0; height:100%; width:0; background:var(--seg-fill, currentColor); pointer-events:none; transition:width .18s ease-out; }
+.storage-bar > span.storage-usb-color { background:rgba(8,127,161,.16); box-shadow:inset 0 0 0 1px rgba(8,127,161,.28); --seg-fill:#087fa1; }
+.storage-bar > span.storage-drive-color { background:rgba(31,138,107,.16); box-shadow:inset 0 0 0 1px rgba(31,138,107,.28); --seg-fill:#1f8a6b; }
+.storage-bar > span.storage-archive-color { background:rgba(71,171,141,.18); box-shadow:inset 0 0 0 1px rgba(71,171,141,.32); --seg-fill:#47ab8d; }
+.storage-bar > span.storage-reserve-color { background:rgba(204,155,34,.28); box-shadow:inset 0 0 0 1px rgba(204,155,34,.42); }
+.storage-bar > span.storage-cache-color { background:rgba(128,140,156,.26); box-shadow:inset 0 0 0 1px rgba(128,140,156,.38); }
+.storage-bar > span.storage-free-color { background:transparent; border:1px dashed var(--muted2); opacity:.72; }
+html[data-theme="dark"] .storage-bar > span.storage-usb-color { background:rgba(56,189,248,.18); box-shadow:inset 0 0 0 1px rgba(56,189,248,.30); --seg-fill:#1ca3c9; }
+html[data-theme="dark"] .storage-bar > span.storage-drive-color { background:rgba(45,212,160,.18); box-shadow:inset 0 0 0 1px rgba(45,212,160,.30); --seg-fill:#29ab84; }
+html[data-theme="dark"] .storage-bar > span.storage-archive-color { background:rgba(94,212,178,.18); box-shadow:inset 0 0 0 1px rgba(94,212,178,.32); --seg-fill:#56c2a2; }
+html[data-theme="dark"] .storage-bar > span.storage-reserve-color { background:rgba(224,174,48,.26); box-shadow:inset 0 0 0 1px rgba(224,174,48,.42); }
+html[data-theme="dark"] .storage-bar > span.storage-cache-color { background:rgba(148,163,184,.24); box-shadow:inset 0 0 0 1px rgba(148,163,184,.36); }
 .storage-usb-color { background:#087fa1; }
 .storage-drive-color { background:#1f8a6b; }
-.storage-archive-color { background:#53b497; }
+.storage-archive-color { background:#47ab8d; }
 .storage-reserve-color { background:#cc9b22; }
 .storage-legend { display:flex; flex-wrap:wrap; gap:8px 18px; margin:10px 0 4px; font-size:12px; }
 .storage-legend output { margin-left:4px; font-weight:600; color:var(--text); }
-.storage-plan-note { font-size:11.5px; color:var(--muted); margin-top:4px; display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; }
+.storage-plan-note { font-size:11.5px; color:var(--muted); margin-top:6px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; }
+.storage-plan-key { display:inline-flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.storage-plan-key > span { display:inline-flex; align-items:center; gap:5px; }
+.storage-swatch-fill { width:10px; height:10px; border-radius:3px; background:#087fa1; display:inline-block; flex:none; }
+.storage-swatch-cap { width:10px; height:10px; border-radius:3px; background:rgba(8,127,161,.16); box-shadow:inset 0 0 0 1px rgba(8,127,161,.38); display:inline-block; flex:none; }
+html[data-theme="dark"] .storage-swatch-fill { background:#1ca3c9; }
+html[data-theme="dark"] .storage-swatch-cap { background:rgba(56,189,248,.18); box-shadow:inset 0 0 0 1px rgba(56,189,248,.40); }
 .storage-presets { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:0 0 16px; }
 .storage-preset-btn { display:flex; flex-direction:column; align-items:flex-start; gap:2px; padding:9px 11px; border-radius:8px; border:1px solid var(--line); background:var(--panel2); color:var(--text); cursor:pointer; text-align:left; transition:border-color .15s,background .15s; }
 .storage-preset-btn strong { font-size:13px; font-weight:600; line-height:1.25; }
@@ -2078,6 +2095,8 @@ html[data-theme="dark"] .storage-usb-chip.on { color:#57c4e5; border-color:#57c4
 .storage-usb-impact[data-tone="good"] { color:var(--accent-text); border-color:var(--accent); background:var(--selected); }
 .storage-usb-impact[data-tone="warn"] { color:var(--danger-text); border-color:var(--danger); }
 @media (max-width:600px) {
+  .storage-bar { gap:3px; height:20px; }
+  .storage-bar > span { border-radius:5px; }
   .storage-presets { grid-template-columns:1fr; gap:6px; }
   .storage-preset-btn { flex-direction:row; align-items:baseline; justify-content:space-between; padding:10px 12px; }
   .storage-row { grid-template-columns:minmax(0,1fr) 92px 36px; gap:6px; }
@@ -2951,7 +2970,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
         <div id="storage-cache-legend"><i class="storage-cache-color"></i>缓存预算<output data-storage-value="cache"></output></div>
         <div><i class="storage-free-color"></i>未分配<output data-storage-value="free"></output></div>
       </div>
-      <div class="storage-plan-note"><span>色块底部深色条 = 当前实际已用占比</span><span id="storage-budget-home"><span id="storage-budget" role="status"></span></span></div>
+      <div class="storage-plan-note"><span class="storage-plan-key"><span><i class="storage-swatch-fill"></i>实色 = 实际已用</span><span><i class="storage-swatch-cap"></i>浅色底槽 = 分配上限</span></span><span id="storage-budget-home"><span id="storage-budget" role="status"></span></span></div>
     </div>
     <div class="storage-columns"><section class="storage-quota"><h3>归档容量设置</h3>
     <div class="storage-presets" id="storage-presets" role="group" aria-label="一键推荐配额">
@@ -3199,7 +3218,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
             </div>
           </div>
           <div class="nt-ch-foot">
-            <div class="hint">获取方式：在 iPhone 打开 <b>Bark</b>，复制推送地址（如 <b>https://api.day.app/你的Key</b>）填入即可。填好下方回看地址且手机连着 WireGuard / 局域网时，通知会自动带触发缩略图。</div>
+            <div class="hint">获取方式：在 iPhone 打开 <b>Bark</b>，复制推送地址（如 <b>https://api.day.app/你的Key</b>）填入即可。填好上方查看链接前缀且手机连着 WireGuard / 局域网时，通知会自动带高清触发图与品牌图标（iOS 15+ 首次拉取后由 Bark 本地缓存）。</div>
             <button type="button" class="mini" id="nt-bark-test" onclick="ntTest('bark')">发送 Bark 测试</button>
           </div>
         </div>
@@ -8525,23 +8544,40 @@ function storageRenderAllocation() {
   const effectiveDrive = Math.min(values.drive, values.archive);
   const allocated = values.usb + values.archive + values.reserve + values.cache;
   values.free = Math.max(0, budget - allocated);
-  const scale = Math.max(budget, allocated, 1);
   document.getElementById('storage-available').textContent = budget.toFixed(1);
   document.getElementById('storage-cache-legend').hidden = values.cache === 0;
   const segVals = { usb: values.usb, drive: effectiveDrive, other: values.other, reserve: values.reserve, cache: values.cache, free: values.free };
-  for (const name of ['usb', 'drive', 'other', 'reserve', 'cache', 'free']) {
-    const seg = document.querySelector('[data-storage-segment="' + name + '"]');
-    if (seg) seg.style.width = segVals[name] / scale * 100 + '%';
-    const out = document.querySelector('[data-storage-value="' + name + '"]');
-    if (out) out.textContent = segVals[name].toFixed(1) + ' GB';
-  }
+  const segLabels = { usb: '车机 U 盘', drive: '行车记录', other: '哨兵/手动', reserve: '安全预留', cache: '缓存预算', free: '未分配' };
   const usedUsb = storageData.disk.usb_used_bytes == null ? null : storageData.disk.usb_used_bytes / 1073741824;
   const usedArchive = storageData.disk.archive_bytes == null ? null : storageData.disk.archive_bytes / 1073741824;
   const usedDrive = storageData.disk.drive_bytes == null ? null : storageData.disk.drive_bytes / 1073741824;
   const usedOther = usedArchive != null && usedDrive != null ? Math.max(0, usedArchive - usedDrive) : null;
+  const usedMap = { usb: usedUsb, drive: usedDrive, other: usedOther };
+  for (const name of ['usb', 'drive', 'other', 'reserve', 'cache', 'free']) {
+    const seg = document.querySelector('[data-storage-segment="' + name + '"]');
+    const val = segVals[name];
+    if (seg) {
+      const visible = val > 0.001;
+      seg.hidden = !visible;
+      seg.style.flexGrow = visible ? String(val) : '0';
+      const used = usedMap[name];
+      if (used != null && val > 0) {
+        const pct = Math.min(100, Math.round(used / val * 100));
+        seg.title = segLabels[name] + '：已用 ' + used.toFixed(1) + ' GB / 分配 ' + val.toFixed(1) + ' GB（' + pct + '%）';
+      } else {
+        seg.title = segLabels[name] + '：' + val.toFixed(1) + ' GB';
+      }
+    }
+    const out = document.querySelector('[data-storage-value="' + name + '"]');
+    if (out) out.textContent = val.toFixed(1) + ' GB';
+  }
   for (const [name, used, cap] of [['usb', usedUsb, values.usb], ['drive', usedDrive, effectiveDrive], ['other', usedOther, values.other]]) {
     const bar = document.querySelector('[data-storage-used-seg="' + name + '"]');
-    if (bar) bar.style.width = (used != null && cap > 0 ? Math.min(100, used / cap * 100) : 0).toFixed(1) + '%';
+    if (bar) {
+      const pct = used != null && cap > 0 ? Math.min(100, used / cap * 100) : 0;
+      bar.style.width = pct.toFixed(1) + '%';
+      bar.style.minWidth = used != null && used > 0.05 && cap > 0 ? '2px' : '';
+    }
   }
   document.getElementById('storage-bar').setAttribute('aria-label', '容量分配：车机 U 盘 ' + values.usb + '，行车记录 ' + effectiveDrive + '，哨兵与手动 ' + values.other + '，安全预留 ' + values.reserve + '，缓存预算 ' + values.cache + '，未分配 ' + values.free.toFixed(1) + ' GB');
 
@@ -13459,6 +13495,22 @@ def _notify_thumb_sig_ok(cat, name, exp_raw, sig, conf=None):
     return hmac.compare_digest(str(sig or ""), expected)
 
 
+def _notify_icon_url(conf):
+    """生成 Bark (iOS 15+) 推送图标地址：自动跟随「设置 -> 品牌」图标，并附带 mtime 版本号便于本地缓存与换图刷新。"""
+    base_url = (conf.get("public_url") or "").strip().rstrip("/")
+    if not base_url:
+        return ""
+    lg = str(load_settings().get("brand_logo") or "").strip().lower()
+    if lg.endswith(".png"):
+        ext = "png"
+    elif lg.endswith(".webp"):
+        ext = "webp"
+    else:
+        ext = "jpg"
+    ver = brand_logo_ver() or "d"
+    return "%s/api/brand/logo.%s?v=%s" % (base_url, ext, ver)
+
+
 def _notify_thumb_url(conf, cat, name, has_thumb=None):
     """生成带短期 HMAC 签名的触发封面地址，供 Bark (WireGuard/局域网) 等免 Cookie 拉取单张高清触发图。"""
     base_url = (conf.get("public_url") or "").strip().rstrip("/")
@@ -13673,11 +13725,12 @@ def _bark_payload(conf, cat, name, test=False, meta_override=None, cam_count=Non
     if level == "auto":
         level = "critical" if info["color"] in ("red", "orange") else "timeSensitive"
     group = str(conf.get("bark_group") or "").strip() or "哨兵监控"
+    brand_label = brand_name() or "F50"
     lines = ["%s · %s" % (info["when"], info["loc"])]
     if info["ev_url"]:
-        lines.append("轻点通知打开 F50 查看录像")
+        lines.append("轻点通知打开 %s 查看录像" % brand_label)
     if test:
-        lines.append("这是一条来自 F50 的测试推送")
+        lines.append("这是一条来自 %s 的测试推送" % brand_label)
     payload = {
         "title": info["title"],
         "body": "\n".join(lines),
@@ -13691,6 +13744,9 @@ def _bark_payload(conf, cat, name, test=False, meta_override=None, cam_count=Non
         payload["url"] = info["ev_url"]
     if info["img_url"]:
         payload["image"] = info["img_url"]
+    icon_url = _notify_icon_url(conf)
+    if icon_url:
+        payload["icon"] = icon_url
     return payload
 
 
@@ -16449,7 +16505,7 @@ class Handler(BaseHTTPRequestHandler):
         if not AUTH_ON:
             return True
         p = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
-        if p in ("/login", "/logout", "/api/brand/logo", "/favicon.ico"):
+        if p in ("/login", "/logout", "/api/brand/logo", "/api/brand/logo.png", "/api/brand/logo.jpg", "/api/brand/logo.webp", "/favicon.ico"):
             return True
         if self._authed():
             return True
@@ -16797,6 +16853,11 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/notify/thumb/"):
             self._serve_notify_thumb(path, head_only=True)
             return
+        if path in ("/api/brand/logo", "/api/brand/logo.png", "/api/brand/logo.jpg", "/api/brand/logo.webp", "/favicon.ico"):
+            data, ct = brand_logo_bytes()
+            hdr_only(200, [("Content-Type", ct), ("Content-Length", str(len(data))),
+                           ("Cache-Control", "public, max-age=86400")])
+            return
         if not self._gate():
             return
         if self._viewer_text(path):
@@ -17112,7 +17173,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"on": PREWARM["on"], "done": PREWARM["done"], "last": PREWARM["last"],
                         "q": PREWARM_Q, "busy_users": USER_TRANS[0],
                         "media_active": MEDIA_ACTIVE[0]})
-        elif path in ("/api/brand/logo", "/favicon.ico"):
+        elif path in ("/api/brand/logo", "/api/brand/logo.png", "/api/brand/logo.jpg", "/api/brand/logo.webp", "/favicon.ico"):
             data, ct = brand_logo_bytes()
             self.send_response(200)
             self.send_header("Content-Type", ct)
