@@ -1,6 +1,6 @@
 {
   "admin/services/tesla-sentry": {
-    "title": "Tesla Sentry F50",
+    "title": "SentryPod",
     "order": 60,
     "action": {
       "type": "view",

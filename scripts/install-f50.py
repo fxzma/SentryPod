@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install or safely upgrade Tesla Sentry F50 on an ARM64 F50/OpenWrt device."""
+"""Install or safely upgrade SentryPod on an ARM64 F50/OpenWrt device."""
 import argparse
 import hashlib
 import json

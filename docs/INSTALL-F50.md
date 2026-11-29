@@ -1,4 +1,4 @@
-# F50 安装、升级与运维指南
+# SentryPod 安装、升级与运维指南
 
 本指南说明如何在 ARM64 中兴 F50（OpenWrt / MU300-Linux）上完成全新安装、安全原地升级、可选远程访问配置、存储容量规划以及故障排查。
 
@@ -100,14 +100,14 @@ sh bootstrap-f50.sh --upgrade --start
 
 ## 2.5 OpenWrt 25.12 原生 `.apk` 安装包（含 LuCI 入口）
 
-除单文件 `.run` 外，项目提供 [scripts/build-openwrt-apk.py](../scripts/build-openwrt-apk.py) 与 GitHub Actions 工作流 [.github/workflows/release-packages.yml](../.github/workflows/release-packages.yml)，可直接构建 OpenWrt 25.12 原生 `.apk` 包（内置依赖声明、首次向导服务 `tesla-setup` 及 LuCI 菜单「服务 → Tesla Sentry F50」）：
+除单文件 `.run` 外，项目提供 [scripts/build-openwrt-apk.py](../scripts/build-openwrt-apk.py) 与 GitHub Actions 工作流 [.github/workflows/release-packages.yml](../.github/workflows/release-packages.yml)，可直接构建 OpenWrt 25.12 原生 `.apk` 包（内置依赖声明、首次向导服务 `tesla-setup` 及 LuCI 菜单「服务 → SentryPod」）：
 
 ```sh
 # 在 F50 SSH 中安装（或通过 LuCI「系统 -> 软件包」上传安装）
 apk add --allow-untrusted /tmp/tesla-sentry-f50-<版本>-r1.apk
 ```
 
-- **全新设备**：安装后自动启用 `tesla-setup` 启动 Web 安装向导，点击 LuCI 菜单 **服务 → Tesla Sentry F50** 或打开 `http://<F50-IP>:8088/` 即可一步步完成初始化；完成后 `tesla-setup` 自动禁用退出。
+- **全新设备**：安装后自动启用 `tesla-setup` 启动 Web 安装向导，点击 LuCI 菜单 **服务 → SentryPod** 或打开 `http://<F50-IP>:8088/` 即可一步步完成初始化；完成后 `tesla-setup` 自动禁用退出。
 - **已安装设备**：`post-install` 检测到 `/etc/tesla-sentry.conf` 或 `installation.json` 后自动走安全原地升级，不触碰数据盘和录像。
 - **卸载保护**：`apk del tesla-sentry-f50` 仅停止向导服务并移除安装器文件，不会删除 `/mnt/mmc` 上的录像与配置。
 

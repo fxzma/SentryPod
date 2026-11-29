@@ -199,7 +199,7 @@ class SetupWizardWebApiTest(unittest.TestCase):
     def test_pin_auth_and_end_to_end_demo_flow(self):
         status, html_bytes, _ = self._req('GET', '/', use_cookie=False)
         self.assertEqual(status, 200)
-        self.assertIn('Tesla Sentry F50 安装向导', html_bytes.decode('utf-8'))
+        self.assertIn('SentryPod 安装向导', html_bytes.decode('utf-8'))
 
         # Unauthenticated calls must be rejected
         status, _, _ = self._req('GET', '/api/setup/env', use_cookie=False)

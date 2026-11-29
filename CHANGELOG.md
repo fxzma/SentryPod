@@ -1,8 +1,20 @@
 # 更新日志
 
-本文件记录 **Tesla Sentry F50** 的主要功能演进与问题修复，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
+本文件记录 **SentryPod**（原 Tesla Sentry F50）的主要功能演进与问题修复，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
 本项目自 `26.0.0` 起采用三段式版本号（`主.次.修订`）；更早版本沿用 `2.8.42-replay.N` 历史编号。各版本的详细回归测试与真机验收记录归档于 [docs/verification/](docs/verification/README.md)。
+
+---
+
+## [26.0.51] - 2026-11-29
+
+### 变更
+- **项目与内置默认品牌全面统一为 SentryPod**：
+  - [sentry-viewer.py](sentry-viewer.py) 将默认品牌名由 `哨兵一剪梅` 更新为 `SentryPod`，内置默认图标 `BRAND_LOGO_B64` 替换为 `512×512` 32-bit RGBA 透明圆角双胶囊 PNG（同步新增 [assets/sentrypod-logo.svg](assets/sentrypod-logo.svg) 与 [assets/sentrypod-logo.png](assets/sentrypod-logo.png)），`brand_logo_bytes()` 与 `_notify_icon_url()` 默认回落 MIME/扩展名更新为 `image/png` / `.png`；Bark 与 PushPlus 通知文案未自定义品牌名时默认显示 `SentryPod`。
+  - [scripts/setup-wizard.py](scripts/setup-wizard.py) 更新 Web / 终端安装向导标题、favicon 及顶部图标为内联 SentryPod 双胶囊 SVG；同步更新 OpenWrt LuCI 菜单（`服务 → SentryPod`）、[scripts/build-openwrt-apk.py](scripts/build-openwrt-apk.py)、[scripts/build-run-installer.py](scripts/build-run-installer.py)、[scripts/install-f50.py](scripts/install-f50.py) 与 [scripts/tsf-check.sh](scripts/tsf-check.sh) 展示文案。
+  - [README.md](README.md)、[docs/INSTALL-F50.md](docs/INSTALL-F50.md) 与包元数据仓库地址同步更新为 `https://github.com/fxzma/SentryPod`；设备运行时路径、服务名及 OpenWrt 包名（`/opt/tesla-sentry`、`/etc/tesla-sentry.conf`、`tesla-viewer`、`tesla-sentry-f50`）保持不变，确保无损原地升级。
+
+> 验收记录：[VERIFY-26.0.51.md](docs/verification/VERIFY-26.0.51.md)
 
 ---
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a self-extracting single-file .run installer for Tesla Sentry F50."""
+"""Build a self-extracting single-file .run installer for SentryPod."""
 import argparse
 import hashlib
 import io
@@ -89,7 +89,7 @@ def collect_payload_tar_gz(source, allow_dirty=False):
 
 
 HEADER_TEMPLATE = '''#!/bin/sh
-# Tesla Sentry F50 单文件自解压安装器 (v__VERSION__, __COMMIT__)
+# SentryPod 单文件自解压安装器 (v__VERSION__, __COMMIT__)
 # 用法：
 #   sh tesla-sentry-f50-__VERSION__.run                    # 默认启动 Web 图形安装向导（端口 8088）
 #   sh tesla-sentry-f50-__VERSION__.run --cli              # SSH 终端交互向导
@@ -105,7 +105,7 @@ EXTRACT_ONLY=""
 
 show_help() {
     cat <<'EOF'
-Tesla Sentry F50 单文件安装器 (v__VERSION__)
+SentryPod 单文件安装器 (v__VERSION__)
 
 默认无参数启动 Web 图形首次安装向导（浏览器访问 http://<设备IP>:8088）。
 常用模式：
@@ -157,7 +157,7 @@ fi
 tail -n +"$PAYLOAD_LINE" "$0" | tar -xz -C "$WORK"
 
 if [ -n "$EXTRACT_ONLY" ]; then
-    echo "[installer] 已解包 Tesla Sentry F50 v${VERSION} 至：$WORK"
+    echo "[installer] 已解包 SentryPod v${VERSION} 至：$WORK"
     exit 0
 fi
 

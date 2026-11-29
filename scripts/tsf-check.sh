@@ -1,5 +1,5 @@
 #!/bin/sh
-# tsf-check.sh - 部署前自检: 判断这台设备能不能跑 Tesla Sentry F50
+# tsf-check.sh - 部署前自检: 判断这台设备能不能跑 SentryPod
 # 用法: sh tsf-check.sh            # 在本机执行 (最好 root)
 #      sh tsf-check.sh --json      # 机器可读输出
 #
@@ -14,7 +14,7 @@ warn() { WARN=$((WARN+1)); [ "$JSON" = "1" ] && echo "{\"item\":\"$1\",\"level\"
 bad()  { FAIL=$((FAIL+1)); [ "$JSON" = "1" ] && echo "{\"item\":\"$1\",\"level\":\"fail\",\"detail\":\"$2\"}" || printf '  \033[31m✗\033[0m %-22s %s\n' "$1" "$2"; }
 sec()  { [ "$JSON" = "1" ] || printf '\n\033[1m%s\033[0m\n' "$1"; }
 
-[ "$JSON" = "1" ] || echo "Tesla Sentry F50 部署自检  ($(date '+%Y-%m-%d %H:%M:%S'))"
+[ "$JSON" = "1" ] || echo "SentryPod 部署自检  ($(date '+%Y-%m-%d %H:%M:%S'))"
 
 # ---------- 1. 平台 ----------
 sec "1. 平台"

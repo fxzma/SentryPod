@@ -1,13 +1,17 @@
-# Tesla Sentry F50
+<p align="left">
+  <img src="assets/sentrypod-logo.svg" alt="SentryPod" width="72" height="72">
+</p>
 
-[![CI](https://github.com/fxzma/f50-device-source/actions/workflows/verify.yml/badge.svg)](https://github.com/fxzma/f50-device-source/actions/workflows/verify.yml)
+# SentryPod
+
+[![CI](https://github.com/fxzma/SentryPod/actions/workflows/verify.yml/badge.svg)](https://github.com/fxzma/SentryPod/actions/workflows/verify.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/Platform-ARM64%20%2F%20OpenWrt-2ea44f)
 ![Python](https://img.shields.io/badge/Python-3.11%2B%20stdlib-3776ab)
 
 面向中兴 F50（ARM64 / OpenWrt）的特斯拉行车记录仪与哨兵模式一体化套件：将设备模拟为车机虚拟 exFAT U 盘，在不卸载、不打断录制的条件下实时直读与归档多路录像，并提供跨端 Web 多路播放器、SEI 行车遥测仪表、带水印视频导出以及微信 / Bark / 飞书实时告警。
 
-> 当前版本：`v26.0.50` · 完整变更见 [CHANGELOG.md](CHANGELOG.md) · 详细部署与运维见 [安装与运维指南](docs/INSTALL-F50.md)
+> 当前版本：`v26.0.51` · 完整变更见 [CHANGELOG.md](CHANGELOG.md) · 详细部署与运维见 [安装与运维指南](docs/INSTALL-F50.md)
 
 ---
 
@@ -55,13 +59,13 @@ sh /tmp/tesla-sentry-f50-<版本>.run
 apk add --allow-untrusted /tmp/tesla-sentry-f50-<版本>-r1.apk
 ```
 
-全新设备装完包后会自动拉起首次向导服务，点击 LuCI 菜单 **服务 → Tesla Sentry F50** 或访问 `http://<设备IP>:8088` 即可完成向导初始化；已有设备装包则自动执行安全原地升级。
+全新设备装完包后会自动拉起首次向导服务，点击 LuCI 菜单 **服务 → SentryPod** 或访问 `http://<设备IP>:8088` 即可完成向导初始化；已有设备装包则自动执行安全原地升级。
 
 ### 3. 方式三：从仓库直接引导 / 原地升级
 
 ```sh
-git clone https://github.com/fxzma/f50-device-source.git
-cd f50-device-source
+git clone https://github.com/fxzma/SentryPod.git
+cd SentryPod
 
 # 1) 启动 Web 图形向导（推荐全新设备，也支持 --cli 终端向导）
 sh bootstrap-f50.sh --wizard
@@ -124,6 +128,7 @@ sh install.sh --apply --start
 | [storage_allocation.py](storage_allocation.py)、[storage_resize.py](storage_resize.py) | 存储配额校验、策略持久化与在线 U 盘镜像重建模块 |
 | [scripts/](scripts) | 安装器核心、FFmpeg 校验、离线包构建、USB 协调/自愈及远程访问模板 |
 | [openwrt/](openwrt) | OpenWrt `init.d` 服务脚本与 `/etc/tesla-sentry.conf` 配置示例 |
+| [assets/](assets) | SentryPod 矢量与 PNG 品牌图标资源 |
 | [docs/](docs) | [部署与运维指南](docs/INSTALL-F50.md) 及[历史验收记录归档](docs/verification/README.md) |
 | [tests/](tests) | Python 单元测试、Node 前端回归测试、Linux chroot 启动与浏览器验证脚本 |
 

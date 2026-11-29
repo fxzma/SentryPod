@@ -25,7 +25,7 @@ return view.extend({
 		var wizardUrl = proto + '//' + host + ':8088/';
 
 		var body = E('div', { 'class': 'cbi-map' }, [
-			E('h2', {}, 'Tesla Sentry F50'),
+			E('h2', {}, 'SentryPod'),
 			E('div', { 'class': 'cbi-map-descr' },
 				'特斯拉虚拟 U 盘、零挂载录像归档、多路 Web 播放器与哨兵告警系统。'),
 			E('div', { 'class': 'cbi-section' }, [
@@ -43,7 +43,7 @@ return view.extend({
 						E('div', { 'class': 'cbi-value-field' }, [
 							installed
 								? E('a', { 'class': 'btn cbi-button cbi-button-apply', 'href': appUrl, 'target': '_blank' },
-									'打开 Tesla Sentry F50（:' + port + '）')
+									'打开 SentryPod（:' + port + '）')
 								: E('a', { 'class': 'btn cbi-button cbi-button-action', 'href': wizardUrl, 'target': '_blank' },
 									'打开首次安装向导（:8088）')
 						])

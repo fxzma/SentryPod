@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""First-run Web & CLI setup wizard for Tesla Sentry F50 (ARM64 / OpenWrt)."""
+"""First-run Web & CLI setup wizard for SentryPod (ARM64 / OpenWrt)."""
 import argparse
 import getpass
 from http.cookies import SimpleCookie
@@ -700,8 +700,8 @@ WIZARD_HTML = r'''<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Tesla Sentry F50 安装向导</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23087fa1'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='system-ui,sans-serif' font-size='13' font-weight='700' fill='%23fff'%3EF50%3C/text%3E%3C/svg%3E">
+<title>SentryPod 安装向导</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='114' fill='%23fff'/%3E%3Cg transform='rotate(-45 256 256)'%3E%3Crect x='58' y='84' width='336' height='162' rx='81' fill='%23C6CBD4'/%3E%3Crect x='118' y='266' width='336' height='162' rx='81' fill='%23141517'/%3E%3Ccircle cx='373' cy='347' r='54' fill='%23E52521'/%3E%3C/g%3E%3C/svg%3E">
 <style>
 :root{
   color-scheme:light;
@@ -732,7 +732,8 @@ a:hover{text-decoration:underline}
 .topbar{position:sticky;top:0;z-index:20;background:var(--headbg);border-bottom:1px solid var(--line)}
 .topbar-in{max-width:780px;margin:0 auto;padding:12px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px}
 .brand{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
-.brand-mark{width:28px;height:28px;border-radius:7px;background:var(--accent-btn);color:#fff;display:grid;place-items:center;font-weight:700;font-size:13px;flex:0 0 auto}
+.brand-mark{width:28px;height:28px;border-radius:7px;overflow:hidden;border:1px solid var(--line);background:#fff;display:grid;place-items:center;flex:0 0 auto}
+.brand-mark svg{width:100%;height:100%;display:block}
 .brand-title{font-size:15px;font-weight:650;letter-spacing:-.01em;white-space:nowrap}
 .ver-pill{font-size:12px;padding:2px 8px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);color:var(--muted);white-space:nowrap;flex:0 0 auto}
 .demo-pill{font-size:12px;padding:2px 8px;border-radius:999px;background:var(--amber-bg);border:1px solid var(--amber-line);color:var(--amber);font-weight:500;white-space:nowrap;flex:0 0 auto}
@@ -856,8 +857,8 @@ details.opt[open] summary::before{transform:rotate(90deg)}
 <header class="topbar">
   <div class="topbar-in">
     <div class="brand">
-      <div class="brand-mark">F50</div>
-      <span class="brand-title">Tesla Sentry F50 安装向导</span>
+      <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg"><rect width="512" height="512" rx="114" fill="#fff"/><g transform="rotate(-45 256 256)"><rect x="58" y="84" width="336" height="162" rx="81" fill="#C6CBD4"/><rect x="118" y="266" width="336" height="162" rx="81" fill="#141517"/><circle cx="373" cy="347" r="54" fill="#E52521"/></g></svg></div>
+      <span class="brand-title">SentryPod 安装向导</span>
       <span class="ver-pill" id="ver-pill">v—</span>
       <span class="demo-pill hidden" id="demo-pill">演示模式</span>
     </div>
@@ -894,7 +895,7 @@ details.opt[open] summary::before{transform:rotate(90deg)}
     <p class="sub">确认 ARM64 F50 固件、USB Gadget 控制器与基础系统工具状态；缺失的软件依赖将在安装阶段自动补齐。</p>
     <div id="existing-banner" class="banner warn hidden">
       <div class="banner-row">
-        <div><strong>检测到本机已安装 Tesla Sentry F50。</strong>为保护现有录像与配置，建议直接执行安全原地升级。</div>
+        <div><strong>检测到本机已安装 SentryPod。</strong>为保护现有录像与配置，建议直接执行安全原地升级。</div>
         <button class="btn primary sm" id="btn-upgrade-now" type="button">安全原地升级</button>
       </div>
     </div>
@@ -1034,7 +1035,7 @@ details.opt[open] summary::before{transform:rotate(90deg)}
 
   <!-- Step 5: Progress & Done -->
   <section class="panel hidden" id="sec-5">
-    <h2 id="p-title">5. 正在安装 Tesla Sentry F50</h2>
+    <h2 id="p-title">5. 正在安装 SentryPod</h2>
     <p class="sub" id="p-sub">安装过程请保持设备供电，系统正在配置依赖、创建虚拟 U 盘镜像并启动服务。</p>
     <div id="p-banner" class="banner hidden"></div>
     <div class="list" id="p-steps"></div>
@@ -1045,7 +1046,7 @@ details.opt[open] summary::before{transform:rotate(90deg)}
     </details>
     <div class="btn-row">
       <button class="btn hidden" id="btn-retry" type="button">返回修改配置</button>
-      <a class="btn primary hidden" id="btn-open-app" href="#">打开 Tesla Sentry F50</a>
+      <a class="btn primary hidden" id="btn-open-app" href="#">打开 SentryPod</a>
     </div>
   </section>
 </main>
@@ -1361,7 +1362,7 @@ async function pollProgress(){
       S.pollTimer = setTimeout(pollProgress, 500);
     } else if(st.state === 'done'){
       $('p-title').textContent = '5. 安装完成';
-      $('p-sub').textContent = 'Tesla Sentry F50 服务已就绪，首次安装向导已自动锁定。';
+      $('p-sub').textContent = 'SentryPod 服务已就绪，首次安装向导已自动锁定。';
       $('p-banner').className = 'banner ok';
       $('p-banner').textContent = '全部步骤已成功完成！现在可以打开 Web 查看器开始使用。';
       $('p-banner').classList.remove('hidden');
@@ -1572,7 +1573,7 @@ def make_handler(state):
 
 def run_cli_wizard(state):
     """Interactive SSH terminal installation wizard using the same guardrails as the Web wizard."""
-    print(f'\n=== Tesla Sentry F50 终端安装向导 (v{state.version}) ===')
+    print(f'\n=== SentryPod 终端安装向导 (v{state.version}) ===')
     env = state.check_environment()
     for c in env['checks']:
         mark = '✓' if c['status'] == 'ok' else ('!' if c['status'] == 'warn' else '✗')
@@ -1703,7 +1704,7 @@ def main(argv=None):
     state.wizard_port = actual_port
     ips = ['127.0.0.1'] if args.host == '127.0.0.1' else detect_lan_ips()
     print('=' * 60)
-    print(f'Tesla Sentry F50 Web 安装向导已启动 (v{state.version})')
+    print(f'SentryPod Web 安装向导已启动 (v{state.version})')
     for ip in ips:
         print(f'  浏览器打开：http://{ip}:{actual_port}/')
     print(f'  6 位安装配对码：{state.token}')

@@ -92,7 +92,7 @@ class PushPlusNotifyTest(unittest.TestCase):
         self.assertLessEqual(len(payload["title"]), 100)
         self.assertIn("西安 &lt;测试&gt;", payload["content"])
         self.assertIn('href="http://10.10.1.240:8080/?ev=SentryClips/2026-11-27_09-00-00" target="_blank"', payload["content"])
-        self.assertIn("打开 F50 查看完整录像", payload["content"])
+        self.assertIn("打开 SentryPod 查看完整录像", payload["content"])
         self.assertIn("WireGuard", payload["content"])
         self.assertNotIn("<img ", payload["content"])
         self.assertNotIn("路画面", payload["content"])
@@ -624,20 +624,25 @@ class PushPlusNotifyTest(unittest.TestCase):
         with mock.patch.object(SV, "SETTINGS_FILE", str(self.base / "settings.json")), \
                 mock.patch.object(SV, "BRAND_DIR", str(brand_dir)), \
                 mock.patch.object(SV, "AUTH_ON", True):
-            # Default icon without custom brand logo -> .jpg?v=d
+            # Default icon without custom brand logo -> built-in RGBA PNG (.png?v=d)
             p_def = SV._bark_payload(conf, "SentryClips", "2026-11-27_09-00-00", test=True)
-            self.assertEqual(p_def["icon"], "http://10.10.1.240:8080/api/brand/logo.jpg?v=d")
-            self.assertIn("打开 F50 查看录像", p_def["body"])
+            self.assertEqual(p_def["icon"], "http://10.10.1.240:8080/api/brand/logo.png?v=d")
+            self.assertIn("打开 SentryPod 查看录像", p_def["body"])
+            self.assertIn("来自 SentryPod 的测试推送", p_def["body"])
+            st_d, hdrs_d, body_d = fetch("GET", "/api/brand/logo.png?v=d")
+            self.assertEqual(st_d, 200)
+            self.assertEqual(hdrs_d.get("Content-Type"), "image/png")
+            self.assertTrue(body_d.startswith(b"\x89PNG\r\n\x1a\n"))
 
-            # Custom brand name + logo.png -> .png?v=<mtime> and brand name in body
-            SV.save_settings({"brand_name": "SentryPod", "brand_logo": "logo.png"})
+            # Custom brand name + logo.png -> .png?v=<mtime> and custom brand name in body
+            SV.save_settings({"brand_name": "ModelY哨兵", "brand_logo": "logo.png"})
             p_custom = SV._bark_payload(conf, "SentryClips", "2026-11-27_09-00-00", test=True)
             u = urllib.parse.urlsplit(p_custom["icon"])
             self.assertEqual(u.path, "/api/brand/logo.png")
             self.assertTrue(u.query.startswith("v="))
             self.assertNotEqual(u.query, "v=d")
-            self.assertIn("打开 SentryPod 查看录像", p_custom["body"])
-            self.assertIn("来自 SentryPod 的测试推送", p_custom["body"])
+            self.assertIn("打开 ModelY哨兵 查看录像", p_custom["body"])
+            self.assertIn("来自 ModelY哨兵 的测试推送", p_custom["body"])
 
             # GET and HEAD work without login cookie when AUTH_ON=True
             st_g, hdrs_g, body_g = fetch("GET", u.path + "?" + u.query)

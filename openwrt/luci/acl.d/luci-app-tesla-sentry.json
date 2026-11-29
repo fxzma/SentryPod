@@ -1,6 +1,6 @@
 {
   "luci-app-tesla-sentry": {
-    "description": "Grant read access to Tesla Sentry F50 installation status",
+    "description": "Grant read access to SentryPod installation status",
     "read": {
       "file": {
         "/etc/tesla-sentry.conf": [ "read", "stat" ],

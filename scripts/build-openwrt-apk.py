@@ -38,8 +38,8 @@ else
         /etc/init.d/tesla-setup start >/dev/null 2>&1 || true
     fi
     echo "============================================================"
-    echo "Tesla Sentry F50 安装包已就绪！"
-    echo "  1. 浏览器打开：http://<F50-IP>:8088/ （或在 LuCI 点击「服务 -> Tesla Sentry F50」）"
+    echo "SentryPod 安装包已就绪！"
+    echo "  1. 浏览器打开：http://<F50-IP>:8088/ （或在 LuCI 点击「服务 -> SentryPod」）"
     echo "  2. 查看 6 位安装配对码：cat /tmp/tsf-setup-token"
     echo "  也可使用 SSH 终端向导：sh $INSTALLER_DIR/bootstrap-f50.sh --cli"
     echo "============================================================"
@@ -154,7 +154,7 @@ def build_apk(source, output, arch='aarch64_generic', release='1', sign_key='', 
             '--info', f'version:{version}-r{release}',
             '--info', f'arch:{arch}',
             '--info', 'description:TeslaCam virtual USB drive, zero-mount archive sync, Web player and alerts for F50',
-            '--info', 'url:https://github.com/fxzma/f50-device-source',
+            '--info', 'url:https://github.com/fxzma/SentryPod',
             '--info', 'license:MIT',
             '--info', 'depends:' + ' '.join(OPENWRT_DEPENDS),
             '--files', str(rootfs),
