@@ -64,8 +64,13 @@ mount_card() {
     return 0
 }
 
+start_viewer_only() {
+    /etc/init.d/tesla-viewer running >/dev/null 2>&1 || /etc/init.d/tesla-viewer start
+}
+
 wait_and_start_services() {
     i=0
+    viewer_started=0
     while [ "$i" -lt 60 ]; do
         ensure_configfs
         if mount_card && [ -d "$TSF_GADGET/configs/$TSF_GADGET_CONFIG" ] && [ -d "/sys/class/udc/$TSF_UDC" ]; then
@@ -73,15 +78,25 @@ wait_and_start_services() {
             start_apps
             return $?
         fi
+        if [ "$viewer_started" = "0" ] && [ "$i" -ge 5 ]; then
+            logger -t tsf-mount "data card not ready after ${i}s; starting viewer in no-card standby mode"
+            start_viewer_only >/dev/null 2>&1 || true
+            viewer_started=1
+        fi
         sleep 1
         i=$((i + 1))
     done
-    logger -t tsf-mount "FAILED: card UUID $UUID not mountable after 60s"
-    return 1
+    logger -t tsf-mount "card UUID ${UUID:-unset} not mountable after 60s; keeping viewer online in standby mode"
+    [ "$viewer_started" = "1" ] || start_viewer_only >/dev/null 2>&1 || true
+    return 0
 }
 
 start() {
-    [ -n "$UUID" ] || { logger -t tsf-mount "TSF_CARD_UUID is required"; return 1; }
+    if [ -z "$UUID" ]; then
+        logger -t tsf-mount "TSF_CARD_UUID unset; starting viewer in no-card standby mode"
+        start_viewer_only
+        return $?
+    fi
     wait_and_start_services
 }
 

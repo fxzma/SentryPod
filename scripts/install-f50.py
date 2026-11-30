@@ -23,9 +23,9 @@ import storage_allocation
 APP = '/opt/tesla-sentry'
 CONF = '/etc/tesla-sentry.conf'
 SERVICES = ('tsf-mount', 'tesla-gadget', 'tesla-live', 'tesla-viewer')
-SCRIPTS = ('mkexfat.py', 'tesla-gadget.sh', 'tesla-usb-start.sh', 'tesla-img.sh', 'tesla-sync.sh',
-           'usb-selfheal.sh', 'tsf-check.sh', 'tsf-storage.sh', 'tsf-maintenance.sh', 'ffmpeg-system.py',
-           'mu300-usb-boot.py')
+SCRIPTS = ('mkexfat.py', 'prepare-card.py', 'tesla-gadget.sh', 'tesla-usb-start.sh', 'tesla-img.sh',
+           'tesla-sync.sh', 'usb-selfheal.sh', 'tsf-check.sh', 'tsf-storage.sh', 'tsf-maintenance.sh',
+           'ffmpeg-system.py', 'mu300-usb-boot.py')
 GIB = 1 << 30
 MARKER = 'installation.json'
 

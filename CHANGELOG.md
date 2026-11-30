@@ -6,6 +6,20 @@
 
 ---
 
+## [26.0.56] - 2026-11-30
+
+### 新增与完善
+- **程序/配置与外置 TF 卡彻底解耦：无 TF 卡可正常开机运行，设置页支持热插拔识别、无损挂载与一键格式化初始化**：
+  - [openwrt/init.d/tesla-viewer](openwrt/init.d/tesla-viewer) 与 [openwrt/init.d/tsf-mount](openwrt/init.d/tsf-mount) 解除 Web 查看器对 TF 卡的硬性阻塞启动门控（无卡或换卡超过 5 秒即自动拉起 `tesla-viewer` 进入安全待机态），同时保持 [openwrt/init.d/tesla-gadget](openwrt/init.d/tesla-gadget) 与 [openwrt/init.d/tesla-live](openwrt/init.d/tesla-live) 严格受 `tsf_storage_ready` 保护；
+  - [sentry-viewer.py](sentry-viewer.py) 新增外置 TF 卡状态探测与无卡安全待机态：未插卡或卡未就绪时**绝不往根分区 `/mnt/mmc` 创建目录或写入任何录像/缓存**，自动暂停后台磁盘清理、预热转码与推送扫描，首页顶部给出清晰引导横幅与「前往存储设置」入口，机身内保存的账号密码、推送配置、品牌图标、主题与字体 100% 正常可用；
+  - 「设置 → 存储分配」新增外置 TF 卡状态栏与在线管理闭环（`/api/storage/card/scan`、`/api/storage/card/mount`、`/api/storage/card/format`，复用 [scripts/prepare-card.py](scripts/prepare-card.py) 全部防误格护栏并纳入 [scripts/install-f50.py](scripts/install-f50.py) 常规安装脚本集）：
+    - 就绪时顶部精简展示当前物理分区、容量、ext4、挂载点、UUID 前缀与「刷新卡状态」按钮；
+    - 未插卡 / 换新卡 / 已有 ext4 卡时自动隐藏失效配额滑块，提供重新扫描、一键无损挂载已有 ext4 卡（保留卡内录像与镜像）、或按容量预设 + 精确设备名二次确认一键格式化为 MBR 单分区 ext4 并自动重建车机虚拟 U 盘、更新 `/etc/tesla-sentry.conf` 与拉起 U 盘导出/同步服务，全程零 SSH 且不丢任何机身配置。
+
+> 验收记录：[VERIFY-26.0.56.md](docs/verification/VERIFY-26.0.56.md)
+
+---
+
 ## [26.0.55] - 2026-11-30
 
 ### 新增与完善

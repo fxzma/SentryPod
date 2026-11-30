@@ -242,4 +242,73 @@ function makeHarness() {
   assert.match(byId.get('storage-drive-est').innerHTML, /低于当前已用 9\.4 GB.*清理 3\.4 GB/);
 }
 
-console.log('PASS: storage panorama dual-layer bar, presets, sliders, duration estimates, used warnings, and USB decoupling');
+// 6. No-TF-card & unformatted TF-card standby states render #storage-card-setup and hide quota/resize panels.
+{
+  const byId = new Map();
+  const make = (id) => {
+    const el = new FakeEl(id);
+    el.children = [];
+    el.appendChild = c => el.children.push(c);
+    byId.set(id, el);
+    return el;
+  };
+  for (const id of ['storage-card-setup', 'storage-ready-body', 'storage-plan', 'storage-card-bar',
+    'storage-card-bar-text', 'scs-heading', 'scs-desc', 'scs-list', 'scs-scan-btn', 'scs-job']) make(id);
+  const ctx = vm.createContext({
+    storageCardPresets: {},
+    storageTimer: null,
+    esc: s => String(s == null ? '' : s).replace(/[<>&]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[c])),
+    setTimeout: () => 1,
+    storagePoll: () => {},
+    document: {
+      getElementById: id => byId.get(id) || null,
+      createElement: () => new FakeEl(),
+    },
+  });
+  vm.runInContext([
+    fn('storageRenderCardBar'),
+    fn('storagePresetHtml'),
+    fn('storageRenderCardSetup'),
+  ].join('\n'), ctx);
+
+  // no_card
+  assert.equal(ctx.storageRenderCardSetup({
+    ready: false,
+    job: {state: 'idle'},
+    card: {state: 'no_card', cards: [], mountpoint: '/mnt/mmc'},
+  }), true);
+  assert.equal(byId.get('storage-card-setup').hidden, false);
+  assert.equal(byId.get('storage-ready-body').hidden, true);
+  assert.equal(byId.get('storage-plan').hidden, true);
+  assert.match(byId.get('scs-heading').textContent, /未检测到外置 TF 存储卡/);
+
+  // needs_format with detected external card
+  assert.equal(ctx.storageRenderCardSetup({
+    ready: false,
+    job: {state: 'idle'},
+    card: {
+      state: 'needs_format',
+      has_mkfs: true,
+      cards: [{
+        name: 'mmcblk1', device: '/dev/mmcblk1', size_gib: 119.1, primary_fstype: 'exfat',
+        status: 'needs_format', model: 'SD128',
+        allocation: {compatible: true, presets: {balanced: {size_gb: 64, archive_gb: 34, drive_gb: 12}}},
+      }],
+    },
+  }), true);
+  assert.equal(byId.get('scs-list').children.length, 1);
+  assert.match(byId.get('scs-list').children[0].innerHTML, /格式化为 ext4 并启用/);
+
+  // ready state restores normal UI & populates card bar
+  assert.equal(ctx.storageRenderCardSetup({
+    ready: true,
+    job: {state: 'idle'},
+    card: {ready: true, device: '/dev/mmcblk1p1', size_gib: 114.6, fstype: 'ext4', mountpoint: '/mnt/mmc', uuid: 'abcd1234-5678'},
+  }), false);
+  assert.equal(byId.get('storage-card-setup').hidden, true);
+  assert.equal(byId.get('storage-ready-body').hidden, false);
+  assert.equal(byId.get('storage-card-bar').hidden, false);
+  assert.match(byId.get('storage-card-bar-text').textContent, /\/dev\/mmcblk1p1.*114\.6 GB.*ext4/);
+}
+
+console.log('PASS: storage panorama dual-layer bar, presets, sliders, duration estimates, used warnings, USB decoupling, and TF-card standby states');

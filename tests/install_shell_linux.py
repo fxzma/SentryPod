@@ -101,20 +101,30 @@ esac
         self.assertEqual((self.root / 'tmp/interpreters').read_text().splitlines(),
                          ['/opt/tesla-sentry/runtime/bin/python3'] * 2)
 
-    def test_wrong_card_blocks_each_service_and_mount_does_not_replace_it(self):
+    def test_wrong_card_blocks_storage_services_but_allows_viewer_standby(self):
         self.put('proc/mounts', '/dev/other /mnt/mmc ext4 rw 0 0\n')
-        for service in ('tesla-viewer', 'tesla-live', 'tesla-gadget'):
+        for service in ('tesla-live', 'tesla-gadget'):
             result = self.shell('. /etc/init.d/%s; start_service' % service)
             self.assertNotEqual(result.returncode, 0)
         result = self.shell('. /etc/init.d/tsf-mount; mount_card')
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / 'tmp/calls').exists())
+        # Viewer runs from internal flash and remains reachable so the user can manage/format TF cards in Settings.
+        result = self.shell('. /etc/init.d/tesla-viewer; start_service')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'tmp/calls').read_text().splitlines(),
+                         ['/opt/tesla-sentry/sentry-viewer.py'])
 
-    def test_absent_card_does_not_start_services(self):
+    def test_absent_card_blocks_storage_services_and_allows_viewer_standby(self):
         (self.root / 'dev/card').unlink()
-        result = self.shell('. /etc/init.d/tesla-live; start_service')
-        self.assertNotEqual(result.returncode, 0)
+        for service in ('tesla-live', 'tesla-gadget'):
+            result = self.shell('. /etc/init.d/%s; start_service' % service)
+            self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / 'tmp/calls').exists())
+        result = self.shell('. /etc/init.d/tesla-viewer; start_service')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'tmp/calls').read_text().splitlines(),
+                         ['/opt/tesla-sentry/sentry-viewer.py'])
 
     def test_empty_audio_queue_never_runs_usb_sync(self):
         result = self.shell('sh /opt/tesla-sentry/tsf-maintenance.sh audio')

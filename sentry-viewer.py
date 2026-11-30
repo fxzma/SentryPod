@@ -13,7 +13,9 @@ import re
 import html
 import hmac
 import hashlib
+import importlib.util
 from functools import lru_cache
+from pathlib import Path
 from collections import OrderedDict
 import math
 import shutil
@@ -66,6 +68,10 @@ def _load_conf(path="/etc/tesla-sentry.conf"):
 _load_conf()
 
 # 路径/端口优先取环境变量 (缺失时已由 _load_conf 从 conf 补齐), 便于装到非 F50 设备上时改归档区、端口等
+CONF_FILE = os.environ.get("TSF_CONF", "/etc/tesla-sentry.conf")
+CARD_MNT = (os.environ.get("TSF_CARD_MNT", "/mnt/mmc").rstrip("/") or "/mnt/mmc")
+CARD_UUID = os.environ.get("TSF_CARD_UUID", "").strip()
+CARD_ROOT = Path(os.environ.get("TSF_CARD_ROOT", "/"))
 ARCHIVE = os.environ.get("TSF_ARCHIVE", "/archive")
 SKIN_DIR = os.path.join(ARCHIVE, ".skins")
 AUDIO_Q = os.path.join(ARCHIVE, "boombox-queue")
@@ -204,7 +210,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.55"
+APP_VERSION = "26.0.56"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -2288,6 +2294,36 @@ html[data-theme="dark"] .storage-bar > span.storage-cache-color { background:rgb
 .storage-swatch-cap { width:10px; height:10px; border-radius:3px; background:rgba(8,127,161,.16); box-shadow:inset 0 0 0 1px rgba(8,127,161,.38); display:inline-block; flex:none; }
 html[data-theme="dark"] .storage-swatch-fill { background:#1ca3c9; }
 html[data-theme="dark"] .storage-swatch-cap { background:rgba(56,189,248,.18); box-shadow:inset 0 0 0 1px rgba(56,189,248,.40); }
+.nocard-banner { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin:0 0 16px; padding:12px 16px; border-radius:10px; border:1px solid rgba(217,155,38,.45); background:rgba(217,155,38,.11); color:var(--text); font-size:13px; line-height:1.5; }
+.nocard-banner[hidden] { display:none; }
+.nocard-banner .nocard-text { display:flex; align-items:center; gap:9px; min-width:0; flex:1 1 260px; }
+.nocard-banner .nocard-dot { width:8px; height:8px; border-radius:50%; background:#d99b26; flex:none; }
+.nocard-banner .nocard-btn { flex:none; padding:6px 13px; border-radius:6px; border:1px solid var(--accent); background:var(--accent); color:#fff; font-size:12.5px; cursor:pointer; }
+.storage-card-bar { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 14px; margin:0 0 10px; border-radius:9px; border:1px solid var(--line); background:var(--panel); font-size:12.5px; }
+.storage-card-bar[hidden] { display:none; }
+.storage-card-bar .scb-meta { display:flex; align-items:center; gap:8px; flex-wrap:wrap; color:var(--muted); }
+.storage-card-bar .scb-meta strong { color:var(--text); font-weight:600; }
+.storage-card-bar .scb-ok { display:inline-block; width:8px; height:8px; border-radius:50%; background:#23a36d; }
+.storage-card-setup { border:1px solid var(--line); border-radius:10px; background:var(--panel); padding:18px 20px; margin:8px 0 16px; }
+.storage-card-setup[hidden] { display:none; }
+.storage-card-setup h3 { margin:0 0 8px; font-size:16px; display:flex; align-items:center; gap:8px; }
+.storage-card-setup .scs-desc { color:var(--muted); font-size:13px; line-height:1.6; margin:0 0 14px; }
+.scs-list { display:flex; flex-direction:column; gap:12px; margin:12px 0; }
+.scs-item { border:1px solid var(--line); border-radius:9px; padding:14px 16px; background:var(--panel2); }
+.scs-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:8px; }
+.scs-title { font-weight:600; font-size:14px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.scs-badge { font-size:11.5px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); background:var(--panel); color:var(--muted); font-weight:500; }
+.scs-badge.ok { border-color:rgba(35,163,109,.4); color:#1f8a6b; background:rgba(35,163,109,.1); }
+.scs-badge.warn { border-color:rgba(217,155,38,.45); color:#b7791f; background:rgba(217,155,38,.12); }
+html[data-theme="dark"] .scs-badge.warn { color:#eab308; }
+.scs-presets { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0 10px; }
+.scs-preset { padding:6px 11px; border-radius:7px; border:1px solid var(--line); background:var(--panel); color:var(--text); font-size:12px; cursor:pointer; text-align:left; }
+.scs-preset.on { border-color:var(--accent); background:var(--selected); color:var(--accent-text); }
+.scs-preset small { display:block; color:var(--muted); font-size:11px; margin-top:2px; }
+.scs-confirm-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px; }
+.scs-confirm-row input { width:170px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+.scs-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px; }
+.scs-job { margin-top:12px; font-size:12.5px; color:var(--muted); }
 .storage-presets { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:0 0 16px; }
 .storage-preset-btn { display:flex; flex-direction:column; align-items:flex-start; gap:2px; padding:9px 11px; border-radius:8px; border:1px solid var(--line); background:var(--panel2); color:var(--text); cursor:pointer; text-align:left; transition:border-color .15s,background .15s; }
 .storage-preset-btn strong { font-size:13px; font-weight:600; line-height:1.25; }
@@ -2960,6 +2996,10 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
 <button type="button" class="stortog" id="stortog" onclick="toggleStor()" title="存储用量详情" aria-expanded="false" aria-controls="storage-usb-bar storage-archive-bar storextra"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </div>
 </nav>
+<div class="nocard-banner" id="no-card-banner" role="status" hidden>
+  <span class="nocard-text"><span class="nocard-dot" aria-hidden="true"></span><span id="no-card-banner-text">未检测到已就绪的 TF 存储卡，程序与机身配置运行正常，录像归档与车机 U 盘暂未启用。</span></span>
+  <button type="button" class="nocard-btn" onclick="openPanel('storage')">前往存储设置 →</button>
+</div>
 <div class="library-toolbar"><h2 id="library-title">录像</h2><span id="library-count"></span><div class="library-filters">
 <nav class="filters" id="dfilters"></nav>
 <nav class="filters" id="filters"></nav>
@@ -3197,6 +3237,19 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
   </nav></aside>
   <div class="settings-content"><button class="settings-back" onclick="settingsBack()">‹ 设置</button><h2 id="settings-title">存储分配</h2>
   <div id="tab-storage" style="display:none">
+    <div class="storage-card-bar" id="storage-card-bar" hidden>
+      <div class="scb-meta"><span class="scb-ok" aria-hidden="true"></span><strong>外置 TF 卡</strong><span id="storage-card-bar-text">已就绪</span></div>
+      <button type="button" class="mini" onclick="storageScanCards()">刷新卡状态</button>
+    </div>
+    <section class="storage-card-setup" id="storage-card-setup" hidden>
+      <h3 id="scs-heading">未检测到外置 TF 存储卡</h3>
+      <p class="scs-desc" id="scs-desc">程序本体及账号、通知、主题等配置保存在机身内部，未插卡或换卡不会丢失配置。请插入 ≥16 GB 外置 TF 卡后点击「重新扫描」，即可挂载已有 ext4 卡或一键格式化新卡启用录像与车机 U 盘。</p>
+      <div class="scs-list" id="scs-list"></div>
+      <div class="scs-actions">
+        <button type="button" class="mini primary" id="scs-scan-btn" onclick="storageScanCards()">重新扫描 TF 卡</button>
+      </div>
+      <div class="scs-job" id="scs-job" role="status" aria-live="polite"></div>
+    </section>
     <div id="storage-plan" hidden>
       <div class="storage-total-row"><span>存储卡实际容量</span><output id="storage-total">—</output><span>GB</span><button class="storage-help" type="button" aria-label="存储卡实际容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="total">?</button></div>
       <div class="storage-summary"><span>当前容量分配全景（1 GB = 1024 MB）</span><span>可分配总量 <output id="storage-available">—</output> GB</span></div>
@@ -3213,6 +3266,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
       </div>
       <div class="storage-plan-note"><span class="storage-plan-key"><span><i class="storage-swatch-fill"></i>实色 = 实际已用</span><span><i class="storage-swatch-cap"></i>浅色底槽 = 分配上限</span></span><span id="storage-budget-home"><span id="storage-budget" role="status"></span></span></div>
     </div>
+    <div id="storage-ready-body">
     <div class="storage-columns"><section class="storage-quota"><h3>归档容量设置</h3>
     <div class="storage-presets" id="storage-presets" role="group" aria-label="一键推荐配额">
       <button type="button" class="storage-preset-btn" data-preset="balanced" onclick="storageApplyPreset('balanced')"><strong>均衡推荐</strong><span>行车 70% · 哨兵 30%</span></button>
@@ -3259,6 +3313,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
     <div class="storage-row"><label for="storage-usb"><i class="storage-dot storage-usb-color"></i>车机 U 盘容量</label><div class="storage-unit-box"><input class="ninput" id="storage-usb" type="number" aria-describedby="storage-usb-impact" min="1" max="128" step="1" inputmode="numeric"><span class="unit">GB</span></div><button class="storage-help" type="button" aria-label="车机 U 盘容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="usb">?</button></div>
     <div class="storage-usb-impact" id="storage-usb-impact" role="status"></div>
     <div class="hint" style="margin-bottom:10px">调整会清空车机 U 盘全部内容，盒子归档保留；不影响上方「保存归档设置」。</div><button class="mini" id="storage-resize" onclick="storageResize()" disabled>调整 U 盘容量</button><div id="storage-resize-status"></div></section>
+    </div>
   </div>
   <div id="tab-brand" style="display:none">
     <div class="hint">标题栏左侧的图标与名称 · 改完立即生效, 访客刷新页面后看到新的; 名称留空即用默认「SentryPod」</div>
@@ -4118,7 +4173,25 @@ async function refreshLive() {
   if (refreshId < appliedLiveRefreshId) return;
   appliedLiveRefreshId = refreshId;
   const dot = document.getElementById('livedot'), txt = document.getElementById('livetxt');
-  if (live.running) {
+  const cardReady = live.storage_ready !== false;
+  const noCardBanner = document.getElementById('no-card-banner');
+  if (noCardBanner) {
+    noCardBanner.hidden = cardReady;
+    if (!cardReady) {
+      const btxt = document.getElementById('no-card-banner-text');
+      const stateMsgs = {
+        no_card: '未检测到外置 TF 存储卡 — 程序与机身配置运行正常，插入 TF 卡后可前往存储设置格式化启用。',
+        needs_format: '检测到未初始化的外置 TF 存储卡 — 程序与机身配置运行正常，请前往存储设置格式化为 ext4 后启用。',
+        mountable_ext4: '检测到已有 ext4 外置 TF 卡 — 请前往存储设置一键挂载使用（保留卡内录像）。',
+        card_mounted_no_image: '外置 TF 卡已挂载但尚未创建车机虚拟 U 盘 — 请前往存储设置一键初始化。',
+      };
+      if (btxt) btxt.textContent = stateMsgs[live.storage_state] || stateMsgs.no_card;
+    }
+  }
+  if (!cardReady) {
+    dot.style.background = '#d99b26';
+    txt.textContent = live.storage_state === 'no_card' ? '未插入 TF 卡' : 'TF 卡待初始化';
+  } else if (live.running) {
     dot.style.background = '#4cc38a';
     if (live.pending > 0) txt.textContent = `${t('正在写入')} · ${live.pending} ${t('个片段')}`;
     else if (live.ago !== null && live.ago !== undefined) {
@@ -8914,6 +8987,194 @@ if (driveRangeEl) {
     storageRenderAllocation();
   });
 }
+let storageCardPresets = {};
+function storageRenderCardBar(card) {
+  const bar = document.getElementById('storage-card-bar');
+  const txt = document.getElementById('storage-card-bar-text');
+  if (!bar || !txt) return;
+  if (!card || !card.ready || !card.device) { bar.hidden = true; return; }
+  const parts = [card.device];
+  if (card.size_gib) parts.push(card.size_gib + ' GB');
+  parts.push(card.fstype || 'ext4');
+  if (card.mountpoint) parts.push('挂载于 ' + card.mountpoint);
+  if (card.uuid) parts.push('UUID ' + String(card.uuid).slice(0, 8) + '…');
+  txt.textContent = parts.join(' · ');
+  bar.hidden = false;
+}
+function storagePresetHtml(diskKey, alloc) {
+  if (!alloc || !alloc.compatible || !alloc.presets) return '';
+  const selected = storageCardPresets[diskKey] || 'balanced';
+  const labels = [['balanced', '均衡推荐'], ['drive_first', '行车优先'], ['sentry_first', '哨兵优先']];
+  return '<div class="scs-presets">' + labels.map(([k, title]) => {
+    const p = alloc.presets[k];
+    if (!p) return '';
+    return `<button type="button" class="scs-preset${selected === k ? ' on' : ''}" onclick="storagePickCardPreset('${esc(diskKey)}','${k}',this)"><strong>${title}</strong><small>U盘 ${p.size_gb}G · 归档 ${p.archive_gb}G · 行车 ${p.drive_gb}G</small></button>`;
+  }).join('') + '</div>';
+}
+function storagePickCardPreset(diskKey, preset, btn) {
+  storageCardPresets[diskKey] = preset;
+  const wrap = btn && btn.closest('.scs-presets');
+  if (wrap) wrap.querySelectorAll('.scs-preset').forEach(el => el.classList.remove('on'));
+  if (btn) btn.classList.add('on');
+}
+function storageRenderCardSetup(data) {
+  const setup = document.getElementById('storage-card-setup');
+  const readyBody = document.getElementById('storage-ready-body');
+  const plan = document.getElementById('storage-plan');
+  const bar = document.getElementById('storage-card-bar');
+  const jobEl = document.getElementById('scs-job');
+  const busy = data && data.job && ['running', 'recovery'].includes(data.job.state);
+  if (!data || data.ready !== false) {
+    if (setup) setup.hidden = true;
+    if (readyBody) readyBody.hidden = false;
+    storageRenderCardBar(data && data.card);
+    return false;
+  }
+  if (plan) plan.hidden = true;
+  if (readyBody) readyBody.hidden = true;
+  if (bar) bar.hidden = true;
+  if (!setup) return true;
+  setup.hidden = false;
+  const card = data.card || {};
+  const state = card.state || 'no_card';
+  const head = document.getElementById('scs-heading');
+  const desc = document.getElementById('scs-desc');
+  const list = document.getElementById('scs-list');
+  const titles = {
+    no_card: '未检测到外置 TF 存储卡',
+    needs_format: '检测到未初始化的外置 TF 存储卡',
+    mountable_ext4: '检测到已有 ext4 外置 TF 存储卡',
+    card_mounted_no_image: '外置 TF 卡已挂载，待创建车机虚拟 U 盘',
+  };
+  const descs = {
+    no_card: '程序本体及账号、通知、主题、品牌等配置均保存在 F50 机身内部，拔卡或换卡不会丢失配置。请插入 ≥16 GB 外置 TF 卡后点击「重新扫描 TF 卡」。',
+    needs_format: '机身内置闪存已被硬件护栏自动锁定屏蔽。选择下方外置 TF 卡与容量方案，输入设备名二次确认即可格式化为 ext4 并自动启用车机 U 盘与录像归档（不影响机身已有配置）。',
+    mountable_ext4: '检测到外置 TF 卡已有 ext4 分区。若该卡之前在 SentryPod 中使用过，点「直接挂载使用」即可无损恢复全部录像；如需清空重来也可展开重新格式化。',
+    card_mounted_no_image: '外置 TF 卡已以 ext4 挂载到 ' + (card.mountpoint || '/mnt/mmc') + '，但尚未创建车机虚拟 U 盘镜像。选择推荐配额后点下方按钮即可初始化并自动启动录制与同步。',
+  };
+  if (head) head.textContent = titles[state] || titles.no_card;
+  if (desc) desc.textContent = descs[state] || descs.no_card;
+  if (list) {
+    list.innerHTML = '';
+    if (state === 'card_mounted_no_image') {
+      const dev = card.device || card.mountpoint || '';
+      const box = document.createElement('div');
+      box.className = 'scs-item';
+      box.innerHTML = `<div class="scs-head"><span class="scs-title">${esc(dev)} <span class="scs-badge ok">ext4 已挂载</span></span><span class="hint">${esc(String(card.size_gib || '—'))} GB（可用 ${esc(String(card.free_gib || '—'))} GB）</span></div>`
+        + storagePresetHtml('__mounted__', card.allocation)
+        + `<div class="scs-actions"><button type="button" class="mini primary" ${busy ? 'disabled' : ''} onclick="storageMountCard('${esc(dev)}', true)">初始化车机 U 盘并启用</button></div>`;
+      list.appendChild(box);
+    } else {
+      const cards = Array.isArray(card.cards) ? card.cards : [];
+      if (!cards.length) {
+        list.innerHTML = '<div class="hint">当前未扫描到可用的外置 TF 卡（要求 ≥16 GB 且非机身内置闪存）。插入存储卡后稍等 2 秒再点「重新扫描 TF 卡」。</div>';
+      } else {
+        for (const c of cards) {
+          const box = document.createElement('div');
+          box.className = 'scs-item';
+          const isExt4 = c.status === 'mountable_ext4' && c.ext4_device;
+          const badge = isExt4
+            ? (c.has_tesla_sentry ? '<span class="scs-badge ok">含已有 SentryPod 数据</span>' : '<span class="scs-badge ok">已有 ext4 分区</span>')
+            : `<span class="scs-badge warn">当前 ${esc(c.primary_fstype || '未分区')} · 需格式化为 ext4</span>`;
+          let body = `<div class="scs-head"><span class="scs-title">${esc(c.device)} (${esc(c.size_gib + ' GB')}) ${badge}</span><span class="hint">${esc(c.model || c.type || '外置 TF 卡')}</span></div>`;
+          if (isExt4) {
+            body += `<div class="scs-actions"><button type="button" class="mini primary" ${busy ? 'disabled' : ''} onclick="storageMountCard('${esc(c.ext4_device)}', false)">直接挂载使用（保留卡内录像）</button></div>`;
+            body += `<details style="margin-top:10px"><summary class="hint" style="cursor:pointer">或者清空此卡并重新格式化为 ext4…</summary>`
+              + storagePresetHtml(c.name, c.allocation)
+              + `<div class="scs-confirm-row"><input class="ninput" id="scs-confirm-${esc(c.name)}" placeholder="输入 ${esc(c.name)} 确认清空" autocomplete="off"><button type="button" class="mini danger" ${busy ? 'disabled' : ''} onclick="storageFormatCard('${esc(c.name)}')">清空并格式化为 ext4</button></div></details>`;
+          } else {
+            body += storagePresetHtml(c.name, c.allocation);
+            if (card.has_mkfs === false) {
+              body += '<div class="hint" style="color:var(--danger-text)">设备缺少 mkfs.ext4 工具，请先安装 e2fsprogs（apk add e2fsprogs）后再格式化。</div>';
+            } else {
+              body += `<div class="scs-confirm-row"><input class="ninput" id="scs-confirm-${esc(c.name)}" placeholder="输入 ${esc(c.name)} 确认格式化" autocomplete="off"><button type="button" class="mini primary" ${busy ? 'disabled' : ''} onclick="storageFormatCard('${esc(c.name)}')">格式化为 ext4 并启用</button></div>`;
+            }
+          }
+          box.innerHTML = body;
+          list.appendChild(box);
+        }
+      }
+    }
+  }
+  const scanBtn = document.getElementById('scs-scan-btn');
+  if (scanBtn) scanBtn.disabled = !!busy;
+  if (jobEl) {
+    if (data.job && data.job.state === 'running') {
+      jobEl.textContent = (data.job.message || '正在处理存储卡…') + ' ' + (data.job.percent || 0) + '%';
+    } else if (data.job && data.job.state === 'error' && data.job.message) {
+      jobEl.textContent = '上次操作失败：' + data.job.message;
+    } else {
+      jobEl.textContent = '';
+    }
+  }
+  if (data.job && data.job.state === 'running') storageTimer = setTimeout(storagePoll, 1500);
+  return true;
+}
+async function storageScanCards() {
+  const jobEl = document.getElementById('scs-job');
+  if (jobEl) jobEl.textContent = '正在扫描外置 TF 卡…';
+  try {
+    const data = await storageFetch('/api/storage/card/scan', {});
+    storageData = data.ready === false ? null : data;
+    if (!storageRenderCardSetup(data)) {
+      await storageLoad();
+      toast('TF 存储卡状态已刷新');
+    } else if (jobEl && (!data.job || data.job.state !== 'running')) {
+      jobEl.textContent = '扫描完成';
+    }
+  } catch (error) {
+    if (jobEl) jobEl.textContent = error.message;
+    toast('❌ ' + error.message);
+  }
+}
+async function storageMountCard(device, isInitMounted) {
+  const jobEl = document.getElementById('scs-job');
+  const presetKey = isInitMounted ? '__mounted__' : device;
+  const preset = storageCardPresets[presetKey] || 'balanced';
+  if (jobEl) jobEl.textContent = isInitMounted ? '正在初始化虚拟 U 盘并启动服务…' : '正在挂载外置 TF 卡…';
+  try {
+    const res = await storageFetch('/api/storage/card/mount', { device, preset });
+    toast('✅ TF 存储卡已就绪');
+    await storageLoad();
+    refreshLive();
+    load();
+  } catch (error) {
+    if (jobEl) jobEl.textContent = '操作失败：' + error.message;
+    toast('❌ ' + error.message);
+  }
+}
+async function storageFormatCard(diskName) {
+  const inp = document.getElementById('scs-confirm-' + diskName);
+  const confirm = (inp ? inp.value : '').trim();
+  if (confirm !== diskName) {
+    toast('请输入完整设备名 ' + diskName + ' 以确认清空并格式化');
+    if (inp) inp.focus();
+    return;
+  }
+  const preset = storageCardPresets[diskName] || 'balanced';
+  if (!await uiConfirm({
+    title: '格式化外置 TF 卡为 ext4',
+    message: '即将清空外置 TF 卡 /dev/' + diskName + ' 上的全部数据并创建 MBR 单分区 ext4，随后自动建立车机虚拟 U 盘与归档目录。\n\n• F50 机身内的账号密码、推送、主题等配置不受影响\n• 操作过程请保持设备供电，约需 10~30 秒',
+    okText: '确认格式化并启用',
+    danger: true
+  })) return;
+  const jobEl = document.getElementById('scs-job');
+  if (jobEl) jobEl.textContent = '正在提交格式化任务…';
+  try {
+    const res = await storageFetch('/api/storage/card/format', { disk: diskName, confirm, preset });
+    if (res.job && res.job.state === 'running') {
+      if (jobEl) jobEl.textContent = (res.job.message || '正在格式化…') + ' ' + (res.job.percent || 0) + '%';
+      storageTimer = setTimeout(storagePoll, 1500);
+    } else {
+      await storageLoad();
+      refreshLive();
+      load();
+    }
+  } catch (error) {
+    if (jobEl) jobEl.textContent = '格式化失败：' + error.message;
+    toast('❌ ' + error.message);
+  }
+}
 async function storageLoad() {
   const request = ++storageRequest;
   clearTimeout(storageTimer);
@@ -8922,7 +9183,13 @@ async function storageLoad() {
   try {
     const data = await storageFetch('/api/storage');
     if (request !== storageRequest) return;
+    if (data.ready === false) {
+      storageData = null;
+      storageRenderCardSetup(data);
+      return;
+    }
     storageData = data;
+    storageRenderCardSetup(data);
     document.getElementById('storage-total').textContent = (data.disk.total_bytes / 1073741824).toFixed(1);
     document.getElementById('storage-usb').value = data.usb_gib;
     const maxCap = Math.max(1, Math.ceil((data.disk.budget_bytes || data.disk.total_bytes || 0) / 1073741824));
@@ -8954,8 +9221,20 @@ async function storagePoll() {
   if (!document.getElementById('panel').classList.contains('open') || !document.getElementById('st-storage').classList.contains('active')) return;
   try {
     const data = await storageFetch('/api/storage/job');
-    if (data.job.state === 'running') storageShowJob(data.job);
-    else await storageLoad();
+    if (data.job.state === 'running') {
+      const setup = document.getElementById('storage-card-setup');
+      const jobEl = document.getElementById('scs-job');
+      if (setup && !setup.hidden && jobEl) {
+        jobEl.textContent = (data.job.message || '正在处理存储卡…') + ' ' + (data.job.percent || 0) + '%';
+        storageTimer = setTimeout(storagePoll, 1500);
+      } else {
+        storageShowJob(data.job);
+      }
+    } else {
+      await storageLoad();
+      refreshLive();
+      load();
+    }
   } catch (error) { storageMessage(error.message, true); storageTimer = setTimeout(storagePoll, 3000); }
 }
 async function storageSave() {
@@ -10046,7 +10325,181 @@ loadFeishuReady();
 </script></body></html>"""
 
 
+_PREPARE_CARD_MOD = None
+_CARD_CACHE = {"t": 0.0, "mount": None, "state": None}
+_CARD_CACHE_LOCK = threading.Lock()
+_CARD_VIRTUAL_PREFIXES = ("loop", "ram", "zram", "mtd", "dm-", "nbd", "sr", "fd", "md", "pmem")
+
+
+def _path_under(path, root):
+    if not path or not root:
+        return False
+    p = os.path.normpath(str(path)).replace("\\", "/")
+    r = os.path.normpath(str(root)).replace("\\", "/").rstrip("/")
+    return p == r or p.startswith(r + "/")
+
+
+def _card_fs_path(logical_path):
+    """Map logical POSIX mount path under CARD_ROOT (no-op when CARD_ROOT is '/')."""
+    if str(CARD_ROOT).replace("\\", "/") == "/":
+        return str(logical_path)
+    p = str(logical_path)
+    if p.startswith("/") and not p.startswith(str(CARD_ROOT)):
+        return str(CARD_ROOT / p.lstrip("/"))
+    return p
+
+
+def _invalidate_card_cache():
+    with _CARD_CACHE_LOCK:
+        _CARD_CACHE["t"] = 0.0
+        _CARD_CACHE["mount"] = None
+        _CARD_CACHE["state"] = None
+
+
+def _load_prepare_card():
+    global _PREPARE_CARD_MOD
+    if _PREPARE_CARD_MOD is not None:
+        return _PREPARE_CARD_MOD
+    base = Path(__file__).resolve().parent
+    for cand in (base / "prepare-card.py", base / "scripts" / "prepare-card.py"):
+        if cand.is_file():
+            spec = importlib.util.spec_from_file_location("tsf_prepare_card", cand)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _PREPARE_CARD_MOD = mod
+            return mod
+    return None
+
+
+def _parse_proc_mounts(root=None):
+    base = Path(root) if root is not None else CARD_ROOT
+    mounts = []
+    try:
+        text = (base / "proc/mounts").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return mounts
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 4:
+            mounts.append({
+                "source": parts[0],
+                "target": parts[1],
+                "fstype": parts[2],
+                "options": parts[3].split(","),
+            })
+    return mounts
+
+
+def _uses_external_card():
+    if not (CARD_ROOT / "proc/mounts").is_file():
+        return False
+    img_val = globals().get("IMG") or os.environ.get("TSF_IMG", "")
+    return bool(CARD_UUID or _path_under(img_val, CARD_MNT) or _path_under(ARCHIVE, CARD_MNT))
+
+
+def _mounted_card_info():
+    """Return dict for external ext4 card mounted at CARD_MNT, or None if absent/unmounted/mismatched."""
+    if not _uses_external_card():
+        return {"device": "", "mountpoint": CARD_MNT, "fstype": "local", "uuid": "", "label": "", "external": False}
+    mounts = _parse_proc_mounts(CARD_ROOT)
+    entry = next((m for m in mounts if m["target"] == CARD_MNT), None)
+    if not entry:
+        return None
+    if entry["fstype"] != "ext4" or "rw" not in entry["options"]:
+        return None
+    src = entry["source"]
+    if not src.startswith("/dev/"):
+        return None
+    dev_name = os.path.basename(src)
+    if dev_name.startswith(_CARD_VIRTUAL_PREFIXES):
+        return None
+    uuid = ""
+    label = ""
+    pc = _load_prepare_card()
+    if pc is not None:
+        info = pc.probe_blkid(src)
+        uuid = info.get("uuid", "")
+        label = info.get("label", "")
+    if CARD_UUID and uuid and uuid != CARD_UUID:
+        return None
+    total_bytes = free_bytes = 0
+    try:
+        mnt_fs_path = CARD_MNT if CARD_ROOT == Path("/") else str(CARD_ROOT / CARD_MNT.lstrip("/"))
+        if os.path.isdir(mnt_fs_path):
+            usage = shutil.disk_usage(mnt_fs_path)
+            total_bytes, free_bytes = usage.total, usage.free
+        elif os.path.isdir(CARD_MNT):
+            usage = shutil.disk_usage(CARD_MNT)
+            total_bytes, free_bytes = usage.total, usage.free
+    except OSError:
+        pass
+    gib = float(1 << 30)
+    return {
+        "device": src,
+        "mountpoint": CARD_MNT,
+        "fstype": "ext4",
+        "uuid": uuid or CARD_UUID,
+        "label": label,
+        "external": True,
+        "total_bytes": total_bytes,
+        "free_bytes": free_bytes,
+        "size_gib": round(total_bytes / gib, 1) if total_bytes else 0,
+        "free_gib": round(free_bytes / gib, 1) if free_bytes else 0,
+    }
+
+
+def _storage_mount_ready():
+    if not _uses_external_card():
+        return True
+    now = time.monotonic()
+    with _CARD_CACHE_LOCK:
+        if now - _CARD_CACHE["t"] < 1.5 and _CARD_CACHE["mount"] is not None:
+            return bool(_CARD_CACHE["mount"])
+    info = _mounted_card_info()
+    with _CARD_CACHE_LOCK:
+        _CARD_CACHE["t"] = now
+        _CARD_CACHE["mount"] = info or False
+    return bool(info)
+
+
+def storage_card_ready():
+    if not _storage_mount_ready():
+        return False
+    img_val = globals().get("IMG") or os.environ.get("TSF_IMG", "")
+    if _uses_external_card():
+        return bool(img_val and os.path.isfile(img_val))
+    return True
+
+
+def storage_card_state_code():
+    if storage_card_ready():
+        return "ready"
+    if _storage_mount_ready():
+        return "card_mounted_no_image"
+    now = time.monotonic()
+    with _CARD_CACHE_LOCK:
+        if now - _CARD_CACHE["t"] < 5.0 and _CARD_CACHE["state"]:
+            return _CARD_CACHE["state"]
+    state = "no_card"
+    pc = _load_prepare_card()
+    if pc is not None:
+        try:
+            cards = pc.discover_cards(root=CARD_ROOT, data_mount=CARD_MNT)
+            usable = [c for c in cards if c.get("safe_to_format")]
+            if any(c.get("status") == "mountable_ext4" for c in usable):
+                state = "mountable_ext4"
+            elif any(c.get("status") == "needs_format" for c in usable):
+                state = "needs_format"
+        except Exception:
+            pass
+    with _CARD_CACHE_LOCK:
+        _CARD_CACHE["state"] = state
+    return state
+
+
 def ensure_dirs():
+    if not _storage_mount_ready():
+        return
     for d in (SKIN_DIR, AUDIO_Q, AUDIO_DONE, FILES_DIR, ARCHIVE):
         os.makedirs(d, exist_ok=True)
     for c in CATS:
@@ -10121,13 +10574,16 @@ def drive_groups(events):
 
 
 def list_events(category=None, event=None, durations=False, trips=False):
+    cats_list = [category] if category in CATS else CATS
+    if not storage_card_ready():
+        return {c: [] for c in cats_list}
     out = {}
     try:
         locks = recording_locks()
         lock_unknown = False
     except ValueError:
         locks, lock_unknown = set(), True
-    for cat in ([category] if category in CATS else CATS):
+    for cat in cats_list:
         base = os.path.join(ARCHIVE, cat)
         by_event = {}
         if os.path.isdir(base):
@@ -10518,6 +10974,8 @@ def _gadget_rebind(bind):
 def usb_attach():
     """临时断开车机读取, 挂载镜像到 MNT (读写). 返回 (ok, msg)"""
     global usb_attached, usb_timer
+    if not storage_card_ready():
+        return False, "未检测到已就绪的 TF 存储卡，请先在「设置 → 存储分配」挂载或格式化 TF 卡"
     if storage_busy():
         return False, "正在调整 U 盘容量"
     with usb_lock:
@@ -11770,6 +12228,8 @@ def disk_usage():
                 用宿主占用来画会永远是 100%)
       归档区  = 盒子上的历史副本 / 配置的归档总量上限
       总占用  = 整块宿主盘已用 / 容量"""
+    if not storage_card_ready():
+        return None
     d = {}
     # 虚拟U盘: 稀疏镜像文件在宿主盘上的真实占用; 标称容量另给 (两者通常不等)
     try:
@@ -11856,8 +12316,10 @@ def live_status():
             last = lines[-1].split("] ", 1)[-1]
     except Exception:
         pass
+    card_st = storage_card_state_code()
     return {"running": running, "pending": pending, "ago": ago, "last": last,
-            "disk": disk_usage(), "sys": sys_status()}
+            "disk": disk_usage(), "sys": sys_status(),
+            "storage_ready": card_st == "ready", "storage_state": card_st}
 
 
 def active_skin():
@@ -11954,10 +12416,11 @@ RES_SCALE = {"360p": (480, 360, 320), "480p": (640, 480, 500), "720p": (960, 720
 # 编码参数版本号: 参与缓存 key。改码率/帧率等参数时 +1, 旧缓存自动失效重新生成。
 RES_ENC_VER = "2"   # v2: 统一 24fps, 码率 500->320/800->500/1500->900 (4G+frp 链路 4 路同播实测扛不住旧码率)
 RES_DIR = os.environ.get("TSF_CACHE", "/opt/mu300") + "/res-cache"
-try:
-    os.makedirs(RES_DIR, exist_ok=True)
-except OSError:
-    pass
+if not (_path_under(RES_DIR, CARD_MNT) or _path_under(RES_DIR, _card_fs_path(CARD_MNT))) or _storage_mount_ready():
+    try:
+        os.makedirs(RES_DIR, exist_ok=True)
+    except OSError:
+        pass
 Q_SEM = threading.BoundedSemaphore(1)
 USER_TRANS = [0]      # 正在排队/占用转码槽的用户请求数; 后台预热看到 >0 就让位
 RES_MAX = 2 * 1024 * 1024 * 1024  # 清晰度缓存总量上限 2GB, 超了从最旧开始删
@@ -12095,15 +12558,365 @@ def storage_busy():
     return storage_job()['state'] in ('running', 'recovery')
 
 
+def _card_allocation_preview(pc, free_bytes, total_bytes):
+    if pc is None or not total_bytes:
+        return None
+    try:
+        return pc.recommend_allocation(free_bytes, total_bytes)
+    except Exception:
+        return None
+
+
+def storage_card_info(scan_cards=False):
+    """Describe TF card readiness and candidate external TF cards (internal flash strictly excluded)."""
+    pc = _load_prepare_card()
+    mounted = _mounted_card_info()
+    has_mkfs = bool(shutil.which("mkfs.ext4") or shutil.which("mke2fs"))
+    if mounted and mounted.get("external") is False:
+        return {
+            "state": "ready", "ready": True, "mounted": True, "external": False,
+            "mountpoint": CARD_MNT, "configured_uuid": CARD_UUID, "device": "",
+            "fstype": "local", "uuid": "", "size_gib": 0, "has_image": os.path.isfile(IMG),
+            "cards": [], "has_mkfs": has_mkfs,
+        }
+    if mounted:
+        has_img = os.path.isfile(IMG)
+        if has_img:
+            return {
+                "state": "ready", "ready": True, "mounted": True, "external": True,
+                "mountpoint": CARD_MNT, "configured_uuid": CARD_UUID,
+                "device": mounted["device"], "fstype": "ext4",
+                "uuid": mounted.get("uuid", ""), "label": mounted.get("label", ""),
+                "size_gib": mounted.get("size_gib", 0), "free_gib": mounted.get("free_gib", 0),
+                "has_image": True, "cards": [], "has_mkfs": has_mkfs,
+            }
+        alloc = _card_allocation_preview(pc, mounted.get("free_bytes", 0), mounted.get("total_bytes", 0))
+        return {
+            "state": "card_mounted_no_image", "ready": False, "mounted": True, "external": True,
+            "mountpoint": CARD_MNT, "configured_uuid": CARD_UUID,
+            "device": mounted["device"], "fstype": "ext4",
+            "uuid": mounted.get("uuid", ""), "label": mounted.get("label", ""),
+            "size_gib": mounted.get("size_gib", 0), "free_gib": mounted.get("free_gib", 0),
+            "allocation": alloc, "has_image": False, "cards": [], "has_mkfs": has_mkfs,
+        }
+    usable = []
+    if pc is not None:
+        try:
+            all_cards = pc.discover_cards(root=CARD_ROOT, data_mount=CARD_MNT)
+            for c in all_cards:
+                if not c.get("safe_to_format"):
+                    continue
+                item = dict(c)
+                est_free = int(c.get("size_bytes", 0) * 0.93)
+                item["allocation"] = _card_allocation_preview(pc, est_free, c.get("size_bytes", 0))
+                usable.append(item)
+        except Exception:
+            usable = []
+    if any(c.get("status") == "mountable_ext4" for c in usable):
+        state = "mountable_ext4"
+    elif any(c.get("status") == "needs_format" for c in usable):
+        state = "needs_format"
+    else:
+        state = "no_card"
+    return {
+        "state": state, "ready": False, "mounted": False, "external": True,
+        "mountpoint": CARD_MNT, "configured_uuid": CARD_UUID,
+        "device": "", "fstype": "", "uuid": "", "size_gib": 0,
+        "has_image": False, "cards": usable, "has_mkfs": has_mkfs,
+    }
+
+
+def _update_sentry_conf(updates, conf_path=None):
+    """Atomically update or append TSF_* keys in /etc/tesla-sentry.conf without dropping comments."""
+    target = Path(conf_path or CONF_FILE)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lines = []
+    if target.is_file():
+        lines = target.read_text(encoding="utf-8", errors="ignore").splitlines()
+    remaining = {k: str(v) for k, v in updates.items() if v is not None}
+    out = []
+    for line in lines:
+        s = line.strip()
+        if s and not s.startswith("#") and "=" in s:
+            key = s.split("=", 1)[0].strip()
+            if key in remaining:
+                out.append(f"{key}={remaining.pop(key)}")
+                continue
+        out.append(line)
+    for key, val in remaining.items():
+        out.append(f"{key}={val}")
+    text = "\n".join(out).rstrip("\n") + "\n"
+    fd, tmp = tempfile.mkstemp(prefix=".conf-", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, str(target))
+        storage_allocation.sync_directory(str(target.parent))
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _apply_runtime_card_paths(uuid, data_mount, img_path, arc_path, cache_path, log_dir):
+    global CARD_UUID, CARD_MNT, IMG, ARCHIVE, SKIN_DIR, AUDIO_Q, AUDIO_DONE, FILES_DIR
+    global RES_DIR, THUMB_DIR, STITCH_DIR, TEL_DIR, PRUNED_FILE, DRIVE_STATE, LIVE_LOG, LIVE_STATE
+    CARD_UUID = str(uuid or "").strip()
+    CARD_MNT = (str(data_mount or "/mnt/mmc").rstrip("/") or "/mnt/mmc")
+    IMG = str(img_path)
+    ARCHIVE = str(arc_path)
+    SKIN_DIR = os.path.join(ARCHIVE, ".skins")
+    AUDIO_Q = os.path.join(ARCHIVE, "boombox-queue")
+    AUDIO_DONE = os.path.join(ARCHIVE, "boombox-done")
+    FILES_DIR = os.path.join(ARCHIVE, "files")
+    PRUNED_FILE = os.path.join(ARCHIVE, ".pruned")
+    DRIVE_STATE = os.path.join(ARCHIVE, ".drive-retention.json")
+    RES_DIR = os.path.join(str(cache_path), "res-cache")
+    THUMB_DIR = os.path.join(str(cache_path), "thumbs")
+    STITCH_DIR = os.path.join(str(cache_path), "stitch-tmp")
+    TEL_DIR = os.path.join(str(cache_path), "tel-cache")
+    LIVE_LOG = os.path.join(str(log_dir), "tesla-live.log")
+    LIVE_STATE = os.path.join(os.path.dirname(IMG), "live-state.json")
+    os.environ.update({
+        "TSF_CARD_UUID": CARD_UUID,
+        "TSF_CARD_MNT": CARD_MNT,
+        "TSF_IMG": IMG,
+        "TSF_ARCHIVE": ARCHIVE,
+        "TSF_CACHE": str(cache_path),
+        "TSF_LOG_DIR": str(log_dir),
+        "TSF_LIVE_LOG": LIVE_LOG,
+        "TSF_LIVE_STATE": LIVE_STATE,
+    })
+    _invalidate_card_cache()
+    _invalidate_pruned_cache()
+    IMAGE_INDEX.invalidate()
+    with _ARC_SIZE_LOCK:
+        _ARC_SIZE_CACHE["t"] = None
+    ensure_dirs()
+    for d in (str(cache_path), str(log_dir), RES_DIR):
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            pass
+    refresh_storage_settings()
+
+
+def _resolve_mkexfat_script():
+    base = os.path.dirname(os.path.abspath(__file__))
+    for cand in (os.path.join(base, "mkexfat.py"), os.path.join(base, "scripts", "mkexfat.py")):
+        if os.path.isfile(cand):
+            return cand
+    raise ValueError("缺少 mkexfat.py，无法创建虚拟 U 盘镜像")
+
+
+def _select_card_preset(alloc, preset_name):
+    if not alloc or not alloc.get("compatible"):
+        raise ValueError((alloc or {}).get("reason") or "存储卡可用空间不足")
+    presets = alloc.get("presets") or {}
+    key = preset_name if preset_name in presets else "balanced"
+    chosen = presets.get(key) or alloc.get("recommended")
+    if not chosen:
+        raise ValueError("无法计算推荐存储配额")
+    return chosen
+
+
+def _start_storage_services():
+    """Start USB mass-storage export and live sync after a TF card becomes ready."""
+    base = os.path.dirname(os.path.abspath(__file__))
+    usb_start = os.path.join(base, "tesla-usb-start.sh")
+    gadget_sh = os.path.join(base, "tesla-gadget.sh")
+    try:
+        if os.path.isfile(usb_start):
+            subprocess.Popen(["/bin/sh", usb_start], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif os.path.isfile(gadget_sh):
+            subprocess.Popen(["/bin/sh", gadget_sh, "on"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+    _ensure_live_sync_running()
+
+
+def _stop_storage_services_for_format():
+    """Stop live sync and release any active USB export before formatting a TF card."""
+    try:
+        if os.path.isfile("/etc/init.d/tesla-live"):
+            subprocess.run(["/etc/init.d/tesla-live", "stop"], capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if usb_attached or os.path.ismount(MNT):
+        usb_detach()
+    base = os.path.dirname(os.path.abspath(__file__))
+    gadget_sh = os.path.join(base, "tesla-gadget.sh")
+    try:
+        if os.path.isfile(gadget_sh):
+            subprocess.run(["/bin/sh", gadget_sh, "off"], capture_output=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def storage_status():
+    card = storage_card_info()
+    if not card["ready"]:
+        return dict(ok=True, ready=False, card=card, values=None,
+                    policy=storage_allocation.load_policy_compatible(),
+                    disk=None, revision="", job=storage_job(), usb_gib=0, legacy_notice="")
     disk = storage_allocation.snapshot(IMG, ARCHIVE, os.environ.get('TSF_CACHE', '/opt/mu300'))
     values, legacy_notice = storage_allocation.load_for_disk(disk)
     policy = storage_allocation.load_policy_compatible()
     disk['usb_used_bytes'] = _exfat_used(IMG)
-    return dict(ok=True, values=values, policy=policy, disk=disk,
+    return dict(ok=True, ready=True, card=card, values=values, policy=policy, disk=disk,
                 revision=storage_allocation.revision(values, IMG, policy),
                 job=storage_job(), usb_gib=disk['usb_bytes'] / storage_allocation.GIB,
                 legacy_notice=legacy_notice)
+
+
+def storage_card_mount(body):
+    """Mount an existing ext4 TF card (losslessly reusing existing recordings/image, or initializing image if empty)."""
+    if not isinstance(body, dict):
+        body = {}
+    if storage_busy():
+        raise ValueError("正在执行存储维护任务，请稍后重试")
+    pc = _load_prepare_card()
+    if pc is None:
+        raise ValueError("缺少 prepare-card.py，无法挂载存储卡")
+    preset_name = str(body.get("preset") or "balanced")
+    with _storage_edit_lock:
+        if storage_busy():
+            raise ValueError("正在执行存储维护任务，请稍后重试")
+        mounted = _mounted_card_info()
+        dev = str(body.get("device") or "").strip()
+        if mounted and mounted.get("external"):
+            uuid = mounted.get("uuid", "")
+            alloc = _card_allocation_preview(pc, mounted.get("free_bytes", 0), mounted.get("total_bytes", 0))
+        else:
+            if not dev:
+                raise ValueError("请指定要挂载的 ext4 分区设备（如 /dev/mmcblk1p1）")
+            res = pc.mount_existing_ext4(dev, data_mount=CARD_MNT, root=CARD_ROOT)
+            uuid = res.get("uuid", "")
+            alloc = res.get("allocation")
+        fs_mnt = _card_fs_path(CARD_MNT)
+        fs_data_home = os.path.join(fs_mnt, "tesla-sentry")
+        fs_img = os.path.join(fs_data_home, "teslacam.img")
+        fs_canon_arc = os.path.join(fs_data_home, "archive")
+        fs_legacy_arc = os.path.join(fs_mnt, "archive")
+        use_legacy_arc = (not os.path.isdir(fs_canon_arc)) and os.path.isdir(fs_legacy_arc)
+        fs_arc = fs_legacy_arc if use_legacy_arc else fs_canon_arc
+        fs_cache = os.path.join(fs_data_home, "cache")
+        fs_logs = os.path.join(fs_data_home, "logs")
+        for d in (fs_data_home, fs_arc, fs_cache, fs_logs):
+            os.makedirs(d, exist_ok=True)
+        if not os.path.isfile(fs_img):
+            chosen = _select_card_preset(alloc, preset_name)
+            mkexfat = _resolve_mkexfat_script()
+            r = subprocess.run([sys.executable, "-B", mkexfat, fs_img, str(chosen["size_gb"])],
+                               capture_output=True, text=True, timeout=180)
+            if r.returncode != 0:
+                raise ValueError("创建车机虚拟 U 盘镜像失败：" + (r.stderr or r.stdout or "").strip()[-200:])
+            values = dict(archive_gib=chosen["archive_gb"], drive_gib=chosen["drive_gb"],
+                          free_min_gib=chosen["free_min_gb"], free_target_gib=chosen["free_target_gb"])
+            storage_allocation.save(values, policy=storage_allocation.load_policy_compatible())
+        logical_home = CARD_MNT.rstrip("/") + "/tesla-sentry"
+        logical_arc = (CARD_MNT.rstrip("/") + "/archive") if use_legacy_arc else (logical_home + "/archive")
+        _update_sentry_conf({
+            "TSF_CARD_UUID": uuid,
+            "TSF_CARD_MNT": CARD_MNT,
+            "TSF_IMG": logical_home + "/teslacam.img",
+            "TSF_ARCHIVE": logical_arc,
+            "TSF_CACHE": logical_home + "/cache",
+            "TSF_LOG_DIR": logical_home + "/logs",
+            "TSF_LIVE_LOG": logical_home + "/logs/tesla-live.log",
+            "TSF_LIVE_STATE": logical_home + "/live-state.json",
+        })
+        _apply_runtime_card_paths(uuid, CARD_MNT, fs_img, fs_arc, fs_cache, fs_logs)
+        _start_storage_services()
+        return storage_status()
+
+
+def storage_card_format(body):
+    """Format an external TF card to MBR/ext4 in a background job, create teslacam.img, and keep all internal configs."""
+    if not isinstance(body, dict):
+        raise ValueError("参数错误")
+    disk = str(body.get("disk") or "").strip()
+    confirm = str(body.get("confirm") or "").strip()
+    preset_name = str(body.get("preset") or "balanced")
+    if not disk or confirm != disk:
+        raise ValueError("请输入完整磁盘名（如 %s）二次确认后再格式化" % (disk or "mmcblk1"))
+    if storage_busy():
+        raise ValueError("已有存储维护任务正在执行")
+    pc = _load_prepare_card()
+    if pc is None:
+        raise ValueError("缺少 prepare-card.py，无法格式化存储卡")
+    with _storage_edit_lock:
+        if storage_busy():
+            raise ValueError("已有存储维护任务正在执行")
+        cards = pc.discover_cards(root=CARD_ROOT, data_mount=CARD_MNT)
+        target = next((c for c in cards if c["name"] == disk), None)
+        if not target:
+            raise ValueError("未检测到外置存储卡：" + disk)
+        if not target.get("safe_to_format"):
+            raise ValueError("安全护栏拒绝格式化 %s：%s" % (disk, target.get("block_reason") or "受保护磁盘"))
+        with _storage_job_lock:
+            _storage_job.update(state="running", message="准备格式化外置 TF 卡 /dev/" + disk, percent=5)
+
+        def update(message, percent):
+            with _storage_job_lock:
+                _storage_job.update(message=message, percent=percent)
+
+        def work():
+            try:
+                with _storage_edit_lock:
+                    update("正在停止存储服务并释放旧挂载", 15)
+                    _stop_storage_services_for_format()
+                    update("正在分区并格式化 /dev/%s 为 ext4" % disk, 35)
+                    res = pc.format_card_ext4(disk, confirm, data_mount=CARD_MNT, root=CARD_ROOT)
+                    chosen = _select_card_preset(res.get("allocation"), preset_name)
+                    fs_mnt = _card_fs_path(CARD_MNT)
+                    fs_data_home = os.path.join(fs_mnt, "tesla-sentry")
+                    fs_img = os.path.join(fs_data_home, "teslacam.img")
+                    fs_arc = os.path.join(fs_data_home, "archive")
+                    fs_cache = os.path.join(fs_data_home, "cache")
+                    fs_logs = os.path.join(fs_data_home, "logs")
+                    for d in (fs_data_home, fs_arc, fs_cache, fs_logs):
+                        os.makedirs(d, exist_ok=True)
+                    update("正在创建 %d GB 车机虚拟 U 盘镜像" % chosen["size_gb"], 65)
+                    mkexfat = _resolve_mkexfat_script()
+                    r = subprocess.run([sys.executable, "-B", mkexfat, fs_img, str(chosen["size_gb"])],
+                                       capture_output=True, text=True, timeout=180)
+                    if r.returncode != 0:
+                        raise ValueError("创建车机虚拟 U 盘镜像失败：" + (r.stderr or r.stdout or "").strip()[-200:])
+                    update("正在保存存储配额并启动服务", 85)
+                    values = dict(archive_gib=chosen["archive_gb"], drive_gib=chosen["drive_gb"],
+                                  free_min_gib=chosen["free_min_gb"], free_target_gib=chosen["free_target_gb"])
+                    storage_allocation.save(values, policy=storage_allocation.load_policy_compatible())
+                    uuid = res.get("uuid", "")
+                    logical_home = CARD_MNT.rstrip("/") + "/tesla-sentry"
+                    _update_sentry_conf({
+                        "TSF_CARD_UUID": uuid,
+                        "TSF_CARD_MNT": CARD_MNT,
+                        "TSF_IMG": logical_home + "/teslacam.img",
+                        "TSF_ARCHIVE": logical_home + "/archive",
+                        "TSF_CACHE": logical_home + "/cache",
+                        "TSF_LOG_DIR": logical_home + "/logs",
+                        "TSF_LIVE_LOG": logical_home + "/logs/tesla-live.log",
+                        "TSF_LIVE_STATE": logical_home + "/live-state.json",
+                    })
+                    _apply_runtime_card_paths(uuid, CARD_MNT, fs_img, fs_arc, fs_cache, fs_logs)
+                    _start_storage_services()
+                with _storage_job_lock:
+                    _storage_job.update(state="done", message="TF 存储卡格式化与初始化完成", percent=100)
+            except Exception as exc:
+                _invalidate_card_cache()
+                with _storage_job_lock:
+                    _storage_job.update(state="error", message=str(exc))
+
+        try:
+            threading.Thread(target=work, daemon=True, name="storage-card-format").start()
+        except Exception:
+            with _storage_job_lock:
+                _storage_job.update(state="error", message="无法启动格式化任务，请稍后重试")
+            raise
+        return dict(ok=True, job=storage_job())
 
 
 def storage_apply(body):
@@ -12673,7 +13486,7 @@ def health_logger():
 
 def disk_guard_cycle(drive):
     with _storage_edit_lock:
-        if storage_busy() or os.environ.get('TSF_ARCHIVE_MAINTENANCE') == '1':
+        if not storage_card_ready() or storage_busy() or os.environ.get('TSF_ARCHIVE_MAINTENANCE') == '1':
             return
         refresh_storage_settings()
         recent_ready = False
@@ -14166,6 +14979,8 @@ def _ev_ts(name):
 
 def notify_scan():
     """直接扫描车机 U 盘镜像中的新哨兵事件 (无镜像时回退扫描归档), 读到 event.json 即推微信/Bark; 返回本轮推送条数"""
+    if not storage_card_ready():
+        return 0
     conf = notify_conf()
     do_pp = _pushplus_ready(conf)
     do_bark = _bark_ready(conf)
@@ -15152,6 +15967,9 @@ def prewarm_loop():
         try:
             if not PREWARM["on"]:
                 time.sleep(600)
+                continue
+            if not storage_card_ready():
+                time.sleep(20)
                 continue
             if MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0 or not preheat_allowed():
                 time.sleep(15)                 # 有人在用, 别抢
@@ -17446,7 +18264,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         elif path == "/api/skins":
             skins = sorted(f for f in os.listdir(SKIN_DIR)
-                           if f != "active.json" and os.path.isfile(os.path.join(SKIN_DIR, f)))
+                           if f != "active.json" and os.path.isfile(os.path.join(SKIN_DIR, f))) if os.path.isdir(SKIN_DIR) else []
             self._json({"skins": skins, "active": active_skin()})
         elif path == "/api/skin":
             s = active_skin()
@@ -17467,8 +18285,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(404, b"not found")
         elif path == "/api/audio":
-            q = sorted(f for f in os.listdir(AUDIO_Q) if os.path.isfile(os.path.join(AUDIO_Q, f)))
-            d = sorted(f for f in os.listdir(AUDIO_DONE) if os.path.isfile(os.path.join(AUDIO_DONE, f)))
+            q = sorted(f for f in os.listdir(AUDIO_Q) if os.path.isfile(os.path.join(AUDIO_Q, f))) if os.path.isdir(AUDIO_Q) else []
+            d = sorted(f for f in os.listdir(AUDIO_DONE) if os.path.isfile(os.path.join(AUDIO_DONE, f))) if os.path.isdir(AUDIO_DONE) else []
             self._json({"queue": q, "done": d})
         elif path == "/api/browse":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -17829,7 +18647,7 @@ class Handler(BaseHTTPRequestHandler):
                 # failures must not expose device paths or implementation data.
                 self._json(dict(ok=False, msg=str(exc) if isinstance(exc, ValueError) else '操作失败，请稍后重试'), 409)
             return
-        if p in ("/api/storage", "/api/storage/resize"):
+        if p in ("/api/storage", "/api/storage/resize", "/api/storage/card/scan", "/api/storage/card/mount", "/api/storage/card/format"):
             origin = self.headers.get('Origin')
             if (self.headers.get('X-TSF-Storage') != '1' or
                     self.headers.get('Sec-Fetch-Site') == 'cross-site' or
@@ -17838,7 +18656,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 body = self._read_json()
-                result = storage_start_resize(body) if p.endswith('/resize') else storage_apply(body)
+                if p.endswith('/card/scan'):
+                    _invalidate_card_cache()
+                    result = storage_status()
+                elif p.endswith('/card/mount'):
+                    result = storage_card_mount(body)
+                elif p.endswith('/card/format'):
+                    result = storage_card_format(body)
+                elif p.endswith('/resize'):
+                    result = storage_start_resize(body)
+                else:
+                    result = storage_apply(body)
                 self._json(result, 200 if result['ok'] else 409)
             except (OSError, ValueError, TypeError) as exc:
                 self._json(dict(ok=False, msg=str(exc)), 400)
@@ -18172,6 +19000,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "id": jid})
             return
         if path == "/api/upload/skin":
+            if not _storage_mount_ready():
+                self._json({"ok": False, "msg": "未检测到已就绪的 TF 存储卡，请先在「设置 → 存储分配」挂载或格式化 TF 卡"}, 409)
+                return
             fn, data, _f = self._read_upload()
             if fn == "TOOBIG":
                 self._json({"ok": False, "msg": "文件超过 3MB"}, 400)
@@ -18223,6 +19054,9 @@ class Handler(BaseHTTPRequestHandler):
             brand_clear_files()
             self._json({"ok": True, "msg": "已恢复默认图标与名称"})
         elif path == "/api/upload/audio":
+            if not _storage_mount_ready():
+                self._json({"ok": False, "msg": "未检测到已就绪的 TF 存储卡，请先在「设置 → 存储分配」挂载或格式化 TF 卡"}, 409)
+                return
             fn, data, _f = self._read_upload()
             if fn == "TOOBIG":
                 self._json({"ok": False, "msg": "文件超过 3MB (车机要求 <1MB)"}, 400)
@@ -18277,6 +19111,9 @@ class Handler(BaseHTTPRequestHandler):
             rel = os.path.relpath(dest, MNT).replace("\\", "/")
             self._json({"ok": True, "msg": f"已上传到 U盘/{'' if rel == '.' else rel + '/' }{fn} ({len(data)//1024} KB)"})
         elif path == "/api/upload/file":
+            if not _storage_mount_ready():
+                self._json({"ok": False, "msg": "未检测到已就绪的 TF 存储卡，请先在「设置 → 存储分配」挂载或格式化 TF 卡"}, 409)
+                return
             fn, data, fields = self._read_upload()
             if fn == "TOOBIG":
                 self._json({"ok": False, "msg": "文件超过 100MB 上限"}, 400)
@@ -18439,26 +19276,30 @@ if __name__ == "__main__":
         sys.exit(0)
     print(f"Sentry viewer on 0.0.0.0:{PORT}")
     print("auth: %s (%s)" % ("ON, user=" + AUTH_USER if AUTH_ON else "OFF - 公网可直接访问!", AUTH_FILE))
-    # 启动自愈: 若上次退出时镜像仍处于管理挂载状态, 恢复导出。
-    # 短暂重试拿锁, 避免与正在进行的归档/同步互相拆台; 拿不到就完全不碰 U 盘。
-    for _ in range(6):
-        if storage_busy():
-            break
-        if _acquire_usb_flock():
-            break
-        time.sleep(0.4)
-    if _usb_flock_fd is not None:
-        # 自愈失败不能让整个服务起不来: losetup/umount 缺失或被删时只告警
-        try:
-            if os.path.ismount(MNT):
-                subprocess.run(["umount", MNT], capture_output=True)
-            subprocess.run([LOSETUP, "-d", LOOPDEV], capture_output=True)
-        except OSError as ex:
-            print("startup self-heal skipped: %s" % ex)
-        _gadget_rebind(True)
-        _release_usb_flock()
+    # 启动自愈: 仅在 TF 存储卡与虚拟镜像已就绪时检查, 避免无卡待机态误触 UDC 或循环设备。
+    if storage_card_ready():
+        # 若上次退出时镜像仍处于管理挂载状态, 恢复导出。
+        # 短暂重试拿锁, 避免与正在进行的归档/同步互相拆台; 拿不到就完全不碰 U 盘。
+        for _ in range(6):
+            if storage_busy():
+                break
+            if _acquire_usb_flock():
+                break
+            time.sleep(0.4)
+        if _usb_flock_fd is not None:
+            # 自愈失败不能让整个服务起不来: losetup/umount 缺失或被删时只告警
+            try:
+                if os.path.ismount(MNT):
+                    subprocess.run(["umount", MNT], capture_output=True)
+                subprocess.run([LOSETUP, "-d", LOOPDEV], capture_output=True)
+            except OSError as ex:
+                print("startup self-heal skipped: %s" % ex)
+            _gadget_rebind(True)
+            _release_usb_flock()
+        else:
+            print("startup self-heal skipped: usb lock held by another process")
     else:
-        print("startup self-heal skipped: usb lock held by another process")
+        print("storage card not ready: running in internal-only standby mode")
     threading.Thread(target=disk_guard, daemon=True).start()
     threading.Thread(target=health_logger, daemon=True).start()
     threading.Thread(target=notify_loop, daemon=True).start()
