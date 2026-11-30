@@ -80,7 +80,7 @@ USB_LOCK = os.environ.get("TSF_USB_LOCK", "/tmp/tsf-usb.lock")
 # 窗口外的 RecentClips 根本不再抄进归档 —— 否则清掉的片段会被当成"新片段"重抄一遍,
 # 形成 删除→重抄 的死循环, 既拖慢新片段落地又白写 eMMC
 ROLL_MIN = int(os.environ.get("TSF_RECENT_ROLL_MIN", "60"))
-FREE_MIN_MB = int(os.environ.get("TSF_FREE_MIN_MB", "4096"))
+FREE_MIN_MB = int(os.environ.get("TSF_FREE_MIN_MB", str(storage_allocation.DEFAULT_CARD_FREE_MIN_MIB)))
 STORAGE_MODE = os.environ.get("TSF_STORAGE_MODE", "").strip().lower()
 ARCHIVE_POOL = os.environ.get("TSF_ARCHIVE_POOL", "").strip().lower()
 
@@ -92,11 +92,16 @@ def _archive_is_internal():
 def refresh_storage_settings():
     global FREE_MIN_MB, ARCHIVE_SENTRY, ARCHIVE_SAVED, ARCHIVE_RECENT, _LAST_POLICY
     try:
-        FREE_MIN_MB = int(storage_allocation.load_runtime_limits()['free_min_gib'] * 1024)
+        raw_min = int(round(storage_allocation.load_runtime_limits()['free_min_gib'] * 1024))
+        if _archive_is_internal():
+            FREE_MIN_MB = max(raw_min, storage_allocation.INTERNAL_OS_RESERVE_GIB * 1024)
+        else:
+            FREE_MIN_MB = max(raw_min, storage_allocation.DEFAULT_CARD_FREE_MIN_MIB)
     except (OSError, ValueError, TypeError):
-        pass
-    if _archive_is_internal():
-        FREE_MIN_MB = max(FREE_MIN_MB, storage_allocation.INTERNAL_OS_RESERVE_GIB * 1024)
+        if _archive_is_internal():
+            FREE_MIN_MB = max(FREE_MIN_MB, storage_allocation.INTERNAL_OS_RESERVE_GIB * 1024)
+        else:
+            FREE_MIN_MB = max(FREE_MIN_MB, storage_allocation.DEFAULT_CARD_FREE_MIN_MIB)
     try:
         policy = storage_allocation.load_policy_compatible()
         ARCHIVE_SENTRY = policy['archive_sentry']

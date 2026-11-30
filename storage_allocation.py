@@ -1,4 +1,4 @@
-"""Shared storage budgets and durable settings; sizes are integer GiB."""
+"""Shared storage budgets and durable settings; USB is integer GiB, archive supports 0.1 GiB precision."""
 import hashlib
 import json
 import math
@@ -7,13 +7,29 @@ from pathlib import Path
 import tempfile
 
 GIB = 1 << 30
-CACHE_GIB = 4
+MIB = 1 << 20
+CACHE_GIB = 0
+DEFAULT_CARD_FREE_MIN_MIB = 512
 INTERNAL_OS_RESERVE_GIB = 8
 STORAGE_MODES = ('card', 'internal', 'hybrid')
 POOL_NAMES = ('card', 'internal')
 ROLE_KEYS = ('img', 'archive', 'cache')
 FIELDS = ('archive_gib', 'drive_gib', 'free_min_gib', 'free_target_gib')
 POLICY_FIELDS = ('archive_sentry', 'archive_saved', 'archive_recent')
+_BUDGET_TOLERANCE_BYTES = 65536
+
+
+def _clean_gib(value):
+    rounded = round(float(value), 1)
+    if abs(rounded - round(rounded)) <= 1e-9:
+        return int(round(rounded))
+    return rounded
+
+
+def budget_gib_tenths(budget_bytes):
+    """Floor available bytes to exact 0.1 GiB so dragging to 100% leaves 0.0 GB unallocated without overflow."""
+    tenths = (max(0, int(budget_bytes)) * 10) // GIB
+    return _clean_gib(tenths / 10.0)
 
 
 def normalize_storage_layout(storage_mode='card', roles=None):
@@ -48,11 +64,24 @@ def settings_path():
                 Path(__file__).resolve().with_name('storage.json'))
 
 
+def _env_gib(name, fallback):
+    raw = os.environ.get(name)
+    if raw is None or raw == '':
+        return fallback
+    try:
+        val = float(raw)
+        if math.isnan(val) or math.isinf(val) or val < 0:
+            return fallback
+        return _clean_gib(val)
+    except ValueError:
+        return fallback
+
+
 def defaults():
-    return dict(archive_gib=int(os.environ.get('TSF_ARCHIVE_TOTAL_GB', '34')),
-                drive_gib=int(os.environ.get('TSF_DRIVE_MAX_GB', '12')),
-                free_min_gib=int(os.environ.get('TSF_FREE_MIN_MB', '4096')) / 1024,
-                free_target_gib=int(os.environ.get('TSF_FREE_TARGET_MB', '10240')) / 1024)
+    return dict(archive_gib=_env_gib('TSF_ARCHIVE_TOTAL_GB', 34),
+                drive_gib=_env_gib('TSF_DRIVE_MAX_GB', 12),
+                free_min_gib=0,
+                free_target_gib=0)
 
 
 def policy_defaults():
@@ -78,30 +107,6 @@ def validate_policy(policy):
     return result
 
 
-def validate_values(values, usb_gib):
-    if not isinstance(values, dict) or not set(FIELDS).issubset(values):
-        raise ValueError('存储参数不完整')
-    extra = set(values) - set(FIELDS)
-    if not extra.issubset(set(POLICY_FIELDS)):
-        raise ValueError('存储参数不完整')
-    if extra:
-        validate_policy({name: values[name] for name in extra})
-    for value in (*(values[name] for name in FIELDS), usb_gib):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= 4096 or int(value) != value:
-            raise ValueError('容量须为大于 0 的整数 GiB')
-    if usb_gib > 128:
-        raise ValueError('U 盘容量须在 1～128 GiB 范围内')
-    if values['drive_gib'] > values['archive_gib']:
-        raise ValueError('行车记录容量不能超过归档总容量')
-    if values['free_min_gib'] > values['free_target_gib']:
-        raise ValueError('最低空闲空间不能超过安全预留空间')
-    return {name: int(values[name]) for name in FIELDS}
-
-
-def required_bytes(values, usb_gib, cache_gib=CACHE_GIB):
-    return (usb_gib + values['archive_gib'] + cache_gib + values['free_target_gib']) * GIB
-
-
 def _finite_number(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -110,13 +115,56 @@ def _finite_number(value):
     return float(value)
 
 
-def _positive_int(value, fallback, limit=4096):
+def _is_tenth_step(value):
+    return abs(round(value * 10.0) - value * 10.0) <= 1e-6
+
+
+def validate_values(values, usb_gib):
+    if not isinstance(values, dict) or not {'archive_gib', 'drive_gib'}.issubset(values):
+        raise ValueError('存储参数不完整')
+    extra = set(values) - set(FIELDS)
+    if not extra.issubset(set(POLICY_FIELDS)):
+        raise ValueError('存储参数不完整')
+    if extra:
+        validate_policy({name: values[name] for name in extra})
+
+    usb_num = _finite_number(usb_gib)
+    if usb_num is None or int(usb_num) != usb_num or not 1 <= usb_num <= 128:
+        raise ValueError('U 盘容量须为 1～128 的整数 GiB')
+
+    cleaned = {}
+    for name in ('archive_gib', 'drive_gib'):
+        num = _finite_number(values.get(name))
+        if num is None or not 1.0 <= num <= 4096.0 or not _is_tenth_step(num):
+            raise ValueError('归档容量须为 ≥ 1 GiB 的有效数值（最小步进 0.1 GiB）')
+        cleaned[name] = _clean_gib(num)
+
+    for name in ('free_min_gib', 'free_target_gib'):
+        raw = values.get(name, 0)
+        num = _finite_number(raw)
+        if num is None or not 0.0 <= num <= 4096.0 or not _is_tenth_step(num):
+            raise ValueError('预留空间须为 ≥ 0 GiB 的有效数值（最小步进 0.1 GiB）')
+        cleaned[name] = _clean_gib(num)
+
+    if cleaned['drive_gib'] > cleaned['archive_gib'] + 1e-9:
+        raise ValueError('行车记录容量不能超过归档总容量')
+    if cleaned['free_min_gib'] > cleaned['free_target_gib'] + 1e-9:
+        raise ValueError('最低空闲空间不能超过安全预留空间')
+    return cleaned
+
+
+def required_bytes(values, usb_gib, cache_gib=CACHE_GIB):
+    total_gib = float(usb_gib) + float(values['archive_gib']) + float(cache_gib) + float(values.get('free_target_gib', 0))
+    return int(round(total_gib * GIB))
+
+
+def _nonneg_gib(value, fallback=0, limit=4096.0):
     num = _finite_number(value)
-    if num is None or num < 1:
+    if num is None or num < 0:
         num = _finite_number(fallback)
-    if num is None or num < 1:
-        return 1
-    return max(1, min(limit, int(round(num))))
+    if num is None or num < 0:
+        return 0
+    return _clean_gib(max(0.0, min(limit, round(num, 1))))
 
 
 def load(path=None):
@@ -155,18 +203,18 @@ def load_runtime_limits(path=None):
         if num is None or num <= 0:
             result[name] = 0
         else:
-            result[name] = max(1, min(4096, int(round(num))))
+            result[name] = _clean_gib(max(1.0, min(4096.0, round(num, 1))))
     if result['archive_gib'] > 0 and result['drive_gib'] > result['archive_gib']:
         result['drive_gib'] = result['archive_gib']
-    result['free_min_gib'] = _positive_int(saved.get('free_min_gib'), fallback.get('free_min_gib', 4))
-    result['free_target_gib'] = _positive_int(saved.get('free_target_gib'), fallback.get('free_target_gib', 10))
+    result['free_min_gib'] = _nonneg_gib(saved.get('free_min_gib'), fallback.get('free_min_gib', 0))
+    result['free_target_gib'] = _nonneg_gib(saved.get('free_target_gib'), fallback.get('free_target_gib', 0))
     if result['free_min_gib'] > result['free_target_gib']:
         result['free_target_gib'] = result['free_min_gib']
     return result
 
 
 def normalize_for_disk(saved, disk, corrupt=False):
-    """Normalize legacy or out-of-range storage values into safe positive integer GiB within disk budget."""
+    """Normalize legacy or out-of-range storage values into safe valid GiB quotas within disk budget."""
     fallback = defaults()
     src = saved if isinstance(saved, dict) else {}
     usb_gib = max(1, min(128, int(round(max(0, disk.get('usb_bytes', 0)) / GIB)) or 1))
@@ -176,51 +224,51 @@ def normalize_for_disk(saved, disk, corrupt=False):
         arc_pool_name = roles['archive']
         arc_pool = pools[arc_pool_name]
         usb_on_arc = usb_gib if roles.get('img') == arc_pool_name else 0
-        cache_gib = max(0, int(arc_pool.get('cache_gib', CACHE_GIB if roles.get('cache') == arc_pool_name else 0)))
-        budget_gib = max(1, int(max(0, arc_pool.get('budget_bytes', 0)) // GIB))
+        cache_gib = max(0, float(arc_pool.get('cache_gib', CACHE_GIB if roles.get('cache') == arc_pool_name else 0)))
+        budget_gib = max(1.0, budget_gib_tenths(arc_pool.get('budget_bytes', 0)))
     else:
         usb_on_arc = usb_gib
-        cache_gib = max(0, int(disk.get('cache_gib', CACHE_GIB)))
-        budget_gib = max(1, int(max(0, disk.get('budget_bytes', 0)) // GIB))
-    used_drive_gib = int(math.ceil(max(0, disk.get('drive_bytes', 0)) / GIB))
+        cache_gib = max(0, float(disk.get('cache_gib', CACHE_GIB)))
+        budget_gib = max(1.0, budget_gib_tenths(disk.get('budget_bytes', 0)))
+    used_drive_gib = _clean_gib(math.ceil(max(0, disk.get('drive_bytes', 0)) * 10 / GIB) / 10.0)
 
-    free_min = _positive_int(src.get('free_min_gib'), fallback.get('free_min_gib', 4))
-    free_target = _positive_int(src.get('free_target_gib'), fallback.get('free_target_gib', 10))
+    free_min = _nonneg_gib(src.get('free_min_gib'), fallback.get('free_min_gib', 0))
+    free_target = _nonneg_gib(src.get('free_target_gib'), fallback.get('free_target_gib', 0))
     if free_min > free_target:
         free_target = free_min
-    max_reserve = max(1, budget_gib - usb_on_arc - cache_gib - 1)
+    max_reserve = _clean_gib(max(0.0, round(budget_gib - usb_on_arc - cache_gib - 1.0, 1)))
     if free_target > max_reserve:
         free_target = max_reserve
     if free_min > free_target:
         free_min = free_target
 
-    max_archive = max(1, min(4096, budget_gib - usb_on_arc - cache_gib - free_target))
+    max_archive = _clean_gib(max(1.0, min(4096.0, round(budget_gib - usb_on_arc - cache_gib - free_target, 1))))
     raw_archive = _finite_number(src.get('archive_gib'))
-    if raw_archive is not None and raw_archive >= 1:
-        archive_gib = max(1, min(max_archive, int(round(raw_archive))))
+    if raw_archive is not None and raw_archive >= 1.0:
+        archive_gib = _clean_gib(max(1.0, min(max_archive, round(raw_archive, 1))))
     else:
-        # Legacy 0 ('unlimited') or missing archive_gib maps to all remaining card headroom.
+        # Legacy 0 ('unlimited') or missing archive_gib maps to all remaining headroom.
         archive_gib = max_archive
 
     raw_drive = _finite_number(src.get('drive_gib'))
-    if raw_drive is not None and raw_drive >= 1:
-        drive_gib = max(1, min(archive_gib, int(round(raw_drive))))
+    if raw_drive is not None and raw_drive >= 1.0:
+        drive_gib = _clean_gib(max(1.0, min(archive_gib, round(raw_drive, 1))))
     else:
-        suggested = max(1, int(round(archive_gib * 0.7)))
-        drive_gib = max(1, min(archive_gib, max(used_drive_gib, suggested)))
+        suggested = _clean_gib(max(1.0, round(archive_gib * 0.7, 1)))
+        drive_gib = _clean_gib(max(1.0, min(archive_gib, max(used_drive_gib, suggested))))
 
     values = dict(archive_gib=archive_gib, drive_gib=drive_gib,
                   free_min_gib=free_min, free_target_gib=free_target)
     if corrupt:
-        notice = '检测到原存储配置文件格式异常，已按当前存储卡自动生成建议配额；核对后点击「保存归档设置」即可覆盖修复，也可直接调整 U 盘容量。'
+        notice = '检测到原存储配置文件格式异常，已按当前存储空间自动生成建议配额；核对后点击「应用分配」即可覆盖修复。'
     else:
-        zeros = [name for name in FIELDS if _finite_number(src.get(name)) == 0]
+        zeros = [name for name in ('archive_gib', 'drive_gib') if _finite_number(src.get(name)) == 0]
         if zeros:
             detail = '、'.join(f'{name}=0' for name in zeros)
-            notice = (f'检测到旧版存储配置（{detail} 表示不限制），已按当前存储卡空间自动换算为建议配额；'
-                      '核对后点击「保存归档设置」即可固化为新格式，也可直接调整 U 盘容量。')
+            notice = (f'检测到旧版存储配置（{detail} 表示不限制），已按当前存储空间自动换算为建议配额；'
+                      '核对后点击「应用分配」即可固化为新格式。')
         else:
-            notice = '检测到旧版或不完整的存储配置，已按当前存储卡自动补齐有效配额；核对后点击「保存归档设置」即可更新，也可直接调整 U 盘容量。'
+            notice = '检测到旧版或不完整的存储配置，已按当前存储空间自动补齐有效配额；核对后点击「应用分配」即可更新。'
     return values, notice
 
 
@@ -261,7 +309,7 @@ def inspect_legacy_file(path=None):
         return ''
     except ValueError as exc:
         if isinstance(saved, dict):
-            zeros = [name for name in FIELDS if _finite_number(saved.get(name)) == 0]
+            zeros = [name for name in ('archive_gib', 'drive_gib') if _finite_number(saved.get(name)) == 0]
             if zeros:
                 return '旧版配置包含 ' + '、'.join(f'{name}=0' for name in zeros) + '（不限制）'
         return str(exc)
@@ -399,9 +447,11 @@ def _pool_snapshot(pool_name, anchor, image, archive, cache, roles, os_reserve_g
         free_bytes=free_bytes,
         os_reserve_gib=max(0, int(os_reserve_gib)),
         budget_bytes=budget_bytes,
+        budget_gib=budget_gib_tenths(budget_bytes),
         usb_bytes=usb_bytes,
         archive_bytes=arc_used,
         drive_bytes=drive_used,
+        cache_bytes=cache_alloc,
         cache_gib=CACHE_GIB if cache_on_pool else 0,
         roles=[k for k in ROLE_KEYS if roles[k] == pool_name],
     )
@@ -437,9 +487,11 @@ def snapshot(image, archive, cache, storage_mode=None, roles=None, internal_rese
             total_bytes=arc_pool['total_bytes'],
             free_bytes=arc_pool['free_bytes'],
             budget_bytes=arc_pool['budget_bytes'],
+            budget_gib=arc_pool['budget_gib'],
             usb_bytes=info.st_size,
             archive_bytes=arc_pool['archive_bytes'],
             drive_bytes=arc_pool['drive_bytes'],
+            cache_bytes=arc_pool['cache_bytes'],
             cache_gib=arc_pool['cache_gib'],
         )
 
@@ -465,9 +517,11 @@ def snapshot(image, archive, cache, storage_mode=None, roles=None, internal_rese
         total_bytes=filesystem.f_blocks * filesystem.f_frsize,
         free_bytes=free,
         budget_bytes=budget,
+        budget_gib=budget_gib_tenths(budget),
         usb_bytes=info.st_size,
         archive_bytes=archive_used,
         drive_bytes=tree_usage(archive / 'DriveClips')[0],
+        cache_bytes=cache_allocated,
         cache_gib=CACHE_GIB if cache_on_pool else 0,
     )
 
@@ -480,21 +534,21 @@ def check_budget(values, usb_gib, disk):
             pool = pools.get(pname)
             if not pool:
                 continue
-            need_gib = 0
+            need_gib = 0.0
             if roles.get('img') == pname:
-                need_gib += usb_gib
+                need_gib += float(usb_gib)
             if roles.get('archive') == pname:
-                need_gib += values['archive_gib'] + values['free_target_gib']
+                need_gib += float(values['archive_gib']) + float(values.get('free_target_gib', 0))
             if roles.get('cache') == pname:
-                need_gib += int(pool.get('cache_gib', CACHE_GIB))
-            if need_gib * GIB > pool['budget_bytes']:
+                need_gib += float(pool.get('cache_gib', CACHE_GIB))
+            if int(round(need_gib * GIB)) > int(pool['budget_bytes']) + _BUDGET_TOLERANCE_BYTES:
                 if pname == 'internal':
                     res_gib = pool.get('os_reserve_gib', INTERNAL_OS_RESERVE_GIB)
                     raise ValueError('机身内部存储容量分配超过可用预算（已扣留 %d GiB 系统保留空间）' % res_gib)
-                raise ValueError('外置 TF 卡容量分配超过可用预算（包含缓存预算和安全预留空间）')
+                raise ValueError('外置 TF 卡容量分配超过可用预算')
         return
-    if required_bytes(values, usb_gib, disk.get('cache_gib', CACHE_GIB)) > disk['budget_bytes']:
+    if required_bytes(values, usb_gib, disk.get('cache_gib', CACHE_GIB)) > int(disk['budget_bytes']) + _BUDGET_TOLERANCE_BYTES:
         if disk.get('os_reserve_gib', 0) > 0:
-            raise ValueError('机身内部存储容量分配超过可用预算（已扣留 %d GiB 系统保留空间、缓存预算与安全预留）' %
+            raise ValueError('机身内部存储容量分配超过可用预算（已扣留 %d GiB 系统保留空间）' %
                              disk['os_reserve_gib'])
-        raise ValueError('容量分配超过可用预算（包含缓存预算和安全预留空间）')
+        raise ValueError('容量分配超过可用预算')

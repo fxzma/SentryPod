@@ -1,7 +1,7 @@
 # 未发布变更验收记录（预计下一发版：`26.1.0`）
 
 - **日期**：2026-11-30
-- **变更主题**：程序与外置 TF 存储卡解耦（无卡待机 + 在线管卡）+ 自动升级源切换为 `fxzma/SentryPod` + F50 256G 存储版机身存储与双存储按功能分工支持
+- **变更主题**：程序与外置 TF 存储卡解耦（无卡待机 + 在线管卡）+ 自动升级源切换为 `fxzma/SentryPod` + F50 256G 存储版机身存储与双存储按功能分工 + 可视化拖拽横条存储分配重构
 - **交付模式**：内部迭代（先汇总于 `未发布`，对外发版时按 `MINOR` 级功能封版为 `26.1.0`）
 
 ## 1. 改动清单
@@ -22,13 +22,19 @@
   - [scripts/tsf-storage.sh](../../scripts/tsf-storage.sh)、[openwrt/init.d/tsf-mount](../../openwrt/init.d/tsf-mount)、[openwrt/init.d/tesla-gadget](../../openwrt/init.d/tesla-gadget)、[openwrt/init.d/tesla-live](../../openwrt/init.d/tesla-live)、[scripts/tsf-maintenance.sh](../../scripts/tsf-maintenance.sh)：新增 `tsf_needs_card` / `tsf_img_storage_ready` / `tsf_archive_storage_ready` / `tsf_live_storage_ready` 精准按需门控（`internal` 免等卡直接启动；`hybrid` 若 U 盘在机身则拔卡仍可继续拉起车机 U 盘与 Web）；
   - [scripts/setup-wizard.py](../../scripts/setup-wizard.py)：Web 与 CLI 向导升级第 2 步「存储选择」与第 3 步「容量分配」，自动展示机型识别卡片、3 模式选择器、双存储 3 功能（车机 U 盘 / 历史录像归档 / 转码缓存）切换器与双盘独立容量条，新增 `POST /api/setup/storage-plan` 与 `--demo-edition {standard,storage}`；
   - [sentry-viewer.py](../../sentry-viewer.py) + [tesla-live-sync.py](../../tesla-live-sync.py)：运行时支持 `TSF_STORAGE_MODE=card|internal|hybrid`，归档落在机身时强制执行 8 GiB 最低空闲红线（外置 TF 卡不加该限制），设置页顶部状态栏、全景条与 U 盘调容预览全面适配机身单池与双存储独立预算，并在双存储换卡挂载/格式化时保留机身角色配置。
-- [tests/test_storage_allocation.py](../../tests/test_storage_allocation.py)、[tests/test_storage_card_standby.py](../../tests/test_storage_card_standby.py)、[tests/test_setup_wizard.py](../../tests/test_setup_wizard.py)、[tests/test_install_f50.py](../../tests/test_install_f50.py)、[tests/test_storage_ui.cjs](../../tests/test_storage_ui.cjs)、[tests/install_shell_linux.py](../../tests/install_shell_linux.py)：补齐存储版识别、64G 普通版拒绝 `internal`/`hybrid`、8 GiB eMMC 保留与 TF 卡无保留、双池独立预算、向导全流程 API 与嵌入式 JS 语法、OpenWrt 多模式服务门控等单元测试。
+- **可视化拖拽横条存储分配与清理引擎统一**：
+  - [storage_allocation.py](../../storage_allocation.py)：将 `CACHE_GIB` 归零、引入 `DEFAULT_CARD_FREE_MIN_MIB = 512`（TF 卡不可见防写爆兜底，不扣减用户可分配预算）、允许 `free_min_gib`/`free_target_gib` 为 `0`、归档配额支持 `0.1 GiB` 精度（`budget_gib_tenths()`），彻底消除 113.4 GB 卡约 400 MB 零头无法使用的问题；车机 U 盘保持 `1~128` 整数 GiB，机身 eMMC 保持 `8 GiB` 系统保留红线；
+  - [sentry-viewer.py](../../sentry-viewer.py) + [tesla-live-sync.py](../../tesla-live-sync.py)：`refresh_storage_settings()` 在启用 `storage.json` 配额后关闭旧版隐藏 `BOX_MAX_GB=12` / `BOX_KEEP_DAYS=14`，`roll_box()` 统一按 `archive_gib - drive_gib` 共享上限清理 `SentryClips + SavedClips`（保留锁定保护），`roll_archive_total()` 触及兜底线时先回收转码缓存再清理旧录像；`storage_start_resize()` 支持随 `usb_gib` 原子保存新 `values`/`policy`（一步完成 U 盘调容与归档配额联动）；
+  - [sentry-viewer.py](../../sentry-viewer.py) 前端 `#tab-storage`：重构为全宽直接操作拖拽横条（`#storage-bar` + 3 枚可鼠标/触控/键盘拖动的分隔手柄 + 内部实际已用进度 + 超配额红色警告 + 机身内部最右侧锁定 `8 GB` 不可拖动系统保留块 + 双存储分离模式上下双横条），下方联动 3 张等宽区域卡（车机 U 盘含 `16G/32G/64G/128G` 快捷项、行车记录、哨兵与手动保存）、统一 `.nt-switch` 胶囊开关的归档策略区与底部智能动作栏（无改动置灰，仅改归档/策略显示无损「应用分配」，改动 U 盘切换红色确认「清空 U 盘并应用分配」）；
+  - [scripts/prepare-card.py](../../scripts/prepare-card.py)、[scripts/install-f50.py](../../scripts/install-f50.py)、[scripts/setup-wizard.py](../../scripts/setup-wizard.py)：同步移除固定 10G 预留与 4G 缓存扣减，默认生成 `TSF_BOX_MAX_GB=0`、`TSF_BOX_KEEP_DAYS=0`、`TSF_FREE_MIN_MB=512`、`TSF_FREE_TARGET_MB=512`，机身存储版仍严格保留 8 GiB 系统空间。
+- [tests/test_storage_allocation.py](../../tests/test_storage_allocation.py)、[tests/test_storage_api.py](../../tests/test_storage_api.py)、[tests/test_storage_card_standby.py](../../tests/test_storage_card_standby.py)、[tests/test_setup_wizard.py](../../tests/test_setup_wizard.py)、[tests/test_install_f50.py](../../tests/test_install_f50.py)、[tests/test_storage_ui.cjs](../../tests/test_storage_ui.cjs)、[tests/install_shell_linux.py](../../tests/install_shell_linux.py)：补齐 `0.1 GiB` 精度与无零头浪费、512 MB TF 卡兜底、共享哨兵/手动配额清理、原子调容、拖拽手柄物理边界、存储版 8 GiB 锁定与双存储双横条、向导全流程 API 与嵌入式 JS 语法、OpenWrt 多模式服务门控等单元测试。
 
 ## 2. 本地与 ARM64 回归测试
 
-- `node tests/test_storage_ui.cjs`：**PASS**（覆盖全景条、预设、滑块、待机态、机身存储版与双存储独立预算 UI 状态）。
+- `sentry-viewer.py` 嵌入式 JS 语法校验（`new vm.Script`）：**PASS**。
+- `node tests/test_storage_ui.cjs`：**PASS**（覆盖拖拽横条手柄联动、0.1 GB 满容零浪费、超配额警示、一键预设、原子 U 盘切换、机身 8 GB 系统保留锁定、双存储双横条与无卡待机态）。
 - `node tests/test_header_stability.cjs`：**PASS**。
-- `python -B -m unittest tests/test_storage_allocation.py tests/test_storage_card_standby.py tests/test_storage_api.py tests/test_storage_resize.py tests/test_setup_wizard.py tests/test_install_f50.py tests/test_deploy_layer1.py tests/test_usb_adb_and_boot_opt.py tests/test_recording_management.py -v`：**100/100 全部通过**。
+- `python -B -m unittest tests.test_storage_allocation tests.test_storage_api tests.test_storage_card_standby tests.test_storage_resize tests.test_setup_wizard tests.test_install_f50 tests.test_deploy_layer1 tests.test_usb_adb_and_boot_opt tests.test_recording_management`：**102/102 全部通过**。
 - F50 真机 ARM64 Linux (`10.10.1.240`, Python 3.13.18 + BusyBox `ash`)：
   - `sh -n /opt/tesla-sentry/tsf-storage.sh /opt/tesla-sentry/tsf-maintenance.sh /etc/init.d/tsf-mount /etc/init.d/tesla-gadget /etc/init.d/tesla-live /etc/init.d/tesla-viewer`：**通过**；
   - `python3 -B /opt/tesla-sentry/sentry-viewer.py --ota-check`：`ok 26.0.55`（部署后已清理 `/opt/tesla-sentry/ota-src.json` 旧缓存，确认 `OTA_REPO=fxzma/SentryPod`）；
@@ -40,9 +46,12 @@
 
 在独立临时桌面浏览器标签页（保持原生桌面窗口与系统缩放比，未调用 `emulate` / `resize_page`）完成验收后关闭临时标签页：
 
-1. **F50 真机首页与「设置 → 存储分配」（`http://10.10.1.240:8080/`）**：
+1. **F50 真机首页与「设置 → 存储分配」拖拽横条实测（`http://10.10.1.240:8080/`）**：
    - 顶部正常显示精简 **外置 TF 卡** 状态栏（绿点 + `/dev/mmcblk1p1 · 114.6 GB · ext4 · 挂载于 /mnt/mmc · UUID 8c7a44f6…` + **刷新卡状态** 按钮）；
-   - 双层全景条（实际容量 `114.6 GB` / 可分配总量 `113.4 GB`）、滑块、策略开关、实际用量与 U 盘调容区排版无错位；`GET /api/storage` 返回 `200 OK`，控制台 0 报错。
+   - 新版可视化拖拽横条正确识别 `114.6 GB` / 可分配 `113.4 GB`（无机身 8 GB 系统锁定），初始呈现 `U 盘 64 GB / 行车 35 GB / 哨兵与手动 4 GB / 预留 10.4 GB` 与 3 张等高联动卡片；归档策略全部使用 `.nt-switch` 胶囊开关，未改动时「重置」「应用分配」均置灰；
+   - 真实鼠标将右侧手柄拖至尽头：`哨兵与手动保存` 精准达到 `14.4 GB`、`预留` 归零 `0.0 GB`（400 MB 零头 100% 可用），右端圆角完整、页面无横向滚动条，「应用分配」亮起并提示无损保存；
+   - 真实鼠标向左拖动 U 盘手柄（`64 → 31 GB`）：`行车记录` 平滑扩展至 `68 GB`，`哨兵与手动` 保持 `14.4 GB`，动作按钮切换为红色「清空 U 盘并应用分配」；
+   - 实测超配额红色告警（哨兵草稿设 `2 GB` 低于已用 `3.2 GB`）、一键预设（保持 U 盘不变且 0.0 GB 零浪费）、修改输入自动清除旧预设提示、点击「重置」恢复初始状态，以及浅色/深色双主题对比度，控制台全程 0 报错（未改动真机线上配置）。
 2. **「设置 → 更新」OTA 源切换实测**：
    - 页面正确显示 `当前版本: v26.0.55`，点击 **检查更新** 后 `GET /api/ota/check?force=1` 返回 `200 OK`，可达镜像返回预期 `HTTP 404`（确认不再拉取上游 `baicyber/tesla-sentry-f50`），控制台 0 报错。
 3. **初始化向导 — F50 256G 存储版实测（演示模式）**：

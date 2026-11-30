@@ -201,7 +201,7 @@ class PrepareCardGuardrailsTest(unittest.TestCase):
         self.assertEqual(hyb['pools']['internal']['os_reserve_gib'], 8)
         self.assertEqual(hyb['pools']['card']['os_reserve_gib'], 0)
         self.assertEqual(hyb['max_usb_gb'], 128)
-        self.assertEqual(hyb['max_archive_gb'], 109)  # 119 - 10 free_target, NO 8G OS reserve on TF card!
+        self.assertEqual(hyb['max_archive_gb'], 119)  # full 119 GiB TF card allocatable, NO forced reserve!
 
         # Hybrid allocation: USB+archive on TF card, cache offloaded to internal
         hyb_cache = self.mod.recommend_hybrid_allocation(
@@ -211,7 +211,7 @@ class PrepareCardGuardrailsTest(unittest.TestCase):
         self.assertTrue(hyb_cache['compatible'])
         self.assertFalse(hyb_cache['split_img_archive'])
         self.assertEqual(hyb_cache['pools']['card']['cache_gb'], 0)
-        self.assertEqual(hyb_cache['pools']['internal']['cache_gb'], 4)
+        self.assertEqual(hyb_cache['pools']['internal']['cache_gb'], 0)
 
 
 class InstallerPasswordFileTest(unittest.TestCase):
@@ -390,9 +390,9 @@ class SetupWizardWebApiTest(unittest.TestCase):
         status, raw, _ = req(p_int, 'POST', '/api/setup/storage-plan', {'storage_mode': 'internal'}, cookie=ck)
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(raw)['allocation']['usable_gib'], 192)
-        # Exceeding 192 GiB internal allocatable fails (64 + 115 + 4 + 10 = 193 > 192)
+        # Exceeding 192 GiB internal allocatable fails (64 + 129 = 193 > 192, 8 GiB OS reserve strictly enforced!)
         status, raw, _ = req(p_int, 'POST', '/api/setup/validate-quota', {
-            'storage_mode': 'internal', 'size_gb': 64, 'archive_gb': 115, 'drive_gb': 40,
+            'storage_mode': 'internal', 'size_gb': 64, 'archive_gb': 129, 'drive_gb': 40,
         }, cookie=ck)
         self.assertEqual(status, 400)
         self.assertIn('8 GiB', raw.decode('utf-8'))
@@ -423,15 +423,15 @@ class SetupWizardWebApiTest(unittest.TestCase):
         plan = json.loads(raw)
         self.assertEqual(plan['storage_mode'], 'hybrid')
         self.assertTrue(plan['allocation']['split_img_archive'])
-        # 128G USB on internal + 108G archive on 119G TF card (total 236G across 2 pools!) succeeds
+        # 128G USB on internal + 119G archive on 119G TF card (total 247G across 2 pools!) succeeds
         status, raw, _ = req(p_hyb, 'POST', '/api/setup/validate-quota', {
-            'storage_mode': 'hybrid', 'roles': roles, 'size_gb': 128, 'archive_gb': 108, 'drive_gb': 40,
+            'storage_mode': 'hybrid', 'roles': roles, 'size_gb': 128, 'archive_gb': 119, 'drive_gb': 40,
         }, cookie=ck2)
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(raw)['ok'])
-        # 110G archive + 10G reserve = 120G > 119G TF card fails
+        # 120G archive > 119G TF card fails
         status, raw, _ = req(p_hyb, 'POST', '/api/setup/validate-quota', {
-            'storage_mode': 'hybrid', 'roles': roles, 'size_gb': 64, 'archive_gb': 110, 'drive_gb': 40,
+            'storage_mode': 'hybrid', 'roles': roles, 'size_gb': 64, 'archive_gb': 120, 'drive_gb': 40,
         }, cookie=ck2)
         self.assertEqual(status, 400)
         self.assertIn('外置 TF 卡', raw.decode('utf-8'))

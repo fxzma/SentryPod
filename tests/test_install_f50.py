@@ -42,8 +42,8 @@ class InstallTest(unittest.TestCase):
         with self.assertRaisesRegex(self.module.InstallError, '路径'):
             self.installer.validate_options()
 
-    def test_disk_budget_includes_full_image_archive_cache_and_reserve(self):
-        self.assertEqual(self.installer.required_bytes(), 17 * (1 << 30))
+    def test_disk_budget_includes_full_image_and_archive(self):
+        self.assertEqual(self.installer.required_bytes(), 3 * (1 << 30))
 
     def test_existing_unmanaged_install_is_never_overwritten(self):
         app = self.installer.path('/opt/tesla-sentry')
@@ -138,7 +138,7 @@ class InstallTest(unittest.TestCase):
 
     def test_preflight_rejects_insufficient_disk_and_existing_usb_export(self):
         self.prepare_device()
-        with patch.object(self.module.shutil, 'disk_usage', return_value=types.SimpleNamespace(free=4 << 30)):
+        with patch.object(self.module.shutil, 'disk_usage', return_value=types.SimpleNamespace(free=2 << 30)):
             with self.assertRaisesRegex(self.module.InstallError, '空闲'):
                 self.installer.preflight()
         self.installer.path('/sys/kernel/config/usb_gadget/linux/functions/mass_storage.0').mkdir()

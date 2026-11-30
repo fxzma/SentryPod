@@ -445,7 +445,7 @@ class Installer:
         if not 1 <= self.args.drive_gb <= self.args.archive_gb:
             raise InstallError('行车记录配额须大于 0 且不超过总归档配额')
         storage_allocation.validate_values(dict(archive_gib=self.args.archive_gb, drive_gib=self.args.drive_gb,
-                                                free_min_gib=4, free_target_gib=10), self.args.size_gb)
+                                                free_min_gib=0, free_target_gib=0), self.args.size_gb)
         if not 1 <= self.args.port <= 65535:
             raise InstallError('端口须在 1～65535 范围内')
         if self.args.start and not (self.args.apply or self.args.upgrade):
@@ -460,7 +460,7 @@ class Installer:
         _, roles = self.storage_layout()
         req = {'internal': 0, 'card': 0}
         req[roles['img']] += self.args.size_gb * GIB
-        req[roles['archive']] += (self.args.archive_gb + 10) * GIB
+        req[roles['archive']] += self.args.archive_gb * GIB
         req[roles['cache']] += storage_allocation.CACHE_GIB * GIB
         if req['internal'] > 0:
             req['internal'] += storage_allocation.INTERNAL_OS_RESERVE_GIB * GIB
@@ -567,9 +567,9 @@ class Installer:
                         TSF_GADGET_CONFIG=self.device['gadget_config'], TSF_UDC=self.device['udc'],
                         TSF_FFMPEG='/usr/bin/ffmpeg', TSF_FFPROBE='/usr/bin/ffprobe',
                         TSF_USB_LOCK='/tmp/tsf-usb.lock', TSF_RECENT_ROLL_MIN=60,
-                        TSF_RECENT_KEEP_MIN=60, TSF_BOX_KEEP_DAYS=14, TSF_BOX_MAX_GB=12,
+                        TSF_RECENT_KEEP_MIN=60, TSF_BOX_KEEP_DAYS=0, TSF_BOX_MAX_GB=0,
                         TSF_DRIVE_MAX_GB=self.args.drive_gb, TSF_ARCHIVE_TOTAL_GB=self.args.archive_gb,
-                        TSF_DISK_GUARD_INTERVAL=60, TSF_FREE_MIN_MB=4096, TSF_FREE_TARGET_MB=10240,
+                        TSF_DISK_GUARD_INTERVAL=60, TSF_FREE_MIN_MB=512, TSF_FREE_TARGET_MB=512,
                         TSF_LIVE_INTERVAL=15, TSF_SYNC_FAIL_RETRY_SEC=300,
                         TSF_SYNC_FAIL_RETRY_MAX_SEC=1800)
         if overrides:

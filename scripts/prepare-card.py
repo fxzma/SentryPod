@@ -377,20 +377,20 @@ def discover_internal_storage(root=Path('/'), internal_data=INTERNAL_DATA_DEFAUL
     }
 
 
-def recommend_allocation(usable_bytes, total_bytes=None, free_target_gib=10, cache_gib=None, os_reserve_gib=0):
+def recommend_allocation(usable_bytes, total_bytes=None, free_target_gib=0, cache_gib=None, os_reserve_gib=0):
     """Compute validated balanced / drive_first / sentry_first presets for a given usable disk space."""
     usable_bytes = int(usable_bytes)
     total_bytes = int(total_bytes if total_bytes is not None else usable_bytes)
     cache_gb = storage_allocation.CACHE_GIB if cache_gib is None else max(0, int(cache_gib))
-    free_target_gb = max(1, int(free_target_gib))
+    free_target_gb = max(0, int(free_target_gib))
     free_min_gb = min(4, free_target_gb)
     overhead = cache_gb + free_target_gb
     usable_gib = usable_bytes // GIB
     pool = usable_gib - overhead
-    if pool < 2:
+    if pool < 16:
         return {
             'compatible': False,
-            'reason': f'数据盘可用空间仅 {usable_gib} GiB，至少需要 {overhead + 2} GiB（含缓存预算与安全预留）',
+            'reason': f'数据盘可用空间仅 {usable_gib} GiB，至少需要 {overhead + 16} GiB',
             'usable_gib': usable_gib,
             'total_gib': round(total_bytes / GIB, 1),
             'overhead_gib': overhead,
@@ -425,23 +425,23 @@ def recommend_allocation(usable_bytes, total_bytes=None, free_target_gib=10, cac
     if pool >= 360:  # 512G+
         bal_usb = 96
         bal_arch = pool - bal_usb
-        bal_drv = max(32, round(bal_arch * 0.35))
+        bal_drv = max(32, round(bal_arch * 0.50))
     elif pool >= 180:  # 256G
         bal_usb = 64
         bal_arch = pool - bal_usb
-        bal_drv = max(24, round(bal_arch * 0.35))
-    elif pool >= 98:  # 128G (keeps canonical 64/34/12 baseline or slightly more)
+        bal_drv = max(24, round(bal_arch * 0.55))
+    elif pool >= 98:  # 128G
         bal_usb = 64
         bal_arch = pool - bal_usb
-        bal_drv = max(12, round(bal_arch * 0.35))
+        bal_drv = max(16, round(bal_arch * 0.60))
     elif pool >= 36:  # 64G
         bal_usb = min(24, pool // 2)
         bal_arch = pool - bal_usb
-        bal_drv = max(6, round(bal_arch * 0.35))
-    else:  # 32G / small
+        bal_drv = max(8, round(bal_arch * 0.60))
+    else:  # 16G-32G
         bal_usb = max(1, pool // 2)
         bal_arch = max(1, pool - bal_usb)
-        bal_drv = max(1, bal_arch // 2)
+        bal_drv = max(1, round(bal_arch * 0.60))
 
     drv_usb = min(32, bal_usb) if pool < 180 else 64
     drv_arch = max(1, pool - drv_usb)
@@ -449,7 +449,7 @@ def recommend_allocation(usable_bytes, total_bytes=None, free_target_gib=10, cac
 
     sen_usb = min(128, max(bal_usb, min(64, pool // 2)))
     sen_arch = max(1, pool - sen_usb)
-    sen_drive = max(1, round(sen_arch * 0.25))
+    sen_drive = max(1, round(sen_arch * 0.30))
 
     balanced = clamp_preset(bal_usb, bal_arch, bal_drv)
     return {
@@ -468,7 +468,7 @@ def recommend_allocation(usable_bytes, total_bytes=None, free_target_gib=10, cac
 
 
 def recommend_hybrid_allocation(internal_allocatable_bytes, card_free_bytes, roles,
-                                free_target_gib=10, internal_total_bytes=None, card_total_bytes=None):
+                                free_target_gib=0, internal_total_bytes=None, card_total_bytes=None):
     """Compute validated dual-pool quotas for F50 Storage Edition hybrid mode.
 
     - internal_allocatable_bytes MUST already exclude INTERNAL_OS_RESERVE_GIB (8 GiB).
@@ -491,7 +491,7 @@ def recommend_hybrid_allocation(internal_allocatable_bytes, card_free_bytes, rol
         'card': round(int(card_total_bytes or card_free_bytes) / GIB, 1),
     }
     cache_gb = storage_allocation.CACHE_GIB
-    free_target_gb = max(1, int(free_target_gib))
+    free_target_gb = max(0, int(free_target_gib))
     free_min_gb = min(4, free_target_gb)
     pools_meta = {}
     for pname in ('internal', 'card'):
@@ -506,10 +506,10 @@ def recommend_hybrid_allocation(internal_allocatable_bytes, card_free_bytes, rol
 
     # Check cache-only pool if cache sits alone on a disk
     cache_pool = norm_roles['cache']
-    if cache_pool != norm_roles['img'] and cache_pool != norm_roles['archive'] and cap[cache_pool] < cache_gb:
+    if cache_pool != norm_roles['img'] and cache_pool != norm_roles['archive'] and cap[cache_pool] < max(1, cache_gb):
         return {
             'compatible': False,
-            'reason': f'{"机身内部存储" if cache_pool == "internal" else "外置 TF 卡"}可用仅 {cap[cache_pool]} GiB，不足以承载 {cache_gb} GiB 缓存预算',
+            'reason': f'{"机身内部存储" if cache_pool == "internal" else "外置 TF 卡"}可用仅 {cap[cache_pool]} GiB，不足以承载转码缓存目录',
             'roles': norm_roles,
             'pools': pools_meta,
             'presets': {},
@@ -547,7 +547,7 @@ def recommend_hybrid_allocation(internal_allocatable_bytes, card_free_bytes, rol
         label = '机身内部存储' if arc_pool == 'internal' else '外置 TF 卡'
         return {
             'compatible': False,
-            'reason': f'{label}可用空间不足以分配归档区与 {free_target_gb} GiB 安全预留（当前可用 {cap[arc_pool]} GiB）',
+            'reason': f'{label}可用空间不足以分配归档区（当前可用 {cap[arc_pool]} GiB）',
             'roles': norm_roles,
             'pools': pools_meta,
             'presets': {},

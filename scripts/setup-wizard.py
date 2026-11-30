@@ -457,7 +457,7 @@ class WizardState:
         mode, norm_roles = storage_allocation.normalize_storage_layout(storage_mode, roles)
         if mode in ('internal', 'hybrid') and not internal['eligible']:
             raise ValueError(internal['reason'] or '普通版 64G 机身不支持机身存储或双存储模式，请使用外置 TF 卡')
-        values = dict(archive_gib=int(archive_gb), drive_gib=int(drive_gb), free_min_gib=4, free_target_gib=10)
+        values = dict(archive_gib=int(archive_gb), drive_gib=int(drive_gb), free_min_gib=0, free_target_gib=0)
         usb_gib = int(size_gb)
         validated = storage_allocation.validate_values(values, usb_gib)
 
@@ -472,7 +472,7 @@ class WizardState:
             return {
                 'ok': True, 'storage_mode': 'internal', 'roles': norm_roles,
                 'size_gb': usb_gib, 'archive_gb': validated['archive_gib'], 'drive_gb': validated['drive_gib'],
-                'cache_gb': storage_allocation.CACHE_GIB, 'free_target_gb': 10,
+                'cache_gb': storage_allocation.CACHE_GIB, 'free_target_gb': 0,
                 'os_reserve_gb': internal['os_reserve_gib'],
                 'required_gb': req // (1 << 30), 'usable_gib': usable_gib,
                 'unallocated_gb': max(0, usable_gib - (req // (1 << 30))),
@@ -493,7 +493,7 @@ class WizardState:
             return {
                 'ok': True, 'storage_mode': 'card', 'roles': norm_roles,
                 'size_gb': usb_gib, 'archive_gb': validated['archive_gib'], 'drive_gb': validated['drive_gib'],
-                'cache_gb': storage_allocation.CACHE_GIB, 'free_target_gb': 10,
+                'cache_gb': storage_allocation.CACHE_GIB, 'free_target_gb': 0,
                 'os_reserve_gb': 0,
                 'required_gb': req // (1 << 30), 'usable_gib': usable_gib,
                 'unallocated_gb': max(0, usable_gib - (req // (1 << 30))),
@@ -519,17 +519,17 @@ class WizardState:
         }
         storage_allocation.check_budget(validated, usb_gib, disk)
         int_used = ((usb_gib if norm_roles['img'] == 'internal' else 0)
-                    + (validated['archive_gib'] + 10 if norm_roles['archive'] == 'internal' else 0)
+                    + (validated['archive_gib'] if norm_roles['archive'] == 'internal' else 0)
                     + (storage_allocation.CACHE_GIB if norm_roles['cache'] == 'internal' else 0))
         card_used = ((usb_gib if norm_roles['img'] == 'card' else 0)
-                     + (validated['archive_gib'] + 10 if norm_roles['archive'] == 'card' else 0)
+                     + (validated['archive_gib'] if norm_roles['archive'] == 'card' else 0)
                      + (storage_allocation.CACHE_GIB if norm_roles['cache'] == 'card' else 0))
         int_cap = internal['allocatable_bytes'] // (1 << 30)
         card_cap = mounted['free_bytes'] // (1 << 30)
         return {
             'ok': True, 'storage_mode': 'hybrid', 'roles': norm_roles,
             'size_gb': usb_gib, 'archive_gb': validated['archive_gib'], 'drive_gb': validated['drive_gib'],
-            'cache_gb': storage_allocation.CACHE_GIB, 'free_target_gb': 10,
+            'cache_gb': storage_allocation.CACHE_GIB, 'free_target_gb': 0,
             'os_reserve_gb': internal['os_reserve_gib'],
             'required_gb': int_used + card_used,
             'usable_gib': int_cap + card_cap,
@@ -1790,17 +1790,17 @@ function syncQuotaInputs(){
     if(a.split_img_archive){
       maxUsb = Math.min(128, Math.max(1, imgP.usable_gib - (imgP.cache_gb || 0)));
       S.size_gb = Math.max(1, Math.min(maxUsb, Number(S.size_gb) || 1));
-      maxArch = Math.max(1, arcP.usable_gib - (arcP.cache_gb || 0) - (arcP.free_target_gb || 10));
+      maxArch = Math.max(1, arcP.usable_gib - (arcP.cache_gb || 0) - (arcP.free_target_gb || 0));
       S.archive_gb = Math.max(1, Math.min(maxArch, Number(S.archive_gb) || 1));
     } else {
-      const sharedPool = Math.max(2, arcP.usable_gib - (arcP.cache_gb || 0) - (arcP.free_target_gb || 10));
+      const sharedPool = Math.max(2, arcP.usable_gib - (arcP.cache_gb || 0) - (arcP.free_target_gb || 0));
       maxUsb = Math.min(128, Math.max(1, sharedPool - 1));
       S.size_gb = Math.max(1, Math.min(maxUsb, Number(S.size_gb) || 1));
       maxArch = Math.max(1, sharedPool - S.size_gb);
       S.archive_gb = Math.max(1, Math.min(maxArch, Number(S.archive_gb) || 1));
     }
   } else {
-    const maxPool = Math.max(2, a.usable_gib - a.overhead_gib);
+    const maxPool = Math.max(2, a.usable_gib - (a.overhead_gib || 0));
     maxUsb = Math.min(128, Math.max(1, maxPool - 1));
     S.size_gb = Math.max(1, Math.min(maxUsb, Number(S.size_gb) || 1));
     maxArch = Math.max(1, maxPool - S.size_gb);
@@ -1821,7 +1821,7 @@ function syncQuotaInputs(){
   if(eff.mode === 'hybrid' && a.pools){
     singleWrap.classList.add('hidden');
     hybridWrap.classList.remove('hidden');
-    $('cap-sub').textContent = '两块存储各自独立核算可用空间：机身内部已扣留 8 GiB 系统保留，外置 TF 卡无系统保留限制。';
+    $('cap-sub').textContent = '两块存储各自独立核算可用空间：机身内部已扣留 8 GiB 系统保留，外置 TF 卡可按需全量分配（留出的剩余空间自然作为预留）。';
     const renderPoolBar = (pname, title) => {
       const p = a.pools[pname];
       const cap = Math.max(1, p.usable_gib);
@@ -1837,11 +1837,10 @@ function syncQuotaInputs(){
       if(d){ segs.push(`<div class="cap-seg" style="width:${(d/cap*100).toFixed(2)}%;background:var(--drive)"></div>`); legs.push(`<span><i class="dot" style="background:var(--drive)"></i>行车记录 ${d} GiB</span>`); }
       if(s){ segs.push(`<div class="cap-seg" style="width:${(s/cap*100).toFixed(2)}%;background:var(--sentry)"></div>`); legs.push(`<span><i class="dot" style="background:var(--sentry)"></i>哨兵/手动 ${s} GiB</span>`); }
       if(r){
-        const rName = (p.cache_gb && p.free_target_gb) ? '缓存与安全预留' : (p.cache_gb ? '转码缓存预算' : '归档安全预留');
         segs.push(`<div class="cap-seg" style="width:${(r/cap*100).toFixed(2)}%;background:var(--res)"></div>`);
-        legs.push(`<span><i class="dot" style="background:var(--res)"></i>${rName} ${r} GiB</span>`);
+        legs.push(`<span><i class="dot" style="background:var(--res)"></i>预留 ${r} GiB</span>`);
       }
-      legs.push(`<span><i class="dot" style="background:var(--free);border:1px solid var(--line2)"></i>未分配 ${un} GiB</span>`);
+      legs.push(`<span><i class="dot" style="background:var(--free);border:1px solid var(--line2)"></i>剩余预留 ${un} GiB</span>`);
       return `<div class="pool-card">
         <div class="pool-head"><strong>${title}</strong><span class="pool-meta">可分配 ${cap} GiB ${osNote}</span></div>
         <div class="cap-bar" style="margin-bottom:8px">${segs.join('')}</div>
@@ -1853,19 +1852,19 @@ function syncQuotaInputs(){
     singleWrap.classList.remove('hidden');
     hybridWrap.classList.add('hidden');
     const usable = a.usable_gib;
-    const unalloc = Math.max(0, usable - (S.size_gb + S.archive_gb + a.overhead_gib));
-    const osTag = a.os_reserve_gib ? `（已另扣留 ${a.os_reserve_gib} GiB 机身系统空间；另含 ${a.overhead_gib} GiB 缓存与清理预留）` : `（已为缓存与安全预留保留 ${a.overhead_gib} GiB）`;
-    $('cap-sub').textContent = `当前${eff.mode === 'internal' ? '机身' : '数据盘'}可分配 ${usable} GiB${osTag}，可按需拖动滑块微调。`;
+    const overhead = a.overhead_gib || 0;
+    const unalloc = Math.max(0, usable - (S.size_gb + S.archive_gb + overhead));
+    const osTag = a.os_reserve_gib ? `（已另扣留 ${a.os_reserve_gib} GiB 机身系统保留）` : '（无需额外扣留，留出的剩余空间即自然预留）';
+    $('cap-sub').textContent = `当前${eff.mode === 'internal' ? '机身' : '数据盘'}可分配 ${usable} GiB${osTag}，可按需微调。`;
     $('seg-usb').style.width = (S.size_gb / usable * 100).toFixed(2) + '%';
     $('seg-drv').style.width = (S.drive_gb / usable * 100).toFixed(2) + '%';
     $('seg-sen').style.width = (sentryGb / usable * 100).toFixed(2) + '%';
-    $('seg-res').style.width = (a.overhead_gib / usable * 100).toFixed(2) + '%';
+    $('seg-res').style.width = (overhead / usable * 100).toFixed(2) + '%';
     $('cap-legend').innerHTML = `
       <span><i class="dot" style="background:var(--usb)"></i>车机 U 盘 ${S.size_gb} GiB</span>
       <span><i class="dot" style="background:var(--drive)"></i>行车记录 ${S.drive_gb} GiB</span>
       <span><i class="dot" style="background:var(--sentry)"></i>哨兵/手动 ${sentryGb} GiB</span>
-      <span><i class="dot" style="background:var(--res)"></i>缓存与预留 ${a.overhead_gib} GiB</span>
-      <span><i class="dot" style="background:var(--free);border:1px solid var(--line2)"></i>未分配 ${unalloc} GiB</span>`;
+      <span><i class="dot" style="background:var(--free);border:1px solid var(--line2)"></i>剩余预留 ${unalloc} GiB</span>`;
   }
   $('hint-arch').textContent = `哨兵与手动可存约 ${Math.floor(sentryGb / 1.1)} 条事件（按 ~1.1 GB/条）`;
   $('hint-drv').textContent = `约可保留 ${(S.drive_gb / 8.5).toFixed(1)} 小时四路行车记录（按 ~8.5 GB/小时）`;
