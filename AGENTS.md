@@ -1,7 +1,7 @@
 # 项目开发约定
 
-## 版本编号
+## 版本编号与发布节奏
 
 - 本项目采用三段式版本号（`主.次.修订`），当前版本为 `26.0.55`，下一个小版本为 `26.0.56`。
-- 每次小版本更新递增第三段数字（例如 `26.0.52` → `26.0.53`）。
-- 发布时保持程序版本、界面及 `/api/ver` 接口、[CHANGELOG.md](CHANGELOG.md) 与 [docs/verification/](docs/verification/README.md) 中的验收记录一致。
+- 每次内部改动验证通过后递增第三段数字并在**本地 `git commit`**（例如 `26.0.55` → `26.0.56`），保持程序版本、界面及 `/api/ver` 接口、[CHANGELOG.md](CHANGELOG.md) 与 [docs/verification/](docs/verification/README.md) 中的验收记录一致。
+- **区分内部迭代与外部发布**：日常小版本验证通过后仅本地提交，**默认不自动 `git push` 到 GitHub，也不自动构建 `.run` 安装包**；仅在明确要求对外推送/发版/打包时，再将已验证的本地提交一次性推送至 `fxzma/SentryPod` 并为最新版本号打包归档。
