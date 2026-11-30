@@ -309,6 +309,64 @@ function makeHarness() {
   assert.equal(byId.get('storage-ready-body').hidden, false);
   assert.equal(byId.get('storage-card-bar').hidden, false);
   assert.match(byId.get('storage-card-bar-text').textContent, /\/dev\/mmcblk1p1.*114\.6 GB.*ext4/);
+
+  // 7. Internal Storage Edition & Hybrid Dual-Storage status bar + independent split USB/Archive budgets
+  const titleEl = make('storage-card-bar-title');
+  const btnEl = make('storage-card-bar-btn');
+  ctx.storageRenderCardBar({
+    ready: true, storage_mode: 'internal', size_gib: 207.0, fstype: 'ext4',
+    mountpoint: '/opt/tesla-sentry/data', os_reserve_gib: 8,
+  });
+  assert.equal(byId.get('storage-card-bar').hidden, false);
+  assert.equal(titleEl.textContent, '机身内部存储');
+  assert.match(byId.get('storage-card-bar-text').textContent, /F50 存储版.*207 GB.*系统保留 8 GB/);
+
+  ctx.storageRenderCardBar({
+    ready: true, storage_mode: 'hybrid', device: '/dev/mmcblk1p1', size_gib: 114.6,
+    roles: {img: 'internal', archive: 'card', cache: 'internal'},
+    internal: {total_gib: 207.0, os_reserve_gib: 8},
+  });
+  assert.equal(titleEl.textContent, '双存储分工');
+  assert.match(byId.get('storage-card-bar-text').textContent, /U盘:机身.*归档:TF卡.*缓存:机身/);
+  assert.equal(btnEl.textContent, '刷新状态');
 }
 
-console.log('PASS: storage panorama dual-layer bar, presets, sliders, duration estimates, used warnings, USB decoupling, and TF-card standby states');
+// 8. Split hybrid panorama: USB on internal (192G), Archive on TF card (118G) -> independent maxArchive & maxUsb!
+{
+  const {ctx, byId, usbChips} = makeHarness();
+  byId.set('storage-total-label', new FakeEl('storage-total-label'));
+  byId.set('storage-summary-label', new FakeEl('storage-summary-label'));
+  byId.set('storage-hybrid-summary', new FakeEl('storage-hybrid-summary'));
+  ctx.storageData = {
+    usb_gib: 64,
+    values: {archive_gib: 100, drive_gib: 60, free_target_gib: 10, free_min_gib: 4},
+    disk: {
+      storage_mode: 'hybrid',
+      roles: {img: 'internal', archive: 'card', cache: 'internal'},
+      split_img_archive: true,
+      os_reserve_gib: 8,
+      total_bytes: 118 * GiB,
+      budget_bytes: 118 * GiB,
+      cache_gib: 0,
+      usb_used_bytes: 10 * GiB,
+      archive_bytes: 20 * GiB,
+      drive_bytes: 10 * GiB,
+      free_bytes: 98 * GiB,
+      pools: {
+        internal: {budget_bytes: 192 * GiB, os_reserve_gib: 8, cache_gib: 4},
+        card: {budget_bytes: 118 * GiB, os_reserve_gib: 0, cache_gib: 0},
+      },
+    },
+  };
+  byId.get('storage-archive').value = '108';
+  byId.get('storage-drive').value = '60';
+  byId.get('storage-reserve').value = '10';
+  byId.get('storage-minimum').value = '4';
+  byId.get('storage-usb').value = '128';
+  ctx.storageRenderAllocation();
+  assert.equal(byId.get('storage-budget').dataset.error, 'false', '108 + 10 = 118 GiB on TF card must pass without subtracting internal USB!');
+  assert.equal(usbChips[3].disabled, false, '128 GB USB chip must be enabled on 192 GiB internal pool!');
+  assert.match(byId.get('storage-hybrid-summary').textContent, /机身内部存储.*192\.0 GB.*8 GB 系统保留/);
+}
+
+console.log('PASS: storage panorama dual-layer bar, presets, sliders, duration estimates, used warnings, USB decoupling, TF-card standby, internal and hybrid states');

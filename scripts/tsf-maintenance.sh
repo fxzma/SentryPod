@@ -3,7 +3,13 @@
 set -a
 . /etc/tesla-sentry.conf || exit 1
 set +a
-if [ -n "${TSF_CARD_UUID:-}" ]; then
+if [ "${TSF_STORAGE_MODE:-}" = "internal" ] || [ "${TSF_STORAGE_MODE:-}" = "hybrid" ]; then
+    . "$TSF_DIR/tsf-storage.sh" || exit 1
+    case "$1" in
+        usb) tsf_img_storage_ready || exit 1 ;;
+        audio) tsf_live_storage_ready || exit 1 ;;
+    esac
+elif [ -n "${TSF_CARD_UUID:-}" ]; then
     . "$TSF_DIR/tsf-storage.sh" || exit 1
     tsf_storage_ready || exit 1
 else
@@ -17,7 +23,11 @@ case "$1" in
         for tsf_p in "$TSF_IMG.resize-state" "$TSF_IMG.resize-new" "$TSF_IMG.resize-backup"; do
             [ ! -e "$tsf_p" ] || tsf_pending_resize=1
         done
-        if [ "$tsf_pending_resize" = "0" ] && [ -x /etc/init.d/tesla-live ] && ! /etc/init.d/tesla-live running >/dev/null 2>&1; then
+        tsf_can_live=1
+        if [ "${TSF_STORAGE_MODE:-}" = "hybrid" ]; then
+            tsf_live_storage_ready || tsf_can_live=0
+        fi
+        if [ "$tsf_pending_resize" = "0" ] && [ "$tsf_can_live" = "1" ] && [ -x /etc/init.d/tesla-live ] && ! /etc/init.d/tesla-live running >/dev/null 2>&1; then
             /etc/init.d/tesla-live start >/dev/null 2>&1 || true
         fi
         exec /bin/sh "$TSF_DIR/usb-selfheal.sh"

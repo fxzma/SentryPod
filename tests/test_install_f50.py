@@ -588,6 +588,84 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(p_rst.read_text(encoding='utf-8'), stock_reset)
         self.assertFalse(self.installer.path('/etc/mu300/usb-storage-boot').exists())
 
+    def test_internal_and_hybrid_modes_require_storage_edition_and_install_cleanly(self):
+        self.prepare_device()
+        self.installer.path('/proc/mounts').write_text(
+            '/dev/loop0 / ext4 rw,noatime 0 0\n'
+            '/dev/mmcblk1p1 /mnt/mmc ext4 rw,noatime 0 0\n',
+            encoding='utf-8',
+        )
+        # 1) Standard 64G F50 (total=31.6 GiB) MUST reject --storage-mode internal and hybrid
+        self.args.storage_mode = 'internal'
+        self.args.size_gb = 1
+        self.args.archive_gb = 2
+        self.args.drive_gb = 1
+        with patch.object(self.module.shutil, 'disk_usage',
+                          return_value=types.SimpleNamespace(total=int(31.6 * self.module.GIB), used=4 * self.module.GIB, free=27 * self.module.GIB)):
+            with self.assertRaisesRegex(self.module.InstallError, '普通版'):
+                self.installer.preflight()
+
+        self.args.storage_mode = 'hybrid'
+        self.args.img_pool = 'internal'
+        self.args.archive_pool = 'card'
+        self.args.cache_pool = 'internal'
+        with patch.object(self.module.shutil, 'disk_usage',
+                          return_value=types.SimpleNamespace(total=int(31.6 * self.module.GIB), used=4 * self.module.GIB, free=27 * self.module.GIB)):
+            with self.assertRaisesRegex(self.module.InstallError, '普通版'):
+                self.installer.preflight()
+
+        # 2) Storage Edition 256G: internal-only install succeeds WITHOUT /mnt/mmc mounted!
+        self.installer.path('/proc/mounts').write_text('/dev/loop0 / ext4 rw,noatime 0 0\n', encoding='utf-8')
+        self.args.storage_mode = 'internal'
+        self.args.img_pool = None
+        self.args.archive_pool = None
+        self.args.cache_pool = None
+        with patch.object(self.module.shutil, 'disk_usage',
+                          return_value=types.SimpleNamespace(total=207 * self.module.GIB, used=7 * self.module.GIB, free=200 * self.module.GIB)):
+            self.assertTrue(self.installer.install())
+        conf = self.installer.path(self.module.CONF).read_text(encoding='utf-8')
+        self.assertIn('TSF_STORAGE_MODE=internal\n', conf)
+        self.assertIn('TSF_CARD_UUID=\n', conf)
+        self.assertIn('TSF_IMG=/opt/tesla-sentry/data/teslacam.img\n', conf)
+        self.assertIn('TSF_ARCHIVE=/opt/tesla-sentry/data/archive\n', conf)
+        self.assertIn('TSF_CACHE=/opt/tesla-sentry/data/cache\n', conf)
+        self.assertTrue(self.installer.path('/opt/tesla-sentry/data/teslacam.img').is_file())
+        self.assertFalse(self.installer.path('/mnt/mmc/tesla-sentry').exists())
+        det = self.module.detect_existing_install(self.root, '/mnt/mmc')
+        self.assertEqual(det['status'], 'compatible', det['issues'])
+
+        # 3) Clean & test hybrid mode on Storage Edition 256G (USB+cache on internal, archive on TF card)
+        self.args.existing = 'clean'
+        self.args.confirm_clean = True
+        self.installer.clean_existing()
+        self.args.existing = 'fail'
+        self.args.confirm_clean = False
+        self.installer.path('/proc/mounts').write_text(
+            '/dev/loop0 / ext4 rw,noatime 0 0\n'
+            '/dev/mmcblk1p1 /mnt/mmc ext4 rw,noatime 0 0\n',
+            encoding='utf-8',
+        )
+        self.args.storage_mode = 'hybrid'
+        self.args.img_pool = 'internal'
+        self.args.archive_pool = 'card'
+        self.args.cache_pool = 'internal'
+        with patch.object(self.module.shutil, 'disk_usage',
+                          return_value=types.SimpleNamespace(total=207 * self.module.GIB, used=7 * self.module.GIB, free=200 * self.module.GIB)):
+            self.assertTrue(self.installer.install())
+        conf_h = self.installer.path(self.module.CONF).read_text(encoding='utf-8')
+        self.assertIn('TSF_STORAGE_MODE=hybrid\n', conf_h)
+        self.assertIn('TSF_IMG_POOL=internal\n', conf_h)
+        self.assertIn('TSF_ARCHIVE_POOL=card\n', conf_h)
+        self.assertIn('TSF_CACHE_POOL=internal\n', conf_h)
+        self.assertIn('TSF_CARD_UUID=new-card-uuid\n', conf_h)
+        self.assertIn('TSF_IMG=/opt/tesla-sentry/data/teslacam.img\n', conf_h)
+        self.assertIn('TSF_ARCHIVE=/mnt/mmc/tesla-sentry/archive\n', conf_h)
+        self.assertIn('TSF_CACHE=/opt/tesla-sentry/data/cache\n', conf_h)
+        self.assertTrue(self.installer.path('/opt/tesla-sentry/data/teslacam.img').is_file())
+        self.assertTrue(self.installer.path('/mnt/mmc/tesla-sentry/archive').is_dir())
+        det_h = self.module.detect_existing_install(self.root, '/mnt/mmc')
+        self.assertEqual(det_h['status'], 'compatible', det_h['issues'])
+
 
 if __name__ == '__main__':
     unittest.main()

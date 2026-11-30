@@ -7,7 +7,9 @@ start_service() {
         mkdir -p /sys/kernel/config 2>/dev/null
         mount -t configfs configfs /sys/kernel/config 2>/dev/null || true
     fi
-    if [ -n "${TSF_CARD_UUID:-}" ]; then
+    if [ "${TSF_STORAGE_MODE:-}" = "internal" ] || [ "${TSF_IMG_POOL:-}" = "internal" ]; then
+        [ -f "${TSF_IMG:-}" ] || return 1
+    elif [ -n "${TSF_CARD_UUID:-}" ]; then
         . "$TSF_DIR/tsf-storage.sh" || return 1
         tsf_storage_ready || return 1
     fi

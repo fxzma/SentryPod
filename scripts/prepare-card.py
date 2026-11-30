@@ -22,6 +22,10 @@ import storage_allocation
 
 GIB = 1 << 30
 MIN_CARD_BYTES = 16 * GIB
+INTERNAL_OS_RESERVE_GIB = storage_allocation.INTERNAL_OS_RESERVE_GIB
+INTERNAL_STORAGE_MIN_TOTAL_GIB = 64
+INTERNAL_STORAGE_MIN_ALLOCATABLE_GIB = 24
+INTERNAL_DATA_DEFAULT = '/opt/tesla-sentry/data'
 BLKRRPART = 0x125F
 SECTOR_SIZE = 512
 ALIGN_SECTORS = 2048
@@ -288,11 +292,99 @@ def discover_cards(root=Path('/'), source_path=None, data_mount='/mnt/mmc', blki
     return cards
 
 
-def recommend_allocation(usable_bytes, total_bytes=None):
-    """Compute validated balanced / drive_first / sentry_first presets for a given usable card space."""
+def discover_internal_storage(root=Path('/'), internal_data=INTERNAL_DATA_DEFAULT, disk_usage_fn=None):
+    """Inspect F50 internal eMMC / rootfs to distinguish Storage Edition (256G) from Standard Edition (64G).
+
+    - Always reserves INTERNAL_OS_RESERVE_GIB (8 GiB) unallocatable OS headroom on internal eMMC.
+    - Standard 64G F50 (~31.6 GiB rootfs < 64 GiB) is strictly ineligible for internal or dual-storage video modes.
+    """
+    root = Path(root)
+    mounts = parse_mounts(root)
+    root_mount = next((m for m in mounts if m['target'] == '/'), None)
+    fstype = root_mount['fstype'] if root_mount else ''
+    root_src = root_mount['source'] if root_mount else ''
+    rw_ok = (not root_mount) or ('rw' in root_mount['options'])
+    fs_ok = (not fstype) or (fstype in ('ext4', 'f2fs', 'btrfs', 'xfs'))
+
+    emmc_bytes = 0
+    emmc_model = ''
+    emmc_dir = root / 'sys/block/mmcblk0'
+    if emmc_dir.is_dir():
+        try:
+            emmc_bytes = int(_read_text(emmc_dir / 'size', '0') or '0') * SECTOR_SIZE
+        except ValueError:
+            emmc_bytes = 0
+        emmc_model = _read_text(emmc_dir / 'device/name') or _read_text(emmc_dir / 'device/model') or ''
+
+    usage_fn = disk_usage_fn or shutil.disk_usage
+    try:
+        usage = usage_fn(root)
+        total_bytes = int(usage.total)
+        free_bytes = int(usage.free)
+    except OSError:
+        total_bytes = free_bytes = 0
+
+    os_reserve_gib = INTERNAL_OS_RESERVE_GIB
+    allocatable_bytes = max(0, free_bytes - os_reserve_gib * GIB)
+    total_gib = round(total_bytes / GIB, 1)
+    free_gib = round(free_bytes / GIB, 1)
+    allocatable_gib = allocatable_bytes // GIB
+    emmc_gib = round(emmc_bytes / GIB, 1) if emmc_bytes else 0.0
+
+    is_storage_edition = total_bytes >= INTERNAL_STORAGE_MIN_TOTAL_GIB * GIB
+    eligible = bool(is_storage_edition and rw_ok and fs_ok and allocatable_gib >= INTERNAL_STORAGE_MIN_ALLOCATABLE_GIB)
+    if not is_storage_edition:
+        edition = 'standard'
+        edition_label = 'F50 普通版（程序安装于机身，不支持机身录像或双存储模式）'
+        reason = (f'检测到机身根分区总容量 {total_gib} GiB（低于存储版 {INTERNAL_STORAGE_MIN_TOTAL_GIB} GiB 门槛），'
+                  '普通版机身仅安装程序与配置，不支持机身存储或双存储模式，请使用外置 TF 卡。')
+    elif not (rw_ok and fs_ok):
+        edition = 'storage'
+        edition_label = 'F50 存储版（机身根分区不可读写）'
+        reason = f'机身根分区文件系统（{fstype or "未知"}）未以可读写 ext4 挂载，暂不可用于录像存储。'
+    elif not eligible:
+        edition = 'storage'
+        edition_label = 'F50 存储版（机身剩余空间不足）'
+        reason = (f'机身剩余 {free_gib} GiB，扣留 {os_reserve_gib} GiB 系统保留后仅剩 {allocatable_gib} GiB'
+                  f'（至少需要 {INTERNAL_STORAGE_MIN_ALLOCATABLE_GIB} GiB）。')
+    else:
+        edition = 'storage'
+        edition_label = 'F50 存储版（支持仅机身存储或双存储按功能分工）'
+        reason = ''
+
+    data_path = root / internal_data.lstrip('/')
+    allocation = recommend_allocation(allocatable_bytes, total_bytes, os_reserve_gib=os_reserve_gib) if eligible else None
+    return {
+        'edition': edition,
+        'edition_label': edition_label,
+        'is_storage_edition': is_storage_edition,
+        'eligible': eligible,
+        'reason': reason,
+        'data_dir': internal_data,
+        'device': root_src,
+        'fstype': fstype or 'ext4',
+        'emmc_gib': emmc_gib,
+        'emmc_model': emmc_model,
+        'total_bytes': total_bytes,
+        'free_bytes': free_bytes,
+        'total_gib': total_gib,
+        'free_gib': free_gib,
+        'os_reserve_gib': os_reserve_gib,
+        'allocatable_bytes': allocatable_bytes,
+        'allocatable_gib': allocatable_gib,
+        'has_existing_data': data_path.exists(),
+        'allocation': allocation,
+    }
+
+
+def recommend_allocation(usable_bytes, total_bytes=None, free_target_gib=10, cache_gib=None, os_reserve_gib=0):
+    """Compute validated balanced / drive_first / sentry_first presets for a given usable disk space."""
     usable_bytes = int(usable_bytes)
     total_bytes = int(total_bytes if total_bytes is not None else usable_bytes)
-    overhead = storage_allocation.CACHE_GIB + 10  # 4 GiB cache + 10 GiB free_target
+    cache_gb = storage_allocation.CACHE_GIB if cache_gib is None else max(0, int(cache_gib))
+    free_target_gb = max(1, int(free_target_gib))
+    free_min_gb = min(4, free_target_gb)
+    overhead = cache_gb + free_target_gb
     usable_gib = usable_bytes // GIB
     pool = usable_gib - overhead
     if pool < 2:
@@ -302,6 +394,7 @@ def recommend_allocation(usable_bytes, total_bytes=None):
             'usable_gib': usable_gib,
             'total_gib': round(total_bytes / GIB, 1),
             'overhead_gib': overhead,
+            'os_reserve_gib': max(0, int(os_reserve_gib)),
             'presets': {},
         }
 
@@ -310,23 +403,25 @@ def recommend_allocation(usable_bytes, total_bytes=None):
         max_archive = max(1, pool - usb_gb)
         archive_gb = max(1, min(4096, min(int(archive_gb), max_archive)))
         drive_gb = max(1, min(archive_gb, int(drive_gb)))
-        values = dict(archive_gib=archive_gb, drive_gib=drive_gb, free_min_gib=4, free_target_gib=10)
+        values = dict(archive_gib=archive_gb, drive_gib=drive_gb,
+                      free_min_gib=free_min_gb, free_target_gib=free_target_gb)
         storage_allocation.validate_values(values, usb_gb)
-        req = storage_allocation.required_bytes(values, usb_gb)
+        req = storage_allocation.required_bytes(values, usb_gb, cache_gib=cache_gb)
         if req > usable_bytes:
             raise ValueError('preset exceeds usable capacity')
         return {
             'size_gb': usb_gb,
             'archive_gb': archive_gb,
             'drive_gb': drive_gb,
-            'free_min_gb': 4,
-            'free_target_gb': 10,
-            'cache_gb': storage_allocation.CACHE_GIB,
+            'free_min_gb': free_min_gb,
+            'free_target_gb': free_target_gb,
+            'cache_gb': cache_gb,
+            'os_reserve_gb': max(0, int(os_reserve_gib)),
             'required_gb': req // GIB,
             'unallocated_gb': max(0, usable_gib - (req // GIB)),
         }
 
-    # Balanced preset scaled cleanly to real TF card capacities (32G / 64G / 128G / 256G / 512G+)
+    # Balanced preset scaled cleanly to real disk capacities (32G / 64G / 128G / 256G / 512G+)
     if pool >= 360:  # 512G+
         bal_usb = 96
         bal_arch = pool - bal_usb
@@ -362,11 +457,140 @@ def recommend_allocation(usable_bytes, total_bytes=None):
         'usable_gib': usable_gib,
         'total_gib': round(total_bytes / GIB, 1),
         'overhead_gib': overhead,
+        'os_reserve_gib': max(0, int(os_reserve_gib)),
         'recommended': balanced,
         'presets': {
             'balanced': balanced,
             'drive_first': clamp_preset(drv_usb, drv_arch, drv_drive),
             'sentry_first': clamp_preset(sen_usb, sen_arch, sen_drive),
+        },
+    }
+
+
+def recommend_hybrid_allocation(internal_allocatable_bytes, card_free_bytes, roles,
+                                free_target_gib=10, internal_total_bytes=None, card_total_bytes=None):
+    """Compute validated dual-pool quotas for F50 Storage Edition hybrid mode.
+
+    - internal_allocatable_bytes MUST already exclude INTERNAL_OS_RESERVE_GIB (8 GiB).
+    - card_free_bytes has 0 OS reserve restriction.
+    """
+    mode, norm_roles = storage_allocation.normalize_storage_layout('hybrid', roles)
+    if mode == 'internal':
+        return recommend_allocation(internal_allocatable_bytes, internal_total_bytes,
+                                    free_target_gib=free_target_gib, os_reserve_gib=INTERNAL_OS_RESERVE_GIB)
+    if mode == 'card':
+        return recommend_allocation(card_free_bytes, card_total_bytes,
+                                    free_target_gib=free_target_gib, os_reserve_gib=0)
+
+    cap = {
+        'internal': max(0, int(internal_allocatable_bytes)) // GIB,
+        'card': max(0, int(card_free_bytes)) // GIB,
+    }
+    totals = {
+        'internal': round(int(internal_total_bytes or internal_allocatable_bytes) / GIB, 1),
+        'card': round(int(card_total_bytes or card_free_bytes) / GIB, 1),
+    }
+    cache_gb = storage_allocation.CACHE_GIB
+    free_target_gb = max(1, int(free_target_gib))
+    free_min_gb = min(4, free_target_gb)
+    pools_meta = {}
+    for pname in ('internal', 'card'):
+        pools_meta[pname] = {
+            'usable_gib': cap[pname],
+            'total_gib': totals[pname],
+            'os_reserve_gib': INTERNAL_OS_RESERVE_GIB if pname == 'internal' else 0,
+            'cache_gb': cache_gb if norm_roles['cache'] == pname else 0,
+            'free_target_gb': free_target_gb if norm_roles['archive'] == pname else 0,
+            'roles': [k for k in storage_allocation.ROLE_KEYS if norm_roles[k] == pname],
+        }
+
+    # Check cache-only pool if cache sits alone on a disk
+    cache_pool = norm_roles['cache']
+    if cache_pool != norm_roles['img'] and cache_pool != norm_roles['archive'] and cap[cache_pool] < cache_gb:
+        return {
+            'compatible': False,
+            'reason': f'{"机身内部存储" if cache_pool == "internal" else "外置 TF 卡"}可用仅 {cap[cache_pool]} GiB，不足以承载 {cache_gb} GiB 缓存预算',
+            'roles': norm_roles,
+            'pools': pools_meta,
+            'presets': {},
+        }
+
+    img_pool = norm_roles['img']
+    arc_pool = norm_roles['archive']
+    if img_pool == arc_pool:
+        # Both USB and Archive on the same disk; only cache is offloaded to the other disk
+        shared_cap = cap[img_pool]
+        single = recommend_allocation(shared_cap * GIB, totals[img_pool] * GIB,
+                                      free_target_gib=free_target_gb, cache_gib=0,
+                                      os_reserve_gib=pools_meta[img_pool]['os_reserve_gib'])
+        return {
+            **single,
+            'mode': 'hybrid',
+            'split_img_archive': False,
+            'roles': norm_roles,
+            'pools': pools_meta,
+        }
+
+    # USB image and Archive are on DIFFERENT disks (independent budgets!)
+    max_usb = min(128, cap[img_pool] - pools_meta[img_pool]['cache_gb'])
+    max_arch = cap[arc_pool] - pools_meta[arc_pool]['cache_gb'] - free_target_gb
+    if max_usb < 1:
+        label = '机身内部存储' if img_pool == 'internal' else '外置 TF 卡'
+        return {
+            'compatible': False,
+            'reason': f'{label}可用空间不足以分配车机虚拟 U 盘（当前可用 {cap[img_pool]} GiB）',
+            'roles': norm_roles,
+            'pools': pools_meta,
+            'presets': {},
+        }
+    if max_arch < 1:
+        label = '机身内部存储' if arc_pool == 'internal' else '外置 TF 卡'
+        return {
+            'compatible': False,
+            'reason': f'{label}可用空间不足以分配归档区与 {free_target_gb} GiB 安全预留（当前可用 {cap[arc_pool]} GiB）',
+            'roles': norm_roles,
+            'pools': pools_meta,
+            'presets': {},
+        }
+
+    def build_split_preset(usb_gb, drv_ratio):
+        usb_gb = max(1, min(max_usb, int(usb_gb)))
+        arch_gb = max(1, min(4096, max_arch))
+        drv_gb = max(1, min(arch_gb, int(round(arch_gb * drv_ratio))))
+        vals = dict(archive_gib=arch_gb, drive_gib=drv_gb,
+                    free_min_gib=free_min_gb, free_target_gib=free_target_gb)
+        storage_allocation.validate_values(vals, usb_gb)
+        return {
+            'size_gb': usb_gb,
+            'archive_gb': arch_gb,
+            'drive_gb': drv_gb,
+            'free_min_gb': free_min_gb,
+            'free_target_gb': free_target_gb,
+            'cache_gb': cache_gb,
+            'max_usb_gb': max_usb,
+            'max_archive_gb': max_arch,
+        }
+
+    default_usb = 64 if max_usb >= 64 else (32 if max_usb >= 32 else max_usb)
+    large_usb = 96 if max_usb >= 96 else default_usb
+    balanced = build_split_preset(default_usb, 0.50)
+    return {
+        'compatible': True,
+        'mode': 'hybrid',
+        'split_img_archive': True,
+        'roles': norm_roles,
+        'pools': pools_meta,
+        'usable_gib': cap[arc_pool],
+        'total_gib': totals[arc_pool],
+        'overhead_gib': pools_meta[arc_pool]['cache_gb'] + free_target_gb,
+        'os_reserve_gib': INTERNAL_OS_RESERVE_GIB,
+        'max_usb_gb': max_usb,
+        'max_archive_gb': max_arch,
+        'recommended': balanced,
+        'presets': {
+            'balanced': balanced,
+            'drive_first': build_split_preset(default_usb, 0.80),
+            'sentry_first': build_split_preset(large_usb, 0.25),
         },
     }
 

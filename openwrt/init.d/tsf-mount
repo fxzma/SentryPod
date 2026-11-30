@@ -68,15 +68,54 @@ start_viewer_only() {
     /etc/init.d/tesla-viewer running >/dev/null 2>&1 || /etc/init.d/tesla-viewer start
 }
 
+start_gadget_only() {
+    ensure_configfs
+    if [ -x "$TSF_DIR/tesla-usb-start.sh" ]; then
+        sh "$TSF_DIR/tesla-usb-start.sh"
+    elif [ -x "$TSF_DIR/tesla-gadget.sh" ]; then
+        sh "$TSF_DIR/tesla-gadget.sh" on
+    else
+        /etc/init.d/tesla-gadget start
+    fi
+}
+
+wait_internal_and_start_services() {
+    i=0
+    viewer_started=0
+    while [ "$i" -lt 60 ]; do
+        ensure_configfs
+        if [ -d "$TSF_GADGET/configs/$TSF_GADGET_CONFIG" ] && [ -d "/sys/class/udc/$TSF_UDC" ]; then
+            logger -t tsf-mount "internal storage mode ready after ${i}s"
+            start_apps
+            return $?
+        fi
+        if [ "$viewer_started" = "0" ] && [ "$i" -ge 5 ]; then
+            start_viewer_only >/dev/null 2>&1 || true
+            viewer_started=1
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+    logger -t tsf-mount "UDC not ready after 60s in internal mode; keeping viewer online"
+    [ "$viewer_started" = "1" ] || start_viewer_only >/dev/null 2>&1 || true
+    return 0
+}
+
 wait_and_start_services() {
     i=0
     viewer_started=0
+    gadget_started=0
     while [ "$i" -lt 60 ]; do
         ensure_configfs
         if mount_card && [ -d "$TSF_GADGET/configs/$TSF_GADGET_CONFIG" ] && [ -d "/sys/class/udc/$TSF_UDC" ]; then
             logger -t tsf-mount "data card ready after ${i}s"
             start_apps
             return $?
+        fi
+        if [ "$gadget_started" = "0" ] && [ "${TSF_STORAGE_MODE:-}" = "hybrid" ] && [ "${TSF_IMG_POOL:-}" = "internal" ] &&
+            [ -f "${TSF_IMG:-}" ] && [ -d "$TSF_GADGET/configs/$TSF_GADGET_CONFIG" ] && [ -d "/sys/class/udc/$TSF_UDC" ]; then
+            logger -t tsf-mount "hybrid mode: starting internal USB gadget while waiting for TF card"
+            start_gadget_only >/dev/null 2>&1 && gadget_started=1 || true
         fi
         if [ "$viewer_started" = "0" ] && [ "$i" -ge 5 ]; then
             logger -t tsf-mount "data card not ready after ${i}s; starting viewer in no-card standby mode"
@@ -92,8 +131,15 @@ wait_and_start_services() {
 }
 
 start() {
+    if [ "${TSF_STORAGE_MODE:-}" = "internal" ]; then
+        wait_internal_and_start_services
+        return $?
+    fi
     if [ -z "$UUID" ]; then
         logger -t tsf-mount "TSF_CARD_UUID unset; starting viewer in no-card standby mode"
+        if [ "${TSF_STORAGE_MODE:-}" = "hybrid" ] && [ "${TSF_IMG_POOL:-}" = "internal" ] && [ -f "${TSF_IMG:-}" ]; then
+            start_gadget_only >/dev/null 2>&1 || true
+        fi
         start_viewer_only
         return $?
     fi
@@ -102,6 +148,7 @@ start() {
 
 stop() {
     stop_apps
+    tsf_needs_card || return 0
     tsf_storage_ready || return 0
     i=0
     while grep -q " $MNT " /proc/mounts && [ "$i" -lt 10 ]; do

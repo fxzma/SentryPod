@@ -163,6 +163,56 @@ class PrepareCardGuardrailsTest(unittest.TestCase):
         with self.assertRaisesRegex(self.mod.CardError, '循环镜像'):
             self.mod.mount_existing_ext4('/dev/loop0', data_mount='/mnt/mmc', root=self.root, runner=lambda *a, **k: '')
 
+    def test_discover_internal_storage_distinguishes_standard_64g_and_storage_256g_edition(self):
+        (self.root / 'proc/mounts').write_text('/dev/loop0 / ext4 rw,noatime 0 0\n', encoding='utf-8')
+        # Standard 64G F50 (~31.6 GiB rootfs): strictly ineligible for internal / hybrid modes
+        std = self.mod.discover_internal_storage(
+            root=self.root,
+            disk_usage_fn=lambda _p: types.SimpleNamespace(total=int(31.6 * GIB), used=int(3.6 * GIB), free=28 * GIB),
+        )
+        self.assertEqual(std['edition'], 'standard')
+        self.assertFalse(std['is_storage_edition'])
+        self.assertFalse(std['eligible'])
+        self.assertIsNone(std['allocation'])
+        self.assertEqual(std['os_reserve_gib'], 8)
+        self.assertIn('普通版', std['reason'])
+
+        # Storage 256G F50 (~207 GiB rootfs, 200 GiB free): eligible with 8 GiB OS reserve deducted -> 192 GiB
+        sto = self.mod.discover_internal_storage(
+            root=self.root,
+            disk_usage_fn=lambda _p: types.SimpleNamespace(total=207 * GIB, used=7 * GIB, free=200 * GIB),
+        )
+        self.assertEqual(sto['edition'], 'storage')
+        self.assertTrue(sto['is_storage_edition'])
+        self.assertTrue(sto['eligible'])
+        self.assertEqual(sto['os_reserve_gib'], 8)
+        self.assertEqual(sto['allocatable_gib'], 192)
+        self.assertTrue(sto['allocation']['compatible'])
+        self.assertEqual(sto['allocation']['usable_gib'], 192)
+        self.assertEqual(sto['allocation']['os_reserve_gib'], 8)
+
+        # Hybrid allocation: USB+cache on internal (192 GiB), archive on 119 GiB TF card (0 OS reserve)
+        hyb = self.mod.recommend_hybrid_allocation(
+            192 * GIB, 119 * GIB, {'img': 'internal', 'archive': 'card', 'cache': 'internal'},
+            internal_total_bytes=207 * GIB, card_total_bytes=120 * GIB,
+        )
+        self.assertTrue(hyb['compatible'])
+        self.assertTrue(hyb['split_img_archive'])
+        self.assertEqual(hyb['pools']['internal']['os_reserve_gib'], 8)
+        self.assertEqual(hyb['pools']['card']['os_reserve_gib'], 0)
+        self.assertEqual(hyb['max_usb_gb'], 128)
+        self.assertEqual(hyb['max_archive_gb'], 109)  # 119 - 10 free_target, NO 8G OS reserve on TF card!
+
+        # Hybrid allocation: USB+archive on TF card, cache offloaded to internal
+        hyb_cache = self.mod.recommend_hybrid_allocation(
+            192 * GIB, 119 * GIB, {'img': 'card', 'archive': 'card', 'cache': 'internal'},
+            internal_total_bytes=207 * GIB, card_total_bytes=120 * GIB,
+        )
+        self.assertTrue(hyb_cache['compatible'])
+        self.assertFalse(hyb_cache['split_img_archive'])
+        self.assertEqual(hyb_cache['pools']['card']['cache_gb'], 0)
+        self.assertEqual(hyb_cache['pools']['internal']['cache_gb'], 4)
+
 
 class InstallerPasswordFileTest(unittest.TestCase):
     def test_password_file_validation_and_write(self):
@@ -277,6 +327,128 @@ class SetupWizardWebApiTest(unittest.TestCase):
         # After completion, mutating endpoints must be locked with 410 Gone
         status, _, _ = self._req('POST', '/api/setup/install', {'mode': 'apply'})
         self.assertEqual(status, 410)
+
+    def test_standard_edition_blocks_internal_and_hybrid_while_storage_edition_supports_both(self):
+        # 1) Default demo is 64G Standard Edition: internal & hybrid MUST be rejected
+        status, _, _ = self._req('POST', '/api/setup/unlock', {'pin': '246810'}, use_cookie=False)
+        self.assertEqual(status, 200)
+        status, raw, _ = self._req('GET', '/api/setup/cards')
+        cards = json.loads(raw)
+        self.assertFalse(cards['internal_storage']['eligible'])
+        self.assertEqual(cards['supported_modes'], ['card'])
+
+        status, raw, _ = self._req('POST', '/api/setup/storage-plan', {'storage_mode': 'internal'})
+        self.assertEqual(status, 400)
+        self.assertIn('普通版', raw.decode('utf-8'))
+        status, raw, _ = self._req('POST', '/api/setup/storage-plan', {
+            'storage_mode': 'hybrid', 'roles': {'img': 'internal', 'archive': 'card', 'cache': 'internal'},
+        })
+        self.assertEqual(status, 400)
+        status, _, _ = self._req('POST', '/api/setup/validate-quota', {
+            'size_gb': 64, 'archive_gb': 34, 'drive_gb': 12, 'storage_mode': 'internal',
+        })
+        self.assertEqual(status, 400)
+
+        # 2) 256G Storage Edition supports internal-only (no TF card required!) and hybrid dual-storage
+        def run_storage_server(token):
+            st = self.mod.WizardState(
+                source_dir=REPO, data_mount='/mnt/mmc', target_port=8080, wizard_port=0,
+                token=token, token_file='', demo=True, demo_edition='storage',
+            )
+            srv = self.mod.ThreadingHTTPServer(('127.0.0.1', 0), self.mod.make_handler(st))
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            self.addCleanup(srv.server_close)
+            self.addCleanup(srv.shutdown)
+            return st, srv.server_address[1]
+
+        def req(port, method, path, body=None, cookie=''):
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+            hdrs = {'Cookie': cookie} if cookie else {}
+            raw_b = None
+            if body is not None:
+                raw_b = json.dumps(body).encode('utf-8')
+                hdrs['Content-Type'] = 'application/json'
+            conn.request(method, path, body=raw_b, headers=hdrs)
+            resp = conn.getresponse()
+            data = resp.read()
+            sc = resp.getheader('Set-Cookie') or ''
+            conn.close()
+            return resp.status, data, sc.split(';', 1)[0] if sc else cookie
+
+        _, p_int = run_storage_server('112233')
+        status, _, ck = req(p_int, 'POST', '/api/setup/unlock', {'pin': '112233'})
+        self.assertEqual(status, 200)
+        status, raw, _ = req(p_int, 'GET', '/api/setup/cards', cookie=ck)
+        scards = json.loads(raw)
+        self.assertTrue(scards['internal_storage']['eligible'])
+        self.assertEqual(scards['supported_modes'], ['card', 'internal', 'hybrid'])
+        self.assertEqual(scards['internal_storage']['os_reserve_gib'], 8)
+        self.assertEqual(scards['internal_storage']['allocatable_gib'], 192)
+
+        # Internal-only install works WITHOUT formatting/mounting TF card!
+        status, raw, _ = req(p_int, 'POST', '/api/setup/storage-plan', {'storage_mode': 'internal'}, cookie=ck)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)['allocation']['usable_gib'], 192)
+        # Exceeding 192 GiB internal allocatable fails (64 + 115 + 4 + 10 = 193 > 192)
+        status, raw, _ = req(p_int, 'POST', '/api/setup/validate-quota', {
+            'storage_mode': 'internal', 'size_gb': 64, 'archive_gb': 115, 'drive_gb': 40,
+        }, cookie=ck)
+        self.assertEqual(status, 400)
+        self.assertIn('8 GiB', raw.decode('utf-8'))
+        # Valid internal-only install completes cleanly
+        status, _, _ = req(p_int, 'POST', '/api/setup/install', {
+            'mode': 'apply', 'storage_mode': 'internal', 'size_gb': 64, 'archive_gb': 100, 'drive_gb': 40,
+            'port': 8080, 'auto_password': True,
+        }, cookie=ck)
+        self.assertEqual(status, 202)
+        for _ in range(60):
+            _, raw, _ = req(p_int, 'GET', '/api/setup/progress', cookie=ck)
+            snap = json.loads(raw)
+            if snap['state'] != 'running':
+                break
+            time.sleep(0.1)
+        self.assertEqual(snap['state'], 'done')
+        self.assertEqual(snap['result']['storage_mode'], 'internal')
+
+        # Hybrid mode on 256G Storage Edition: USB+cache on internal, archive on 119 GiB TF card
+        _, p_hyb = run_storage_server('445566')
+        _, _, ck2 = req(p_hyb, 'POST', '/api/setup/unlock', {'pin': '445566'})
+        req(p_hyb, 'POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1'}, cookie=ck2)
+        roles = {'img': 'internal', 'archive': 'card', 'cache': 'internal'}
+        status, raw, _ = req(p_hyb, 'POST', '/api/setup/storage-plan', {
+            'storage_mode': 'hybrid', 'roles': roles,
+        }, cookie=ck2)
+        self.assertEqual(status, 200)
+        plan = json.loads(raw)
+        self.assertEqual(plan['storage_mode'], 'hybrid')
+        self.assertTrue(plan['allocation']['split_img_archive'])
+        # 128G USB on internal + 108G archive on 119G TF card (total 236G across 2 pools!) succeeds
+        status, raw, _ = req(p_hyb, 'POST', '/api/setup/validate-quota', {
+            'storage_mode': 'hybrid', 'roles': roles, 'size_gb': 128, 'archive_gb': 108, 'drive_gb': 40,
+        }, cookie=ck2)
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(raw)['ok'])
+        # 110G archive + 10G reserve = 120G > 119G TF card fails
+        status, raw, _ = req(p_hyb, 'POST', '/api/setup/validate-quota', {
+            'storage_mode': 'hybrid', 'roles': roles, 'size_gb': 64, 'archive_gb': 110, 'drive_gb': 40,
+        }, cookie=ck2)
+        self.assertEqual(status, 400)
+        self.assertIn('外置 TF 卡', raw.decode('utf-8'))
+        status, _, _ = req(p_hyb, 'POST', '/api/setup/install', {
+            'mode': 'apply', 'storage_mode': 'hybrid', 'roles': roles,
+            'size_gb': 96, 'archive_gb': 100, 'drive_gb': 40, 'port': 8080, 'auto_password': True,
+        }, cookie=ck2)
+        self.assertEqual(status, 202)
+        for _ in range(60):
+            _, raw, _ = req(p_hyb, 'GET', '/api/setup/progress', cookie=ck2)
+            snap2 = json.loads(raw)
+            if snap2['state'] != 'running':
+                break
+            time.sleep(0.1)
+        self.assertEqual(snap2['state'], 'done')
+        self.assertEqual(snap2['result']['storage_mode'], 'hybrid')
+        self.assertEqual(snap2['result']['roles'], roles)
 
     def test_incompatible_legacy_install_requires_overwrite_or_confirmed_clean(self):
         legacy_info = {

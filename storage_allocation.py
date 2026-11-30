@@ -8,8 +8,39 @@ import tempfile
 
 GIB = 1 << 30
 CACHE_GIB = 4
+INTERNAL_OS_RESERVE_GIB = 8
+STORAGE_MODES = ('card', 'internal', 'hybrid')
+POOL_NAMES = ('card', 'internal')
+ROLE_KEYS = ('img', 'archive', 'cache')
 FIELDS = ('archive_gib', 'drive_gib', 'free_min_gib', 'free_target_gib')
 POLICY_FIELDS = ('archive_sentry', 'archive_saved', 'archive_recent')
+
+
+def normalize_storage_layout(storage_mode='card', roles=None):
+    """Normalize storage_mode ('card'|'internal'|'hybrid') and 3 role targets ('img'|'archive'|'cache')."""
+    mode = str(storage_mode or 'card').strip().lower()
+    if mode == 'local':
+        mode = 'internal'
+    if mode not in STORAGE_MODES:
+        raise ValueError('无效的存储模式（支持 card / internal / hybrid）')
+    if mode == 'card':
+        return 'card', {'img': 'card', 'archive': 'card', 'cache': 'card'}
+    if mode == 'internal':
+        return 'internal', {'img': 'internal', 'archive': 'internal', 'cache': 'internal'}
+    src = roles if isinstance(roles, dict) else {}
+    defaults_map = {'img': 'internal', 'archive': 'card', 'cache': 'internal'}
+    norm = {}
+    for key in ROLE_KEYS:
+        val = str(src.get(key) or defaults_map[key]).strip().lower()
+        if val not in POOL_NAMES:
+            raise ValueError(f'无效的存储位置（{key}={val}），仅支持 internal 或 card')
+        norm[key] = val
+    uniq = set(norm.values())
+    if uniq == {'internal'}:
+        return 'internal', norm
+    if uniq == {'card'}:
+        return 'card', norm
+    return 'hybrid', norm
 
 
 def settings_path():
@@ -139,21 +170,31 @@ def normalize_for_disk(saved, disk, corrupt=False):
     fallback = defaults()
     src = saved if isinstance(saved, dict) else {}
     usb_gib = max(1, min(128, int(round(max(0, disk.get('usb_bytes', 0)) / GIB)) or 1))
-    cache_gib = max(0, int(disk.get('cache_gib', CACHE_GIB)))
-    budget_gib = max(1, int(max(0, disk.get('budget_bytes', 0)) // GIB))
+    pools = disk.get('pools') if isinstance(disk, dict) else None
+    roles = disk.get('roles') if isinstance(disk, dict) else None
+    if isinstance(pools, dict) and isinstance(roles, dict) and roles.get('archive') in pools:
+        arc_pool_name = roles['archive']
+        arc_pool = pools[arc_pool_name]
+        usb_on_arc = usb_gib if roles.get('img') == arc_pool_name else 0
+        cache_gib = max(0, int(arc_pool.get('cache_gib', CACHE_GIB if roles.get('cache') == arc_pool_name else 0)))
+        budget_gib = max(1, int(max(0, arc_pool.get('budget_bytes', 0)) // GIB))
+    else:
+        usb_on_arc = usb_gib
+        cache_gib = max(0, int(disk.get('cache_gib', CACHE_GIB)))
+        budget_gib = max(1, int(max(0, disk.get('budget_bytes', 0)) // GIB))
     used_drive_gib = int(math.ceil(max(0, disk.get('drive_bytes', 0)) / GIB))
 
     free_min = _positive_int(src.get('free_min_gib'), fallback.get('free_min_gib', 4))
     free_target = _positive_int(src.get('free_target_gib'), fallback.get('free_target_gib', 10))
     if free_min > free_target:
         free_target = free_min
-    max_reserve = max(1, budget_gib - usb_gib - cache_gib - 1)
+    max_reserve = max(1, budget_gib - usb_on_arc - cache_gib - 1)
     if free_target > max_reserve:
         free_target = max_reserve
     if free_min > free_target:
         free_min = free_target
 
-    max_archive = max(1, min(4096, budget_gib - usb_gib - cache_gib - free_target))
+    max_archive = max(1, min(4096, budget_gib - usb_on_arc - cache_gib - free_target))
     raw_archive = _finite_number(src.get('archive_gib'))
     if raw_archive is not None and raw_archive >= 1:
         archive_gib = max(1, min(max_archive, int(round(raw_archive))))
@@ -321,30 +362,139 @@ def tree_usage(path, seen=None):
     return logical, allocated
 
 
-def snapshot(image, archive, cache):
+def _existing_anchor(path):
+    cur = Path(path)
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    return cur
+
+
+def _pool_snapshot(pool_name, anchor, image, archive, cache, roles, os_reserve_gib=0):
+    fs = os.statvfs(anchor)
+    total_bytes = fs.f_blocks * fs.f_frsize
+    free_bytes = fs.f_bavail * fs.f_frsize
+    seen = set()
+    img_alloc = 0
+    usb_bytes = 0
+    if roles['img'] == pool_name and image.exists():
+        info = image.stat()
+        usb_bytes = info.st_size
+        img_alloc = getattr(info, 'st_blocks', (info.st_size + 511) // 512) * 512
+        seen.add((info.st_dev, info.st_ino))
+    arc_used = arc_alloc = drive_used = 0
+    if roles['archive'] == pool_name:
+        arc_used, arc_alloc = tree_usage(archive, seen)
+        drive_used = tree_usage(archive / 'DriveClips')[0]
+    cache_alloc = 0
+    cache_on_pool = (roles['cache'] == pool_name)
+    if cache_on_pool:
+        for name in ('res-cache', 'thumbs', 'stitch-tmp', 'tel-cache'):
+            cache_alloc += tree_usage(cache / name, seen)[1]
+    os_reserve_bytes = max(0, int(os_reserve_gib)) * GIB
+    raw_budget = free_bytes + img_alloc + arc_alloc + cache_alloc
+    budget_bytes = max(0, raw_budget - os_reserve_bytes)
+    return dict(
+        pool=pool_name,
+        total_bytes=total_bytes,
+        free_bytes=free_bytes,
+        os_reserve_gib=max(0, int(os_reserve_gib)),
+        budget_bytes=budget_bytes,
+        usb_bytes=usb_bytes,
+        archive_bytes=arc_used,
+        drive_bytes=drive_used,
+        cache_gib=CACHE_GIB if cache_on_pool else 0,
+        roles=[k for k in ROLE_KEYS if roles[k] == pool_name],
+    )
+
+
+def snapshot(image, archive, cache, storage_mode=None, roles=None, internal_reserve_gib=INTERNAL_OS_RESERVE_GIB):
     image, archive, cache = Path(image), Path(archive), Path(cache)
     info = image.stat()
+    if storage_mode is not None or roles is not None:
+        mode, norm_roles = normalize_storage_layout(storage_mode or 'card', roles)
+    else:
+        mode, norm_roles = 'card', {'img': 'card', 'archive': 'card', 'cache': 'card'}
+
+    if mode == 'hybrid':
+        pool_anchors = {}
+        for role_key, target_path in (('img', image.parent), ('archive', archive), ('cache', cache)):
+            pname = norm_roles[role_key]
+            if pname not in pool_anchors:
+                pool_anchors[pname] = _existing_anchor(target_path)
+        pools = {
+            'internal': _pool_snapshot('internal', pool_anchors['internal'], image, archive, cache,
+                                       norm_roles, os_reserve_gib=internal_reserve_gib),
+            'card': _pool_snapshot('card', pool_anchors['card'], image, archive, cache,
+                                   norm_roles, os_reserve_gib=0),
+        }
+        arc_pool = pools[norm_roles['archive']]
+        return dict(
+            storage_mode='hybrid',
+            roles=norm_roles,
+            pools=pools,
+            split_img_archive=(norm_roles['img'] != norm_roles['archive']),
+            os_reserve_gib=max(0, int(internal_reserve_gib)),
+            total_bytes=arc_pool['total_bytes'],
+            free_bytes=arc_pool['free_bytes'],
+            budget_bytes=arc_pool['budget_bytes'],
+            usb_bytes=info.st_size,
+            archive_bytes=arc_pool['archive_bytes'],
+            drive_bytes=arc_pool['drive_bytes'],
+            cache_gib=arc_pool['cache_gib'],
+        )
+
     if archive.stat().st_dev != info.st_dev:
         raise ValueError('镜像和归档须位于同一数据盘')
     filesystem = os.statvfs(image.parent)
     image_allocated = getattr(info, 'st_blocks', (info.st_size + 511) // 512) * 512
     seen = {(info.st_dev, info.st_ino)}
     archive_used, archive_allocated = tree_usage(archive, seen)
-    cache_parent = cache
-    while not cache_parent.exists() and cache_parent != cache_parent.parent:
-        cache_parent = cache_parent.parent
-    cache_on_card = cache_parent.stat().st_dev == info.st_dev
+    cache_parent = _existing_anchor(cache)
+    cache_on_pool = cache_parent.stat().st_dev == info.st_dev
     cache_allocated = 0
-    if cache_on_card:
+    if cache_on_pool:
         for name in ('res-cache', 'thumbs', 'stitch-tmp', 'tel-cache'):
             cache_allocated += tree_usage(cache / name, seen)[1]
     free = filesystem.f_bavail * filesystem.f_frsize
-    return dict(total_bytes=filesystem.f_blocks * filesystem.f_frsize, free_bytes=free,
-                budget_bytes=free + image_allocated + archive_allocated + cache_allocated,
-                usb_bytes=info.st_size, archive_bytes=archive_used,
-                drive_bytes=tree_usage(archive / 'DriveClips')[0], cache_gib=CACHE_GIB if cache_on_card else 0)
+    os_res_gib = max(0, int(internal_reserve_gib)) if mode == 'internal' else 0
+    budget = max(0, free + image_allocated + archive_allocated + cache_allocated - os_res_gib * GIB)
+    return dict(
+        storage_mode=mode,
+        roles=norm_roles,
+        os_reserve_gib=os_res_gib,
+        total_bytes=filesystem.f_blocks * filesystem.f_frsize,
+        free_bytes=free,
+        budget_bytes=budget,
+        usb_bytes=info.st_size,
+        archive_bytes=archive_used,
+        drive_bytes=tree_usage(archive / 'DriveClips')[0],
+        cache_gib=CACHE_GIB if cache_on_pool else 0,
+    )
 
 
 def check_budget(values, usb_gib, disk):
+    pools = disk.get('pools') if isinstance(disk, dict) else None
+    roles = disk.get('roles') if isinstance(disk, dict) else None
+    if isinstance(pools, dict) and isinstance(roles, dict):
+        for pname in ('internal', 'card'):
+            pool = pools.get(pname)
+            if not pool:
+                continue
+            need_gib = 0
+            if roles.get('img') == pname:
+                need_gib += usb_gib
+            if roles.get('archive') == pname:
+                need_gib += values['archive_gib'] + values['free_target_gib']
+            if roles.get('cache') == pname:
+                need_gib += int(pool.get('cache_gib', CACHE_GIB))
+            if need_gib * GIB > pool['budget_bytes']:
+                if pname == 'internal':
+                    res_gib = pool.get('os_reserve_gib', INTERNAL_OS_RESERVE_GIB)
+                    raise ValueError('机身内部存储容量分配超过可用预算（已扣留 %d GiB 系统保留空间）' % res_gib)
+                raise ValueError('外置 TF 卡容量分配超过可用预算（包含缓存预算和安全预留空间）')
+        return
     if required_bytes(values, usb_gib, disk.get('cache_gib', CACHE_GIB)) > disk['budget_bytes']:
+        if disk.get('os_reserve_gib', 0) > 0:
+            raise ValueError('机身内部存储容量分配超过可用预算（已扣留 %d GiB 系统保留空间、缓存预算与安全预留）' %
+                             disk['os_reserve_gib'])
         raise ValueError('容量分配超过可用预算（包含缓存预算和安全预留空间）')

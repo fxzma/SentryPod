@@ -72,6 +72,8 @@ CONF_FILE = os.environ.get("TSF_CONF", "/etc/tesla-sentry.conf")
 CARD_MNT = (os.environ.get("TSF_CARD_MNT", "/mnt/mmc").rstrip("/") or "/mnt/mmc")
 CARD_UUID = os.environ.get("TSF_CARD_UUID", "").strip()
 CARD_ROOT = Path(os.environ.get("TSF_CARD_ROOT", "/"))
+STORAGE_MODE = os.environ.get("TSF_STORAGE_MODE", "").strip().lower()
+INTERNAL_DATA = (os.environ.get("TSF_INTERNAL_DATA", "/opt/tesla-sentry/data").rstrip("/") or "/opt/tesla-sentry/data")
 ARCHIVE = os.environ.get("TSF_ARCHIVE", "/archive")
 SKIN_DIR = os.path.join(ARCHIVE, ".skins")
 AUDIO_Q = os.path.join(ARCHIVE, "boombox-queue")
@@ -3248,8 +3250,8 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
   <div class="settings-content"><button class="settings-back" onclick="settingsBack()">‹ 设置</button><h2 id="settings-title">存储分配</h2>
   <div id="tab-storage" style="display:none">
     <div class="storage-card-bar" id="storage-card-bar" hidden>
-      <div class="scb-meta"><span class="scb-ok" aria-hidden="true"></span><strong>外置 TF 卡</strong><span id="storage-card-bar-text">已就绪</span></div>
-      <button type="button" class="mini" onclick="storageScanCards()">刷新卡状态</button>
+      <div class="scb-meta"><span class="scb-ok" aria-hidden="true"></span><strong id="storage-card-bar-title">外置 TF 卡</strong><span id="storage-card-bar-text">已就绪</span></div>
+      <button type="button" class="mini" id="storage-card-bar-btn" onclick="storageScanCards()">刷新卡状态</button>
     </div>
     <section class="storage-card-setup" id="storage-card-setup" hidden>
       <h3 id="scs-heading">未检测到外置 TF 存储卡</h3>
@@ -3261,8 +3263,9 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
       <div class="scs-job" id="scs-job" role="status" aria-live="polite"></div>
     </section>
     <div id="storage-plan" hidden>
-      <div class="storage-total-row"><span>存储卡实际容量</span><output id="storage-total">—</output><span>GB</span><button class="storage-help" type="button" aria-label="存储卡实际容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="total">?</button></div>
-      <div class="storage-summary"><span>当前容量分配全景（1 GB = 1024 MB）</span><span>可分配总量 <output id="storage-available">—</output> GB</span></div>
+      <div class="storage-total-row"><span id="storage-total-label">存储卡实际容量</span><output id="storage-total">—</output><span>GB</span><button class="storage-help" type="button" aria-label="存储卡实际容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="total">?</button></div>
+      <div class="hint" id="storage-hybrid-summary" hidden style="margin:0 0 8px"></div>
+      <div class="storage-summary"><span id="storage-summary-label">当前容量分配全景（1 GB = 1024 MB）</span><span>可分配总量 <output id="storage-available">—</output> GB</span></div>
       <div class="storage-bar" id="storage-bar" role="img" aria-label="容量分配">
         <span class="storage-usb-color" data-storage-segment="usb"><i class="seg-used" data-storage-used-seg="usb"></i></span><span class="storage-drive-color" data-storage-segment="drive"><i class="seg-used" data-storage-used-seg="drive"></i></span><span class="storage-archive-color" data-storage-segment="other"><i class="seg-used" data-storage-used-seg="other"></i></span><span class="storage-reserve-color" data-storage-segment="reserve"></span><span class="storage-cache-color" data-storage-segment="cache"></span><span class="storage-free-color" data-storage-segment="free"></span>
       </div>
@@ -8744,10 +8747,13 @@ function storagePresetValues(preset) {
   if (!storageData) return null;
   const ratio = STORAGE_PRESET_RATIOS[preset];
   if (!ratio) return null;
-  const budget = storageData.disk.budget_bytes / 1073741824;
+  const disk = storageData.disk || {};
+  const splitHybrid = !!(disk.pools && disk.roles && disk.roles.img !== disk.roles.archive);
+  const budget = disk.budget_bytes / 1073741824;
   const reserveEl = document.getElementById('storage-reserve');
   const reserve = reserveEl && reserveEl.value && reserveEl.validity.valid ? Number(reserveEl.value) : storageData.values.free_target_gib;
-  const maxArchive = Math.max(1, Math.floor(budget - storageData.usb_gib - reserve - storageData.disk.cache_gib));
+  const usbOnArc = splitHybrid ? 0 : storageData.usb_gib;
+  const maxArchive = Math.max(1, Math.floor(budget - usbOnArc - reserve - (disk.cache_gib || 0)));
   const drive = Math.max(1, Math.min(maxArchive, Math.round(maxArchive * ratio)));
   return { archive: maxArchive, drive };
 }
@@ -8803,10 +8809,14 @@ function storageRenderUsbPreview() {
   const inp = document.getElementById('storage-usb');
   const chips = document.querySelectorAll('#storage-usb-presets .storage-usb-chip');
   if (!storageData || !inp || !impact) return;
-  const budget = storageData.disk.budget_bytes / 1073741824;
+  const disk = storageData.disk || {};
+  const splitHybrid = !!(disk.pools && disk.roles && disk.roles.img !== disk.roles.archive);
+  const usbPool = splitHybrid ? disk.pools[disk.roles.img] : null;
+  const budget = (usbPool ? usbPool.budget_bytes : disk.budget_bytes) / 1073741824;
   const reserveEl = document.getElementById('storage-reserve');
-  const reserve = reserveEl && reserveEl.value && reserveEl.validity.valid ? Number(reserveEl.value) : storageData.values.free_target_gib;
-  const maxUsb = Math.max(1, Math.min(128, Math.floor(budget - reserve - storageData.disk.cache_gib - 1)));
+  const reserve = splitHybrid ? 0 : (reserveEl && reserveEl.value && reserveEl.validity.valid ? Number(reserveEl.value) : storageData.values.free_target_gib);
+  const usbCache = usbPool ? (usbPool.cache_gib || 0) : (disk.cache_gib || 0);
+  const maxUsb = Math.max(1, Math.min(128, Math.floor(budget - reserve - usbCache - (splitHybrid ? 0 : 1))));
   const curUsb = storageData.usb_gib;
   const valid = !!(inp.value && inp.validity.valid);
   const targetUsb = valid ? Number(inp.value) : NaN;
@@ -8817,16 +8827,30 @@ function storageRenderUsbPreview() {
   });
   if (!valid) {
     impact.dataset.tone = 'warn';
-    impact.textContent = '请输入 1～128 之间的整数容量（当前卡最高可设 ' + maxUsb + ' GB）';
+    impact.textContent = '请输入 1～128 之间的整数容量（当前最高可设 ' + maxUsb + ' GB）';
     return;
   }
   if (targetUsb > maxUsb) {
     impact.dataset.tone = 'warn';
-    impact.textContent = '超出存储卡可用上限（当前最高可设 ' + maxUsb + ' GB）';
+    impact.textContent = '超出目标存储可用上限（当前最高可设 ' + maxUsb + ' GB）';
     return;
   }
   const delta = targetUsb - curUsb;
-  const newMaxArchive = Math.max(0, Math.floor(budget - targetUsb - reserve - storageData.disk.cache_gib));
+  if (splitHybrid) {
+    const poolName = disk.roles.img === 'internal' ? '机身内部存储' : '外置 TF 卡';
+    if (delta === 0) {
+      impact.dataset.tone = '';
+      impact.textContent = '当前车机 U 盘位于' + poolName + '（' + curUsb + ' GB，约可循环 ' + storageFmtHours(curUsb) + '）；独立于归档盘核算容量。';
+    } else if (delta < 0) {
+      impact.dataset.tone = 'good';
+      impact.textContent = '缩小 ' + (-delta) + ' GB：为' + poolName + '释放约 +' + (-delta) + ' GB 空间（不影响另一块盘上的历史归档配额）。';
+    } else {
+      impact.dataset.tone = '';
+      impact.textContent = '扩大 ' + delta + ' GB（车机原生约可循环 ' + storageFmtHours(targetUsb) + '），位于' + poolName + '（最高可设 ' + maxUsb + ' GB，不占用归档盘）。';
+    }
+    return;
+  }
+  const newMaxArchive = Math.max(0, Math.floor(budget - targetUsb - reserve - usbCache));
   const curArchive = storageData.values.archive_gib;
   if (delta === 0) {
     impact.dataset.tone = '';
@@ -8851,7 +8875,9 @@ function storageRenderAllocation() {
   budgetText.textContent = '';
   budgetText.dataset.error = 'false';
   if (!storageData) return;
-  const values = { usb: storageData.usb_gib };
+  const disk = storageData.disk || {};
+  const splitHybrid = !!(disk.pools && disk.roles && disk.roles.img !== disk.roles.archive);
+  const values = { usb: splitHybrid ? 0 : storageData.usb_gib };
   for (const name of ['archive', 'drive', 'reserve', 'minimum']) {
     const input = document.getElementById('storage-' + name);
     if (!input.value || !input.validity.valid) {
@@ -8862,19 +8888,50 @@ function storageRenderAllocation() {
     }
     values[name] = Number(input.value);
   }
-  const budget = storageData.disk.budget_bytes / 1073741824;
-  values.cache = storageData.disk.cache_gib;
+  const budget = disk.budget_bytes / 1073741824;
+  values.cache = disk.cache_gib;
   values.other = Math.max(0, values.archive - values.drive);
   const effectiveDrive = Math.min(values.drive, values.archive);
   const allocated = values.usb + values.archive + values.reserve + values.cache;
   values.free = Math.max(0, budget - allocated);
   document.getElementById('storage-available').textContent = budget.toFixed(1);
   document.getElementById('storage-cache-legend').hidden = values.cache === 0;
+  const totalLbl = document.getElementById('storage-total-label');
+  const sumLbl = document.getElementById('storage-summary-label');
+  const hybSum = document.getElementById('storage-hybrid-summary');
+  if (splitHybrid) {
+    const pName = p => p === 'internal' ? '机身内部存储' : '外置 TF 卡';
+    const arcP = disk.pools[disk.roles.archive];
+    const usbP = disk.pools[disk.roles.img];
+    if (totalLbl) totalLbl.textContent = '归档盘实际容量（' + pName(disk.roles.archive) + '）';
+    if (sumLbl) sumLbl.textContent = '归档盘容量分配全景（车机 U 盘位于' + pName(disk.roles.img) + '）';
+    if (hybSum) {
+      const usbAvail = (usbP.budget_bytes / 1073741824).toFixed(1);
+      const osTag = usbP.os_reserve_gib ? '，已另扣留 ' + usbP.os_reserve_gib + ' GB 系统保留' : '';
+      hybSum.textContent = '双存储分工：车机 U 盘（' + storageData.usb_gib + ' GB）位于' + pName(disk.roles.img)
+        + '（可分配 ' + usbAvail + ' GB' + osTag + '）；缓存位于' + pName(disk.roles.cache) + '。';
+      hybSum.hidden = false;
+    }
+  } else {
+    if (totalLbl) totalLbl.textContent = disk.storage_mode === 'internal' ? '机身根分区实际容量' : '存储卡实际容量';
+    if (sumLbl) sumLbl.textContent = disk.os_reserve_gib
+      ? '机身容量分配全景（已另扣留 ' + disk.os_reserve_gib + ' GB 系统保留）'
+      : '当前容量分配全景（1 GB = 1024 MB）';
+    if (hybSum) {
+      if (disk.storage_mode === 'hybrid' && disk.roles) {
+        const pName = p => p === 'internal' ? '机身内部存储' : '外置 TF 卡';
+        hybSum.textContent = '双存储分工：U 盘与归档位于' + pName(disk.roles.archive) + '，转码/缩略图缓存位于' + pName(disk.roles.cache) + '。';
+        hybSum.hidden = false;
+      } else {
+        hybSum.hidden = true;
+      }
+    }
+  }
   const segVals = { usb: values.usb, drive: effectiveDrive, other: values.other, reserve: values.reserve, cache: values.cache, free: values.free };
   const segLabels = { usb: '车机 U 盘', drive: '行车记录', other: '哨兵/手动', reserve: '安全预留', cache: '缓存预算', free: '未分配' };
-  const usedUsb = storageData.disk.usb_used_bytes == null ? null : storageData.disk.usb_used_bytes / 1073741824;
-  const usedArchive = storageData.disk.archive_bytes == null ? null : storageData.disk.archive_bytes / 1073741824;
-  const usedDrive = storageData.disk.drive_bytes == null ? null : storageData.disk.drive_bytes / 1073741824;
+  const usedUsb = disk.usb_used_bytes == null ? null : disk.usb_used_bytes / 1073741824;
+  const usedArchive = disk.archive_bytes == null ? null : disk.archive_bytes / 1073741824;
+  const usedDrive = disk.drive_bytes == null ? null : disk.drive_bytes / 1073741824;
   const usedOther = usedArchive != null && usedDrive != null ? Math.max(0, usedArchive - usedDrive) : null;
   const usedMap = { usb: usedUsb, drive: usedDrive, other: usedOther };
   for (const name of ['usb', 'drive', 'other', 'reserve', 'cache', 'free']) {
@@ -8893,7 +8950,7 @@ function storageRenderAllocation() {
       }
     }
     const out = document.querySelector('[data-storage-value="' + name + '"]');
-    if (out) out.textContent = val.toFixed(1) + ' GB';
+    if (out) out.textContent = (name === 'usb' && splitHybrid ? storageData.usb_gib : val).toFixed(1) + ' GB';
   }
   for (const [name, used, cap] of [['usb', usedUsb, values.usb], ['drive', usedDrive, effectiveDrive], ['other', usedOther, values.other]]) {
     const bar = document.querySelector('[data-storage-used-seg="' + name + '"]');
@@ -8903,7 +8960,7 @@ function storageRenderAllocation() {
       bar.style.minWidth = used != null && used > 0.05 && cap > 0 ? '2px' : '';
     }
   }
-  document.getElementById('storage-bar').setAttribute('aria-label', '容量分配：车机 U 盘 ' + values.usb + '，行车记录 ' + effectiveDrive + '，哨兵与手动 ' + values.other + '，安全预留 ' + values.reserve + '，缓存预算 ' + values.cache + '，未分配 ' + values.free.toFixed(1) + ' GB');
+  document.getElementById('storage-bar').setAttribute('aria-label', '容量分配：车机 U 盘 ' + storageData.usb_gib + '，行车记录 ' + effectiveDrive + '，哨兵与手动 ' + values.other + '，安全预留 ' + values.reserve + '，缓存预算 ' + values.cache + '，未分配 ' + values.free.toFixed(1) + ' GB');
 
   const maxArchive = Math.max(1, Math.floor(budget - values.usb - values.reserve - values.cache));
   storageSyncRange('storage-archive-range', 'storage-archive-used-mark', values.archive, Math.max(maxArchive, values.archive), usedArchive);
@@ -9000,9 +9057,42 @@ if (driveRangeEl) {
 let storageCardPresets = {};
 function storageRenderCardBar(card) {
   const bar = document.getElementById('storage-card-bar');
+  const titleEl = document.getElementById('storage-card-bar-title');
   const txt = document.getElementById('storage-card-bar-text');
+  const btn = document.getElementById('storage-card-bar-btn');
   if (!bar || !txt) return;
-  if (!card || !card.ready || !card.device) { bar.hidden = true; return; }
+  if (!card || !card.ready) { bar.hidden = true; return; }
+  const mode = card.storage_mode || 'card';
+  if (mode === 'internal') {
+    if (titleEl) titleEl.textContent = '机身内部存储';
+    if (btn) btn.textContent = '刷新状态';
+    const parts = ['F50 存储版'];
+    if (card.size_gib) parts.push(card.size_gib + ' GB');
+    parts.push(card.fstype || 'ext4');
+    if (card.mountpoint) parts.push(card.mountpoint);
+    parts.push('系统保留 ' + (card.os_reserve_gib || 8) + ' GB');
+    txt.textContent = parts.join(' · ');
+    bar.hidden = false;
+    return;
+  }
+  if (!card.device) { bar.hidden = true; return; }
+  if (mode === 'hybrid' && card.roles) {
+    const pl = p => p === 'internal' ? '机身' : 'TF卡';
+    if (titleEl) titleEl.textContent = '双存储分工';
+    if (btn) btn.textContent = '刷新状态';
+    const parts = [
+      'U盘:' + pl(card.roles.img) + ' / 归档:' + pl(card.roles.archive) + ' / 缓存:' + pl(card.roles.cache),
+      'TF卡 ' + card.device + (card.size_gib ? ' (' + card.size_gib + ' GB)' : ''),
+    ];
+    if (card.internal && card.internal.total_gib) {
+      parts.push('机身 ' + card.internal.total_gib + ' GB（系统保留 ' + (card.internal.os_reserve_gib || 8) + ' GB）');
+    }
+    txt.textContent = parts.join(' · ');
+    bar.hidden = false;
+    return;
+  }
+  if (titleEl) titleEl.textContent = '外置 TF 卡';
+  if (btn) btn.textContent = '刷新卡状态';
   const parts = [card.device];
   if (card.size_gib) parts.push(card.size_gib + ' GB');
   parts.push(card.fstype || 'ext4');
@@ -10400,9 +10490,33 @@ def _parse_proc_mounts(root=None):
     return mounts
 
 
+def _effective_storage_layout():
+    mode = (globals().get("STORAGE_MODE") or os.environ.get("TSF_STORAGE_MODE", "")).strip().lower()
+    if mode == "internal":
+        return "internal", {"img": "internal", "archive": "internal", "cache": "internal"}
+    if mode == "hybrid":
+        img_val = globals().get("IMG") or os.environ.get("TSF_IMG", "")
+        cache_val = os.environ.get("TSF_CACHE", "")
+        roles = {
+            "img": os.environ.get("TSF_IMG_POOL", "").strip().lower() or ("card" if _path_under(img_val, CARD_MNT) else "internal"),
+            "archive": os.environ.get("TSF_ARCHIVE_POOL", "").strip().lower() or ("card" if _path_under(ARCHIVE, CARD_MNT) else "internal"),
+            "cache": os.environ.get("TSF_CACHE_POOL", "").strip().lower() or ("card" if _path_under(cache_val, CARD_MNT) else "internal"),
+        }
+        try:
+            return storage_allocation.normalize_storage_layout("hybrid", roles)
+        except ValueError:
+            return "hybrid", {"img": "internal", "archive": "card", "cache": "internal"}
+    return "card", {"img": "card", "archive": "card", "cache": "card"}
+
+
 def _uses_external_card():
     if not (CARD_ROOT / "proc/mounts").is_file():
         return False
+    mode, _ = _effective_storage_layout()
+    if mode == "internal":
+        return False
+    if mode == "hybrid":
+        return True
     img_val = globals().get("IMG") or os.environ.get("TSF_IMG", "")
     return bool(CARD_UUID or _path_under(img_val, CARD_MNT) or _path_under(ARCHIVE, CARD_MNT))
 
@@ -10473,9 +10587,12 @@ def _storage_mount_ready():
 
 
 def storage_card_ready():
+    mode, _ = _effective_storage_layout()
+    img_val = globals().get("IMG") or os.environ.get("TSF_IMG", "")
+    if mode == "internal":
+        return bool(img_val and os.path.isfile(img_val))
     if not _storage_mount_ready():
         return False
-    img_val = globals().get("IMG") or os.environ.get("TSF_IMG", "")
     if _uses_external_card():
         return bool(img_val and os.path.isfile(img_val))
     return True
@@ -12261,7 +12378,7 @@ def disk_usage():
     if d["img_used"] is None:
         d["img_used"] = _exfat_used(IMG)
     d["arc_used"] = archive_size()
-    # 整盘 = 镜像文件所在分区 (镜像和归档同一块盘)
+    # 整盘 = 镜像文件所在分区; 双存储模式下归档盘单独读 statvfs
     d["disk_total"] = d["disk_used"] = d["disk_free"] = 0
     for p in (os.path.dirname(IMG) or "/", ARCHIVE):
         try:
@@ -12275,8 +12392,13 @@ def disk_usage():
         d["disk_free"] = hf.f_bavail * fr
         d["disk_used"] = (hf.f_blocks - hf.f_bavail) * fr
         break
-    # 归档区剩余空间 = 整盘剩余 (同分区)
     d["arc_free"] = d["disk_free"]
+    try:
+        af = os.statvfs(ARCHIVE)
+        if af.f_blocks > 0:
+            d["arc_free"] = af.f_bavail * af.f_frsize
+    except OSError:
+        pass
     # 页面展示和清理策略使用同一个归档总量上限
     d["arc_limit"] = ARCHIVE_TOTAL_GB * (1 << 30) if ARCHIVE_TOTAL_GB > 0 else d["arc_used"] + d["arc_free"]
     # 兼容旧字段: 挂载时 = 车载U盘 (exFAT) 内部用量, 否则 = 整盘
@@ -12578,13 +12700,37 @@ def _card_allocation_preview(pc, free_bytes, total_bytes):
 
 
 def storage_card_info(scan_cards=False):
-    """Describe TF card readiness and candidate external TF cards (internal flash strictly excluded)."""
+    """Describe storage pool readiness and candidate external TF cards (internal flash strictly protected from format)."""
     pc = _load_prepare_card()
+    mode, roles = _effective_storage_layout()
     mounted = _mounted_card_info()
     has_mkfs = bool(shutil.which("mkfs.ext4") or shutil.which("mke2fs"))
+    internal_meta = None
+    if mode in ("internal", "hybrid") and pc is not None:
+        try:
+            internal_meta = pc.discover_internal_storage(root=CARD_ROOT, internal_data=INTERNAL_DATA)
+        except Exception:
+            internal_meta = None
+    if mode == "internal":
+        has_img = os.path.isfile(IMG)
+        return {
+            "state": "ready" if has_img else "card_mounted_no_image",
+            "ready": has_img, "mounted": True, "external": False,
+            "storage_mode": "internal", "roles": roles,
+            "mountpoint": INTERNAL_DATA, "configured_uuid": "",
+            "device": (internal_meta or {}).get("device") or "/dev/loop0",
+            "fstype": (internal_meta or {}).get("fstype") or "ext4",
+            "uuid": "",
+            "size_gib": (internal_meta or {}).get("total_gib", 0),
+            "free_gib": (internal_meta or {}).get("free_gib", 0),
+            "os_reserve_gib": storage_allocation.INTERNAL_OS_RESERVE_GIB,
+            "internal": internal_meta,
+            "has_image": has_img, "cards": [], "has_mkfs": has_mkfs,
+        }
     if mounted and mounted.get("external") is False:
         return {
             "state": "ready", "ready": True, "mounted": True, "external": False,
+            "storage_mode": mode, "roles": roles,
             "mountpoint": CARD_MNT, "configured_uuid": CARD_UUID, "device": "",
             "fstype": "local", "uuid": "", "size_gib": 0, "has_image": os.path.isfile(IMG),
             "cards": [], "has_mkfs": has_mkfs,
@@ -12594,19 +12740,23 @@ def storage_card_info(scan_cards=False):
         if has_img:
             return {
                 "state": "ready", "ready": True, "mounted": True, "external": True,
+                "storage_mode": mode, "roles": roles,
                 "mountpoint": CARD_MNT, "configured_uuid": CARD_UUID,
                 "device": mounted["device"], "fstype": "ext4",
                 "uuid": mounted.get("uuid", ""), "label": mounted.get("label", ""),
                 "size_gib": mounted.get("size_gib", 0), "free_gib": mounted.get("free_gib", 0),
+                "internal": internal_meta,
                 "has_image": True, "cards": [], "has_mkfs": has_mkfs,
             }
         alloc = _card_allocation_preview(pc, mounted.get("free_bytes", 0), mounted.get("total_bytes", 0))
         return {
             "state": "card_mounted_no_image", "ready": False, "mounted": True, "external": True,
+            "storage_mode": mode, "roles": roles,
             "mountpoint": CARD_MNT, "configured_uuid": CARD_UUID,
             "device": mounted["device"], "fstype": "ext4",
             "uuid": mounted.get("uuid", ""), "label": mounted.get("label", ""),
             "size_gib": mounted.get("size_gib", 0), "free_gib": mounted.get("free_gib", 0),
+            "internal": internal_meta,
             "allocation": alloc, "has_image": False, "cards": [], "has_mkfs": has_mkfs,
         }
     usable = []
@@ -12630,8 +12780,10 @@ def storage_card_info(scan_cards=False):
         state = "no_card"
     return {
         "state": state, "ready": False, "mounted": False, "external": True,
+        "storage_mode": mode, "roles": roles,
         "mountpoint": CARD_MNT, "configured_uuid": CARD_UUID,
         "device": "", "fstype": "", "uuid": "", "size_gib": 0,
+        "internal": internal_meta,
         "has_image": False, "cards": usable, "has_mkfs": has_mkfs,
     }
 
@@ -12767,15 +12919,20 @@ def _stop_storage_services_for_format():
 
 def storage_status():
     card = storage_card_info()
+    mode, roles = _effective_storage_layout()
     if not card["ready"]:
-        return dict(ok=True, ready=False, card=card, values=None,
+        return dict(ok=True, ready=False, storage_mode=mode, roles=roles, card=card, values=None,
                     policy=storage_allocation.load_policy_compatible(),
                     disk=None, revision="", job=storage_job(), usb_gib=0, legacy_notice="")
-    disk = storage_allocation.snapshot(IMG, ARCHIVE, os.environ.get('TSF_CACHE', '/opt/mu300'))
+    snap_mode = mode if mode in ("internal", "hybrid") else None
+    disk = storage_allocation.snapshot(
+        IMG, ARCHIVE, os.environ.get('TSF_CACHE', '/opt/mu300'),
+        storage_mode=snap_mode, roles=(roles if snap_mode else None),
+    )
     values, legacy_notice = storage_allocation.load_for_disk(disk)
     policy = storage_allocation.load_policy_compatible()
     disk['usb_used_bytes'] = _exfat_used(IMG)
-    return dict(ok=True, ready=True, card=card, values=values, policy=policy, disk=disk,
+    return dict(ok=True, ready=True, storage_mode=mode, roles=roles, card=card, values=values, policy=policy, disk=disk,
                 revision=storage_allocation.revision(values, IMG, policy),
                 job=storage_job(), usb_gib=disk['usb_bytes'] / storage_allocation.GIB,
                 legacy_notice=legacy_notice)
@@ -12805,17 +12962,29 @@ def storage_card_mount(body):
             res = pc.mount_existing_ext4(dev, data_mount=CARD_MNT, root=CARD_ROOT)
             uuid = res.get("uuid", "")
             alloc = res.get("allocation")
+        mode, roles = _effective_storage_layout()
         fs_mnt = _card_fs_path(CARD_MNT)
         fs_data_home = os.path.join(fs_mnt, "tesla-sentry")
-        fs_img = os.path.join(fs_data_home, "teslacam.img")
         fs_canon_arc = os.path.join(fs_data_home, "archive")
         fs_legacy_arc = os.path.join(fs_mnt, "archive")
-        use_legacy_arc = (not os.path.isdir(fs_canon_arc)) and os.path.isdir(fs_legacy_arc)
-        fs_arc = fs_legacy_arc if use_legacy_arc else fs_canon_arc
-        fs_cache = os.path.join(fs_data_home, "cache")
-        fs_logs = os.path.join(fs_data_home, "logs")
-        for d in (fs_data_home, fs_arc, fs_cache, fs_logs):
-            os.makedirs(d, exist_ok=True)
+        use_legacy_arc = (mode == "card") and (not os.path.isdir(fs_canon_arc)) and os.path.isdir(fs_legacy_arc)
+        fs_card_img = os.path.join(fs_data_home, "teslacam.img")
+        fs_card_arc = fs_legacy_arc if use_legacy_arc else fs_canon_arc
+        fs_card_cache = os.path.join(fs_data_home, "cache")
+        fs_card_logs = os.path.join(fs_data_home, "logs")
+        fs_int_home = _card_fs_path(INTERNAL_DATA)
+        os.makedirs(fs_data_home, exist_ok=True)
+        if mode == "hybrid":
+            fs_img = (os.path.join(fs_int_home, "teslacam.img") if roles["img"] == "internal" else fs_card_img)
+            fs_arc = (os.path.join(fs_int_home, "archive") if roles["archive"] == "internal" else fs_card_arc)
+            fs_cache = (os.path.join(fs_int_home, "cache") if roles["cache"] == "internal" else fs_card_cache)
+            fs_logs = os.path.join(fs_int_home, "logs")
+            for d in (os.path.dirname(fs_img), fs_arc, fs_cache, fs_logs):
+                os.makedirs(d, exist_ok=True)
+        else:
+            fs_img, fs_arc, fs_cache, fs_logs = fs_card_img, fs_card_arc, fs_card_cache, fs_card_logs
+            for d in (fs_data_home, fs_arc, fs_cache, fs_logs):
+                os.makedirs(d, exist_ok=True)
         if not os.path.isfile(fs_img):
             chosen = _select_card_preset(alloc, preset_name)
             mkexfat = _resolve_mkexfat_script()
@@ -12827,17 +12996,36 @@ def storage_card_mount(body):
                           free_min_gib=chosen["free_min_gb"], free_target_gib=chosen["free_target_gb"])
             storage_allocation.save(values, policy=storage_allocation.load_policy_compatible())
         logical_home = CARD_MNT.rstrip("/") + "/tesla-sentry"
-        logical_arc = (CARD_MNT.rstrip("/") + "/archive") if use_legacy_arc else (logical_home + "/archive")
-        _update_sentry_conf({
-            "TSF_CARD_UUID": uuid,
-            "TSF_CARD_MNT": CARD_MNT,
-            "TSF_IMG": logical_home + "/teslacam.img",
-            "TSF_ARCHIVE": logical_arc,
-            "TSF_CACHE": logical_home + "/cache",
-            "TSF_LOG_DIR": logical_home + "/logs",
-            "TSF_LIVE_LOG": logical_home + "/logs/tesla-live.log",
-            "TSF_LIVE_STATE": logical_home + "/live-state.json",
-        })
+        if mode == "hybrid":
+            base_of = lambda p: INTERNAL_DATA if p == "internal" else logical_home
+            conf_updates = {
+                "TSF_STORAGE_MODE": "hybrid",
+                "TSF_INTERNAL_DATA": INTERNAL_DATA,
+                "TSF_IMG_POOL": roles["img"],
+                "TSF_ARCHIVE_POOL": roles["archive"],
+                "TSF_CACHE_POOL": roles["cache"],
+                "TSF_CARD_UUID": uuid,
+                "TSF_CARD_MNT": CARD_MNT,
+                "TSF_IMG": base_of(roles["img"]) + "/teslacam.img",
+                "TSF_ARCHIVE": base_of(roles["archive"]) + "/archive",
+                "TSF_CACHE": base_of(roles["cache"]) + "/cache",
+                "TSF_LOG_DIR": INTERNAL_DATA + "/logs",
+                "TSF_LIVE_LOG": INTERNAL_DATA + "/logs/tesla-live.log",
+                "TSF_LIVE_STATE": INTERNAL_DATA + "/live-state.json",
+            }
+        else:
+            logical_arc = (CARD_MNT.rstrip("/") + "/archive") if use_legacy_arc else (logical_home + "/archive")
+            conf_updates = {
+                "TSF_CARD_UUID": uuid,
+                "TSF_CARD_MNT": CARD_MNT,
+                "TSF_IMG": logical_home + "/teslacam.img",
+                "TSF_ARCHIVE": logical_arc,
+                "TSF_CACHE": logical_home + "/cache",
+                "TSF_LOG_DIR": logical_home + "/logs",
+                "TSF_LIVE_LOG": logical_home + "/logs/tesla-live.log",
+                "TSF_LIVE_STATE": logical_home + "/live-state.json",
+            }
+        _update_sentry_conf(conf_updates)
         _apply_runtime_card_paths(uuid, CARD_MNT, fs_img, fs_arc, fs_cache, fs_logs)
         _start_storage_services()
         return storage_status()
@@ -12881,36 +13069,70 @@ def storage_card_format(body):
                     update("正在分区并格式化 /dev/%s 为 ext4" % disk, 35)
                     res = pc.format_card_ext4(disk, confirm, data_mount=CARD_MNT, root=CARD_ROOT)
                     chosen = _select_card_preset(res.get("allocation"), preset_name)
+                    mode, roles = _effective_storage_layout()
                     fs_mnt = _card_fs_path(CARD_MNT)
                     fs_data_home = os.path.join(fs_mnt, "tesla-sentry")
-                    fs_img = os.path.join(fs_data_home, "teslacam.img")
-                    fs_arc = os.path.join(fs_data_home, "archive")
-                    fs_cache = os.path.join(fs_data_home, "cache")
-                    fs_logs = os.path.join(fs_data_home, "logs")
-                    for d in (fs_data_home, fs_arc, fs_cache, fs_logs):
-                        os.makedirs(d, exist_ok=True)
-                    update("正在创建 %d GB 车机虚拟 U 盘镜像" % chosen["size_gb"], 65)
-                    mkexfat = _resolve_mkexfat_script()
-                    r = subprocess.run([sys.executable, "-B", mkexfat, fs_img, str(chosen["size_gb"])],
-                                       capture_output=True, text=True, timeout=180)
-                    if r.returncode != 0:
-                        raise ValueError("创建车机虚拟 U 盘镜像失败：" + (r.stderr or r.stdout or "").strip()[-200:])
+                    fs_int_home = _card_fs_path(INTERNAL_DATA)
+                    os.makedirs(fs_data_home, exist_ok=True)
+                    if mode == "hybrid":
+                        fs_img = (os.path.join(fs_int_home, "teslacam.img") if roles["img"] == "internal"
+                                  else os.path.join(fs_data_home, "teslacam.img"))
+                        fs_arc = (os.path.join(fs_int_home, "archive") if roles["archive"] == "internal"
+                                  else os.path.join(fs_data_home, "archive"))
+                        fs_cache = (os.path.join(fs_int_home, "cache") if roles["cache"] == "internal"
+                                    else os.path.join(fs_data_home, "cache"))
+                        fs_logs = os.path.join(fs_int_home, "logs")
+                        for d in (os.path.dirname(fs_img), fs_arc, fs_cache, fs_logs):
+                            os.makedirs(d, exist_ok=True)
+                    else:
+                        fs_img = os.path.join(fs_data_home, "teslacam.img")
+                        fs_arc = os.path.join(fs_data_home, "archive")
+                        fs_cache = os.path.join(fs_data_home, "cache")
+                        fs_logs = os.path.join(fs_data_home, "logs")
+                        for d in (fs_data_home, fs_arc, fs_cache, fs_logs):
+                            os.makedirs(d, exist_ok=True)
+                    if not (mode == "hybrid" and roles["img"] == "internal" and os.path.isfile(fs_img)):
+                        update("正在创建 %d GB 车机虚拟 U 盘镜像" % chosen["size_gb"], 65)
+                        mkexfat = _resolve_mkexfat_script()
+                        r = subprocess.run([sys.executable, "-B", mkexfat, fs_img, str(chosen["size_gb"])],
+                                           capture_output=True, text=True, timeout=180)
+                        if r.returncode != 0:
+                            raise ValueError("创建车机虚拟 U 盘镜像失败：" + (r.stderr or r.stdout or "").strip()[-200:])
                     update("正在保存存储配额并启动服务", 85)
                     values = dict(archive_gib=chosen["archive_gb"], drive_gib=chosen["drive_gb"],
                                   free_min_gib=chosen["free_min_gb"], free_target_gib=chosen["free_target_gb"])
                     storage_allocation.save(values, policy=storage_allocation.load_policy_compatible())
                     uuid = res.get("uuid", "")
                     logical_home = CARD_MNT.rstrip("/") + "/tesla-sentry"
-                    _update_sentry_conf({
-                        "TSF_CARD_UUID": uuid,
-                        "TSF_CARD_MNT": CARD_MNT,
-                        "TSF_IMG": logical_home + "/teslacam.img",
-                        "TSF_ARCHIVE": logical_home + "/archive",
-                        "TSF_CACHE": logical_home + "/cache",
-                        "TSF_LOG_DIR": logical_home + "/logs",
-                        "TSF_LIVE_LOG": logical_home + "/logs/tesla-live.log",
-                        "TSF_LIVE_STATE": logical_home + "/live-state.json",
-                    })
+                    if mode == "hybrid":
+                        base_of = lambda p: INTERNAL_DATA if p == "internal" else logical_home
+                        conf_updates = {
+                            "TSF_STORAGE_MODE": "hybrid",
+                            "TSF_INTERNAL_DATA": INTERNAL_DATA,
+                            "TSF_IMG_POOL": roles["img"],
+                            "TSF_ARCHIVE_POOL": roles["archive"],
+                            "TSF_CACHE_POOL": roles["cache"],
+                            "TSF_CARD_UUID": uuid,
+                            "TSF_CARD_MNT": CARD_MNT,
+                            "TSF_IMG": base_of(roles["img"]) + "/teslacam.img",
+                            "TSF_ARCHIVE": base_of(roles["archive"]) + "/archive",
+                            "TSF_CACHE": base_of(roles["cache"]) + "/cache",
+                            "TSF_LOG_DIR": INTERNAL_DATA + "/logs",
+                            "TSF_LIVE_LOG": INTERNAL_DATA + "/logs/tesla-live.log",
+                            "TSF_LIVE_STATE": INTERNAL_DATA + "/live-state.json",
+                        }
+                    else:
+                        conf_updates = {
+                            "TSF_CARD_UUID": uuid,
+                            "TSF_CARD_MNT": CARD_MNT,
+                            "TSF_IMG": logical_home + "/teslacam.img",
+                            "TSF_ARCHIVE": logical_home + "/archive",
+                            "TSF_CACHE": logical_home + "/cache",
+                            "TSF_LOG_DIR": logical_home + "/logs",
+                            "TSF_LIVE_LOG": logical_home + "/logs/tesla-live.log",
+                            "TSF_LIVE_STATE": logical_home + "/live-state.json",
+                        }
+                    _update_sentry_conf(conf_updates)
                     _apply_runtime_card_paths(uuid, CARD_MNT, fs_img, fs_arc, fs_cache, fs_logs)
                     _start_storage_services()
                 with _storage_job_lock:
@@ -13432,15 +13654,19 @@ def roll_archive_total(recent_ready=True):
     rows.sort(key=lambda x: x[0])
     total = sum(x[4] for x in rows) + _dir_size(os.path.join(ARCHIVE, "DriveClips"))
     budget = ARCHIVE_TOTAL_GB * (1 << 30)
+    s_mode, s_roles = _effective_storage_layout()
+    eff_free_target_mb = FREE_TARGET_MB
+    if s_mode == "internal" or (s_mode == "hybrid" and s_roles.get("archive") == "internal"):
+        eff_free_target_mb = max(FREE_TARGET_MB, storage_allocation.INTERNAL_OS_RESERVE_GIB * 1024)
     n = 0
     for _, cat, e, p, sz in rows:
         available = free_mb(ARCHIVE)
-        if total <= budget and available >= FREE_TARGET_MB:
+        if total <= budget and available >= eff_free_target_mb:
             break
         if cat + '/' + e in locks:
             continue
         # 最近一小时独立滚动，实际可用空间不足时仍允许原有空间兜底。
-        if cat == "RecentClips" and (not recent_ready or not sz or available >= FREE_TARGET_MB):
+        if cat == "RecentClips" and (not recent_ready or not sz or available >= eff_free_target_mb):
             continue
         if not _tombstone(cat, e):
             continue

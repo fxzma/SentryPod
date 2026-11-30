@@ -3,7 +3,12 @@ START=99
 USE_PROCD=1
 start_service() {
     set -a; [ -f /etc/tesla-sentry.conf ] && . /etc/tesla-sentry.conf; set +a
-    if [ -n "${TSF_CARD_UUID:-}" ]; then
+    if [ "${TSF_STORAGE_MODE:-}" = "internal" ]; then
+        [ -f "${TSF_IMG:-}" ] && [ -d "${TSF_ARCHIVE:-}" ] || return 1
+    elif [ "${TSF_STORAGE_MODE:-}" = "hybrid" ]; then
+        . "$TSF_DIR/tsf-storage.sh" || return 1
+        tsf_live_storage_ready || return 1
+    elif [ -n "${TSF_CARD_UUID:-}" ]; then
         . "$TSF_DIR/tsf-storage.sh" || return 1
         tsf_storage_ready || return 1
     fi

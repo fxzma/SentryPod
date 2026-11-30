@@ -125,6 +125,53 @@ class StorageTest(unittest.TestCase):
             storage.revision(self.values, image, policy),
         )
 
+    def test_internal_mode_reserves_8g_os_headroom_while_card_has_no_os_reserve(self):
+        # Single-disk internal mode deducts 8 GiB OS headroom; card mode deducts 0 GiB OS headroom.
+        self.assertEqual(storage.INTERNAL_OS_RESERVE_GIB, 8)
+        int_disk = dict(storage_mode='internal', os_reserve_gib=8, budget_bytes=192 * storage.GIB, cache_gib=4)
+        # 64 USB + 114 archive + 4 cache + 10 free_target = 192 GiB -> passes exactly
+        storage.check_budget(dict(self.values, archive_gib=114), 64, int_disk)
+        with self.assertRaisesRegex(ValueError, '机身内部存储.*8 GiB'):
+            storage.check_budget(dict(self.values, archive_gib=115), 64, int_disk)
+
+    def test_hybrid_dual_pool_budget_checks_each_disk_independently(self):
+        mode, roles = storage.normalize_storage_layout('hybrid', {'img': 'internal', 'archive': 'card', 'cache': 'internal'})
+        self.assertEqual(mode, 'hybrid')
+        self.assertEqual(roles, {'img': 'internal', 'archive': 'card', 'cache': 'internal'})
+        # All-same hybrid collapses to single mode
+        self.assertEqual(storage.normalize_storage_layout('hybrid', {'img': 'internal', 'archive': 'internal', 'cache': 'internal'})[0], 'internal')
+        self.assertEqual(storage.normalize_storage_layout('hybrid', {'img': 'card', 'archive': 'card', 'cache': 'card'})[0], 'card')
+
+        # Split hybrid: 192 GiB allocatable internal (200 - 8 OS reserve) + 118 GiB TF card (0 OS reserve)
+        disk = {
+            'storage_mode': 'hybrid',
+            'roles': roles,
+            'split_img_archive': True,
+            'usb_bytes': 128 * storage.GIB,
+            'archive_bytes': 20 * storage.GIB,
+            'drive_bytes': 10 * storage.GIB,
+            'pools': {
+                'internal': {'budget_bytes': 192 * storage.GIB, 'os_reserve_gib': 8, 'cache_gib': 4},
+                'card': {'budget_bytes': 118 * storage.GIB, 'os_reserve_gib': 0, 'cache_gib': 0},
+            },
+        }
+        # 128 USB + 4 cache = 132 <= 192 (internal); 108 archive + 10 free_target = 118 <= 118 (card) -> OK!
+        storage.check_budget(dict(archive_gib=108, drive_gib=40, free_min_gib=4, free_target_gib=10), 128, disk)
+        # Exceeding TF card by 1 GiB fails with TF card error
+        with self.assertRaisesRegex(ValueError, '外置 TF 卡'):
+            storage.check_budget(dict(archive_gib=109, drive_gib=40, free_min_gib=4, free_target_gib=10), 128, disk)
+        # Exceeding internal pool fails with internal 8 GiB reserve error
+        disk_tight = dict(disk, pools={
+            'internal': {'budget_bytes': 64 * storage.GIB, 'os_reserve_gib': 8, 'cache_gib': 4},
+            'card': {'budget_bytes': 118 * storage.GIB, 'os_reserve_gib': 0, 'cache_gib': 0},
+        })
+        with self.assertRaisesRegex(ValueError, '机身内部存储.*8 GiB'):
+            storage.check_budget(dict(archive_gib=100, drive_gib=40, free_min_gib=4, free_target_gib=10), 64, disk_tight)
+
+        # normalize_for_disk uses archive pool budget without subtracting USB on the other disk
+        vals, _ = storage.normalize_for_disk({'archive_gib': 0, 'drive_gib': 0, 'free_min_gib': 4, 'free_target_gib': 10}, disk)
+        self.assertEqual(vals['archive_gib'], 108)
+
 
 if __name__ == '__main__':
     unittest.main()

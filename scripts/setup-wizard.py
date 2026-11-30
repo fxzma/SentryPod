@@ -84,7 +84,7 @@ def detect_lan_ips():
 class WizardState:
     def __init__(self, source_dir, data_mount='/mnt/mmc', target_port=8080, wizard_port=8088,
                  root=Path('/'), token=None, token_file='/tmp/tsf-setup-token', demo=False,
-                 env_file='', ffmpeg_url='', ffmpeg_sha256='', no_download=False,
+                 demo_edition='standard', env_file='', ffmpeg_url='', ffmpeg_sha256='', no_download=False,
                  skip_pkgs=False, skip_font=False, demo_existing=None):
         self.source = Path(source_dir).resolve()
         self.data_mount = data_mount
@@ -92,6 +92,7 @@ class WizardState:
         self.wizard_port = int(wizard_port)
         self.root = Path(root)
         self.demo = bool(demo)
+        self.demo_edition = 'storage' if str(demo_edition).lower() == 'storage' else 'standard'
         self.demo_existing = demo_existing
         self.env_file = env_file or ''
         self.ffmpeg_url = ffmpeg_url or ''
@@ -250,13 +251,69 @@ class WizardState:
             'checks': checks,
         }
 
+    def _demo_internal_storage(self):
+        gib = 1 << 30
+        if self.demo_edition == 'storage':
+            total = 207 * gib
+            free = 200 * gib
+            os_res = storage_allocation.INTERNAL_OS_RESERVE_GIB
+            allocatable = max(0, free - os_res * gib)
+            return {
+                'edition': 'storage',
+                'edition_label': 'F50 存储版（支持仅机身存储或双存储按功能分工）',
+                'is_storage_edition': True,
+                'eligible': True,
+                'reason': '',
+                'data_dir': self.prepare_card.INTERNAL_DATA_DEFAULT,
+                'device': '/dev/loop0',
+                'fstype': 'ext4',
+                'emmc_gib': 238.5,
+                'emmc_model': 'F50-256G-eMMC',
+                'total_bytes': total,
+                'free_bytes': free,
+                'total_gib': 207.0,
+                'free_gib': 200.0,
+                'os_reserve_gib': os_res,
+                'allocatable_bytes': allocatable,
+                'allocatable_gib': allocatable // gib,
+                'has_existing_data': False,
+                'allocation': self.prepare_card.recommend_allocation(allocatable, total, os_reserve_gib=os_res),
+            }
+        total = int(31.6 * gib)
+        free = 28 * gib
+        os_res = storage_allocation.INTERNAL_OS_RESERVE_GIB
+        allocatable = max(0, free - os_res * gib)
+        return {
+            'edition': 'standard',
+            'edition_label': 'F50 普通版（程序安装于机身，不支持机身录像或双存储模式）',
+            'is_storage_edition': False,
+            'eligible': False,
+            'reason': '检测到机身根分区总容量 31.6 GiB（低于存储版 64 GiB 门槛），普通版机身仅安装程序与配置，不支持机身存储或双存储模式，请使用外置 TF 卡。',
+            'data_dir': self.prepare_card.INTERNAL_DATA_DEFAULT,
+            'device': '/dev/loop0',
+            'fstype': 'ext4',
+            'emmc_gib': 58.3,
+            'emmc_model': 'F50-64G-eMMC',
+            'total_bytes': total,
+            'free_bytes': free,
+            'total_gib': 31.6,
+            'free_gib': 28.0,
+            'os_reserve_gib': os_res,
+            'allocatable_bytes': allocatable,
+            'allocatable_gib': allocatable // gib,
+            'has_existing_data': False,
+            'allocation': None,
+        }
+
     def scan_cards(self):
         if self.demo:
+            internal = self._demo_internal_storage()
+            emmc_gib = internal['emmc_gib']
             cards = [
                 {
-                    'name': 'mmcblk0', 'device': '/dev/mmcblk0', 'model': 'F50-eMMC',
+                    'name': 'mmcblk0', 'device': '/dev/mmcblk0', 'model': internal['emmc_model'],
                     'type': 'MMC', 'removable': False, 'readonly': False,
-                    'size_bytes': 8 * (1 << 30), 'size_gib': 8.0,
+                    'size_bytes': int(emmc_gib * (1 << 30)), 'size_gib': emmc_gib,
                     'safe_to_format': False, 'block_reason': '机身内置 eMMC 闪存，已锁定禁止格式化',
                     'status': 'protected', 'primary_fstype': 'ext4',
                     'mounted_device': '', 'ext4_device': '', 'has_tesla_sentry': False, 'partitions': [],
@@ -291,13 +348,18 @@ class WizardState:
                     'free_bytes': self._demo_usable_bytes,
                     'allocation': self.prepare_card.recommend_allocation(self._demo_usable_bytes, self._demo_usable_bytes),
                 }
+            supported = ['card', 'internal', 'hybrid'] if internal['eligible'] else ['card']
             return {
                 'data_mount': self.data_mount,
+                'internal_storage': internal,
+                'supported_modes': supported,
+                'default_mode': 'internal' if (internal['eligible'] and not mounted_info) else 'card',
                 'external_cards': [c for c in cards if c['status'] != 'protected'],
                 'protected_disks': [c for c in cards if c['status'] == 'protected'],
                 'mounted': mounted_info,
             }
 
+        internal = self.prepare_card.discover_internal_storage(root=self.root)
         cards = self.prepare_card.discover_cards(
             root=self.root, source_path=str(self.source), data_mount=self.data_mount)
         external = [c for c in cards if c['status'] != 'protected']
@@ -315,8 +377,12 @@ class WizardState:
                 'has_tesla_sentry': ready['has_tesla_sentry'],
                 'allocation': self.prepare_card.recommend_allocation(usage.free, usage.total),
             }
+        supported = ['card', 'internal', 'hybrid'] if internal['eligible'] else ['card']
         return {
             'data_mount': self.data_mount,
+            'internal_storage': internal,
+            'supported_modes': supported,
+            'default_mode': 'internal' if (internal['eligible'] and not mounted_info) else 'card',
             'external_cards': external,
             'protected_disks': protected,
             'mounted': mounted_info,
@@ -357,30 +423,121 @@ class WizardState:
             disk_name, confirm, data_mount=self.data_mount, root=self.root, source_path=str(self.source))
         return self.scan_cards()
 
-    def validate_quota(self, size_gb, archive_gb, drive_gb):
+    def plan_storage(self, storage_mode='card', roles=None):
         cards_state = self.scan_cards()
+        internal = cards_state['internal_storage']
         mounted = cards_state.get('mounted')
+        mode, norm_roles = storage_allocation.normalize_storage_layout(storage_mode, roles)
+        if mode in ('internal', 'hybrid') and not internal['eligible']:
+            raise ValueError(internal['reason'] or '当前为普通版机身，不支持机身存储或双存储模式，请改用外置 TF 卡')
+        if mode == 'internal':
+            alloc = internal['allocation']
+            if not alloc or not alloc.get('compatible'):
+                raise ValueError((alloc or {}).get('reason') or '机身内部存储空间不足')
+            return {'ok': True, 'storage_mode': 'internal', 'roles': norm_roles, 'allocation': alloc}
         if not mounted:
-            raise ValueError(f'{self.data_mount} 尚未挂载，请先返回上一步完成 TF 卡准备')
+            raise ValueError(f'{self.data_mount} 尚未挂载，请先完成外置 TF 卡准备')
+        if mode == 'card':
+            alloc = mounted['allocation']
+            if not alloc or not alloc.get('compatible'):
+                raise ValueError((alloc or {}).get('reason') or '外置 TF 卡可用空间不足')
+            return {'ok': True, 'storage_mode': 'card', 'roles': norm_roles, 'allocation': alloc}
+        alloc = self.prepare_card.recommend_hybrid_allocation(
+            internal['allocatable_bytes'], mounted['free_bytes'], norm_roles,
+            internal_total_bytes=internal['total_bytes'], card_total_bytes=mounted['total_bytes'],
+        )
+        if not alloc or not alloc.get('compatible'):
+            raise ValueError((alloc or {}).get('reason') or '双存储组合容量不足')
+        return {'ok': True, 'storage_mode': 'hybrid', 'roles': norm_roles, 'allocation': alloc}
+
+    def validate_quota(self, size_gb, archive_gb, drive_gb, storage_mode='card', roles=None):
+        cards_state = self.scan_cards()
+        internal = cards_state['internal_storage']
+        mounted = cards_state.get('mounted')
+        mode, norm_roles = storage_allocation.normalize_storage_layout(storage_mode, roles)
+        if mode in ('internal', 'hybrid') and not internal['eligible']:
+            raise ValueError(internal['reason'] or '普通版 64G 机身不支持机身存储或双存储模式，请使用外置 TF 卡')
         values = dict(archive_gib=int(archive_gb), drive_gib=int(drive_gb), free_min_gib=4, free_target_gib=10)
         usb_gib = int(size_gb)
         validated = storage_allocation.validate_values(values, usb_gib)
-        req = storage_allocation.required_bytes(validated, usb_gib)
-        if req > mounted['free_bytes']:
-            raise ValueError(
-                f'所需总空间 {req // (1 << 30)} GiB 超过数据盘可用空间 {mounted["free_bytes"] // (1 << 30)} GiB'
-            )
-        usable_gib = mounted['free_bytes'] // (1 << 30)
+
+        if mode == 'internal':
+            avail = internal['allocatable_bytes']
+            req = storage_allocation.required_bytes(validated, usb_gib)
+            if req > avail:
+                raise ValueError(
+                    f'所需总空间 {req // (1 << 30)} GiB 超过机身可分配空间 {avail // (1 << 30)} GiB（已扣留 {internal["os_reserve_gib"]} GiB 系统保留）'
+                )
+            usable_gib = avail // (1 << 30)
+            return {
+                'ok': True, 'storage_mode': 'internal', 'roles': norm_roles,
+                'size_gb': usb_gib, 'archive_gb': validated['archive_gib'], 'drive_gb': validated['drive_gib'],
+                'cache_gb': storage_allocation.CACHE_GIB, 'free_target_gb': 10,
+                'os_reserve_gb': internal['os_reserve_gib'],
+                'required_gb': req // (1 << 30), 'usable_gib': usable_gib,
+                'unallocated_gb': max(0, usable_gib - (req // (1 << 30))),
+                'drive_hours': round(validated['drive_gib'] / 8.5, 1),
+                'sentry_events': max(0, int((validated['archive_gib'] - validated['drive_gib']) / 1.1)),
+            }
+
+        if not mounted:
+            raise ValueError(f'{self.data_mount} 尚未挂载，请先返回上一步完成 TF 卡准备')
+
+        if mode == 'card':
+            req = storage_allocation.required_bytes(validated, usb_gib)
+            if req > mounted['free_bytes']:
+                raise ValueError(
+                    f'所需总空间 {req // (1 << 30)} GiB 超过数据盘可用空间 {mounted["free_bytes"] // (1 << 30)} GiB'
+                )
+            usable_gib = mounted['free_bytes'] // (1 << 30)
+            return {
+                'ok': True, 'storage_mode': 'card', 'roles': norm_roles,
+                'size_gb': usb_gib, 'archive_gb': validated['archive_gib'], 'drive_gb': validated['drive_gib'],
+                'cache_gb': storage_allocation.CACHE_GIB, 'free_target_gb': 10,
+                'os_reserve_gb': 0,
+                'required_gb': req // (1 << 30), 'usable_gib': usable_gib,
+                'unallocated_gb': max(0, usable_gib - (req // (1 << 30))),
+                'drive_hours': round(validated['drive_gib'] / 8.5, 1),
+                'sentry_events': max(0, int((validated['archive_gib'] - validated['drive_gib']) / 1.1)),
+            }
+
+        # Hybrid dual-pool validation
+        disk = {
+            'roles': norm_roles,
+            'pools': {
+                'internal': {
+                    'budget_bytes': internal['allocatable_bytes'],
+                    'os_reserve_gib': internal['os_reserve_gib'],
+                    'cache_gib': storage_allocation.CACHE_GIB if norm_roles['cache'] == 'internal' else 0,
+                },
+                'card': {
+                    'budget_bytes': mounted['free_bytes'],
+                    'os_reserve_gib': 0,
+                    'cache_gib': storage_allocation.CACHE_GIB if norm_roles['cache'] == 'card' else 0,
+                },
+            },
+        }
+        storage_allocation.check_budget(validated, usb_gib, disk)
+        int_used = ((usb_gib if norm_roles['img'] == 'internal' else 0)
+                    + (validated['archive_gib'] + 10 if norm_roles['archive'] == 'internal' else 0)
+                    + (storage_allocation.CACHE_GIB if norm_roles['cache'] == 'internal' else 0))
+        card_used = ((usb_gib if norm_roles['img'] == 'card' else 0)
+                     + (validated['archive_gib'] + 10 if norm_roles['archive'] == 'card' else 0)
+                     + (storage_allocation.CACHE_GIB if norm_roles['cache'] == 'card' else 0))
+        int_cap = internal['allocatable_bytes'] // (1 << 30)
+        card_cap = mounted['free_bytes'] // (1 << 30)
         return {
-            'ok': True,
-            'size_gb': usb_gib,
-            'archive_gb': validated['archive_gib'],
-            'drive_gb': validated['drive_gib'],
-            'cache_gb': storage_allocation.CACHE_GIB,
-            'free_target_gb': 10,
-            'required_gb': req // (1 << 30),
-            'usable_gib': usable_gib,
-            'unallocated_gb': max(0, usable_gib - (req // (1 << 30))),
+            'ok': True, 'storage_mode': 'hybrid', 'roles': norm_roles,
+            'size_gb': usb_gib, 'archive_gb': validated['archive_gib'], 'drive_gb': validated['drive_gib'],
+            'cache_gb': storage_allocation.CACHE_GIB, 'free_target_gb': 10,
+            'os_reserve_gb': internal['os_reserve_gib'],
+            'required_gb': int_used + card_used,
+            'usable_gib': int_cap + card_cap,
+            'unallocated_gb': max(0, int_cap - int_used) + max(0, card_cap - card_used),
+            'pools': {
+                'internal': {'usable_gib': int_cap, 'required_gb': int_used, 'unallocated_gb': max(0, int_cap - int_used), 'os_reserve_gb': internal['os_reserve_gib']},
+                'card': {'usable_gib': card_cap, 'required_gb': card_used, 'unallocated_gb': max(0, card_cap - card_used), 'os_reserve_gb': 0},
+            },
             'drive_hours': round(validated['drive_gib'] / 8.5, 1),
             'sentry_events': max(0, int((validated['archive_gib'] - validated['drive_gib']) / 1.1)),
         }
@@ -415,7 +572,14 @@ class WizardState:
             if mode == 'apply':
                 if existing.get('exists') and not clean_existing:
                     raise ValueError('检测到本机已有旧版本安装，请先选择「覆盖安装」或确认「清除旧安装后全新重装」')
-                self.validate_quota(payload.get('size_gb', 64), payload.get('archive_gb', 34), payload.get('drive_gb', 12))
+                storage_mode = payload.get('storage_mode', 'card')
+                roles = payload.get('roles')
+                norm_mode, norm_roles = storage_allocation.normalize_storage_layout(storage_mode, roles)
+                payload = dict(payload, storage_mode=norm_mode, roles=norm_roles)
+                self.validate_quota(
+                    payload.get('size_gb', 64), payload.get('archive_gb', 34), payload.get('drive_gb', 12),
+                    storage_mode=norm_mode, roles=norm_roles,
+                )
                 port = int(payload.get('port', self.target_port))
                 if not 1 <= port <= 65535:
                     raise ValueError('监听端口须在 1～65535 之间')
@@ -585,6 +749,8 @@ class WizardState:
                         'user': 'admin',
                         'password_display': pw_display,
                         'password_generated': bool(gen_pw),
+                        'storage_mode': payload.get('storage_mode', 'card'),
+                        'roles': payload.get('roles') or {'img': 'card', 'archive': 'card', 'cache': 'card'},
                         'demo': True,
                     }
                 return
@@ -696,15 +862,24 @@ class WizardState:
             if clean_existing:
                 self._set_step('clean', 'running', '正在清除旧版安装并准备全新重装...')
             self._set_step('apply', 'running', '正在创建虚拟 U 盘镜像与服务配置...')
+            s_mode, s_roles = storage_allocation.normalize_storage_layout(
+                payload.get('storage_mode', 'card'), payload.get('roles'))
             inst_cmd = [
                 py, '-B', str(self.source / 'scripts/install-f50.py'),
                 '--apply', '--start',
                 '--data-mount', self.data_mount,
+                '--storage-mode', s_mode,
                 '--size-gb', str(int(payload.get('size_gb', 64))),
                 '--archive-gb', str(int(payload.get('archive_gb', 34))),
                 '--drive-gb', str(int(payload.get('drive_gb', 12))),
                 '--port', str(port),
             ]
+            if s_mode == 'hybrid':
+                inst_cmd += [
+                    '--img-pool', s_roles['img'],
+                    '--archive-pool', s_roles['archive'],
+                    '--cache-pool', s_roles['cache'],
+                ]
             if clean_existing:
                 inst_cmd += ['--existing', 'clean', '--confirm-clean']
             if not (self.source / 'media/manifest.json').is_file():
@@ -752,6 +927,8 @@ class WizardState:
                     'user': 'admin',
                     'password_display': final_pw if payload.get('auto_password') else '（已使用你设置的密码）',
                     'password_generated': bool(payload.get('auto_password')),
+                    'storage_mode': s_mode,
+                    'roles': s_roles,
                 }
         except Exception as exc:
             self._log(f'错误：{exc}')
@@ -872,6 +1049,33 @@ a:hover{text-decoration:underline}
 .disk-meta{color:var(--muted);font-size:13px;margin-top:4px}
 .disk-actions{margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 
+.mode-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:14px 0 16px}
+.mode-card{text-align:left;padding:12px;border-radius:9px;border:1px solid var(--line);background:var(--panel);cursor:pointer;display:flex;flex-direction:column;gap:5px;transition:border-color .16s ease,background .16s ease}
+.mode-card:hover:not(:disabled){border-color:var(--line2);background:var(--panel2)}
+.mode-card.active{border-color:var(--accent);background:var(--selected);box-shadow:inset 0 0 0 1px var(--accent)}
+.mode-card:disabled{opacity:.52;cursor:not-allowed;background:var(--panel2)}
+.mode-card-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.mode-card-title{font-weight:650;font-size:13.5px}
+.mode-card-desc{font-size:12px;color:var(--muted);line-height:1.45}
+
+.role-box{border:1px solid var(--line);border-radius:9px;padding:12px 14px;margin-bottom:16px;background:var(--panel2)}
+.role-box-title{font-weight:650;font-size:13.5px;margin-bottom:4px}
+.role-box-sub{font-size:12.5px;color:var(--muted);margin-bottom:10px}
+.role-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.role-row:first-of-type{border-top:none;padding-top:2px}
+.role-info{min-width:0;flex:1 1 200px}
+.role-name{font-weight:600;font-size:13px}
+.role-hint{font-size:12px;color:var(--muted)}
+.seg-toggle{display:inline-flex;border:1px solid var(--line2);border-radius:8px;overflow:hidden;background:var(--panel)}
+.seg-btn{border:none;background:transparent;padding:6px 12px;font-size:12.5px;font-weight:500;cursor:pointer;color:var(--muted);min-height:32px}
+.seg-btn.active{background:var(--accent-btn);color:#fff;font-weight:600}
+
+.pool-stack{display:grid;gap:12px;margin-bottom:14px}
+.pool-card{border:1px solid var(--line);border-radius:9px;padding:12px 14px;background:var(--panel2)}
+.pool-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;font-size:13px}
+.pool-head strong{font-weight:650}
+.pool-meta{color:var(--muted);font-size:12px}
+
 .wipe-box{margin-top:12px;padding:12px 14px;border-radius:8px;border:1px solid var(--danger-line);background:var(--danger-bg)}
 .wipe-box p{margin:0 0 10px;font-size:13px;color:var(--danger)}
 .wipe-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -933,6 +1137,7 @@ details.opt[open] summary::before{transform:rotate(90deg)}
   .step-item{flex-direction:column;padding:7px 4px;gap:4px;text-align:center;font-size:11.5px}
   .panel{padding:16px}
   .grid2{grid-template-columns:1fr}
+  .mode-grid{grid-template-columns:1fr}
   .slider-row{grid-template-columns:1fr 94px}
   .btn-row .btn{flex:1 1 auto}
 }
@@ -955,7 +1160,7 @@ details.opt[open] summary::before{transform:rotate(90deg)}
 <main class="wrap">
   <nav class="stepper hidden" id="stepper" aria-label="安装步骤">
     <div class="step-item" data-step="1"><span class="step-num">1</span><span class="step-label">环境自检</span></div>
-    <div class="step-item" data-step="2"><span class="step-num">2</span><span class="step-label">TF 卡准备</span></div>
+    <div class="step-item" data-step="2"><span class="step-num">2</span><span class="step-label">存储选择</span></div>
     <div class="step-item" data-step="3"><span class="step-num">3</span><span class="step-label">容量分配</span></div>
     <div class="step-item" data-step="4"><span class="step-num">4</span><span class="step-label">账号配置</span></div>
     <div class="step-item" data-step="5"><span class="step-num">5</span><span class="step-label">执行安装</span></div>
@@ -1005,16 +1210,60 @@ details.opt[open] summary::before{transform:rotate(90deg)}
     <div class="list" id="env-list"></div>
     <div class="btn-row">
       <button class="btn" id="btn-env-refresh" type="button">重新检查</button>
-      <button class="btn primary" id="btn-to-2" type="button">下一步：准备 TF 卡</button>
+      <button class="btn primary" id="btn-to-2" type="button">下一步：选择存储方式</button>
     </div>
   </section>
 
-  <!-- Step 2: TF Card -->
+  <!-- Step 2: Storage Mode & Disk Preparation -->
   <section class="panel hidden" id="sec-2">
-    <h2>2. 识别与初始化外置 TF 卡</h2>
-    <p class="sub">系统已自动锁定并隐藏机身内置闪存。新插的 exFAT / 未分区 TF 卡可在此安全初始化为 MBR 单分区 ext4 并挂载到 <code class="mono" id="mount-label">/mnt/mmc</code>。</p>
+    <h2>2. 存储方式选择与磁盘准备</h2>
+    <p class="sub">程序本体与全部配置始终安装在 F50 机身内部（<code class="mono">/opt/tesla-sentry</code>）。以下自动识别机身容量版本与外置 TF 卡，按机型选择录像存放位置。</p>
+    <div id="internal-card" class="disk-item"></div>
+    <div class="mode-grid" id="mode-grid" role="radiogroup" aria-label="存储模式">
+      <button class="mode-card active" type="button" data-mode="card" id="mode-btn-card">
+        <div class="mode-card-head"><span class="mode-card-title">仅外置 TF 卡</span><span class="badge info">全机型支持</span></div>
+        <div class="mode-card-desc">车机 U 盘、录像归档与缓存全部存放在外置 ext4 TF 卡（<code class="mono" id="mount-label">/mnt/mmc</code>），不占用机身录像空间。</div>
+      </button>
+      <button class="mode-card" type="button" data-mode="internal" id="mode-btn-internal">
+        <div class="mode-card-head"><span class="mode-card-title">仅机身内部存储</span><span class="badge ok" id="mode-tag-internal">存储版推荐</span></div>
+        <div class="mode-card-desc">免插 TF 卡，直接使用 256G 存储版机身高速 eMMC（自动保留 8 GiB 系统空间不可分配）。</div>
+      </button>
+      <button class="mode-card" type="button" data-mode="hybrid" id="mode-btn-hybrid">
+        <div class="mode-card-head"><span class="mode-card-title">双存储按功能分工</span><span class="badge info" id="mode-tag-hybrid">存储版专享</span></div>
+        <div class="mode-card-desc">同时使用机身内部 + 外置 TF 卡，自由指定 U 盘、历史归档与转码缓存各自落点。</div>
+      </button>
+    </div>
+    <div id="hybrid-roles-box" class="role-box hidden">
+      <div class="role-box-title">双存储功能分工</div>
+      <div class="role-box-sub">历史录像归档（哨兵 / 手动 / 行车记录）保持在同一盘内以确保零拷贝硬链接；机身 eMMC 自动预留 8 GiB 系统空间，外置 TF 卡无此限制。</div>
+      <div class="role-row">
+        <div class="role-info"><div class="role-name">车机虚拟 U 盘（teslacam.img）</div><div class="role-hint">推荐机身内部：写入更快、开机零等卡，拔卡车机仍可录像</div></div>
+        <div class="seg-toggle" data-role="img">
+          <button class="seg-btn active" type="button" data-pool="internal">机身内部</button>
+          <button class="seg-btn" type="button" data-pool="card">外置 TF 卡</button>
+        </div>
+      </div>
+      <div class="role-row">
+        <div class="role-info"><div class="role-name">历史录像归档（哨兵 + 手动 + 行车）</div><div class="role-hint">推荐外置 TF 卡：整卡大容量留存历史录像，随时可取卡备份</div></div>
+        <div class="seg-toggle" data-role="archive">
+          <button class="seg-btn" type="button" data-pool="internal">机身内部</button>
+          <button class="seg-btn active" type="button" data-pool="card">外置 TF 卡</button>
+        </div>
+      </div>
+      <div class="role-row">
+        <div class="role-info"><div class="role-name">转码 / 缩略图缓存（cache/）</div><div class="role-hint">推荐机身内部：加快回放缩略图加载，减少 TF 卡小文件擦写</div></div>
+        <div class="seg-toggle" data-role="cache">
+          <button class="seg-btn active" type="button" data-pool="internal">机身内部</button>
+          <button class="seg-btn" type="button" data-pool="card">外置 TF 卡</button>
+        </div>
+      </div>
+      <div id="hybrid-same-hint" class="banner warn hidden" style="margin:10px 0 0">三项功能均指向同一存储，安装时将自动按单存储模式配置。</div>
+    </div>
     <div id="card-msg" class="banner hidden"></div>
-    <div id="card-list"></div>
+    <div id="internal-only-note" class="banner ok hidden">当前选择「仅机身内部存储」，无需插入或格式化外置 TF 卡。机身 eMMC 受硬件护栏保护不会格式化，直接复用系统 ext4 目录并扣留 8 GiB 系统安全空间。</div>
+    <div id="tf-card-section">
+      <div id="card-list"></div>
+    </div>
     <details class="opt hidden" id="protected-details">
       <summary id="protected-summary">已自动保护的机身内置磁盘</summary>
       <div class="list" id="protected-list" style="margin-bottom:0"></div>
@@ -1022,7 +1271,7 @@ details.opt[open] summary::before{transform:rotate(90deg)}
     <div class="btn-row">
       <div class="btn-group">
         <button class="btn" id="btn-back-1" type="button">上一步</button>
-        <button class="btn" id="btn-card-refresh" type="button">重新扫描存储卡</button>
+        <button class="btn" id="btn-card-refresh" type="button">重新扫描存储</button>
       </div>
       <button class="btn primary" id="btn-to-3" type="button" disabled>下一步：分配容量</button>
     </div>
@@ -1031,15 +1280,19 @@ details.opt[open] summary::before{transform:rotate(90deg)}
   <!-- Step 3: Capacity -->
   <section class="panel hidden" id="sec-3">
     <h2>3. 车机虚拟 U 盘与归档容量分配</h2>
+    <div id="cap-mode-banner" class="banner hidden" style="margin-bottom:12px"></div>
     <p class="sub" id="cap-sub">已自动读取数据盘可用空间并生成推荐配额；安装后仍可在网页设置中随时调整。</p>
     <div id="cap-err" class="banner err hidden"></div>
-    <div class="cap-bar" id="cap-bar">
-      <div class="cap-seg" id="seg-usb" style="background:var(--usb)"></div>
-      <div class="cap-seg" id="seg-drv" style="background:var(--drive)"></div>
-      <div class="cap-seg" id="seg-sen" style="background:var(--sentry)"></div>
-      <div class="cap-seg" id="seg-res" style="background:var(--res)"></div>
+    <div id="cap-single-wrap">
+      <div class="cap-bar" id="cap-bar">
+        <div class="cap-seg" id="seg-usb" style="background:var(--usb)"></div>
+        <div class="cap-seg" id="seg-drv" style="background:var(--drive)"></div>
+        <div class="cap-seg" id="seg-sen" style="background:var(--sentry)"></div>
+        <div class="cap-seg" id="seg-res" style="background:var(--res)"></div>
+      </div>
+      <div class="cap-legend" id="cap-legend"></div>
     </div>
-    <div class="cap-legend" id="cap-legend"></div>
+    <div id="cap-hybrid-wrap" class="pool-stack hidden"></div>
     <div class="presets">
       <button class="preset-btn active" data-preset="balanced" type="button">均衡推荐</button>
       <button class="preset-btn" data-preset="drive_first" type="button">行车记录优先</button>
@@ -1158,6 +1411,8 @@ const $ = id => document.getElementById(id);
 const S = {
   step: 0, unlocked: false, targetPort: 8080, demo: false,
   env: null, cards: null, allocation: null, pollTimer: null,
+  storageMode: 'card', modePicked: false,
+  roles: {img: 'internal', archive: 'card', cache: 'internal'},
   size_gb: 64, archive_gb: 34, drive_gb: 12,
   cleanExisting: false
 };
@@ -1258,15 +1513,147 @@ function setCardMsg(text, kind){
   el.classList.remove('hidden');
 }
 
+function poolLabel(p){ return p === 'internal' ? '机身内部' : '外置 TF 卡'; }
+
+function effectiveStorageSelection(){
+  if(S.storageMode !== 'hybrid'){
+    const p = S.storageMode === 'internal' ? 'internal' : 'card';
+    return {mode: p, roles: {img: p, archive: p, cache: p}};
+  }
+  const vals = new Set([S.roles.img, S.roles.archive, S.roles.cache]);
+  if(vals.size === 1){
+    const only = S.roles.img;
+    return {mode: only, roles: {img: only, archive: only, cache: only}};
+  }
+  return {mode: 'hybrid', roles: {...S.roles}};
+}
+
+function renderStorageSelection(){
+  const data = S.cards;
+  if(!data) return;
+  const internal = data.internal_storage || {};
+  const eligible = Boolean(internal.eligible);
+  if(!eligible) S.storageMode = 'card';
+
+  const ic = $('internal-card');
+  if(ic){
+    const badge = eligible
+      ? `<span class="badge ok">F50 存储版 · 可分配 ${esc(internal.allocatable_gib)} GiB</span>`
+      : `<span class="badge warn">F50 普通版 · 仅安装程序本体</span>`;
+    const emmcPart = internal.emmc_gib ? `物理 eMMC ${esc(internal.emmc_gib)} GiB · ` : '';
+    const extra = eligible
+      ? `已扣留 ${esc(internal.os_reserve_gib)} GiB 系统保留空间（不可分配） · 数据目录 <code class="mono">${esc(internal.data_dir || '/opt/tesla-sentry/data')}</code>`
+      : esc(internal.reason || '普通版机身不支持机身录像或双存储模式，请使用外置 TF 卡。');
+    ic.className = 'disk-item' + (eligible && S.storageMode !== 'card' ? ' ready' : '');
+    ic.innerHTML = `<div class="disk-head"><div><span class="disk-name">F50 机身内部存储（/）</span></div>${badge}</div>
+      <div class="disk-meta">${emmcPart}根分区总容量 ${esc(internal.total_gib)} GiB · 当前剩余 ${esc(internal.free_gib)} GiB · ${extra}</div>`;
+  }
+
+  for(const m of ['card', 'internal', 'hybrid']){
+    const btn = $('mode-btn-' + m);
+    if(!btn) continue;
+    const allowed = m === 'card' || eligible;
+    btn.disabled = !allowed;
+    btn.classList.toggle('active', S.storageMode === m);
+  }
+  const tInt = $('mode-tag-internal');
+  const tHyb = $('mode-tag-hybrid');
+  if(tInt){ tInt.textContent = eligible ? '存储版推荐' : '仅存储版可用'; tInt.className = 'badge ' + (eligible ? 'ok' : 'warn'); }
+  if(tHyb){ tHyb.textContent = eligible ? '存储版专享' : '仅存储版可用'; tHyb.className = 'badge ' + (eligible ? 'info' : 'warn'); }
+
+  const isHybrid = S.storageMode === 'hybrid' && eligible;
+  $('hybrid-roles-box').classList.toggle('hidden', !isHybrid);
+  if(isHybrid){
+    document.querySelectorAll('#hybrid-roles-box .seg-toggle').forEach(grp => {
+      const role = grp.dataset.role;
+      grp.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.pool === S.roles[role]));
+    });
+    const eff = effectiveStorageSelection();
+    $('hybrid-same-hint').classList.toggle('hidden', eff.mode === 'hybrid');
+  }
+
+  const eff = effectiveStorageSelection();
+  const needsCard = eff.mode === 'card' || eff.mode === 'hybrid';
+  $('internal-only-note').classList.toggle('hidden', needsCard);
+  $('tf-card-section').classList.toggle('hidden', !needsCard);
+
+  refreshStoragePlan();
+}
+
+async function refreshStoragePlan(){
+  const data = S.cards;
+  if(!data){ $('btn-to-3').disabled = true; return; }
+  const eff = effectiveStorageSelection();
+  const internal = data.internal_storage || {};
+  if(eff.mode === 'internal'){
+    const ok = Boolean(internal.eligible && internal.allocation?.compatible);
+    $('btn-to-3').disabled = !ok;
+    if(ok){
+      S.allocation = internal.allocation;
+      applyPreset('balanced');
+    }
+    return;
+  }
+  if(!data.mounted){
+    $('btn-to-3').disabled = true;
+    return;
+  }
+  if(eff.mode === 'card'){
+    const ok = Boolean(data.mounted.allocation?.compatible);
+    $('btn-to-3').disabled = !ok;
+    if(data.mounted.allocation && !ok) setCardMsg(data.mounted.allocation.reason, 'err');
+    if(ok){
+      S.allocation = data.mounted.allocation;
+      applyPreset('balanced');
+    }
+    return;
+  }
+  try{
+    const plan = await api('/api/setup/storage-plan', {storage_mode: 'hybrid', roles: eff.roles});
+    S.allocation = plan.allocation;
+    $('btn-to-3').disabled = !plan.allocation?.compatible;
+    if(plan.allocation?.compatible){
+      applyPreset('balanced');
+    }
+  }catch(e){
+    $('btn-to-3').disabled = true;
+    setCardMsg(e.message, 'err');
+  }
+}
+
+document.querySelectorAll('#mode-grid .mode-card').forEach(btn => {
+  btn.onclick = () => {
+    if(btn.disabled) return;
+    S.storageMode = btn.dataset.mode;
+    S.modePicked = true;
+    setCardMsg('');
+    renderStorageSelection();
+  };
+});
+
+document.querySelectorAll('#hybrid-roles-box .seg-toggle').forEach(grp => {
+  const role = grp.dataset.role;
+  grp.querySelectorAll('.seg-btn').forEach(b => {
+    b.onclick = () => {
+      S.roles[role] = b.dataset.pool;
+      setCardMsg('');
+      renderStorageSelection();
+    };
+  });
+});
+
 async function loadCards(){
   setCardMsg('');
   try{
     const data = await api('/api/setup/cards');
     S.cards = data;
+    if(!S.modePicked && data.default_mode){
+      S.storageMode = data.default_mode;
+    }
     $('mount-label').textContent = data.data_mount;
     const ext = data.external_cards || [];
     if(!ext.length){
-      $('card-list').innerHTML = `<div class="banner warn">未检测到可用的外置 TF 卡。请将 TF 卡插入 F50 卡槽后点击「重新扫描存储卡」。</div>`;
+      $('card-list').innerHTML = `<div class="banner warn">未检测到可用的外置 TF 卡。请将 TF 卡插入 F50 卡槽后点击「重新扫描存储」。</div>`;
     } else {
       $('card-list').innerHTML = ext.map(c => {
         const badge = c.status === 'mounted_ready'
@@ -1321,15 +1708,7 @@ async function loadCards(){
           <span class="badge error">禁止格式化</span>
         </div>`).join('');
     }
-    const ready = Boolean(data.mounted && data.mounted.allocation?.compatible);
-    $('btn-to-3').disabled = !ready;
-    if(data.mounted && data.mounted.allocation && !data.mounted.allocation.compatible){
-      setCardMsg(data.mounted.allocation.reason, 'err');
-    }
-    if(ready){
-      S.allocation = data.mounted.allocation;
-      applyPreset('balanced');
-    }
+    renderStorageSelection();
   }catch(e){
     setCardMsg(e.message, 'err');
   }
@@ -1388,11 +1767,45 @@ function applyPreset(name){
 function syncQuotaInputs(){
   const a = S.allocation;
   if(!a || !a.compatible) return;
-  const maxPool = Math.max(2, a.usable_gib - a.overhead_gib);
-  const maxUsb = Math.min(128, Math.max(1, maxPool - 1));
-  S.size_gb = Math.max(1, Math.min(maxUsb, Number(S.size_gb) || 1));
-  const maxArch = Math.max(1, maxPool - S.size_gb);
-  S.archive_gb = Math.max(1, Math.min(maxArch, Number(S.archive_gb) || 1));
+  const eff = effectiveStorageSelection();
+  const modeBanner = $('cap-mode-banner');
+  if(modeBanner){
+    modeBanner.classList.remove('hidden');
+    if(eff.mode === 'internal'){
+      modeBanner.className = 'banner ok';
+      modeBanner.innerHTML = `<strong>存储模式：仅机身内部存储</strong> · 机身系统已预留 ${esc(a.os_reserve_gib || 8)} GiB（不可分配），其余空间全部分配给录像与车机 U 盘。`;
+    } else if(eff.mode === 'hybrid'){
+      modeBanner.className = 'banner';
+      modeBanner.innerHTML = `<strong>存储模式：双存储分工</strong> · 车机 U 盘 → <b>${poolLabel(eff.roles.img)}</b> · 历史归档 → <b>${poolLabel(eff.roles.archive)}</b> · 转码缓存 → <b>${poolLabel(eff.roles.cache)}</b>`;
+    } else {
+      modeBanner.className = 'banner';
+      modeBanner.innerHTML = `<strong>存储模式：仅外置 TF 卡</strong> · 程序与配置位于机身，全部录像与缓存位于外置 TF 卡（无机身 8 GiB 系统保留限制）。`;
+    }
+  }
+
+  let maxUsb, maxArch;
+  if(eff.mode === 'hybrid' && a.pools){
+    const imgP = a.pools[eff.roles.img];
+    const arcP = a.pools[eff.roles.archive];
+    if(a.split_img_archive){
+      maxUsb = Math.min(128, Math.max(1, imgP.usable_gib - (imgP.cache_gb || 0)));
+      S.size_gb = Math.max(1, Math.min(maxUsb, Number(S.size_gb) || 1));
+      maxArch = Math.max(1, arcP.usable_gib - (arcP.cache_gb || 0) - (arcP.free_target_gb || 10));
+      S.archive_gb = Math.max(1, Math.min(maxArch, Number(S.archive_gb) || 1));
+    } else {
+      const sharedPool = Math.max(2, arcP.usable_gib - (arcP.cache_gb || 0) - (arcP.free_target_gb || 10));
+      maxUsb = Math.min(128, Math.max(1, sharedPool - 1));
+      S.size_gb = Math.max(1, Math.min(maxUsb, Number(S.size_gb) || 1));
+      maxArch = Math.max(1, sharedPool - S.size_gb);
+      S.archive_gb = Math.max(1, Math.min(maxArch, Number(S.archive_gb) || 1));
+    }
+  } else {
+    const maxPool = Math.max(2, a.usable_gib - a.overhead_gib);
+    maxUsb = Math.min(128, Math.max(1, maxPool - 1));
+    S.size_gb = Math.max(1, Math.min(maxUsb, Number(S.size_gb) || 1));
+    maxArch = Math.max(1, maxPool - S.size_gb);
+    S.archive_gb = Math.max(1, Math.min(maxArch, Number(S.archive_gb) || 1));
+  }
   S.drive_gb = Math.max(1, Math.min(S.archive_gb, Number(S.drive_gb) || 1));
 
   $('sl-usb').max = maxUsb; $('in-usb').max = maxUsb;
@@ -1402,20 +1815,58 @@ function syncQuotaInputs(){
   $('sl-drv').max = S.archive_gb; $('in-drv').max = S.archive_gb;
   $('sl-drv').value = S.drive_gb; $('in-drv').value = S.drive_gb;
 
-  const usable = a.usable_gib;
   const sentryGb = Math.max(0, S.archive_gb - S.drive_gb);
-  const unalloc = Math.max(0, usable - (S.size_gb + S.archive_gb + a.overhead_gib));
-  $('cap-sub').textContent = `当前数据盘可用 ${usable} GiB（已为缓存与安全预留保留 ${a.overhead_gib} GiB），可按需拖动滑块微调。`;
-  $('seg-usb').style.width = (S.size_gb / usable * 100).toFixed(2) + '%';
-  $('seg-drv').style.width = (S.drive_gb / usable * 100).toFixed(2) + '%';
-  $('seg-sen').style.width = (sentryGb / usable * 100).toFixed(2) + '%';
-  $('seg-res').style.width = (a.overhead_gib / usable * 100).toFixed(2) + '%';
-  $('cap-legend').innerHTML = `
-    <span><i class="dot" style="background:var(--usb)"></i>车机 U 盘 ${S.size_gb} GiB</span>
-    <span><i class="dot" style="background:var(--drive)"></i>行车记录 ${S.drive_gb} GiB</span>
-    <span><i class="dot" style="background:var(--sentry)"></i>哨兵/手动 ${sentryGb} GiB</span>
-    <span><i class="dot" style="background:var(--res)"></i>缓存与预留 ${a.overhead_gib} GiB</span>
-    <span><i class="dot" style="background:var(--free);border:1px solid var(--line2)"></i>未分配 ${unalloc} GiB</span>`;
+  const singleWrap = $('cap-single-wrap');
+  const hybridWrap = $('cap-hybrid-wrap');
+  if(eff.mode === 'hybrid' && a.pools){
+    singleWrap.classList.add('hidden');
+    hybridWrap.classList.remove('hidden');
+    $('cap-sub').textContent = '两块存储各自独立核算可用空间：机身内部已扣留 8 GiB 系统保留，外置 TF 卡无系统保留限制。';
+    const renderPoolBar = (pname, title) => {
+      const p = a.pools[pname];
+      const cap = Math.max(1, p.usable_gib);
+      const u = eff.roles.img === pname ? S.size_gb : 0;
+      const d = eff.roles.archive === pname ? S.drive_gb : 0;
+      const s = eff.roles.archive === pname ? sentryGb : 0;
+      const r = (p.cache_gb || 0) + (p.free_target_gb || 0);
+      const un = Math.max(0, cap - (u + d + s + r));
+      const osNote = p.os_reserve_gib ? `（已扣留 ${p.os_reserve_gib} GiB 系统保留）` : '（无系统保留限制）';
+      const segs = [];
+      const legs = [];
+      if(u){ segs.push(`<div class="cap-seg" style="width:${(u/cap*100).toFixed(2)}%;background:var(--usb)"></div>`); legs.push(`<span><i class="dot" style="background:var(--usb)"></i>车机 U 盘 ${u} GiB</span>`); }
+      if(d){ segs.push(`<div class="cap-seg" style="width:${(d/cap*100).toFixed(2)}%;background:var(--drive)"></div>`); legs.push(`<span><i class="dot" style="background:var(--drive)"></i>行车记录 ${d} GiB</span>`); }
+      if(s){ segs.push(`<div class="cap-seg" style="width:${(s/cap*100).toFixed(2)}%;background:var(--sentry)"></div>`); legs.push(`<span><i class="dot" style="background:var(--sentry)"></i>哨兵/手动 ${s} GiB</span>`); }
+      if(r){
+        const rName = (p.cache_gb && p.free_target_gb) ? '缓存与安全预留' : (p.cache_gb ? '转码缓存预算' : '归档安全预留');
+        segs.push(`<div class="cap-seg" style="width:${(r/cap*100).toFixed(2)}%;background:var(--res)"></div>`);
+        legs.push(`<span><i class="dot" style="background:var(--res)"></i>${rName} ${r} GiB</span>`);
+      }
+      legs.push(`<span><i class="dot" style="background:var(--free);border:1px solid var(--line2)"></i>未分配 ${un} GiB</span>`);
+      return `<div class="pool-card">
+        <div class="pool-head"><strong>${title}</strong><span class="pool-meta">可分配 ${cap} GiB ${osNote}</span></div>
+        <div class="cap-bar" style="margin-bottom:8px">${segs.join('')}</div>
+        <div class="cap-legend" style="margin-bottom:0">${legs.join('')}</div>
+      </div>`;
+    };
+    hybridWrap.innerHTML = renderPoolBar('internal', '机身内部存储（F50 存储版）') + renderPoolBar('card', '外置 TF 卡（/mnt/mmc）');
+  } else {
+    singleWrap.classList.remove('hidden');
+    hybridWrap.classList.add('hidden');
+    const usable = a.usable_gib;
+    const unalloc = Math.max(0, usable - (S.size_gb + S.archive_gb + a.overhead_gib));
+    const osTag = a.os_reserve_gib ? `（已另扣留 ${a.os_reserve_gib} GiB 机身系统空间；另含 ${a.overhead_gib} GiB 缓存与清理预留）` : `（已为缓存与安全预留保留 ${a.overhead_gib} GiB）`;
+    $('cap-sub').textContent = `当前${eff.mode === 'internal' ? '机身' : '数据盘'}可分配 ${usable} GiB${osTag}，可按需拖动滑块微调。`;
+    $('seg-usb').style.width = (S.size_gb / usable * 100).toFixed(2) + '%';
+    $('seg-drv').style.width = (S.drive_gb / usable * 100).toFixed(2) + '%';
+    $('seg-sen').style.width = (sentryGb / usable * 100).toFixed(2) + '%';
+    $('seg-res').style.width = (a.overhead_gib / usable * 100).toFixed(2) + '%';
+    $('cap-legend').innerHTML = `
+      <span><i class="dot" style="background:var(--usb)"></i>车机 U 盘 ${S.size_gb} GiB</span>
+      <span><i class="dot" style="background:var(--drive)"></i>行车记录 ${S.drive_gb} GiB</span>
+      <span><i class="dot" style="background:var(--sentry)"></i>哨兵/手动 ${sentryGb} GiB</span>
+      <span><i class="dot" style="background:var(--res)"></i>缓存与预留 ${a.overhead_gib} GiB</span>
+      <span><i class="dot" style="background:var(--free);border:1px solid var(--line2)"></i>未分配 ${unalloc} GiB</span>`;
+  }
   $('hint-arch').textContent = `哨兵与手动可存约 ${Math.floor(sentryGb / 1.1)} 条事件（按 ~1.1 GB/条）`;
   $('hint-drv').textContent = `约可保留 ${(S.drive_gb / 8.5).toFixed(1)} 小时四路行车记录（按 ~8.5 GB/小时）`;
 }
@@ -1451,8 +1902,10 @@ async function startInstall(mode){
       if(pw.length < 6){ cfgErr.textContent = '管理员密码至少需要 6 位字符。'; cfgErr.classList.remove('hidden'); return; }
       if(pw !== pw2){ cfgErr.textContent = '两次输入的密码不一致。'; cfgErr.classList.remove('hidden'); return; }
     }
+    const eff = effectiveStorageSelection();
     body = {
       ...body,
+      storage_mode: eff.mode, roles: eff.roles,
       size_gb: S.size_gb, archive_gb: S.archive_gb, drive_gb: S.drive_gb,
       auto_password: autoPw, password: pw,
       install_font: $('chk-font').checked,
@@ -1504,8 +1957,14 @@ async function pollProgress(){
       $('p-banner').classList.remove('hidden');
       const res = st.result || {};
       const appUrl = `${location.protocol}//${location.hostname}:${res.port || S.targetPort}/`;
+      const sm = res.storage_mode || 'card';
+      const sr = res.roles || {};
+      const smText = sm === 'internal' ? '仅机身内部存储（已保留 8 GiB 系统空间）'
+        : sm === 'hybrid' ? `双存储分工（U盘:${poolLabel(sr.img)} · 归档:${poolLabel(sr.archive)} · 缓存:${poolLabel(sr.cache)}）`
+        : '仅外置 TF 卡';
       $('p-cred').innerHTML = `
         <div class="cred-row"><span>访问地址</span><strong class="mono">${esc(appUrl)}</strong></div>
+        <div class="cred-row"><span>存储模式</span><strong>${esc(smText)}</strong></div>
         <div class="cred-row"><span>管理员账号</span><strong class="mono">${esc(res.user || 'admin')}</strong></div>
         <div class="cred-row"><span>登录密码</span><strong class="mono">${esc(res.password_display || '')}</strong></div>`;
       $('p-cred').classList.remove('hidden');
@@ -1705,8 +2164,14 @@ def make_handler(state):
                 elif path == '/api/setup/cards/format':
                     res = state.format_card(body.get('disk', ''), body.get('confirm', ''))
                     self._send_json(200, {'ok': True, **res})
+                elif path == '/api/setup/storage-plan':
+                    res = state.plan_storage(body.get('storage_mode', 'card'), body.get('roles'))
+                    self._send_json(200, res)
                 elif path == '/api/setup/validate-quota':
-                    res = state.validate_quota(body.get('size_gb'), body.get('archive_gb'), body.get('drive_gb'))
+                    res = state.validate_quota(
+                        body.get('size_gb'), body.get('archive_gb'), body.get('drive_gb'),
+                        storage_mode=body.get('storage_mode', 'card'), roles=body.get('roles'),
+                    )
                     self._send_json(200, res)
                 elif path == '/api/setup/install':
                     state.start_install(body)
@@ -1787,7 +2252,36 @@ def run_cli_wizard(state):
                 return 0
 
     cards = state.scan_cards()
-    if not cards['mounted']:
+    internal = cards['internal_storage']
+    print(f'\n机身存储识别：{internal["edition_label"]}（根分区 {internal["total_gib"]} GiB，剩余 {internal["free_gib"]} GiB）')
+    storage_mode = 'card'
+    roles = {'img': 'card', 'archive': 'card', 'cache': 'card'}
+    if internal['eligible']:
+        print('请选择存储模式（程序与配置始终安装在机身 /opt/tesla-sentry）：')
+        print('  1) 仅机身内部存储（推荐 256G 存储版，免插 TF 卡，自动保留 8 GiB 系统空间）')
+        print('  2) 仅外置 TF 卡')
+        print('  3) 双存储按功能分工（同时使用机身内部 + 外置 TF 卡）')
+        m_choice = input('请输入选项 [1/2/3]（默认 1）: ').strip() or '1'
+        if m_choice == '1':
+            storage_mode = 'internal'
+            roles = {'img': 'internal', 'archive': 'internal', 'cache': 'internal'}
+        elif m_choice == '3':
+            print('请为以下 3 项功能指定存放位置（i=机身内部, c=外置 TF 卡）：')
+            pick = lambda prompt, default: ('internal' if (input(prompt).strip().lower() or default) in ('i', 'internal', '1') else 'card')
+            roles = {
+                'img': pick('  车机虚拟 U 盘（teslacam.img）[i/c，默认 i]: ', 'i'),
+                'archive': pick('  历史录像归档（哨兵+手动+行车）[i/c，默认 c]: ', 'c'),
+                'cache': pick('  转码与缩略图缓存（cache/）[i/c，默认 i]: ', 'i'),
+            }
+            storage_mode, roles = storage_allocation.normalize_storage_layout('hybrid', roles)
+        else:
+            storage_mode = 'card'
+            roles = {'img': 'card', 'archive': 'card', 'cache': 'card'}
+    else:
+        print(f'提示：{internal["reason"]}')
+
+    needs_card = storage_mode in ('card', 'hybrid')
+    if needs_card and not cards['mounted']:
         ext = cards['external_cards']
         if not ext:
             print('\n未检测到可用的外置 TF 卡，请插卡后重试。', file=sys.stderr)
@@ -1811,12 +2305,13 @@ def run_cli_wizard(state):
                 return 1
             cards = state.format_card(card['name'], confirm)
 
-    alloc = cards['mounted']['allocation']
+    plan = state.plan_storage(storage_mode, roles)
+    alloc = plan['allocation']
     if not alloc['compatible']:
         print(f'容量不足：{alloc["reason"]}', file=sys.stderr)
         return 1
     rec = alloc['recommended']
-    print(f'\n数据盘可用 {alloc["usable_gib"]} GiB，推荐配额：U 盘 {rec["size_gb"]} GiB / 归档 {rec["archive_gb"]} GiB / 行车 {rec["drive_gb"]} GiB')
+    print(f'\n推荐配额（模式={storage_mode}）：U 盘 {rec["size_gb"]} GiB / 归档 {rec["archive_gb"]} GiB / 行车 {rec["drive_gb"]} GiB')
     size_gb = int(input(f'车机虚拟 U 盘容量 GiB [默认 {rec["size_gb"]}]: ').strip() or rec['size_gb'])
     archive_gb = int(input(f'盒子归档总上限 GiB [默认 {rec["archive_gb"]}]: ').strip() or rec['archive_gb'])
     drive_gb = int(input(f'行车记录上限 GiB [默认 {rec["drive_gb"]}]: ').strip() or rec['drive_gb'])
@@ -1832,7 +2327,8 @@ def run_cli_wizard(state):
 
     print('\n开始安装，请保持设备供电...')
     install_req = {
-        'mode': 'apply', 'size_gb': size_gb, 'archive_gb': archive_gb, 'drive_gb': drive_gb,
+        'mode': 'apply', 'storage_mode': storage_mode, 'roles': roles,
+        'size_gb': size_gb, 'archive_gb': archive_gb, 'drive_gb': drive_gb,
         'port': port, 'auto_password': auto_pw, 'password': pw, 'install_font': True,
     }
     if clean_existing:
@@ -1869,6 +2365,8 @@ def main(argv=None):
     parser.add_argument('--token-file', default='/tmp/tsf-setup-token', help='配对码写入路径')
     parser.add_argument('--cli', action='store_true', help='使用 SSH 终端交互向导')
     parser.add_argument('--demo', action='store_true', help='演示模式（仅内存模拟，不操作真实磁盘或服务）')
+    parser.add_argument('--demo-edition', choices=('standard', 'storage'), default='standard',
+                        help='演示模式机型：standard（64G 普通版）或 storage（256G 存储版）')
     parser.add_argument('--env', dest='env_file', default='', help='可选外置配置文件')
     parser.add_argument('--ffmpeg-url', default='')
     parser.add_argument('--ffmpeg-sha256', default='')
@@ -1885,6 +2383,7 @@ def main(argv=None):
         token=args.token or None,
         token_file=args.token_file,
         demo=args.demo,
+        demo_edition=args.demo_edition,
         env_file=args.env_file,
         ffmpeg_url=args.ffmpeg_url,
         ffmpeg_sha256=args.ffmpeg_sha256,

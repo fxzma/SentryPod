@@ -275,6 +275,37 @@ class StorageCardStandbyTest(unittest.TestCase):
         self.assertIn('sentry-viewer.py', manifest['files'])
         self.assertTrue(isinstance(manifest['notes'], list) and len(manifest['notes']) > 0)
 
+    def test_internal_storage_mode_runs_ready_without_tf_card_and_enforces_8g_reserve(self):
+        # Empty /proc/mounts (no /mnt/mmc TF card!) yet STORAGE_MODE=internal with internal image -> ready!
+        int_dir = self.root / 'opt/tesla-sentry/data'
+        (int_dir / 'archive').mkdir(parents=True, exist_ok=True)
+        (int_dir / 'cache').mkdir(parents=True, exist_ok=True)
+        int_img = int_dir / 'teslacam.img'
+        int_img.write_bytes(b'\x00' * (1 << 20))
+        old_mode, old_img, old_arc = self.viewer.STORAGE_MODE, self.viewer.IMG, self.viewer.ARCHIVE
+        old_int_data, old_uuid = self.viewer.INTERNAL_DATA, self.viewer.CARD_UUID
+        try:
+            self.viewer.STORAGE_MODE = 'internal'
+            self.viewer.INTERNAL_DATA = str(int_dir)
+            self.viewer.CARD_UUID = ''
+            self.viewer.IMG = str(int_img)
+            self.viewer.ARCHIVE = str(int_dir / 'archive')
+            self.viewer._invalidate_card_cache()
+            self.assertFalse(self.viewer._uses_external_card())
+            self.assertTrue(self.viewer.storage_card_ready())
+            info = self.viewer.storage_card_info()
+            self.assertTrue(info['ready'])
+            self.assertEqual(info['storage_mode'], 'internal')
+            self.assertEqual(info['os_reserve_gib'], 8)
+            self.assertFalse(info['external'])
+        finally:
+            self.viewer.STORAGE_MODE = old_mode
+            self.viewer.INTERNAL_DATA = old_int_data
+            self.viewer.CARD_UUID = old_uuid
+            self.viewer.IMG = old_img
+            self.viewer.ARCHIVE = old_arc
+            self.viewer._invalidate_card_cache()
+
 
 if __name__ == '__main__':
     unittest.main()

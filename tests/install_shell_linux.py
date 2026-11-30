@@ -146,6 +146,37 @@ esac
             self.assertIn('容量调整未完成', result.stdout)
         self.assertFalse((self.root / 'tmp/calls').exists())
 
+    def test_internal_mode_starts_without_card_and_hybrid_internal_img_allows_gadget(self):
+        # 1) Internal mode on F50 Storage Edition: no TF card, empty TSF_CARD_UUID -> all 3 services start immediately!
+        (self.root / 'dev/card').unlink()
+        self.put('proc/mounts', '/dev/loop0 / ext4 rw,noatime 0 0\n')
+        (self.root / 'opt/tesla-sentry/data/archive').mkdir(parents=True, exist_ok=True)
+        self.put('opt/tesla-sentry/data/teslacam.img', 'img')
+        self.put('etc/tesla-sentry.conf',
+                 'TSF_DIR=/opt/tesla-sentry\nTSF_STORAGE_MODE=internal\nTSF_CARD_UUID=\n'
+                 'TSF_IMG=/opt/tesla-sentry/data/teslacam.img\n'
+                 'TSF_ARCHIVE=/opt/tesla-sentry/data/archive\n'
+                 'TSF_UDC=controller\nTSF_GADGET=/sys/kernel/config/usb_gadget/linux\nTSF_GADGET_CONFIG=c.1\n')
+        result = self.shell('. /etc/init.d/tsf-mount; start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'tmp/calls').read_text().splitlines(),
+                         ['gadget-on', '/opt/tesla-sentry/tesla-live-sync.py',
+                          '/opt/tesla-sentry/sentry-viewer.py'])
+
+        # 2) Hybrid mode with img=internal, archive=card, TF card absent -> gadget allowed, live blocked
+        (self.root / 'tmp/calls').unlink()
+        self.put('etc/tesla-sentry.conf',
+                 'TSF_DIR=/opt/tesla-sentry\nTSF_STORAGE_MODE=hybrid\nTSF_IMG_POOL=internal\nTSF_ARCHIVE_POOL=card\n'
+                 'TSF_CARD_UUID=test-card\nTSF_CARD_MNT=/mnt/mmc\n'
+                 'TSF_IMG=/opt/tesla-sentry/data/teslacam.img\n'
+                 'TSF_ARCHIVE=/mnt/mmc/tesla-sentry/archive\n'
+                 'TSF_UDC=controller\nTSF_GADGET=/sys/kernel/config/usb_gadget/linux\nTSF_GADGET_CONFIG=c.1\n')
+        res_live = self.shell('. /etc/init.d/tesla-live; start_service')
+        self.assertNotEqual(res_live.returncode, 0)
+        res_gad = self.shell('. /etc/init.d/tesla-gadget; start_service')
+        self.assertEqual(res_gad.returncode, 0, res_gad.stderr)
+        self.assertEqual((self.root / 'tmp/calls').read_text().splitlines(), ['gadget-on'])
+
 
 if __name__ == '__main__':
     unittest.main()

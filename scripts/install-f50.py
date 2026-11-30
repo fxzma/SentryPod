@@ -51,6 +51,16 @@ def arguments(argv=None):
     parser.add_argument('--update-init', action='store_true',
                         help='与 --upgrade 一起使用，同步更新 /etc/init.d 服务脚本')
     parser.add_argument('--data-mount', default='/mnt/mmc')
+    parser.add_argument('--storage-mode', choices=('card', 'internal', 'hybrid'), default='card',
+                        help='数据存储模式：card（默认，外置 TF 卡）、internal（F50 存储版仅机身内部）、hybrid（F50 存储版机身+TF卡双存储分工）')
+    parser.add_argument('--img-pool', choices=('card', 'internal'), default=None,
+                        help='双存储模式下车机虚拟 U 盘镜像（teslacam.img）存放位置')
+    parser.add_argument('--archive-pool', choices=('card', 'internal'), default=None,
+                        help='双存储模式下录像归档目录（archive）存放位置')
+    parser.add_argument('--cache-pool', choices=('card', 'internal'), default=None,
+                        help='双存储模式下转码/缩略图缓存目录（cache）存放位置')
+    parser.add_argument('--internal-data', default='/opt/tesla-sentry/data',
+                        help='F50 存储版机身内部数据目录（默认 /opt/tesla-sentry/data）')
     parser.add_argument('--size-gb', type=int, default=64)
     parser.add_argument('--archive-gb', type=int, default=34)
     parser.add_argument('--drive-gb', type=int, default=12)
@@ -159,6 +169,8 @@ def detect_existing_install(root=Path('/'), data_mount='/mnt/mmc'):
     has_data = data_dir.is_dir()
     kv = _parse_kv_file(conf_file) if has_conf else {}
     has_recordings = _dir_has_recordings(data_dir / 'archive')
+    if not has_recordings:
+        has_recordings = _dir_has_recordings(p('/opt/tesla-sentry/data/archive'))
     if not has_recordings and kv.get('TSF_ARCHIVE', '').startswith('/'):
         has_recordings = _dir_has_recordings(p(kv['TSF_ARCHIVE']))
 
@@ -199,20 +211,52 @@ def detect_existing_install(root=Path('/'), data_mount='/mnt/mmc'):
         if missing_inits:
             issues.append('缺少 SentryPod 服务脚本（' + '、'.join(missing_inits) + '）')
 
+    conf_mode = (kv.get('TSF_STORAGE_MODE') or 'card').strip().lower()
+    if conf_mode not in storage_allocation.STORAGE_MODES:
+        conf_mode = 'card'
+    internal_home = (kv.get('TSF_INTERNAL_DATA') or '/opt/tesla-sentry/data').rstrip('/') or '/opt/tesla-sentry/data'
     if has_conf:
         conf_issues = []
-        if not kv.get('TSF_CARD_UUID'):
+        if conf_mode == 'internal':
+            exp_img = internal_home + '/teslacam.img'
+            exp_arc = internal_home + '/archive'
+            exp_cache = internal_home + '/cache'
+            exp_logs = internal_home + '/logs'
+            need_card_conf = False
+        elif conf_mode == 'hybrid':
+            try:
+                _, conf_roles = storage_allocation.normalize_storage_layout('hybrid', {
+                    'img': kv.get('TSF_IMG_POOL', 'internal'),
+                    'archive': kv.get('TSF_ARCHIVE_POOL', 'card'),
+                    'cache': kv.get('TSF_CACHE_POOL', 'internal'),
+                })
+            except ValueError:
+                conf_roles = {'img': 'internal', 'archive': 'card', 'cache': 'internal'}
+            base_of = lambda pool: internal_home if pool == 'internal' else data_home
+            exp_img = base_of(conf_roles['img']) + '/teslacam.img'
+            exp_arc = base_of(conf_roles['archive']) + '/archive'
+            exp_cache = base_of(conf_roles['cache']) + '/cache'
+            exp_logs = internal_home + '/logs'
+            need_card_conf = True
+        else:
+            exp_img = expected_img
+            exp_arc = expected_arc
+            exp_cache = expected_cache
+            exp_logs = expected_logs
+            need_card_conf = True
+
+        if need_card_conf and not kv.get('TSF_CARD_UUID'):
             conf_issues.append('缺少 TSF_CARD_UUID')
-        if kv.get('TSF_CARD_MNT', '').rstrip('/') != expected_mnt:
+        if need_card_conf and kv.get('TSF_CARD_MNT', '').rstrip('/') != expected_mnt:
             conf_issues.append(f'TSF_CARD_MNT={kv.get("TSF_CARD_MNT") or "未设置"}（标准应为 {expected_mnt}）')
-        if kv.get('TSF_IMG', '') != expected_img:
-            conf_issues.append(f'TSF_IMG={kv.get("TSF_IMG") or "未设置"}（标准应为 {expected_img}）')
-        if kv.get('TSF_ARCHIVE', '').rstrip('/') != expected_arc:
-            conf_issues.append(f'TSF_ARCHIVE={kv.get("TSF_ARCHIVE") or "未设置"}（标准应为 {expected_arc}）')
-        if kv.get('TSF_CACHE', '').rstrip('/') != expected_cache:
-            conf_issues.append(f'TSF_CACHE={kv.get("TSF_CACHE") or "未设置"}（标准应为 {expected_cache}）')
-        if kv.get('TSF_LOG_DIR') and kv.get('TSF_LOG_DIR', '').rstrip('/') != expected_logs:
-            conf_issues.append(f'TSF_LOG_DIR={kv.get("TSF_LOG_DIR")}（标准应为 {expected_logs}）')
+        if kv.get('TSF_IMG', '') != exp_img:
+            conf_issues.append(f'TSF_IMG={kv.get("TSF_IMG") or "未设置"}（标准应为 {exp_img}）')
+        if kv.get('TSF_ARCHIVE', '').rstrip('/') != exp_arc:
+            conf_issues.append(f'TSF_ARCHIVE={kv.get("TSF_ARCHIVE") or "未设置"}（标准应为 {exp_arc}）')
+        if kv.get('TSF_CACHE', '').rstrip('/') != exp_cache:
+            conf_issues.append(f'TSF_CACHE={kv.get("TSF_CACHE") or "未设置"}（标准应为 {exp_cache}）')
+        if kv.get('TSF_LOG_DIR') and kv.get('TSF_LOG_DIR', '').rstrip('/') != exp_logs:
+            conf_issues.append(f'TSF_LOG_DIR={kv.get("TSF_LOG_DIR")}（标准应为 {exp_logs}）')
         for k in ('TSF_ARCHIVE_TOTAL_GB', 'TSF_DRIVE_MAX_GB'):
             if kv.get(k) == '0':
                 conf_issues.append(f'{k}=0')
@@ -222,7 +266,7 @@ def detect_existing_install(root=Path('/'), data_mount='/mnt/mmc'):
         issues.append('缺少 /etc/tesla-sentry.conf 主配置文件')
 
     mounts_file = p('/proc/mounts')
-    if mounts_file.is_file():
+    if mounts_file.is_file() and conf_mode != 'internal':
         check_mnts = {expected_mnt}
         if kv.get('TSF_CARD_MNT'):
             check_mnts.add(kv['TSF_CARD_MNT'].rstrip('/'))
@@ -319,12 +363,83 @@ class Installer:
     def data_home(self):
         return self.args.data_mount.rstrip('/') + '/tesla-sentry'
 
+    @property
+    def internal_home(self):
+        raw = getattr(self.args, 'internal_data', '/opt/tesla-sentry/data') or '/opt/tesla-sentry/data'
+        return str(raw).rstrip('/') or '/opt/tesla-sentry/data'
+
+    def _load_prepare_card(self):
+        mod_path = self.source / 'scripts/prepare-card.py'
+        spec = importlib.util.spec_from_file_location('tsf_prepare_card_inst', mod_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def storage_layout(self):
+        raw_mode = getattr(self.args, 'storage_mode', 'card') or 'card'
+        roles = None
+        if raw_mode == 'hybrid':
+            roles = {
+                'img': getattr(self.args, 'img_pool', None) or 'internal',
+                'archive': getattr(self.args, 'archive_pool', None) or 'card',
+                'cache': getattr(self.args, 'cache_pool', None) or 'internal',
+            }
+        return storage_allocation.normalize_storage_layout(raw_mode, roles)
+
+    @property
+    def storage_mode(self):
+        return self.storage_layout()[0]
+
+    @property
+    def storage_roles(self):
+        return self.storage_layout()[1]
+
+    @property
+    def uses_internal(self):
+        return any(v == 'internal' for v in self.storage_roles.values())
+
+    @property
+    def uses_card(self):
+        return any(v == 'card' for v in self.storage_roles.values())
+
+    def _pool_base(self, pool_name):
+        return self.internal_home if pool_name == 'internal' else self.data_home
+
+    @property
+    def img_path(self):
+        return self._pool_base(self.storage_roles['img']) + '/teslacam.img'
+
+    @property
+    def archive_path(self):
+        return self._pool_base(self.storage_roles['archive']) + '/archive'
+
+    @property
+    def cache_path(self):
+        return self._pool_base(self.storage_roles['cache']) + '/cache'
+
+    @property
+    def log_dir_path(self):
+        return (self.internal_home if self.uses_internal else self.data_home) + '/logs'
+
+    @property
+    def live_state_path(self):
+        return (self.internal_home if self.uses_internal else self.data_home) + '/live-state.json'
+
     def validate_options(self):
+        try:
+            self.storage_layout()
+        except ValueError as exc:
+            raise InstallError(str(exc)) from exc
         mount = self.args.data_mount
         if (not re.fullmatch(r'/[A-Za-z0-9_./-]+', mount) or
                 '..' in PurePosixPath(mount).parts or str(PurePosixPath(mount)) != mount or
                 mount in ('/', '/etc', '/opt', '/tmp', '/var', '/usr', '/root')):
             raise InstallError('数据盘路径必须是独立挂载点，且不含空格或 shell 字符')
+        ihome = self.internal_home
+        if (not re.fullmatch(r'/[A-Za-z0-9_./-]+', ihome) or
+                '..' in PurePosixPath(ihome).parts or str(PurePosixPath(ihome)) != ihome or
+                ihome in ('/', '/etc', '/opt', '/tmp', '/var', '/usr', '/root', APP)):
+            raise InstallError('机身数据目录路径不合法')
         if not 1 <= self.args.size_gb <= 128:
             raise InstallError('镜像容量须在 1～128 GiB 范围内')
         if not 1 <= self.args.drive_gb <= self.args.archive_gb:
@@ -340,9 +455,21 @@ class Installer:
         if getattr(self.args, 'existing', 'fail') != 'fail' and self.args.upgrade:
             raise InstallError('--existing 选项仅与 --apply 搭配使用')
 
+    def required_bytes_by_pool(self):
+        """Return required bytes per pool; internal eMMC includes 8 GiB OS reserve, external TF card does not."""
+        _, roles = self.storage_layout()
+        req = {'internal': 0, 'card': 0}
+        req[roles['img']] += self.args.size_gb * GIB
+        req[roles['archive']] += (self.args.archive_gb + 10) * GIB
+        req[roles['cache']] += storage_allocation.CACHE_GIB * GIB
+        if req['internal'] > 0:
+            req['internal'] += storage_allocation.INTERNAL_OS_RESERVE_GIB * GIB
+        return req
+
     def required_bytes(self):
         # Cache budget plus free-space target are reserved even for sparse images.
-        return storage_allocation.required_bytes(dict(archive_gib=self.args.archive_gb, free_target_gib=10), self.args.size_gb)
+        req = self.required_bytes_by_pool()
+        return req['internal'] + req['card']
 
     def payload(self):
         result = {APP + '/' + name: self.source / name
@@ -372,7 +499,7 @@ class Installer:
                 matches = matches and self.path(CONF).is_file()
                 matches = matches and (self.path(APP) / 'auth.conf').is_file()
                 matches = matches and (self.path(APP) / 'settings.json').is_file()
-                image = self.path(self.data_home) / 'teslacam.img'
+                image = self.path(self.img_path)
                 matches = matches and image.stat().st_size == self.args.size_gb * GIB
             except (OSError, ValueError, KeyError):
                 matches = False
@@ -389,7 +516,9 @@ class Installer:
                 '原地升级（--upgrade）、覆盖安装（--apply --existing overwrite，保留录像与凭据）'
                 '或清除重装（--apply --existing clean --confirm-clean）' % detail
             )
-        targets = [APP, CONF, self.data_home] + ['/etc/init.d/' + name for name in SERVICES]
+        targets = [APP, CONF] + (([self.data_home] if self.uses_card else [])) + ['/etc/init.d/' + name for name in SERVICES]
+        if self.uses_internal and not self.internal_home.startswith(APP + '/'):
+            targets.append(self.internal_home)
         for target in targets:
             if os.path.lexists(self.path(target)):
                 info = detect_existing_install(self.root, self.args.data_mount)
@@ -404,6 +533,11 @@ class Installer:
     def options_record(self):
         options = {key: getattr(self.args, key) for key in
                    ('data_mount', 'size_gb', 'archive_gb', 'drive_gb', 'port')}
+        mode, roles = self.storage_layout()
+        if mode != 'card':
+            options['storage_mode'] = mode
+            options['storage_roles'] = roles
+            options['internal_data'] = self.internal_home
         if self.runtime:
             options['runtime'] = hashlib.sha256((self.runtime / 'manifest.json').read_bytes()).hexdigest()
         media_manifest = self.source / 'media/manifest.json'
@@ -412,14 +546,21 @@ class Installer:
         return options
 
     def configuration(self, overrides=None):
-        settings = dict(TSF_DIR=APP, TSF_CARD_UUID=self.device['uuid'],
+        mode, roles = self.storage_layout()
+        settings = dict(TSF_DIR=APP,
+                        TSF_STORAGE_MODE=mode,
+                        TSF_INTERNAL_DATA=self.internal_home,
+                        TSF_IMG_POOL=roles['img'],
+                        TSF_ARCHIVE_POOL=roles['archive'],
+                        TSF_CACHE_POOL=roles['cache'],
+                        TSF_CARD_UUID=self.device.get('uuid', ''),
                         TSF_CARD_MNT=self.args.data_mount,
-                        TSF_IMG=self.data_home + '/teslacam.img',
-                        TSF_ARCHIVE=self.data_home + '/archive',
-                        TSF_CACHE=self.data_home + '/cache',
-                        TSF_LOG_DIR=self.data_home + '/logs',
-                        TSF_LIVE_LOG=self.data_home + '/logs/tesla-live.log',
-                        TSF_LIVE_STATE=self.data_home + '/live-state.json',
+                        TSF_IMG=self.img_path,
+                        TSF_ARCHIVE=self.archive_path,
+                        TSF_CACHE=self.cache_path,
+                        TSF_LOG_DIR=self.log_dir_path,
+                        TSF_LIVE_LOG=self.log_dir_path + '/tesla-live.log',
+                        TSF_LIVE_STATE=self.live_state_path,
                         TSF_MNT='/tmp/teslamnt', TSF_LOOP=self.device['loop'],
                         TSF_PORT=self.args.port, TSF_IDLE=600, TSF_USB_TIMEOUT=300,
                         TSF_LOSETUP=self.device['losetup'], TSF_GADGET=self.device['gadget'],
@@ -1009,23 +1150,42 @@ class Installer:
             if dest.endswith('.py'):
                 compile(src.read_text(encoding='utf-8'), str(src), 'exec')
         mounts = [line.split() for line in self.path('/proc/mounts').read_text().splitlines() if len(line.split()) >= 4]
-        mounted = next((row for row in mounts if row[1] == self.args.data_mount), None)
-        if not mounted or mounted[2] != 'ext4' or 'rw' not in mounted[3].split(','):
-            raise InstallError('数据盘须预先以 ext4 读写挂载到 ' + self.args.data_mount)
-        if _is_virtual_block_source(mounted[0]):
-            raise InstallError('数据盘不支持循环镜像或虚拟块设备（%s），请卸载并改用外置物理 ext4 TF 卡挂载到 %s' %
-                               (mounted[0], self.args.data_mount))
-        if self.path(self.args.data_mount).is_symlink():
-            raise InstallError('数据盘挂载路径不能是符号链接')
-        uuid = run([self.tool('blkid'), '-o', 'value', '-s', 'UUID', mounted[0]]).strip()
-        if not re.fullmatch(r'[A-Za-z0-9-]+', uuid):
-            raise InstallError('无法读取数据盘 UUID')
-        if shutil.disk_usage(self.path(self.args.data_mount)).free < self.required_bytes():
-            raise InstallError('数据盘至少需要 %d GiB 空闲空间（镜像、归档、缓存、余量）' %
-                               (self.required_bytes() // GIB))
+        req_pools = self.required_bytes_by_pool()
         app_bytes = sum(info['size'] for info in runtime_files.values()) + 128 * 1024 * 1024
-        if shutil.disk_usage(self.path('/opt')).free < app_bytes:
-            raise InstallError('/opt 至少需要 %d MiB 空闲空间' % ((app_bytes + (1 << 20) - 1) >> 20))
+        uuid = ''
+        if self.uses_internal:
+            pc = self._load_prepare_card()
+            int_info = pc.discover_internal_storage(
+                root=self.root,
+                internal_data=self.internal_home,
+                disk_usage_fn=lambda _p: shutil.disk_usage(self.path('/opt')),
+            )
+            if not int_info['eligible']:
+                raise InstallError(int_info['reason'] or '当前设备不支持机身内部存储或双存储模式，请改用外置 TF 卡')
+            need_internal = req_pools['internal'] + app_bytes
+            if shutil.disk_usage(self.path('/opt')).free < need_internal:
+                raise InstallError(
+                    '机身内部存储至少需要 %d GiB 空闲空间（含 %d GiB 系统保留空间、数据配额与程序体积）' %
+                    ((need_internal + GIB - 1) // GIB, storage_allocation.INTERNAL_OS_RESERVE_GIB)
+                )
+        else:
+            if shutil.disk_usage(self.path('/opt')).free < app_bytes:
+                raise InstallError('/opt 至少需要 %d MiB 空闲空间' % ((app_bytes + (1 << 20) - 1) >> 20))
+        if self.uses_card:
+            mounted = next((row for row in mounts if row[1] == self.args.data_mount), None)
+            if not mounted or mounted[2] != 'ext4' or 'rw' not in mounted[3].split(','):
+                raise InstallError('数据盘须预先以 ext4 读写挂载到 ' + self.args.data_mount)
+            if _is_virtual_block_source(mounted[0]):
+                raise InstallError('数据盘不支持循环镜像或虚拟块设备（%s），请卸载并改用外置物理 ext4 TF 卡挂载到 %s' %
+                                   (mounted[0], self.args.data_mount))
+            if self.path(self.args.data_mount).is_symlink():
+                raise InstallError('数据盘挂载路径不能是符号链接')
+            uuid = run([self.tool('blkid'), '-o', 'value', '-s', 'UUID', mounted[0]]).strip()
+            if not re.fullmatch(r'[A-Za-z0-9-]+', uuid):
+                raise InstallError('无法读取数据盘 UUID')
+            if shutil.disk_usage(self.path(self.args.data_mount)).free < req_pools['card']:
+                raise InstallError('外置 TF 卡至少需要 %d GiB 空闲空间（按当前角色配额核算）' %
+                                   ((req_pools['card'] + GIB - 1) // GIB))
         gadgets = list(self.path('/sys/kernel/config/usb_gadget').glob('*/configs'))
         if len(gadgets) != 1:
             raise InstallError('需要固件预先建立唯一 USB Gadget；请先完成固件 USB 配置')
@@ -1073,7 +1233,9 @@ class Installer:
                 probe.bind(('0.0.0.0', self.args.port))
             except OSError as exc:
                 raise InstallError('端口不可用：%s' % self.args.port) from exc
-        for value in self.device.values():
+        for key, value in self.device.items():
+            if key == 'uuid' and not self.uses_card and value == '':
+                continue
             if not re.fullmatch(r'[A-Za-z0-9_./-]+', value):
                 raise InstallError('设备路径或标识包含不支持的字符')
         return True
@@ -1106,10 +1268,26 @@ class Installer:
                 run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--install'], timeout=420)
             app_stage = Path(tempfile.mkdtemp(prefix='.tsf-app-', dir=self.path('/opt')))
             stages.append(app_stage)
-            data_stage = Path(tempfile.mkdtemp(prefix='.tsf-data-', dir=self.path(self.args.data_mount)))
-            stages.append(data_stage)
             os.chmod(app_stage, 0o755)
-            os.chmod(data_stage, 0o755)
+            _, roles = self.storage_layout()
+            card_stage = None
+            if self.uses_card:
+                card_stage = Path(tempfile.mkdtemp(prefix='.tsf-data-', dir=self.path(self.args.data_mount)))
+                stages.append(card_stage)
+                os.chmod(card_stage, 0o755)
+            int_stage = None
+            int_inside_app = self.internal_home.startswith(APP + '/')
+            if self.uses_internal:
+                if int_inside_app:
+                    rel_int = self.internal_home[len(APP) + 1:]
+                    int_stage = app_stage / rel_int
+                    int_stage.mkdir(parents=True, exist_ok=True)
+                else:
+                    int_parent = self.path(self.internal_home).parent
+                    int_parent.mkdir(parents=True, exist_ok=True)
+                    int_stage = Path(tempfile.mkdtemp(prefix='.tsf-int-', dir=int_parent))
+                    stages.append(int_stage)
+                os.chmod(int_stage, 0o755)
             if self.runtime:
                 for name, info in self.runtime_files().items():
                     target = app_stage / 'runtime' / name
@@ -1136,24 +1314,33 @@ class Installer:
             write(app_stage / 'auth.conf', 'user=admin\npass=%s\nsecret=%s\nttl=2592000\n' %
                   (password, secrets.token_hex(32)), 0o600)
             write(app_stage / 'settings.json', '{"auto_update": false}\n', 0o600)
-            for name in ('archive', 'cache', 'logs'):
-                (data_stage / name).mkdir()
+
+            stage_for = lambda pname: int_stage if pname == 'internal' else card_stage
+            arc_stage_dir = stage_for(roles['archive']) / 'archive'
+            cache_stage_dir = stage_for(roles['cache']) / 'cache'
+            logs_stage_dir = (int_stage if self.uses_internal else card_stage) / 'logs'
+            for d in (arc_stage_dir, cache_stage_dir, logs_stage_dir):
+                d.mkdir(parents=True, exist_ok=True)
+            img_stage_file = stage_for(roles['img']) / 'teslacam.img'
             run([self.python(), '-B', str(self.source / 'scripts/mkexfat.py'),
-                 str(data_stage / 'teslacam.img'), str(self.args.size_gb)])
-            image = data_stage / 'teslacam.img'
-            with image.open('rb') as stream:
+                 str(img_stage_file), str(self.args.size_gb)])
+            with img_stage_file.open('rb') as stream:
                 header = stream.read(11)
-            if header[3:11] != b'EXFAT   ' or image.stat().st_size != self.args.size_gb * GIB:
+            if header[3:11] != b'EXFAT   ' or img_stage_file.stat().st_size != self.args.size_gb * GIB:
                 raise InstallError('新镜像校验失败')
             env = os.environ.copy()
-            env.update(TSF_ARCHIVE=str(data_stage / 'archive'), TSF_CACHE=str(data_stage / 'cache'),
+            env.update(TSF_ARCHIVE=str(arc_stage_dir), TSF_CACHE=str(cache_stage_dir),
                        TSF_AUTH_FILE=str(app_stage / 'auth.conf'),
                        TSF_SETTINGS=str(app_stage / 'settings.json'))
             run([self.python(), '-B', str(app_stage / 'sentry-viewer.py'), '--ota-check'], env=env)
             write(app_stage / MARKER, json.dumps({'files': self.source_hashes(),
                   'options': self.options_record()}, indent=2) + '\n')
-            data_stage.rename(self.path(self.data_home))
-            created.append(self.path(self.data_home))
+            if card_stage is not None:
+                card_stage.rename(self.path(self.data_home))
+                created.append(self.path(self.data_home))
+            if int_stage is not None and not int_inside_app:
+                int_stage.rename(self.path(self.internal_home))
+                created.append(self.path(self.internal_home))
             app_stage.rename(self.path(APP))
             created.append(self.path(APP))
             # Exclusive creates protect against unexpected files appearing after preflight.
@@ -1297,7 +1484,7 @@ class Installer:
         run(['/etc/init.d/tsf-mount', 'start'], timeout=90)
         run(['/etc/init.d/tesla-live', 'running'])
         run(['/etc/init.d/tesla-viewer', 'running'])
-        expected = self.data_home + '/teslacam.img'
+        expected = self.img_path
         lun = self.path(self.device['gadget']) / 'functions/mass_storage.0/lun.0/file'
         if lun.read_text().strip() != expected:
             raise InstallError('启动后 USB 镜像绑定校验失败；安装文件已保留')

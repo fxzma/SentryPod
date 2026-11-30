@@ -81,6 +81,12 @@ USB_LOCK = os.environ.get("TSF_USB_LOCK", "/tmp/tsf-usb.lock")
 # 形成 删除→重抄 的死循环, 既拖慢新片段落地又白写 eMMC
 ROLL_MIN = int(os.environ.get("TSF_RECENT_ROLL_MIN", "60"))
 FREE_MIN_MB = int(os.environ.get("TSF_FREE_MIN_MB", "4096"))
+STORAGE_MODE = os.environ.get("TSF_STORAGE_MODE", "").strip().lower()
+ARCHIVE_POOL = os.environ.get("TSF_ARCHIVE_POOL", "").strip().lower()
+
+
+def _archive_is_internal():
+    return STORAGE_MODE == "internal" or (STORAGE_MODE == "hybrid" and ARCHIVE_POOL == "internal")
 
 
 def refresh_storage_settings():
@@ -89,6 +95,8 @@ def refresh_storage_settings():
         FREE_MIN_MB = int(storage_allocation.load_runtime_limits()['free_min_gib'] * 1024)
     except (OSError, ValueError, TypeError):
         pass
+    if _archive_is_internal():
+        FREE_MIN_MB = max(FREE_MIN_MB, storage_allocation.INTERNAL_OS_RESERVE_GIB * 1024)
     try:
         policy = storage_allocation.load_policy_compatible()
         ARCHIVE_SENTRY = policy['archive_sentry']
