@@ -2280,6 +2280,7 @@ body.settings-open { overflow:hidden; }
 #storage-plan.is-invalid { border-color:var(--danger); }
 #storage-plan.is-invalid .sb-track { opacity:.58; }
 .sb-card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px 20px; margin:0 0 14px; }
+.sb-card[hidden], .sb-pool-label[hidden], #storage-hybrid-summary[hidden] { display:none; }
 .sb-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px 16px; flex-wrap:wrap; margin-bottom:14px; }
 .sb-title-block { min-width:0; flex:1 1 280px; }
 .sb-title-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
@@ -2380,21 +2381,19 @@ html[data-theme="dark"] .sb-chip.on { color:#57c4e5; border-color:#57c4e5; backg
 .sb-fill-drive { background:#1f8a6b; }
 .sb-fill-sentry { background:#d97706; }
 .sb-zone-meter-fill.is-over { background:#dc2626; }
-.sb-zone-meta { display:flex; align-items:baseline; justify-content:space-between; gap:6px; flex-wrap:wrap; font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
-.sb-zone-note { font-size:11.5px; line-height:1.45; padding:5px 8px; border-radius:6px; background:var(--panel); border:1px solid var(--line); color:var(--muted); }
-.sb-zone-note[hidden] { display:none; }
-.sb-zone-note[data-tone="warn"] { color:var(--danger-text); border-color:rgba(220,38,38,.35); background:rgba(220,38,38,.07); }
-.sb-zone-note[data-tone="good"] { color:var(--accent-text); border-color:var(--accent); background:var(--selected); }
-.sb-budget-row { margin-top:10px; font-size:12.5px; color:var(--muted); min-height:18px; font-variant-numeric:tabular-nums; }
-.sb-budget-row:empty { display:none; }
+.sb-zone-meta { display:flex; align-items:baseline; justify-content:space-between; gap:6px; flex-wrap:nowrap; font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.sb-zone-note { height:20px; line-height:20px; font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-variant-numeric:tabular-nums; }
+.sb-zone-note[data-tone="warn"] { color:var(--danger-text); font-weight:500; }
+.sb-zone-note[data-tone="good"] { color:var(--accent-text); font-weight:500; }
+.sb-budget-row { margin-top:10px; height:20px; line-height:20px; font-size:12.5px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .sb-budget-row[data-error="true"] { color:var(--danger-text); font-weight:500; }
 .sb-policy-card { padding:14px 20px 12px; }
 .sb-action-bar { display:flex; align-items:center; justify-content:space-between; gap:12px 16px; flex-wrap:wrap; padding:12px 18px; border-radius:12px; border:1px solid var(--line); background:var(--panel); }
 .sb-action-info { min-width:0; flex:1 1 280px; }
-.sb-change-summary { font-size:13px; font-weight:500; color:var(--muted); line-height:1.45; }
+.sb-change-summary { height:20px; line-height:20px; font-size:13px; font-weight:500; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .sb-change-summary[data-tone="ready"] { color:var(--accent-text); }
 .sb-change-summary[data-tone="danger"] { color:var(--danger-text); font-weight:600; }
-.sb-action-info #storage-msg:not(:empty) { margin-top:4px; }
+.sb-action-info #storage-msg { height:18px; line-height:18px; margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .sb-action-btns { display:inline-flex; align-items:center; gap:8px; flex:none; }
 .panel .mini.danger-solid { background:var(--danger); border-color:var(--danger); color:#fff; }
 .panel .mini:disabled { opacity:.45; cursor:not-allowed; }
@@ -3365,7 +3364,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
             </div>
             <div class="sb-zone-meter"><span class="sb-zone-meter-fill sb-fill-usb" id="storage-meter-usb"></span></div>
             <div class="sb-zone-meta"><span id="storage-used-usb">已用 —</span><span id="storage-est-usb"></span></div>
-            <div class="sb-zone-note" id="storage-usb-impact" hidden></div>
+            <div class="sb-zone-note" id="storage-usb-impact">未修改 · 调整容量将清空车机 U 盘</div>
           </div>
 
           <div class="sb-zone sb-zone-drive" id="sb-card-drive">
@@ -3378,7 +3377,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
             </div>
             <div class="sb-zone-meter"><span class="sb-zone-meter-fill sb-fill-drive" id="storage-meter-drive"></span></div>
             <div class="sb-zone-meta"><span id="storage-used-drive">已用 —</span><span id="storage-est-drive"></span></div>
-            <div class="sb-zone-note" id="storage-drive-note" hidden></div>
+            <div class="sb-zone-note" id="storage-drive-note">循环保留最新行程 · 不受 U 盘调容影响</div>
           </div>
 
           <div class="sb-zone sb-zone-sentry" id="sb-card-sentry">
@@ -3391,7 +3390,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
             </div>
             <div class="sb-zone-meter"><span class="sb-zone-meter-fill sb-fill-sentry" id="storage-meter-sentry"></span></div>
             <div class="sb-zone-meta"><span id="storage-used-sentry">已用 —</span><span id="storage-est-sentry"></span></div>
-            <div class="sb-zone-note" id="storage-sentry-note" hidden></div>
+            <div class="sb-zone-note" id="storage-sentry-note">哨兵与手动共用配额 · 不限天数</div>
           </div>
         </div>
 
@@ -8819,7 +8818,10 @@ function storageDisable(disabled) {
 }
 function storageMessage(message) {
   const output = document.getElementById('storage-msg');
-  if (output) output.textContent = message || '';
+  if (output) {
+    output.textContent = message || '';
+    output.title = message || '';
+  }
 }
 async function storageFetch(path, body) {
   const options = body ? {method:'POST', headers:{'Content-Type':'application/json', 'X-TSF-Storage':'1'}, body:JSON.stringify(body)} : {cache:'no-store'};
@@ -9236,34 +9238,41 @@ function storageRenderAllocation() {
     if (eEl) eEl.textContent = estText;
     const nEl = document.getElementById(id === 'usb' ? 'storage-usb-impact' : ('storage-' + id + '-note'));
     if (nEl) {
-      nEl.hidden = !noteText;
+      nEl.hidden = false;
       nEl.textContent = noteText || '';
+      nEl.title = noteText || '';
       nEl.dataset.tone = noteTone || '';
     }
   };
 
-  let usbNote = '', usbTone = '';
+  let usbNote = '未修改 · 调整容量将清空车机 U 盘', usbTone = '';
   if (usbChanged) {
     const delta = draft.usb - serverUsb;
-    usbNote = (delta > 0 ? '扩大 +' + delta : '缩小 ' + (-delta)) + ' GB（' + serverUsb + ' → ' + draft.usb + ' GB）：应用时将清空并重建车机 U 盘，盒子归档保留。';
+    usbNote = (delta > 0 ? '扩大 +' + delta : '缩小 ' + (-delta)) + ' GB（' + serverUsb + ' → ' + draft.usb + ' GB）· 应用时将清空 U 盘';
     usbTone = 'warn';
   }
   updateZone('usb', usedUsb, usb, usbChanged, '原生约循环 ' + storageFmtHours(usb), usbNote, usbTone, false);
 
-  let drvNote = '', drvTone = '';
+  let drvNote = '循环保留最新行程 · 归档不受 U 盘调容影响', drvTone = '';
   if (driveOver) {
-    drvNote = '当前已用 ' + usedDrive.toFixed(1) + ' GB，超出配额 ' + (usedDrive - drive).toFixed(1) + ' GB（后台将清理最旧行程）';
+    drvNote = '已用超出配额 ' + (usedDrive - drive).toFixed(1) + ' GB · 后台将清理最旧行程';
     drvTone = 'warn';
+  } else if (driveChanged) {
+    drvNote = storageFmtGb(serverDrive) + ' → ' + storageFmtGb(drive) + ' GB · 保存后无损更新配额';
+    drvTone = 'good';
   }
   updateZone('drive', usedDrive, drive, driveChanged, '约存 ' + storageFmtHours(drive) + ' 四路录像', drvNote, drvTone, driveOver);
 
-  let senNote = '', senTone = '';
+  let senNote = '哨兵与手动共用配额 · 不限天数', senTone = '';
   if (sentryOver) {
-    senNote = '当前已用 ' + usedSentry.toFixed(1) + ' GB，超出配额 ' + (usedSentry - sentry).toFixed(1) + ' GB（后台将按最旧顺序清理）';
+    senNote = '已用超出配额 ' + (usedSentry - sentry).toFixed(1) + ' GB · 后台按最旧顺序清理';
     senTone = 'warn';
   } else if (sentry === 0) {
-    senNote = '已设为 0 GB：哨兵与手动录像不占归档配额，可直接直读车机 U 盘。';
+    senNote = '设为 0 GB · 不占归档，直读车机 U 盘';
     senTone = '';
+  } else if (sentryChanged) {
+    senNote = storageFmtGb(serverSentry) + ' → ' + storageFmtGb(sentry) + ' GB · 保存后无损更新配额';
+    senTone = 'good';
   }
   const sentryCnt = Math.floor(sentry / STORAGE_SENTRY_GB_PER_EVENT);
   updateZone('sentry', usedSentry, sentry, sentryChanged, '约存 ' + sentryCnt + ' 条事件', senNote, senTone, sentryOver);
@@ -9306,20 +9315,21 @@ function storageRenderAllocation() {
       summaryEl.dataset.tone = '';
       summaryEl.textContent = '当前配置未修改，拖动上方分隔滑块即可调整各区容量';
     } else if (usbChanged) {
-      const parts = ['U 盘 ' + serverUsb + ' → ' + usb + ' GB（将清空车机 U 盘）'];
-      if (driveChanged) parts.push('行车 ' + storageFmtGb(serverDrive) + ' → ' + storageFmtGb(drive) + ' GB');
-      if (sentryChanged) parts.push('哨兵/手动 ' + storageFmtGb(serverSentry) + ' → ' + storageFmtGb(sentry) + ' GB');
-      if (policyChanged) parts.push('更新归档策略');
+      const parts = ['U 盘 ' + serverUsb + '→' + usb + ' GB（清空）'];
+      if (driveChanged) parts.push('行车 ' + storageFmtGb(serverDrive) + '→' + storageFmtGb(drive) + ' GB');
+      if (sentryChanged) parts.push('哨兵/手动 ' + storageFmtGb(serverSentry) + '→' + storageFmtGb(sentry) + ' GB');
+      if (policyChanged) parts.push('归档策略已变');
       summaryEl.dataset.tone = 'danger';
       summaryEl.textContent = '待应用：' + parts.join(' · ');
     } else {
       const parts = [];
-      if (driveChanged) parts.push('行车 ' + storageFmtGb(serverDrive) + ' → ' + storageFmtGb(drive) + ' GB');
-      if (sentryChanged) parts.push('哨兵/手动 ' + storageFmtGb(serverSentry) + ' → ' + storageFmtGb(sentry) + ' GB');
-      if (policyChanged) parts.push('更新归档策略');
+      if (driveChanged) parts.push('行车 ' + storageFmtGb(serverDrive) + '→' + storageFmtGb(drive) + ' GB');
+      if (sentryChanged) parts.push('哨兵/手动 ' + storageFmtGb(serverSentry) + '→' + storageFmtGb(sentry) + ' GB');
+      if (policyChanged) parts.push('归档策略已变');
       summaryEl.dataset.tone = 'ready';
       summaryEl.textContent = '无损保存（不清空 U 盘）：' + parts.join(' · ');
     }
+    summaryEl.title = summaryEl.textContent;
   }
   if (resetBtn) resetBtn.disabled = storageBusyFlag || !dirty;
   if (saveBtn) {

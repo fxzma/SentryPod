@@ -185,13 +185,16 @@ function makeHarness() {
   assert.equal(byId.get('storage-save').disabled, false);
   assert.equal(byId.get('storage-save').textContent, '应用分配');
   assert.equal(byId.get('storage-save').classList.contains('primary'), true);
-  assert.match(byId.get('storage-change-summary').textContent, /无损保存.*哨兵\/手动 4 → 14\.4 GB/);
+  assert.match(byId.get('storage-change-summary').textContent, /无损保存.*哨兵\/手动 4→14\.4 GB/);
 }
 
 // 3. Drag Handle 1 left (64 -> 32): Drive expands to 67 GB, Handle 2 & 3 stay anchored, Apply switches to danger atomic mode!
 {
   const {ctx, byId} = makeHarness();
   ctx.storageRenderAllocation();
+  assert.equal(byId.get('storage-usb-impact').hidden, false, 'fixed note slot must stay visible to avoid vertical layout shift');
+  assert.equal(byId.get('storage-drive-note').hidden, false, 'fixed drive note slot must stay visible');
+  assert.equal(byId.get('storage-sentry-note').hidden, false, 'fixed sentry note slot must stay visible');
   ctx.storageMoveHandle('usb', 32, false);
   assert.equal(byId.get('storage-usb').value, '32');
   assert.equal(byId.get('storage-drive').value, '67');
@@ -200,7 +203,8 @@ function makeHarness() {
   assert.equal(byId.get('storage-save').disabled, false);
   assert.equal(byId.get('storage-save').textContent, '清空 U 盘并应用分配');
   assert.equal(byId.get('storage-save').classList.contains('danger-solid'), true);
-  assert.match(byId.get('storage-usb-impact').textContent, /缩小 32 GB.*清空并重建车机 U 盘/);
+  assert.equal(byId.get('storage-usb-impact').hidden, false);
+  assert.match(byId.get('storage-usb-impact').textContent, /缩小 32 GB.*清空 U 盘/);
 
   // Pushing Handle 1 far right past Handle 2 keeps Drive >= 1 GB and stays valid!
   ctx.storageMoveHandle('usb', 110, false);
@@ -347,4 +351,13 @@ function makeHarness() {
   assert.match(byId.get('storage-card-bar-text').textContent, /系统保留 8 GB/);
 }
 
-console.log('PASS: direct-manipulation draggable bar, 0.1 GB precision, handle physics, presets, atomic USB apply, internal 8G OS lock, split hybrid, and card standby');
+// 9. Zero-layout-shift CSS guardrails: hidden flex headers stay hidden, note/budget/message slots keep fixed single-line height
+{
+  assert.match(source, /\.sb-pool-label\[hidden\][^{]*\{[^}]*display:none/);
+  assert.match(source, /\.sb-zone-note\s*\{[^}]*height:20px/);
+  assert.match(source, /\.sb-budget-row\s*\{[^}]*height:20px/);
+  assert.match(source, /\.sb-change-summary\s*\{[^}]*height:20px/);
+  assert.match(source, /\.sb-action-info #storage-msg\s*\{[^}]*height:18px/);
+}
+
+console.log('PASS: direct-manipulation draggable bar, 0.1 GB precision, handle physics, presets, atomic USB apply, internal 8G OS lock, split hybrid, zero-layout-shift slots, and card standby');
