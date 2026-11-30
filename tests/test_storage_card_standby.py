@@ -266,6 +266,15 @@ class StorageCardStandbyTest(unittest.TestCase):
         self.assertIn('start_viewer_only', mount_init)
         self.assertIn("'prepare-card.py'", installer)
 
+    def test_ota_defaults_point_to_sentrypod_repo_and_version_manifest_valid(self):
+        self.assertEqual(self.viewer.OTA_REPO, 'fxzma/SentryPod')
+        self.assertTrue(all('fxzma/SentryPod' in src for src in self.viewer.OTA_SOURCES))
+        self.assertFalse(any('baicyber' in src for src in self.viewer.OTA_SOURCES))
+        manifest = json.loads((REPO / 'version.json').read_text(encoding='utf-8'))
+        self.assertEqual(manifest['version'], self.viewer.APP_VERSION)
+        self.assertIn('sentry-viewer.py', manifest['files'])
+        self.assertTrue(isinstance(manifest['notes'], list) and len(manifest['notes']) > 0)
+
 
 if __name__ == '__main__':
     unittest.main()

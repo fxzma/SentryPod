@@ -212,7 +212,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
 APP_VERSION = "26.0.55"
 VIEWER_BUILD = APP_VERSION
-OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
+OTA_REPO = os.environ.get("TSF_OTA_REPO", "fxzma/SentryPod")
 _OTA_DEFAULT = ",".join([
     "https://ghfast.top/https://raw.githubusercontent.com/%s/main" % OTA_REPO,       # 1.1s
     "https://gcore.jsdelivr.net/gh/%s@main" % OTA_REPO,                              # 1.1s
@@ -478,25 +478,35 @@ OTA_SIDECARS = (
     ("exfat_volume.py", "exfat_volume.py", b"def detect_volume", 2000),
     ("image_media.py", "image_media.py", b"class ImageIndex", 2000),
     ("storage_allocation.py", "storage_allocation.py", b"def load_policy", 1000),
+    ("storage_resize.py", "storage_resize.py", b"def resize", 1000),
+    ("scripts/prepare-card.py", "prepare-card.py", b"def discover_cards", 2000),
+    ("scripts/mu300-usb-boot.py", "mu300-usb-boot.py", b"def apply", 1000),
     ("scripts/tesla-gadget.sh", "tesla-gadget.sh", b"#!/bin/sh", 200),
+    ("scripts/tesla-usb-start.sh", "tesla-usb-start.sh", b"#!/bin/sh", 200),
     ("scripts/tesla-sync.sh", "tesla-sync.sh", b"#!/bin/sh", 200),
     ("scripts/usb-selfheal.sh", "usb-selfheal.sh", b"#!/bin/sh", 200),
     ("scripts/tesla-img.sh", "tesla-img.sh", b"#!/bin/sh", 200),
     ("scripts/tsf-check.sh", "tsf-check.sh", b"#!/bin/sh", 200),
+    ("scripts/tsf-storage.sh", "tsf-storage.sh", b"#!/bin/sh", 100),
+    ("scripts/tsf-maintenance.sh", "tsf-maintenance.sh", b"#!/bin/sh", 200),
     ("tesla-live-sync.py", "tesla-live-sync.py", b"def do_sync", 2000),
 )
+OTA_SIDECAR_ALLOW_CREATE = frozenset((
+    "exfat_volume.py", "image_media.py", "storage_resize.py",
+    "prepare-card.py", "mu300-usb-boot.py", "tesla-usb-start.sh",
+))
 
 
 def _ota_sidecars(base):
     """主程序升级后顺带更新配套脚本; 返回 (已更新列表, 跳过/失败数)。
-    覆盖已有配套文件，允许补齐分区定位与镜像直读模块; 单个失败不阻断主升级。"""
+    覆盖已有配套文件，允许补齐核心模块; 单个失败不阻断主升级。"""
     d = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
     if not os.path.isdir(d):
         return [], len(OTA_SIDECARS)
     updated, failed = [], 0
     for rel, name, sig, minsz in OTA_SIDECARS:
         dest = os.path.join(d, name)
-        if not os.path.isfile(dest) and name not in ('exfat_volume.py', 'image_media.py'):
+        if not os.path.isfile(dest) and name not in OTA_SIDECAR_ALLOW_CREATE:
             failed += 1
             continue
         try:

@@ -15,7 +15,7 @@
   - 内部迭代期间**不占用新的正式版本号**（`sentry-viewer.py` 的 `APP_VERSION` 保持上一个已发布版本），**默认不自动 `git push` 到 GitHub，也不自动构建 `.run` 安装包**。
 - **对外发版 / 推送 / 打包（用户显式触发）**：
   - 按 `## [未发布]` 中累积改动的**最高级别**一次性确定本次正式版本号（有新功能升 `MINOR`，纯修复升 `PATCH`，破坏性升 `MAJOR`）；
-  - 同步更新 `sentry-viewer.py` 的 `APP_VERSION`、将 `CHANGELOG.md` 的 `## [未发布]` 封版为 `## [<版本>] - YYYY-MM-DD`、将 `VERIFY-unreleased.md` 归档为 `docs/verification/VERIFY-<版本>.md`、更新本文件与根目录 `AGENTS.md` 中的已发布版本号；
+  - 同步更新 `sentry-viewer.py` 的 `APP_VERSION`、仓库根目录 [version.json](version.json)（供设备端在线检查更新使用）、将 `CHANGELOG.md` 的 `## [未发布]` 封版为 `## [<版本>] - YYYY-MM-DD`、将 `VERIFY-unreleased.md` 归档为 `docs/verification/VERIFY-<版本>.md`、更新本文件与根目录 `AGENTS.md` 中的已发布版本号；
   - 提交封版 commit 后一次性推送至个人仓库 `fxzma/SentryPod`（`origin main`）并为该版本号构建归档安装包（`D:/AI/F50/dist/tesla-sentry-f50-<版本>.run` 及 `.sha256`）。
 
 ## 更新日志（`CHANGELOG.md`）编写规范
