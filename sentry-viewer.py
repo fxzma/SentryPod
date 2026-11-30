@@ -204,7 +204,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.52"
+APP_VERSION = "26.0.53"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -12354,7 +12354,7 @@ class DriveArchive:
             if (kind != "drive" or "DriveClips/" + name in pruned
                     or os.path.exists(os.path.join(retained, name))):
                 continue
-            if DRIVE_MAX_GB > 0 and size > DRIVE_MAX_GB * (1 << 30):
+            if size > DRIVE_MAX_GB * (1 << 30):
                 full = True
                 continue
             if from_image:

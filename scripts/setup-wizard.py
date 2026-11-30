@@ -440,8 +440,8 @@ class WizardState:
                 self.install_steps = [
                     {'id': 'pkgs', 'label': '检查并补齐系统依赖包', 'status': 'pending', 'detail': ''},
                     {'id': 'ffmpeg', 'label': '校验 / 安装 ARM64 静态 FFmpeg', 'status': 'pending', 'detail': ''},
-                    {'id': 'apply', 'label': '覆盖程序与服务脚本并迁移旧配置（保留录像与 U 盘）', 'status': 'pending', 'detail': ''},
-                    {'id': 'health', 'label': '重启服务并校验健康接口', 'status': 'pending', 'detail': ''},
+                    {'id': 'apply', 'label': f'覆盖程序并统一归位至 {self.data_mount}/tesla-sentry/（保留录像与 U 盘）', 'status': 'pending', 'detail': ''},
+                    {'id': 'health', 'label': '挂载标准路径、校验 U 盘绑定与同步/Web 服务', 'status': 'pending', 'detail': ''},
                 ]
             else:
                 steps = [
@@ -1225,7 +1225,7 @@ async function loadEnv(){
       $('existing-issues').classList.toggle('hidden', !issues.length);
       $('existing-issues').innerHTML = issues.map(i => '<li>' + esc(i) + '</li>').join('');
       $('existing-desc').textContent = incomp
-        ? '请选择一种处理方式：推荐「覆盖安装」（自动更新程序与服务脚本、备份并迁移旧配置，保留历史录像与 U 盘）；若需彻底从零开始，可选择「清除并全新重装」。'
+        ? '请选择一种处理方式：推荐「覆盖安装」（自动更新程序与服务脚本、将旧路径统一归位至标准目录 /mnt/mmc/tesla-sentry/ 并迁移配置，完整保留历史录像与车机 U 盘）；若需彻底从零开始，可选择「清除并全新重装」。'
         : '为保护现有录像与配置，推荐直接执行安全原地升级；如需彻底重装，也可选择「清除并全新重装」。';
       $('btn-upgrade-now').classList.toggle('hidden', incomp);
       $('btn-overwrite-now').classList.toggle('hidden', !incomp);
@@ -1274,13 +1274,18 @@ async function loadCards(){
           : c.status === 'mountable_ext4'
           ? '<span class="badge info">已有 ext4 分区</span>'
           : '<span class="badge warn">需格式化为 ext4</span>';
-        const extra = c.has_tesla_sentry ? ' · 检测到已有 tesla-sentry 目录' : '';
+        const otherMnts = Array.isArray(c.other_mountpoints) ? c.other_mountpoints.filter(Boolean) : [];
+        const extra = (c.has_tesla_sentry ? ' · 检测到已有 tesla-sentry 目录' : '')
+          + (otherMnts.length ? ' · 当前挂载于非标准路径 ' + esc(otherMnts.join('、')) : '');
         let actions = '';
         if(c.status === 'mounted_ready'){
           actions = `<div class="disk-actions"><span class="badge ok">已挂载至 ${esc(data.data_mount)}（${esc(c.mounted_device)}）</span></div>`;
         } else if(c.status === 'mountable_ext4'){
+          const mountLabel = otherMnts.length
+            ? `统一挂载 ${esc(c.ext4_device)} 到标准路径 ${esc(data.data_mount)}`
+            : `挂载 ${esc(c.ext4_device)} 到 ${esc(data.data_mount)}`;
           actions = `<div class="disk-actions">
-            <button class="btn primary sm" type="button" data-mount-dev="${esc(c.ext4_device)}">挂载 ${esc(c.ext4_device)} 到 ${esc(data.data_mount)}</button>
+            <button class="btn primary sm" type="button" data-mount-dev="${esc(c.ext4_device)}">${mountLabel}</button>
             <button class="btn sm" type="button" data-open-wipe="${esc(c.name)}">清空并重新初始化…</button>
           </div>`;
         } else {
@@ -1736,7 +1741,7 @@ def run_cli_wizard(state):
             for issue in ex.get('issues', []):
                 print(f'  - {issue}')
             print('请选择处理方式：')
-            print('  1) 覆盖安装（推荐：更新全部程序与服务脚本，自动备份并迁移旧配置，保留历史录像与 U 盘）')
+            print(f'  1) 覆盖安装（推荐：更新程序与服务脚本，自动将旧路径归位至 {state.data_mount}/tesla-sentry/，保留历史录像与 U 盘）')
             print(f'  2) 清除旧安装并全新重装（删除 /opt/tesla-sentry、/etc/tesla-sentry.conf 及 {state.data_mount}/tesla-sentry 录像）')
             print('  3) 取消退出')
             choice = input('请输入选项 [1/2/3]: ').strip()
@@ -1789,7 +1794,9 @@ def run_cli_wizard(state):
             return 1
         print('\n检测到以下外置 TF 卡：')
         for idx, c in enumerate(ext, 1):
-            print(f'  {idx}. {c["device"]} ({c["size_gib"]} GiB, fs={c["primary_fstype"]}, status={c["status"]})')
+            other_tag = (f', 当前非标准挂载={",".join(c["other_mountpoints"])}'
+                         if c.get('other_mountpoints') else '')
+            print(f'  {idx}. {c["device"]} ({c["size_gib"]} GiB, fs={c["primary_fstype"]}, status={c["status"]}{other_tag})')
         sel = input(f'请选择目标存储卡 [1-{len(ext)}]（默认 1）: ').strip() or '1'
         card = ext[int(sel) - 1]
         if card['status'] == 'mountable_ext4':

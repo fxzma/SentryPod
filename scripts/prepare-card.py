@@ -210,6 +210,7 @@ def discover_cards(root=Path('/'), source_path=None, data_mount='/mnt/mmc', blki
         mounted_dev = ''
         ext4_dev = ''
         has_tesla_sentry = False
+        other_mountpoints = []
         all_targets = part_entries if part_entries else [{
             'name': name,
             'device': disk_dev,
@@ -223,6 +224,9 @@ def discover_cards(root=Path('/'), source_path=None, data_mount='/mnt/mmc', blki
         }]
 
         for item in all_targets:
+            for m in mounts_by_dev.get(item['device'], []):
+                if m['target'] and m['target'] != data_mount and m['target'] not in other_mountpoints:
+                    other_mountpoints.append(m['target'])
             if item['mountpoint'] == data_mount and item['fstype'] == 'ext4' and item['rw']:
                 mounted_dev = item['device']
                 tsf_dir = root / data_mount.lstrip('/') / 'tesla-sentry'
@@ -274,6 +278,7 @@ def discover_cards(root=Path('/'), source_path=None, data_mount='/mnt/mmc', blki
             'primary_fstype': primary_fs or 'unformatted',
             'mounted_device': mounted_dev,
             'ext4_device': mounted_dev or ext4_dev,
+            'other_mountpoints': other_mountpoints,
             'has_tesla_sentry': has_tesla_sentry,
             'partitions': part_entries,
         })
@@ -408,6 +413,9 @@ def mount_existing_ext4(dev_path, data_mount='/mnt/mmc', root=Path('/'), runner=
     _validate_data_mount(data_mount)
     if not dev_path or not re.fullmatch(r'/dev/[A-Za-z0-9_/-]+', dev_path):
         raise CardError(f'无效的块设备路径：{dev_path}')
+    dev_name = PurePosixPath(dev_path).name
+    if dev_name.startswith(VIRTUAL_PREFIXES):
+        raise CardError(f'不支持将循环镜像或虚拟块设备（{dev_path}）作为数据盘，请选择外置物理 TF 卡分区')
     root = Path(root)
     run_fn = runner or _run_cmd
     mounts = parse_mounts(root)
@@ -434,7 +442,11 @@ def mount_existing_ext4(dev_path, data_mount='/mnt/mmc', root=Path('/'), runner=
 
     target_dir = root / data_mount.lstrip('/')
     target_dir.mkdir(parents=True, exist_ok=True)
-    run_fn([shutil.which('mount') or 'mount', '-t', 'ext4', '-o', 'noatime', dev_path, data_mount], timeout=30)
+    mount_bin = shutil.which('mount') or 'mount'
+    try:
+        run_fn([mount_bin, '-t', 'ext4', '-o', 'noatime', dev_path, data_mount], timeout=30)
+    except CardError:
+        run_fn([mount_bin, '-t', 'ext4', dev_path, data_mount], timeout=30)
     usage = shutil.disk_usage(target_dir)
     return {
         'device': dev_path,

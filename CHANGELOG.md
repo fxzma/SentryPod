@@ -6,6 +6,21 @@
 
 ---
 
+## [26.0.53] - 2026-11-30
+
+### 变更与加固
+- **强制统一 SentryPod 标准存储与挂载路径，首次部署及覆盖安装自动归位**：
+  - 全设备统一采用标准布局：外置物理 ext4 TF 卡挂载至 **`/mnt/mmc`**（由 `S08tsf-mount` 按 `TSF_CARD_UUID` 开机挂载），数据目录统一位于 **`/mnt/mmc/tesla-sentry/`**（含 `teslacam.img`、`archive/`、`cache/`、`logs/`），不再沿用 `/mnt/mu300-disk`、`teslacam64.img`、`/mnt/mmc/archive` 或 `/opt/mu300` 等历史分散路径；
+  - [scripts/install-f50.py](scripts/install-f50.py)、[scripts/prepare-card.py](scripts/prepare-card.py) 与 [bootstrap-f50.sh](bootstrap-f50.sh) 全面禁止将 `/dev/loop*` 等循环镜像/虚拟块设备作为数据盘，避免重启后因缺少物理分区 UUID 导致 `tsf-mount` 拒绝启动同步与 U 盘导出；
+  - `detect_existing_install()` 自动检测所有非标准路径（`TSF_CARD_MNT`、`TSF_IMG`、`TSF_ARCHIVE`、`TSF_CACHE`、`TSF_LOG_DIR`）与循环镜像挂载并标记为不兼容；
+  - `overwrite_install()` 覆盖安装时自动将原挂载于 `/mnt/mu300-disk` 等非标准路径的物理 ext4 分区统一挂载至 `/mnt/mmc`，通过同分区零拷贝 `os.rename()` 将旧镜像与历史录像无损归位至 `/mnt/mmc/tesla-sentry/teslacam.img` 与 `/mnt/mmc/tesla-sentry/archive`，写入严格标准化的 `/etc/tesla-sentry.conf`（含真实 `TSF_CARD_UUID`），清理失效 `@reboot` 定时任务；并在 `--start` 后执行完整 `tsf-mount start` + U 盘 `lun.0/file` 绑定校验与 `tesla-live` / `tesla-viewer` 运行校验（同时修复覆盖/清除前不再误调 `tsf-mount stop` 卸载数据盘、并完整清理 `configs/*/massstorage` 软链接）；
+  - `clean_existing()` 同步清理旧配置指向 TF 卡上的非标准旧镜像/归档目录，同时严格保护 `/opt/mu300` 固件目录与 TF 卡其它无关文件；
+  - [openwrt/init.d/tsf-mount](openwrt/init.d/tsf-mount) 与 [scripts/prepare-card.py](scripts/prepare-card.py) 增加 `mount -t ext4` 挂载选项回落，防止物理分区已被固件挂载至其他路径时因 `noatime` 选项差异导致二次挂载失败；[scripts/setup-wizard.py](scripts/setup-wizard.py) 在第 2 步清晰标注非标准挂载点并提供一键统一挂载至 `/mnt/mmc`。
+
+> 验收记录：[VERIFY-26.0.53.md](docs/verification/VERIFY-26.0.53.md)
+
+---
+
 ## [26.0.52] - 2026-11-30
 
 ### 新增

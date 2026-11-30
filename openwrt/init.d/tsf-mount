@@ -58,7 +58,7 @@ mount_card() {
     fi
     [ -n "$DEV" ] && [ -b "$DEV" ] || return 1
     [ "$(blkid -o value -s TYPE "$DEV" 2>/dev/null)" = "ext4" ] || return 1
-    mount -t ext4 -o noatime "$DEV" "$MNT" 2>/dev/null || return 1
+    mount -t ext4 -o noatime "$DEV" "$MNT" 2>/dev/null || mount -t ext4 "$DEV" "$MNT" 2>/dev/null || return 1
     tsf_storage_ready || return 1
     logger -t tsf-mount "mounted $DEV -> $MNT"
     return 0

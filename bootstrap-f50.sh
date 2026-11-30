@@ -180,15 +180,57 @@ ensure_packages() {
     fi
 }
 
-# 2. 数据盘挂载检查（仅在显式提供 --card-dev 或 --card-uuid 时挂载已有 ext4 分区，绝不格式化）
+# 2. 数据盘挂载检查（统一挂载至标准路径 /mnt/mmc；拒绝循环镜像；绝不自动格式化）
+is_virtual_block() {
+    case "$1" in
+        /dev/loop*|/dev/ram*|/dev/zram*|/dev/mtd*|/dev/nbd*) return 0 ;;
+        /dev/*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+find_legacy_ext4_mount() {
+    local cand_mnts="" mp dev
+    if [ -f /etc/tesla-sentry.conf ]; then
+        mp=$(awk -F= '/^TSF_CARD_MNT=/{print $2; exit}' /etc/tesla-sentry.conf | tr -d "\"'\r ")
+        [ -n "$mp" ] && [ "$mp" != "$DATA_MOUNT" ] && cand_mnts="$cand_mnts $mp"
+    fi
+    [ "$DATA_MOUNT" != "/mnt/mu300-disk" ] && cand_mnts="$cand_mnts /mnt/mu300-disk"
+    for mp in $cand_mnts; do
+        dev=$(awk -v m="$mp" '$2 == m && $3 == "ext4" && $4 ~ /(^|,)rw(,|$)/ {print $1; exit}' /proc/mounts)
+        if [ -n "$dev" ]; then
+            printf '%s %s\n' "$dev" "$mp"
+            return 0
+        fi
+    done
+    return 1
+}
+
 ensure_data_mount() {
     [ "$MODE" = "upgrade" ] && return 0
-    if awk -v m="$DATA_MOUNT" '$2 == m && $3 == "ext4" { found=1 } END { exit !found }' /proc/mounts; then
-        say "数据盘已以 ext4 挂载在 $DATA_MOUNT"
+    local mnt_src
+    mnt_src=$(awk -v m="$DATA_MOUNT" '$2 == m && $3 == "ext4" { print $1; exit }' /proc/mounts)
+    if [ -n "$mnt_src" ]; then
+        if is_virtual_block "$mnt_src"; then
+            die "数据盘挂载点 $DATA_MOUNT 当前挂载的是循环镜像/虚拟设备（$mnt_src），不符合 SentryPod 标准；请卸载并挂载真实外置 ext4 TF 卡分区"
+        fi
+        say "数据盘已以 ext4 挂载在 $DATA_MOUNT（$mnt_src）"
         return 0
     fi
+    local legacy_pair legacy_dev legacy_mp
+    legacy_pair=$(find_legacy_ext4_mount || true)
     if [ "$MODE" = "check" ]; then
-        say "注意：$DATA_MOUNT 尚未以 ext4 挂载；执行 --apply 前请先挂载，或传入 --card-dev /dev/mmcblk1p1 / --card-uuid <UUID>"
+        if [ -n "$legacy_pair" ]; then
+            legacy_dev=$(printf '%s' "$legacy_pair" | awk '{print $1}')
+            legacy_mp=$(printf '%s' "$legacy_pair" | awk '{print $2}')
+            if is_virtual_block "$legacy_dev"; then
+                say "警告：检测到旧挂载点 $legacy_mp 使用循环镜像/虚拟设备（$legacy_dev），需改用真实外置 ext4 TF 卡并挂载到 $DATA_MOUNT"
+            else
+                say "提示：检测到外置 ext4 分区 $legacy_dev 当前挂载于非标准路径 $legacy_mp；执行 --apply 时将自动统一挂载至标准路径 $DATA_MOUNT"
+            fi
+        else
+            say "注意：$DATA_MOUNT 尚未以 ext4 挂载；执行 --apply 前请先挂载，或传入 --card-dev /dev/mmcblk1p1 / --card-uuid <UUID>"
+        fi
         return 0
     fi
     if [ -n "$FORMAT_CARD" ]; then
@@ -207,15 +249,26 @@ ensure_data_mount() {
     elif [ -n "$CARD_DEV" ]; then
         dev="$CARD_DEV"
         [ -b "$dev" ] || die "指定的数据盘设备不存在：$dev"
+    elif [ -n "$legacy_pair" ]; then
+        legacy_dev=$(printf '%s' "$legacy_pair" | awk '{print $1}')
+        legacy_mp=$(printf '%s' "$legacy_pair" | awk '{print $2}')
+        if is_virtual_block "$legacy_dev"; then
+            die "检测到旧挂载点 $legacy_mp 使用循环镜像/虚拟设备（$legacy_dev），不符合 SentryPod 标准；请改用真实外置 ext4 TF 卡并挂载到 $DATA_MOUNT"
+        fi
+        dev="$legacy_dev"
+        say "检测到外置 ext4 分区 $dev 当前挂载于非标准路径 $legacy_mp，正在统一挂载至标准路径 $DATA_MOUNT..."
     else
-        die "$DATA_MOUNT 尚未以 ext4 挂载。请先确认 TF 卡已格式化为 ext4，再传入 --card-dev /dev/mmcblk1p1（或手工挂载后重试）。"
+        die "$DATA_MOUNT 尚未以 ext4 挂载。请先确认 TF 卡已格式化为 ext4，再传入 --card-dev /dev/mmcblk1p1（或使用 --wizard 图形向导初始化）。"
+    fi
+    if is_virtual_block "$dev"; then
+        die "不支持将循环镜像或虚拟设备（$dev）作为数据盘，请选择外置物理 ext4 TF 卡分区"
     fi
     local fstype
     fstype=$(blkid -o value -s TYPE "$dev" 2>/dev/null || true)
     [ "$fstype" = "ext4" ] || die "分区 $dev 文件系统为 '${fstype:-未知}'，不是 ext4；本脚本不会自动格式化物理存储卡"
     mkdir -p "$DATA_MOUNT"
-    mount -t ext4 -o noatime "$dev" "$DATA_MOUNT"
-    say "已挂载 $dev -> $DATA_MOUNT (ext4, noatime)"
+    mount -t ext4 -o noatime "$dev" "$DATA_MOUNT" || mount -t ext4 "$dev" "$DATA_MOUNT"
+    say "已挂载 $dev -> $DATA_MOUNT (ext4)"
 }
 
 # 3. 确保 FFmpeg / FFprobe 达标
@@ -339,7 +392,7 @@ prompt_existing_if_needed() {
     fi
     "$py" -c 'import json,sys; d=json.loads(sys.argv[1]); [print("  - " + x) for x in d.get("issues",[])]; print("  已有路径：" + "、".join(d.get("paths",[])))' "$info"
     echo "请选择处理方式："
-    echo "  1) 覆盖安装（更新程序与服务脚本，自动备份并迁移旧配置，保留现有录像与 U 盘）"
+    echo "  1) 覆盖安装（更新程序与服务脚本，自动将旧路径归位至 $DATA_MOUNT/tesla-sentry/ 并迁移配置，保留历史录像与 U 盘）"
     echo "  2) 清除旧安装并全新重装（删除 /opt/tesla-sentry、/etc/tesla-sentry.conf 及 $DATA_MOUNT/tesla-sentry 录像）"
     echo "  3) 取消退出"
     printf '请输入选项 [1/2/3]: '

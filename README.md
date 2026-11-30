@@ -11,7 +11,7 @@
 
 面向中兴 F50（ARM64 / OpenWrt）的特斯拉行车记录仪与哨兵模式一体化套件：将设备模拟为车机虚拟 exFAT U 盘，在不卸载、不打断录制的条件下实时直读与归档多路录像，并提供跨端 Web 多路播放器、SEI 行车遥测仪表、带水印视频导出以及微信 / Bark / 飞书实时告警。
 
-> 当前版本：`v26.0.52` · 完整变更见 [CHANGELOG.md](CHANGELOG.md) · 详细部署与运维见 [安装与运维指南](docs/INSTALL-F50.md)
+> 当前版本：`v26.0.53` · 完整变更见 [CHANGELOG.md](CHANGELOG.md) · 详细部署与运维见 [安装与运维指南](docs/INSTALL-F50.md)
 
 ---
 

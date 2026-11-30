@@ -110,11 +110,33 @@ def _parse_major_version(ver):
     return int(m.group(1)) if m else None
 
 
+def _is_virtual_block_source(dev):
+    """Reject loop/ram/zram/non-/dev mounts as SentryPod data disks."""
+    if not dev or not str(dev).startswith('/dev/'):
+        return True
+    name = PurePosixPath(str(dev)).name
+    return bool(re.match(r'^(?:loop|ram|zram|mtd|nbd)\d*', name))
+
+
+def _dir_has_recordings(arc_dir):
+    if not arc_dir or not arc_dir.is_dir():
+        return False
+    return any(
+        (arc_dir / cat).is_dir() and any((arc_dir / cat).iterdir())
+        for cat in ('SentryClips', 'SavedClips', 'DriveClips')
+    )
+
+
 def detect_existing_install(root=Path('/'), data_mount='/mnt/mmc'):
     """Inspect target root for existing SentryPod or legacy/incompatible installations."""
     root = Path(root)
     p = lambda absolute: root / absolute.lstrip('/')
-    data_home = data_mount.rstrip('/') + '/tesla-sentry'
+    expected_mnt = data_mount.rstrip('/') or '/mnt/mmc'
+    data_home = expected_mnt + '/tesla-sentry'
+    expected_img = data_home + '/teslacam.img'
+    expected_arc = data_home + '/archive'
+    expected_cache = data_home + '/cache'
+    expected_logs = data_home + '/logs'
 
     app_dir = p(APP)
     conf_file = p(CONF)
@@ -133,10 +155,10 @@ def detect_existing_install(root=Path('/'), data_mount='/mnt/mmc'):
     has_conf = conf_file.is_file()
     has_marker = marker_file.is_file()
     has_data = data_dir.is_dir()
-    has_recordings = any(
-        (data_dir / 'archive' / cat).is_dir() and any((data_dir / 'archive' / cat).iterdir())
-        for cat in ('SentryClips', 'SavedClips', 'DriveClips')
-    ) if (data_dir / 'archive').is_dir() else False
+    kv = _parse_kv_file(conf_file) if has_conf else {}
+    has_recordings = _dir_has_recordings(data_dir / 'archive')
+    if not has_recordings and kv.get('TSF_ARCHIVE', '').startswith('/'):
+        has_recordings = _dir_has_recordings(p(kv['TSF_ARCHIVE']))
 
     if not found_paths:
         return {
@@ -176,19 +198,37 @@ def detect_existing_install(root=Path('/'), data_mount='/mnt/mmc'):
             issues.append('缺少 SentryPod 服务脚本（' + '、'.join(missing_inits) + '）')
 
     if has_conf:
-        kv = _parse_kv_file(conf_file)
         conf_issues = []
         if not kv.get('TSF_CARD_UUID'):
             conf_issues.append('缺少 TSF_CARD_UUID')
-        if kv.get('TSF_CACHE', '').startswith('/opt/mu300'):
-            conf_issues.append('TSF_CACHE 仍指向旧路径 /opt/mu300')
+        if kv.get('TSF_CARD_MNT', '').rstrip('/') != expected_mnt:
+            conf_issues.append(f'TSF_CARD_MNT={kv.get("TSF_CARD_MNT") or "未设置"}（标准应为 {expected_mnt}）')
+        if kv.get('TSF_IMG', '') != expected_img:
+            conf_issues.append(f'TSF_IMG={kv.get("TSF_IMG") or "未设置"}（标准应为 {expected_img}）')
+        if kv.get('TSF_ARCHIVE', '').rstrip('/') != expected_arc:
+            conf_issues.append(f'TSF_ARCHIVE={kv.get("TSF_ARCHIVE") or "未设置"}（标准应为 {expected_arc}）')
+        if kv.get('TSF_CACHE', '').rstrip('/') != expected_cache:
+            conf_issues.append(f'TSF_CACHE={kv.get("TSF_CACHE") or "未设置"}（标准应为 {expected_cache}）')
+        if kv.get('TSF_LOG_DIR') and kv.get('TSF_LOG_DIR', '').rstrip('/') != expected_logs:
+            conf_issues.append(f'TSF_LOG_DIR={kv.get("TSF_LOG_DIR")}（标准应为 {expected_logs}）')
         for k in ('TSF_ARCHIVE_TOTAL_GB', 'TSF_DRIVE_MAX_GB'):
             if kv.get(k) == '0':
                 conf_issues.append(f'{k}=0')
         if conf_issues:
-            issues.append('/etc/tesla-sentry.conf 为旧版格式（' + '、'.join(conf_issues) + '）')
+            issues.append('/etc/tesla-sentry.conf 为旧版或非标准路径格式（' + '、'.join(conf_issues) + '）')
     elif has_app:
         issues.append('缺少 /etc/tesla-sentry.conf 主配置文件')
+
+    mounts_file = p('/proc/mounts')
+    if mounts_file.is_file():
+        check_mnts = {expected_mnt}
+        if kv.get('TSF_CARD_MNT'):
+            check_mnts.add(kv['TSF_CARD_MNT'].rstrip('/'))
+        for line in mounts_file.read_text(encoding='utf-8', errors='ignore').splitlines():
+            parts = line.split()
+            if len(parts) >= 4 and parts[1].rstrip('/') in check_mnts and _is_virtual_block_source(parts[0]):
+                issues.append(f'数据盘挂载点 {parts[1]} 使用了循环镜像/虚拟设备（{parts[0]}），需改用外置物理 ext4 TF 卡')
+                break
 
     if storage_file.is_file():
         legacy_storage = storage_allocation.inspect_legacy_file(storage_file)
@@ -439,11 +479,15 @@ class Installer:
     def _stop_existing_services(self, disable=False):
         if self.root != Path('/'):
             return
-        for svc in ('tesla-viewer', 'tesla-live', 'tesla-gadget', 'tsf-mount'):
+        # Stop runtime services only; NEVER call `tsf-mount stop` which would unmount /mnt/mmc mid-install.
+        for svc in ('tesla-viewer', 'tesla-live', 'tesla-gadget'):
             init_script = self.path('/etc/init.d/' + svc)
             if init_script.is_file():
                 subprocess.run([str(init_script), 'stop'], capture_output=True, timeout=20, check=False)
-                if disable:
+        if disable:
+            for svc in ('tesla-viewer', 'tesla-live', 'tesla-gadget', 'tsf-mount'):
+                init_script = self.path('/etc/init.d/' + svc)
+                if init_script.is_file():
                     subprocess.run([str(init_script), 'disable'], capture_output=True, timeout=10, check=False)
 
     def _detach_legacy_usb_gadget(self):
@@ -465,16 +509,33 @@ class Installer:
                         udc_file.write_text('\n', encoding='utf-8')
                 except OSError:
                     pass
-            for link in gadget.glob('configs/*/mass_storage*'):
-                try:
-                    link.unlink()
-                except OSError:
-                    pass
+            for cfg_dir in gadget.glob('configs/*'):
+                if not cfg_dir.is_dir():
+                    continue
+                for item in list(cfg_dir.iterdir()):
+                    name_low = item.name.lower()
+                    is_ms = name_low.startswith(('mass_storage', 'massstorage'))
+                    if not is_ms and item.is_symlink():
+                        try:
+                            is_ms = os.readlink(item).split('/')[-1].startswith('mass_storage')
+                        except OSError:
+                            is_ms = False
+                    if is_ms:
+                        try:
+                            item.unlink()
+                        except OSError:
+                            pass
             for fn in funcs:
                 try:
                     if fn.is_symlink() or fn.is_file():
                         fn.unlink()
                     elif fn.is_dir():
+                        lun = fn / 'lun.0/file'
+                        if self.root == Path('/') and lun.is_file():
+                            try:
+                                lun.write_text('\n', encoding='utf-8')
+                            except OSError:
+                                pass
                         shutil.rmtree(fn, ignore_errors=True)
                 except OSError:
                     pass
@@ -483,6 +544,61 @@ class Installer:
                     udc_file.write_text(prev_udc + '\n', encoding='utf-8')
                 except OSError:
                     pass
+
+    def _resolve_on_canonical_mount(self, old_abs, same_card_legacy_mnts):
+        """Resolve a legacy path onto the canonical mountpoint so os.rename stays same-vfsmount (zero-copy)."""
+        if not old_abs or not str(old_abs).startswith('/'):
+            return None
+        norm = str(PurePosixPath(str(old_abs)))
+        canonical_mnt = self.args.data_mount.rstrip('/')
+        if norm.startswith(canonical_mnt + '/'):
+            cand = self.path(norm)
+            return cand if cand.exists() else None
+        for lmnt in same_card_legacy_mnts:
+            lm = lmnt.rstrip('/')
+            if lm and norm.startswith(lm + '/'):
+                rel = norm[len(lm) + 1:]
+                # On real Linux, mounting the same block device on canonical_mnt exposes the identical tree there.
+                mapped = self.path(canonical_mnt + '/' + rel)
+                if mapped.exists():
+                    return mapped
+                # In isolated TemporaryDirectory unit tests where `mount` is mocked, fall back to the fixture path.
+                if self.root != Path('/'):
+                    legacy_p = self.path(norm)
+                    if legacy_p.exists():
+                        return legacy_p
+        return None
+
+    @staticmethod
+    def _merge_dir_noclobber(src_dir, dst_dir):
+        """Move files/subdirs from src_dir into dst_dir via zero-copy os.rename without overwriting existing files."""
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        for item in list(src_dir.iterdir()):
+            target = dst_dir / item.name
+            if not target.exists():
+                os.rename(item, target)
+            elif item.is_dir() and target.is_dir():
+                Installer._merge_dir_noclobber(item, target)
+        try:
+            if not any(src_dir.iterdir()):
+                src_dir.rmdir()
+        except OSError:
+            pass
+
+    def _is_safe_card_legacy_subpath(self, abs_path, allowed_mounts):
+        """Return True only for a SentryPod child path strictly inside a card mount under /mnt/ (never /opt/mu300)."""
+        if not abs_path or not str(abs_path).startswith('/'):
+            return False
+        pp = PurePosixPath(str(abs_path))
+        if '..' in pp.parts or len(pp.parts) < 4:
+            return False
+        norm = str(pp)
+        for mnt in allowed_mounts:
+            m = str(mnt or '').rstrip('/')
+            if m and (m == self.args.data_mount.rstrip('/') or m.startswith('/mnt/')):
+                if norm.startswith(m + '/') and norm != m:
+                    return True
+        return False
 
     def clean_existing(self):
         """Completely remove existing/legacy installation before fresh apply (requires --confirm-clean)."""
@@ -494,11 +610,21 @@ class Installer:
         if os.geteuid() != 0:
             raise InstallError('请用 root 执行')
 
+        old_kv = _parse_kv_file(self.path(CONF))
         self._stop_existing_services(disable=True)
         self._detach_legacy_usb_gadget()
 
         removed = []
-        for target_abs in (APP, CONF, self.data_home):
+        allowed_mnts = {self.args.data_mount.rstrip('/')}
+        if old_kv.get('TSF_CARD_MNT', '').startswith('/mnt/'):
+            allowed_mnts.add(old_kv['TSF_CARD_MNT'].rstrip('/'))
+        extra_legacy = []
+        for k in ('TSF_IMG', 'TSF_ARCHIVE', 'TSF_CACHE', 'TSF_LOG_DIR', 'TSF_LIVE_STATE'):
+            val = old_kv.get(k, '')
+            if val and val != self.data_home and not val.startswith(self.data_home + '/') and self._is_safe_card_legacy_subpath(val, allowed_mnts):
+                extra_legacy.append(val)
+
+        for target_abs in (APP, CONF, self.data_home, *extra_legacy):
             target = self.path(target_abs)
             if os.path.lexists(target):
                 if target.is_symlink() or target.is_file():
@@ -532,7 +658,7 @@ class Installer:
         return removed
 
     def overwrite_install(self):
-        """Overwrite legacy/incompatible installation in-place while preserving recordings, U-disk, credentials, and backups."""
+        """Overwrite legacy/incompatible installation, enforcing canonical /mnt/mmc/tesla-sentry/ layout without losing recordings."""
         self.validate_options()
         if platform.system() != 'Linux' or platform.machine() not in ('aarch64', 'arm64'):
             raise InstallError('安装目标须为 ARM64 Linux F50；本机测试请运行 tests/test_install_f50.py')
@@ -552,30 +678,62 @@ class Installer:
             if dest.endswith('.py'):
                 compile(src.read_text(encoding='utf-8'), str(src), 'exec')
 
-        mounts = [line.split() for line in self.path('/proc/mounts').read_text().splitlines()]
+        mounts = [line.split() for line in self.path('/proc/mounts').read_text().splitlines() if len(line.split()) >= 4]
         conf_path = self.path(CONF)
         old_kv = _parse_kv_file(conf_path)
-        # Preserve legacy custom data mountpoint (e.g. /mnt/mu300-disk) when default /mnt/mmc is not mounted
-        mounted = next((row for row in mounts if row[1] == self.args.data_mount), None)
-        if not mounted:
+        canonical_mnt = self.args.data_mount.rstrip('/') or '/mnt/mmc'
+        mounted = next((row for row in mounts if row[1].rstrip('/') == canonical_mnt), None)
+        same_card_legacy_mnts = []
+
+        if mounted:
+            if mounted[2] != 'ext4' or 'rw' not in mounted[3].split(','):
+                raise InstallError('数据盘须预先以 ext4 读写挂载到 ' + canonical_mnt)
+            if _is_virtual_block_source(mounted[0]):
+                raise InstallError('数据盘不支持循环镜像或虚拟块设备（%s），请卸载并改用外置物理 ext4 TF 卡挂载到 %s' % (mounted[0], canonical_mnt))
+            if self.path(canonical_mnt).is_symlink():
+                raise InstallError('数据盘挂载路径不能是符号链接')
+            same_card_legacy_mnts = [row[1].rstrip('/') for row in mounts if row[0] == mounted[0] and row[1].rstrip('/') != canonical_mnt]
+        else:
+            # Find if the physical external TF card is currently mounted at a legacy mountpoint (e.g. /mnt/mu300-disk)
             candidates = []
             if old_kv.get('TSF_CARD_MNT'):
-                candidates.append(old_kv['TSF_CARD_MNT'])
+                candidates.append(old_kv['TSF_CARD_MNT'].rstrip('/'))
             for k in ('TSF_IMG', 'TSF_ARCHIVE'):
                 v = old_kv.get(k, '')
                 if v.startswith('/'):
                     for row in sorted(mounts, key=lambda r: len(r[1]), reverse=True):
-                        if row[1] != '/' and row[2] == 'ext4' and 'rw' in row[3].split(',') and (v == row[1] or v.startswith(row[1].rstrip('/') + '/')):
-                            candidates.append(row[1])
+                        mp = row[1].rstrip('/')
+                        if mp and mp != '/' and (v == mp or v.startswith(mp + '/')):
+                            candidates.append(mp)
                             break
-            for cand in candidates:
-                row = next((r for r in mounts if r[1] == cand and r[2] == 'ext4' and 'rw' in r[3].split(',')), None)
-                if row:
-                    self.args.data_mount = cand
-                    mounted = row
+            if canonical_mnt != '/mnt/mu300-disk':
+                candidates.append('/mnt/mu300-disk')
+            seen_cands = []
+            for c in candidates:
+                if c and c != canonical_mnt and c not in seen_cands:
+                    seen_cands.append(c)
+            for cand in seen_cands:
+                row = next((r for r in mounts if r[1].rstrip('/') == cand), None)
+                if not row:
+                    continue
+                if _is_virtual_block_source(row[0]):
+                    raise InstallError(
+                        '检测到旧挂载点 %s 使用循环镜像或虚拟设备（%s），不符合 SentryPod 物理 TF 卡标准；'
+                        '请插入并挂载外置 ext4 TF 卡到 %s 后再执行覆盖或清除重装' % (cand, row[0], canonical_mnt)
+                    )
+                if row[2] == 'ext4' and 'rw' in row[3].split(','):
+                    self.path(canonical_mnt).mkdir(parents=True, exist_ok=True)
+                    mount_bin = self.tool('mount')
+                    try:
+                        run([mount_bin, '-t', 'ext4', '-o', 'noatime', row[0], canonical_mnt], timeout=30)
+                    except InstallError:
+                        run([mount_bin, '-t', 'ext4', row[0], canonical_mnt], timeout=30)
+                    mounted = [row[0], canonical_mnt, 'ext4', 'rw,noatime']
+                    same_card_legacy_mnts.append(cand)
+                    print('已将原数据分区 %s（曾挂载于 %s）统一挂载至标准路径 %s' % (row[0], cand, canonical_mnt))
                     break
         if not mounted or mounted[2] != 'ext4' or 'rw' not in mounted[3].split(','):
-            raise InstallError('数据盘须预先以 ext4 读写挂载到 ' + self.args.data_mount)
+            raise InstallError('数据盘须预先以 ext4 读写挂载到 ' + canonical_mnt)
         uuid = run([self.tool('blkid'), '-o', 'value', '-s', 'UUID', mounted[0]]).strip()
         if not re.fullmatch(r'[A-Za-z0-9-]+', uuid):
             raise InstallError('无法读取数据盘 UUID')
@@ -613,14 +771,64 @@ class Installer:
             raise InstallError('另一安装或升级任务正在执行，或上次中断留下 /tmp/tsf-install.lock') from exc
         stamp = time.strftime('%Y%m%d-%H%M%S')
         backups = []
+        migrated_paths = []
         try:
             self._stop_existing_services(disable=False)
+            # Detach any leftover USB mass_storage binding so old image files have no open kernel handle before rename
+            self._detach_legacy_usb_gadget()
+
             app_dir = self.path(APP)
             app_dir.mkdir(parents=True, exist_ok=True)
             os.chmod(app_dir, 0o755)
             data_dir = self.path(self.data_home)
             for sub in ('archive', 'cache', 'logs'):
                 (data_dir / sub).mkdir(parents=True, exist_ok=True)
+
+            # Standardize legacy TSF_IMG / TSF_ARCHIVE / TSF_LIVE_STATE into canonical /mnt/mmc/tesla-sentry/ (zero-copy rename)
+            canonical_img = self.data_home + '/teslacam.img'
+            canonical_arc = self.data_home + '/archive'
+            canonical_state = self.data_home + '/live-state.json'
+            image = self.path(canonical_img)
+            archive_dir = self.path(canonical_arc)
+
+            old_img = old_kv.get('TSF_IMG', '')
+            if old_img and old_img != canonical_img:
+                old_img_path = self._resolve_on_canonical_mount(old_img, same_card_legacy_mnts)
+                if old_img_path and old_img_path != image and old_img_path.is_file() and old_img_path.stat().st_size > 0:
+                    if not image.is_file() or image.stat().st_size == 0:
+                        if image.exists():
+                            image.unlink()
+                        os.rename(old_img_path, image)
+                        migrated_paths.append(f'{old_img} -> {canonical_img}')
+                        print('已将旧虚拟 U 盘镜像归位：%s -> %s（零拷贝）' % (old_img, canonical_img))
+                    else:
+                        print('提示：标准路径镜像 %s 已存在，保留原文件 %s 未删除' % (canonical_img, old_img))
+                elif old_img_path is None:
+                    print('提示：旧配置 TSF_IMG=%s 不在当前外置 TF 卡上，将统一启用标准路径 %s' % (old_img, canonical_img))
+
+            old_arc = old_kv.get('TSF_ARCHIVE', '').rstrip('/')
+            if old_arc and old_arc != canonical_arc:
+                old_arc_path = self._resolve_on_canonical_mount(old_arc, same_card_legacy_mnts)
+                mnt_root_path = self.path(canonical_mnt)
+                if (old_arc_path and old_arc_path != archive_dir and old_arc_path != mnt_root_path and
+                        old_arc_path.is_dir() and not str(archive_dir).startswith(str(old_arc_path) + os.sep)):
+                    if not any(archive_dir.iterdir()):
+                        archive_dir.rmdir()
+                        os.rename(old_arc_path, archive_dir)
+                    else:
+                        self._merge_dir_noclobber(old_arc_path, archive_dir)
+                    migrated_paths.append(f'{old_arc} -> {canonical_arc}')
+                    print('已将旧录像归档目录归位：%s -> %s（零拷贝，全部录像完整保留）' % (old_arc, canonical_arc))
+                elif old_arc_path is None:
+                    print('提示：旧配置 TSF_ARCHIVE=%s 不在当前外置 TF 卡上，将统一启用标准路径 %s' % (old_arc, canonical_arc))
+
+            old_state = old_kv.get('TSF_LIVE_STATE', '')
+            if old_state and old_state != canonical_state:
+                old_state_path = self._resolve_on_canonical_mount(old_state, same_card_legacy_mnts)
+                state_target = self.path(canonical_state)
+                if old_state_path and old_state_path != state_target and old_state_path.is_file() and not state_target.exists():
+                    os.rename(old_state_path, state_target)
+                    migrated_paths.append(f'{old_state} -> {canonical_state}')
 
             if self.runtime:
                 for name, info in runtime_files.items():
@@ -655,23 +863,6 @@ class Installer:
             if not settings_file.is_file():
                 write(settings_file, '{"auto_update": false}\n', 0o600)
 
-            # Preserve legacy custom TSF_IMG / TSF_ARCHIVE on the mounted data card (e.g. /mnt/mu300-disk/teslacam64.img)
-            mnt_prefix = self.args.data_mount.rstrip('/') + '/'
-            old_img = old_kv.get('TSF_IMG', '')
-            if old_img.startswith(mnt_prefix) and self.path(old_img).is_file() and self.path(old_img).stat().st_size > 0:
-                img_abs = old_img
-            else:
-                img_abs = self.data_home + '/teslacam.img'
-            old_arc = old_kv.get('TSF_ARCHIVE', '')
-            if old_arc.startswith(mnt_prefix) and self.path(old_arc).is_dir():
-                arc_abs = old_arc
-            else:
-                arc_abs = self.data_home + '/archive'
-
-            image = self.path(img_abs)
-            image.parent.mkdir(parents=True, exist_ok=True)
-            archive_dir = self.path(arc_abs)
-            archive_dir.mkdir(parents=True, exist_ok=True)
             if not image.is_file() or image.stat().st_size == 0:
                 run([self.python(), '-B', str(self.source / 'scripts/mkexfat.py'),
                      str(image), str(self.args.size_gb)])
@@ -679,8 +870,12 @@ class Installer:
                     header = stream.read(11)
                 if header[3:11] != b'EXFAT   ':
                     raise InstallError('新镜像校验失败')
+            else:
+                img_bytes = image.stat().st_size
+                if img_bytes >= GIB and img_bytes % GIB == 0 and 1 <= (img_bytes // GIB) <= 128:
+                    self.args.size_gb = img_bytes // GIB
 
-            # Backup & regenerate clean /etc/tesla-sentry.conf (preserving existing port, image, and archive paths)
+            # Backup & regenerate strictly canonical /etc/tesla-sentry.conf (preserving existing port)
             if conf_path.is_file():
                 bak = conf_path.with_name(f'tesla-sentry.conf.bak.overwrite-{stamp}')
                 shutil.copy2(conf_path, bak)
@@ -688,7 +883,7 @@ class Installer:
                 if old_kv.get('TSF_PORT', '').isdigit() and self.args.port == 8080:
                     self.args.port = int(old_kv['TSF_PORT'])
             tmp_conf = conf_path.with_name('.tesla-sentry.conf.new-' + secrets.token_hex(4))
-            write(tmp_conf, self.configuration(overrides={'TSF_IMG': img_abs, 'TSF_ARCHIVE': arc_abs}), 0o644)
+            write(tmp_conf, self.configuration(), 0o644)
             tmp_conf.replace(conf_path)
 
             # Backup & migrate incompatible legacy storage.json (e.g. archive_gib=0 / drive_gib=0)
@@ -701,7 +896,7 @@ class Installer:
                 try:
                     disk = storage_allocation.snapshot(image, archive_dir, data_dir / 'cache')
                 except (OSError, ValueError, AttributeError):
-                    usage = shutil.disk_usage(self.path(self.args.data_mount))
+                    usage = shutil.disk_usage(self.path(canonical_mnt))
                     disk = dict(budget_bytes=usage.free + image.stat().st_size,
                                 usb_bytes=image.stat().st_size,
                                 archive_bytes=0, drive_bytes=0, cache_gib=storage_allocation.CACHE_GIB)
@@ -735,10 +930,20 @@ class Installer:
             write(tmp_marker, json.dumps({'files': self.source_hashes(),
                                           'options': self.options_record()}, indent=2) + '\n', 0o644)
             tmp_marker.replace(marker)
+
+            # Best-effort cleanup of duplicate legacy mountpoint (non-fatal if shell cwd is inside it)
+            if self.root == Path('/') and same_card_legacy_mnts:
+                umount_bin = self.tool('umount')
+                if umount_bin:
+                    for lmnt in same_card_legacy_mnts:
+                        if lmnt.startswith('/mnt/') and lmnt != canonical_mnt:
+                            subprocess.run([umount_bin, lmnt], capture_output=True, timeout=10, check=False)
         finally:
             if lock.exists():
                 lock.rmdir()
-        print('覆盖安装完成（已保留现有录像、车机 U 盘镜像与登录凭据；备份文件：%d 个）。' % len(backups))
+        extra_note = ('；路径归位：%d 项' % len(migrated_paths)) if migrated_paths else ''
+        print('覆盖安装完成（已统一至标准路径 %s，保留现有录像、车机 U 盘镜像与登录凭据；备份文件：%d 个%s）。' %
+              (self.data_home, len(backups), extra_note))
         return True
 
     def preflight(self, install_media=False):
@@ -764,10 +969,13 @@ class Installer:
                 raise InstallError('安装包缺少：' + str(src))
             if dest.endswith('.py'):
                 compile(src.read_text(encoding='utf-8'), str(src), 'exec')
-        mounts = [line.split() for line in self.path('/proc/mounts').read_text().splitlines()]
+        mounts = [line.split() for line in self.path('/proc/mounts').read_text().splitlines() if len(line.split()) >= 4]
         mounted = next((row for row in mounts if row[1] == self.args.data_mount), None)
         if not mounted or mounted[2] != 'ext4' or 'rw' not in mounted[3].split(','):
             raise InstallError('数据盘须预先以 ext4 读写挂载到 ' + self.args.data_mount)
+        if _is_virtual_block_source(mounted[0]):
+            raise InstallError('数据盘不支持循环镜像或虚拟块设备（%s），请卸载并改用外置物理 ext4 TF 卡挂载到 %s' %
+                               (mounted[0], self.args.data_mount))
         if self.path(self.args.data_mount).is_symlink():
             raise InstallError('数据盘挂载路径不能是符号链接')
         uuid = run([self.tool('blkid'), '-o', 'value', '-s', 'UUID', mounted[0]]).strip()
@@ -1067,7 +1275,7 @@ def main(argv=None):
             if installer.args.existing == 'overwrite':
                 installed = installer.overwrite_install()
                 if installed and installer.args.start:
-                    installer.restart_upgraded()
+                    installer.start()
             elif installer.args.existing == 'clean':
                 installer.clean_existing()
                 installed = installer.install()

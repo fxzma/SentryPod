@@ -147,6 +147,22 @@ class PrepareCardGuardrailsTest(unittest.TestCase):
         tiny = self.mod.recommend_allocation(12 * GIB, 12 * GIB)
         self.assertFalse(tiny['compatible'])
 
+    def test_nonstandard_ext4_mountpoint_is_reported_and_loop_device_rejected(self):
+        self._add_disk('mmcblk1', 128, dev_type='SD', removable=1, model='SC128', parts=(128,))
+        (self.root / 'proc/mounts').write_text('/dev/mmcblk1p1 /mnt/mu300-disk ext4 rw,noatime 0 0\n', encoding='utf-8')
+
+        def fake_blkid(cmd):
+            tag = cmd[cmd.index('-s') + 1]
+            return types.SimpleNamespace(returncode=0, stdout={'TYPE': 'ext4', 'UUID': 'card-uuid-99'}.get(tag, ''))
+
+        cards = self.mod.discover_cards(root=self.root, data_mount='/mnt/mmc', blkid_runner=fake_blkid)
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]['status'], 'mountable_ext4')
+        self.assertEqual(cards[0]['other_mountpoints'], ['/mnt/mu300-disk'])
+
+        with self.assertRaisesRegex(self.mod.CardError, '循环镜像'):
+            self.mod.mount_existing_ext4('/dev/loop0', data_mount='/mnt/mmc', root=self.root, runner=lambda *a, **k: '')
+
 
 class InstallerPasswordFileTest(unittest.TestCase):
     def test_password_file_validation_and_write(self):

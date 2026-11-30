@@ -162,7 +162,22 @@ sh scripts/setup-remote-access.sh --env /root/device.env --apply
 
 ---
 
-## 5. 数据盘准备与存储容量规划
+## 5. 标准目录结构、数据盘准备与存储容量规划
+
+### 统一标准目录（全设备一致）
+
+为避免不同固件或历史脚本产生分散路径（如 `/mnt/mu300-disk`、`teslacam64.img`、`/mnt/mmc/archive` 或 `/dev/loop*` 循环镜像盘），SentryPod 在首次部署与覆盖安装阶段均强制统一为以下标准布局：
+
+| 项目 | 标准路径 / 要求 | 说明 |
+| --- | --- | --- |
+| 外置 TF 卡挂载点 | `/mnt/mmc` | 须为物理外置 `ext4` 分区（拒绝 `/dev/loop*`），由 `/etc/rc.d/S08tsf-mount` 按 `TSF_CARD_UUID` 开机挂载 |
+| 数据根目录 | `/mnt/mmc/tesla-sentry` | 与 TF 卡其它用户文件完全隔离 |
+| 车机虚拟 U 盘镜像 | `/mnt/mmc/tesla-sentry/teslacam.img` | 供车机循环录制的稀疏 exFAT 镜像 |
+| 录像归档目录 | `/mnt/mmc/tesla-sentry/archive` | 哨兵、手动保存、行车记录及锁车音效归档 |
+| 缓存与日志目录 | `/mnt/mmc/tesla-sentry/cache`、`logs` | 缩略图/转码缓存与服务日志（绝不写入 `/opt/mu300`） |
+| 程序与主配置 | `/opt/tesla-sentry`、`/etc/tesla-sentry.conf` | 主配置由安装器统一生成并写入真实 `TSF_CARD_UUID` |
+
+> 若旧设备原将外置 TF 卡挂载在 `/mnt/mu300-disk` 或将镜像命名为 `teslacam64.img`，选择 **覆盖安装** 时安装器会自动将其统一挂载到 `/mnt/mmc` 并以同分区零拷贝方式归位至 `/mnt/mmc/tesla-sentry/`（完整保留全部历史录像与 U 盘数据）。
 
 ### 挂载 ext4 数据盘
 

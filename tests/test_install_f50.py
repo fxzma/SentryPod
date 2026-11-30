@@ -375,20 +375,20 @@ class InstallTest(unittest.TestCase):
         self.assertIn('/usr/bin/backup', self.installer.path('/etc/crontabs/root').read_text(encoding='utf-8'))
         self.assertEqual(self.module.detect_existing_install(self.root, '/mnt/mmc')['status'], 'compatible')
 
-    def test_overwrite_preserves_legacy_mu300_disk_paths_and_cleans_reboot_cron(self):
+    def test_overwrite_standardizes_legacy_mu300_disk_to_canonical_paths_and_cleans_reboot_cron(self):
         self.prepare_device()
-        # Simulate another F50 mounted on /mnt/mu300-disk with teslacam64.img and @reboot cron
+        # Simulate another F50 with physical TF card mounted on /mnt/mu300-disk, teslacam64.img, and @reboot cron
         self.installer.path('/proc/mounts').write_text('/dev/mmcblk1p1 /mnt/mu300-disk ext4 rw,noatime 0 0\n', encoding='utf-8')
         mu_disk = self.installer.path('/mnt/mu300-disk')
         (mu_disk / 'tesla-archive/SentryClips/2026-11-29_10-00-00').mkdir(parents=True, exist_ok=True)
-        (mu_disk / 'tesla-archive/SentryClips/2026-11-29_10-00-00/event.json').write_text('{}', encoding='utf-8')
+        (mu_disk / 'tesla-archive/SentryClips/2026-11-29_10-00-00/event.json').write_text('{"city":"demo"}', encoding='utf-8')
         (mu_disk / 'teslacam64.img').write_bytes(b'\x00' * 3 + b'EXFAT   ' + b'\x00' * 64)
         app = self.installer.path(self.module.APP)
         app.mkdir(parents=True, exist_ok=True)
         (app / 'sentry-viewer.py').write_text('VERSION = "2.8.40"\n', encoding='utf-8')
         (app / 'storage.json').write_text('{"archive_gib": 0, "drive_gib": 0, "free_min_gib": 4, "free_target_gib": 20}\n', encoding='utf-8')
         self.installer.path(self.module.CONF).write_text(
-            'TSF_DIR=/opt/tesla-sentry\nTSF_IMG=/mnt/mu300-disk/teslacam64.img\n'
+            'TSF_DIR=/opt/tesla-sentry\nTSF_CARD_MNT=/mnt/mu300-disk\nTSF_IMG=/mnt/mu300-disk/teslacam64.img\n'
             'TSF_ARCHIVE=/mnt/mu300-disk/tesla-archive\nTSF_CACHE=/opt/mu300\n',
             encoding='utf-8',
         )
@@ -397,21 +397,96 @@ class InstallTest(unittest.TestCase):
             '*/2 * * * * /opt/tesla-sentry/usb-selfheal.sh\n',
             encoding='utf-8',
         )
+        # Detection must flag non-standard mountpoint, image, archive, and cache paths
+        before = self.module.detect_existing_install(self.root, '/mnt/mmc')
+        self.assertEqual(before['status'], 'incompatible')
+        self.assertTrue(before['has_recordings'])
+        joined_issues = '\n'.join(before['issues'])
+        for token in ('TSF_CARD_MNT', 'TSF_IMG', 'TSF_ARCHIVE', 'TSF_CACHE', 'TSF_CARD_UUID'):
+            self.assertIn(token, joined_issues)
+
         self.args.apply = True
         self.args.existing = 'overwrite'
         self.args.allow_system_ffmpeg = True
         with patch.object(self.installer, 'python', return_value=self.module.sys.executable):
             self.assertTrue(self.installer.overwrite_install())
+
+        # Must have mounted /dev/mmcblk1p1 onto canonical /mnt/mmc
+        self.assertTrue(any('mount' in str(c[0]) and '/dev/mmcblk1p1' in c and '/mnt/mmc' in c for c in self.commands))
+        # Legacy image and recordings moved zero-copy into canonical /mnt/mmc/tesla-sentry/
+        self.assertTrue((self.installer.path('/mnt/mmc/tesla-sentry/teslacam.img')).is_file())
+        self.assertFalse((mu_disk / 'teslacam64.img').exists())
+        migrated_ev = self.installer.path('/mnt/mmc/tesla-sentry/archive/SentryClips/2026-11-29_10-00-00/event.json')
+        self.assertTrue(migrated_ev.is_file())
+        self.assertIn('demo', migrated_ev.read_text(encoding='utf-8'))
+
+        # Config strictly enforces canonical SentryPod paths (never perpetuates /mnt/mu300-disk or teslacam64.img)
         new_conf = self.installer.path(self.module.CONF).read_text(encoding='utf-8')
-        self.assertIn('TSF_CARD_MNT=/mnt/mu300-disk\n', new_conf)
-        self.assertIn('TSF_IMG=/mnt/mu300-disk/teslacam64.img\n', new_conf)
-        self.assertIn('TSF_ARCHIVE=/mnt/mu300-disk/tesla-archive\n', new_conf)
-        self.assertIn('TSF_CACHE=/mnt/mu300-disk/tesla-sentry/cache\n', new_conf)
+        self.assertIn('TSF_CARD_UUID=new-card-uuid\n', new_conf)
+        self.assertIn('TSF_CARD_MNT=/mnt/mmc\n', new_conf)
+        self.assertIn('TSF_IMG=/mnt/mmc/tesla-sentry/teslacam.img\n', new_conf)
+        self.assertIn('TSF_ARCHIVE=/mnt/mmc/tesla-sentry/archive\n', new_conf)
+        self.assertIn('TSF_CACHE=/mnt/mmc/tesla-sentry/cache\n', new_conf)
+        self.assertIn('TSF_LOG_DIR=/mnt/mmc/tesla-sentry/logs\n', new_conf)
+        self.assertNotIn('/mnt/mu300-disk', new_conf)
+        self.assertNotIn('teslacam64.img', new_conf)
+
         cron = self.installer.path('/etc/crontabs/root').read_text(encoding='utf-8')
         self.assertIn('/usr/bin/backup', cron)
         self.assertNotIn('@reboot', cron)
         self.assertNotIn('/opt/tesla-sentry/usb-selfheal.sh', cron)
         self.assertIn('# BEGIN F50 DEVICE SOURCE', cron)
+
+        # Update mock /proc/mounts to reflect mounted /mnt/mmc and verify clean compatible state
+        self.installer.path('/proc/mounts').write_text('/dev/mmcblk1p1 /mnt/mmc ext4 rw,noatime 0 0\n', encoding='utf-8')
+        after = self.module.detect_existing_install(self.root, '/mnt/mmc')
+        self.assertEqual(after['status'], 'compatible')
+        self.assertEqual(after['issues'], [])
+        self.assertTrue(after['has_recordings'])
+
+    def test_loop_virtual_block_device_is_rejected_in_preflight_and_overwrite(self):
+        self.prepare_device()
+        self.installer.path('/proc/mounts').write_text('/dev/loop0 /mnt/mmc ext4 rw,noatime 0 0\n', encoding='utf-8')
+        with self.assertRaisesRegex(self.module.InstallError, '循环镜像'):
+            self.installer.preflight()
+
+        self._plant_legacy_mainline()
+        self.installer.path('/proc/mounts').write_text('/dev/loop0 /mnt/mu300-disk ext4 rw,noatime 0 0\n', encoding='utf-8')
+        self.installer.path(self.module.CONF).write_text(
+            'TSF_DIR=/opt/tesla-sentry\nTSF_CARD_MNT=/mnt/mu300-disk\nTSF_IMG=/mnt/mu300-disk/teslacam64.img\n',
+            encoding='utf-8',
+        )
+        info = self.module.detect_existing_install(self.root, '/mnt/mmc')
+        self.assertTrue(any('循环镜像' in issue for issue in info['issues']))
+        self.args.apply = True
+        self.args.existing = 'overwrite'
+        self.args.allow_system_ffmpeg = True
+        with self.assertRaisesRegex(self.module.InstallError, '循环镜像'):
+            self.installer.overwrite_install()
+
+    def test_clean_existing_removes_legacy_card_paths_without_touching_mu300_or_unrelated_files(self):
+        self.prepare_device()
+        self._plant_legacy_mainline()
+        self.installer.path(self.module.CONF).write_text(
+            'TSF_DIR=/opt/tesla-sentry\nTSF_CARD_MNT=/mnt/mmc\nTSF_IMG=/mnt/mmc/teslacam64.img\n'
+            'TSF_ARCHIVE=/mnt/mmc/archive\nTSF_CACHE=/opt/mu300\n',
+            encoding='utf-8',
+        )
+        (self.installer.path('/mnt/mmc/teslacam64.img')).write_bytes(b'oldimg')
+        (self.installer.path('/mnt/mmc/archive/SentryClips/e1')).mkdir(parents=True, exist_ok=True)
+        (self.installer.path('/mnt/mmc/archive/SentryClips/e1/event.json')).write_text('{}', encoding='utf-8')
+        (self.installer.path('/opt/mu300')).mkdir(parents=True, exist_ok=True)
+        (self.installer.path('/opt/mu300/keep-firmware.sh')).write_text('#!/bin/sh\n', encoding='utf-8')
+
+        self.args.apply = True
+        self.args.existing = 'clean'
+        self.args.confirm_clean = True
+        self.installer.clean_existing()
+
+        self.assertFalse(self.installer.path('/mnt/mmc/teslacam64.img').exists())
+        self.assertFalse(self.installer.path('/mnt/mmc/archive').exists())
+        self.assertTrue(self.installer.path('/opt/mu300/keep-firmware.sh').is_file())
+        self.assertTrue(self.installer.path('/mnt/mmc/keep-other-file.txt').is_file())
 
 
 if __name__ == '__main__':
