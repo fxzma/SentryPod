@@ -8781,7 +8781,7 @@ function stab(which) {
 
 const STORAGE_HELP = {
   total: '设备识别到的文件系统容量，按 1 GB = 1024 MB 计算。外置 TF 卡全部可用空间均可自由拖动分配（不强扣 8G/10G 预留，右侧留白即自然预留，后台仅保留 512 MB 防写爆保护）；F50 存储版机身内部固定锁定 8 GB 系统保留空间。',
-  usb: '车机可用的录像 U 盘容量，支持 1～128 GB 整数。若拖动改变了 U 盘容量，应用时会清空并重建车机 U 盘（盒子归档保留，期间车机暂停录像）；不改 U 盘时仅无损更新归档配额。',
+  usb: '车机可用的录像 U 盘容量，支持 1～128 GB 整数。若拖动改变了 U 盘容量，应用时会自动等待车机进入 55 秒无写入安全窗（VolumeDirty=0）后再短断重连并重建车机 U 盘（盒子归档保留）；不改 U 盘时仅无损更新归档配额。',
   drive: '行车记录在盒子归档区的容量上限（步进 0.1 GB）。超限时按行程从最旧开始循环清理，永远保留最新片段。',
   sentry: '哨兵录像与手动保存在盒子归档区共用的容量上限（步进 0.1 GB，可设为 0）。超限时从最旧未锁定事件开始清理，不再受旧版固定 12 GB / 14 天限制。',
   policy: '控制哪些分类的新录像同步拷贝到盒子归档区。关闭后仅停止新增拷贝、不删除已有历史归档；播放时始终优先读归档区，缺失时自动零拷贝直读车机 U 盘镜像。行车记录强制保存到归档区并按配额循环录制。'
@@ -9706,16 +9706,17 @@ async function storageApplyAll() {
     const lines = [
       '• 车机 U 盘：' + serverUsb + ' GB → ' + usb + ' GB（将清空车机 U 盘全部内容，无法撤销；盒子归档保留）',
       '• 盒子归档：行车记录 ' + storageFmtGb(drive) + ' GB · 哨兵与手动保存 ' + storageFmtGb(sentry) + ' GB',
-      '调整期间车机暂停录像，请保持设备供电。'
+      '• 安全窗口：自动等待车机进入 55 秒无写入干净窗（VolumeDirty=0，约 2 秒～1 分钟）后再短断重连，绝不在写盘中途强断。',
+      '调整期间请保持设备供电。'
     ];
     if (!await uiConfirm({
       title: t('清空 U 盘并应用存储分配'),
       message: lines.join('\n'),
-      okText: t('清空并应用'),
+      okText: t('等待安全窗并应用'),
       danger: true
     })) return;
     storageDisable(true);
-    storageMessage('正在应用存储分配并调整 U 盘容量…');
+    storageMessage('正在监测车机 55 秒无写入安全窗…');
     try {
       const result = await storageFetch('/api/storage/resize', {
         usb_gib: usb, values, policy, revision: storageData.revision, clear_confirmed: true
@@ -13594,32 +13595,43 @@ def storage_start_resize(body):
         if usb_attached or os.path.ismount(MNT):
             raise ValueError('请先结束 U 盘文件管理并恢复车机导出')
         with _storage_job_lock:
-            _storage_job.update(state='running', message='准备调整容量', percent=0)
+            _storage_job.update(state='running', message='正在等待车机 55 秒无写入安全窗', percent=2)
         def update(message, percent):
             with _storage_job_lock:
                 _storage_job.update(message=message, percent=percent)
         def work():
             recovery = False
             try:
-                with _storage_edit_lock, usb_lock:
-                    if usb_attached or os.path.ismount(MNT) or not _acquire_usb_flock():
-                        raise ValueError('U 盘正被其他任务占用，请稍后重试')
-                    try:
-                        script = os.path.join(os.path.dirname(__file__), 'mkexfat.py')
-                        if not os.path.isfile(script):
-                            script = os.path.join(os.path.dirname(__file__), 'scripts', 'mkexfat.py')
-                        storage_resize.resize(IMG, int(size), GADGET_DIR, _udc(), script, update)
-                        if has_new_values or has_new_policy:
-                            update('正在保存新的存储配额', 95)
-                            storage_allocation.save(target_values, policy=target_policy)
-                            refresh_storage_settings()
-                    except storage_resize.ResizeError as exc:
-                        recovery = getattr(exc, 'needs_recovery', False)
-                        raise
-                    finally:
-                        IMAGE_INDEX.invalidate()
-                        if not recovery:
-                            _release_usb_flock()
+                deadline = time.monotonic() + storage_resize.CLEAN_WAIT_TIMEOUT_SECONDS
+                while True:
+                    # Phase 1: Read-only wait for Tesla's 55s VolumeDirty==0 clean window (does not block live-sync).
+                    win = storage_resize.wait_for_clean_window(IMG, progress=update, deadline=deadline)
+                    # Phase 2: Acquire exclusive USB locks and re-verify still clean before disconnecting UDC.
+                    with _storage_edit_lock, usb_lock:
+                        if usb_attached or os.path.ismount(MNT) or not _acquire_usb_flock():
+                            raise ValueError('U 盘正被其他任务占用，请稍后重试')
+                        try:
+                            if not storage_resize.confirm_still_clean(IMG, win):
+                                update('检测到新一轮车机写盘，继续等待下一个 55 秒安全窗…', 5)
+                                continue
+                            script = os.path.join(os.path.dirname(__file__), 'mkexfat.py')
+                            if not os.path.isfile(script):
+                                script = os.path.join(os.path.dirname(__file__), 'scripts', 'mkexfat.py')
+                            storage_resize.resize(
+                                IMG, int(size), GADGET_DIR, _udc(), script, update, wait_clean=False
+                            )
+                            if has_new_values or has_new_policy:
+                                update('正在保存新的存储配额', 95)
+                                storage_allocation.save(target_values, policy=target_policy)
+                                refresh_storage_settings()
+                        except storage_resize.ResizeError as exc:
+                            recovery = getattr(exc, 'needs_recovery', False)
+                            raise
+                        finally:
+                            IMAGE_INDEX.invalidate()
+                            if not recovery:
+                                _release_usb_flock()
+                    break
                 if not recovery:
                     _ensure_live_sync_running()
                 with _storage_job_lock:

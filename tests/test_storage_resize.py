@@ -166,5 +166,143 @@ class ResizeTest(unittest.TestCase):
         self.assertEqual(self.lun.read_text().strip(), str(self.image))
 
 
+class CleanWindowGateTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.image = self.root / 'real-exfat.img'
+
+    def _create_real_exfat(self, path, dirty=False):
+        import struct, subprocess
+        res = subprocess.run([sys.executable, '-B', str(REPO / 'scripts/mkexfat.py'), str(path), '1'],
+                             capture_output=True, text=True, check=True)
+        self.assertIn('OK', res.stdout)
+        if dirty:
+            with path.open('r+b') as f:
+                f.seek(106)
+                f.write(struct.pack('<H', resize.EXFAT_VOLUME_DIRTY_BIT))
+
+    def test_probe_reads_real_exfat_volume_dirty_bit(self):
+        self._create_real_exfat(self.image, dirty=False)
+        clean = resize.probe_exfat_clean_state(self.image)
+        self.assertTrue(clean['valid_exfat'])
+        self.assertFalse(clean['dirty'])
+        self.assertEqual(clean['vol_offset'], 0)
+
+        # Flip VolumeDirty bit (0x0002 at offset +106)
+        import struct
+        with self.image.open('r+b') as f:
+            f.seek(106)
+            f.write(struct.pack('<H', 0x0002))
+        dirty = resize.probe_exfat_clean_state(self.image)
+        self.assertTrue(dirty['valid_exfat'])
+        self.assertTrue(dirty['dirty'])
+        self.assertEqual(dirty['flags'], 0x0002)
+
+    def test_waits_out_66s_long_dirty_cycle_and_mid_cycle_write_before_entering_clean_window(self):
+        now = [1000.0]
+        # Simulate real 66s 10-minute long-DIRTY cycle:
+        # t=0..28: dirty=1, mtime=999
+        # t=29..35: mid-cycle flush -> dirty=1, mtime=1029 (must NOT trigger!)
+        # t=66: write completes -> dirty=0, mtime=1066
+        # t=66..71: quiet clean window -> age reaches >= 2.5s & confirmed >= 2.0s -> GREEN LIGHT!
+        def fake_probe(_img, now=None):
+            t = now - 1000.0
+            if t < 29:
+                return dict(valid_exfat=True, dirty=True, flags=2, vol_offset=0, mtime_ns=999_000_000_000, age=t + 1.0, size=1 << 30)
+            if t < 66:
+                return dict(valid_exfat=True, dirty=True, flags=2, vol_offset=0, mtime_ns=1029_000_000_000, age=t - 29.0, size=1 << 30)
+            return dict(valid_exfat=True, dirty=False, flags=0, vol_offset=0, mtime_ns=1066_000_000_000, age=t - 66.0, size=1 << 30)
+
+        msgs = []
+        with patch.object(resize, 'probe_exfat_clean_state', side_effect=fake_probe):
+            res = resize.wait_for_clean_window(
+                self.image,
+                progress=lambda m, p: msgs.append((m, p)),
+                timeout=140.0,
+                poll_interval=1.0,
+                clock=lambda: now[0],
+                wall_clock=lambda: now[0],
+                sleep_fn=lambda dt: now.__setitem__(0, now[0] + dt),
+            )
+        self.assertEqual(res['mode'], 'after_dirty')
+        self.assertFalse(res['dirty'])
+        # Must NOT have exited during the 66s dirty cycle; exits cleanly ~69s-71s into the fresh 55s window
+        elapsed = now[0] - 1000.0
+        self.assertGreaterEqual(elapsed, 68.5)
+        self.assertLessEqual(elapsed, 72.0)
+        self.assertTrue(any('55 秒安全窗' in m for m, _ in msgs))
+
+    def test_avoids_tail_of_55s_window_and_enters_fresh_window_after_next_burst(self):
+        now = [2000.0]
+        # Start at t=0 with dirty=0, age=48s (tail of 55s window -> only ~7s left before next burst!)
+        # At t=7..12: next 5s burst fires (dirty=1)
+        # At t=12: burst finishes (dirty=0, age=0) -> settles & enters fresh 55s window around t=15-17!
+        def fake_probe(_img, now=None):
+            t = now - 2000.0
+            if t < 7:
+                return dict(valid_exfat=True, dirty=False, flags=0, vol_offset=0, mtime_ns=1952_000_000_000, age=48.0 + t, size=1 << 30)
+            if t < 12:
+                return dict(valid_exfat=True, dirty=True, flags=2, vol_offset=0, mtime_ns=2007_000_000_000, age=t - 7.0, size=1 << 30)
+            return dict(valid_exfat=True, dirty=False, flags=0, vol_offset=0, mtime_ns=2012_000_000_000, age=t - 12.0, size=1 << 30)
+
+        with patch.object(resize, 'probe_exfat_clean_state', side_effect=fake_probe):
+            res = resize.wait_for_clean_window(
+                self.image, timeout=60.0, poll_interval=1.0,
+                clock=lambda: now[0], wall_clock=lambda: now[0],
+                sleep_fn=lambda dt: now.__setitem__(0, now[0] + dt),
+            )
+        self.assertEqual(res['mode'], 'after_dirty')
+        self.assertGreaterEqual(now[0] - 2000.0, 14.5)
+        self.assertLessEqual(now[0] - 2000.0, 18.0)
+
+    def test_mid_window_idle_and_stale_dirty_proceed_quickly_while_continuous_dirty_times_out(self):
+        # 1) Mid-window clean (age=15s): proceeds in 2s
+        now = [3000.0]
+        with patch.object(resize, 'probe_exfat_clean_state',
+                          side_effect=lambda _i, now=None: dict(valid_exfat=True, dirty=False, flags=0, vol_offset=0,
+                                                                 mtime_ns=2985_000_000_000, age=now - 2985.0, size=1 << 30)):
+            res = resize.wait_for_clean_window(
+                self.image, timeout=60.0, poll_interval=1.0,
+                clock=lambda: now[0], wall_clock=lambda: now[0],
+                sleep_fn=lambda dt: now.__setitem__(0, now[0] + dt),
+            )
+        self.assertEqual(res['mode'], 'clean_window')
+        self.assertEqual(now[0] - 3000.0, 2.0)
+
+        # 2) Prior hard power-cut stale dirty bit (age=180s frozen): proceeds in 2s without deadlock
+        now = [4000.0]
+        with patch.object(resize, 'probe_exfat_clean_state',
+                          side_effect=lambda _i, now=None: dict(valid_exfat=True, dirty=True, flags=2, vol_offset=0,
+                                                                 mtime_ns=3820_000_000_000, age=now - 3820.0, size=1 << 30)):
+            res_stale = resize.wait_for_clean_window(
+                self.image, timeout=60.0, poll_interval=1.0,
+                clock=lambda: now[0], wall_clock=lambda: now[0],
+                sleep_fn=lambda dt: now.__setitem__(0, now[0] + dt),
+            )
+        self.assertEqual(res_stale['mode'], 'stale_dirty_idle')
+        self.assertEqual(now[0] - 4000.0, 2.0)
+
+        # 3) Continuous active writes (dirty=1, mtime keeps updating): times out safely!
+        now = [5000.0]
+        with patch.object(resize, 'probe_exfat_clean_state',
+                          side_effect=lambda _i, now=None: dict(valid_exfat=True, dirty=True, flags=2, vol_offset=0,
+                                                                 mtime_ns=int(now * 1e9), age=0.5, size=1 << 30)):
+            with self.assertRaisesRegex(resize.ResizeError, '无写入安全窗'):
+                resize.wait_for_clean_window(
+                    self.image, timeout=10.0, poll_interval=1.0,
+                    clock=lambda: now[0], wall_clock=lambda: now[0],
+                    sleep_fn=lambda dt: now.__setitem__(0, now[0] + dt),
+                )
+
+    def test_confirm_still_clean_rejects_race_burst_right_before_lock(self):
+        win = dict(valid_exfat=True, dirty=False, flags=0, vol_offset=0, mtime_ns=100, age=10.0, mode='clean_window')
+        with patch.object(resize, 'probe_exfat_clean_state',
+                          return_value=dict(valid_exfat=True, dirty=False, flags=0, vol_offset=0, mtime_ns=100, age=10.5)):
+            self.assertTrue(resize.confirm_still_clean(self.image, win))
+        with patch.object(resize, 'probe_exfat_clean_state',
+                          return_value=dict(valid_exfat=True, dirty=True, flags=2, vol_offset=0, mtime_ns=101, age=0.1)):
+            self.assertFalse(resize.confirm_still_clean(self.image, win))
+
+
 if __name__ == '__main__':
     unittest.main()

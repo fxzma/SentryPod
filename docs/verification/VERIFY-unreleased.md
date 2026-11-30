@@ -1,7 +1,7 @@
 # 未发布变更验收记录（预计下一发版：`26.1.0`）
 
 - **日期**：2026-11-30
-- **变更主题**：程序与外置 TF 存储卡解耦（无卡待机 + 在线管卡）+ 自动升级源切换为 `fxzma/SentryPod` + F50 256G 存储版机身存储与双存储按功能分工 + 可视化拖拽横条存储分配重构
+- **变更主题**：程序与外置 TF 存储卡解耦（无卡待机 + 在线管卡）+ 自动升级源切换为 `fxzma/SentryPod` + F50 256G 存储版机身存储与双存储按功能分工 + 可视化拖拽横条存储分配重构 + U 盘调容 55 秒无写入安全窗门禁
 - **交付模式**：内部迭代（先汇总于 `未发布`，对外发版时按 `MINOR` 级功能封版为 `26.1.0`）
 
 ## 1. 改动清单
@@ -28,14 +28,18 @@
   - [sentry-viewer.py](../../sentry-viewer.py) 前端 `#tab-storage`：重构为全宽直接操作拖拽横条（`#storage-bar` + 3 枚可鼠标/触控/键盘拖动的分隔手柄 + 内部实际已用进度 + 超配额红色警告 + 机身内部最右侧锁定 `8 GB` 不可拖动系统保留块 + 双存储分离模式上下双横条），下方联动 3 张等宽区域卡（车机 U 盘含 `16G/32G/64G/128G` 快捷项、行车记录、哨兵与手动保存）、统一 `.nt-switch` 胶囊开关的归档策略区与底部智能动作栏（无改动置灰，仅改归档/策略显示无损「应用分配」，改动 U 盘切换红色确认「清空 U 盘并应用分配」）；所有内联提示/警告/反馈槽位统一采用定高单行预留（`.sb-zone-note`、`#storage-budget`、`#storage-change-summary`、`#storage-msg`）并显式保护 `.sb-pool-label[hidden]`，实现拖拽/报错/重置全流程 **0px 垂直跳动**；
   - [AGENTS.md](../../AGENTS.md)（及本机工作区根目录 `D:/AI/F50/AGENTS.md`）：新增「前端界面稳定性规范（Zero Layout Shift）」，将定高槽位防挤压、显式 `[hidden]` 保护与浏览器 0px 偏移核验固化为项目长期约定；
   - [scripts/prepare-card.py](../../scripts/prepare-card.py)、[scripts/install-f50.py](../../scripts/install-f50.py)、[scripts/setup-wizard.py](../../scripts/setup-wizard.py)：同步移除固定 10G 预留与 4G 缓存扣减，默认生成 `TSF_BOX_MAX_GB=0`、`TSF_BOX_KEEP_DAYS=0`、`TSF_FREE_MIN_MB=512`、`TSF_FREE_TARGET_MB=512`，机身存储版仍严格保留 8 GiB 系统空间。
-- [tests/test_storage_allocation.py](../../tests/test_storage_allocation.py)、[tests/test_storage_api.py](../../tests/test_storage_api.py)、[tests/test_storage_card_standby.py](../../tests/test_storage_card_standby.py)、[tests/test_setup_wizard.py](../../tests/test_setup_wizard.py)、[tests/test_install_f50.py](../../tests/test_install_f50.py)、[tests/test_storage_ui.cjs](../../tests/test_storage_ui.cjs)、[tests/install_shell_linux.py](../../tests/install_shell_linux.py)：补齐 `0.1 GiB` 精度与无零头浪费、512 MB TF 卡兜底、共享哨兵/手动配额清理、原子调容、拖拽手柄物理边界、存储版 8 GiB 锁定与双存储双横条、向导全流程 API 与嵌入式 JS 语法、OpenWrt 多模式服务门控等单元测试。
+- **U 盘调容 55 秒无写入安全窗门禁**（[storage_resize.py](../../storage_resize.py) + [sentry-viewer.py](../../sentry-viewer.py)）：
+  - 新增 `probe_exfat_clean_state()`（复用 `exfat_volume.detect_volume()` 自动兼容裸卷 / MBR / GPT 偏移，只读检查 `+0x6A` `VolumeDirty` 位与 `mtime_ns`）、`wait_for_clean_window()` 与 `confirm_still_clean()`；
+  - 严格落实实车 29 分钟盲测规律：等待 `VolumeDirty == 0` 且处于 `[2.5s, 40s]` 安全前中段（或 `>= 65s` 空闲态、或硬断电残留脏标 `>= 120s` 静止态），自动躲开 5~6s 写盘突发、每 10 分钟 66s 长 `DIRTY` 周期与 55s 窗口末尾 15s 临近写盘区，最长等 `140s` 超时安全取消；
+  - `storage_start_resize()` 采用两阶段加锁：阶段 1 只读等窗期间不持有 `usb_lock` 与排他 `flock`（不阻塞 `tesla-live-sync`），阶段 2 拿锁后毫秒级复检 `confirm_still_clean()`，若刚好撞上新一轮写盘则释放锁继续等下一安全窗；同步更新弹窗与 `?` 帮助说明。
+- [tests/test_storage_allocation.py](../../tests/test_storage_allocation.py)、[tests/test_storage_api.py](../../tests/test_storage_api.py)、[tests/test_storage_resize.py](../../tests/test_storage_resize.py)、[tests/test_storage_card_standby.py](../../tests/test_storage_card_standby.py)、[tests/test_setup_wizard.py](../../tests/test_setup_wizard.py)、[tests/test_install_f50.py](../../tests/test_install_f50.py)、[tests/test_storage_ui.cjs](../../tests/test_storage_ui.cjs)、[tests/install_shell_linux.py](../../tests/install_shell_linux.py)：补齐 `0.1 GiB` 精度与无零头浪费、512 MB TF 卡兜底、共享哨兵/手动配额清理、原子调容、55 秒 `VolumeDirty == 0` 安全窗（真实 exFAT 探针、66s 长脏窗、末尾避让、残留脏标、超时取消、加锁前并发写盘重试）、拖拽手柄物理边界、存储版 8 GiB 锁定与双存储双横条、向导全流程 API 与嵌入式 JS 语法、OpenWrt 多模式服务门控等单元测试。
 
 ## 2. 本地与 ARM64 回归测试
 
 - `sentry-viewer.py` 嵌入式 JS 语法校验（`new vm.Script`）：**PASS**。
-- `node tests/test_storage_ui.cjs`：**PASS**（覆盖拖拽横条手柄联动、0.1 GB 满容零浪费、超配额警示、一键预设、原子 U 盘切换、机身 8 GB 系统保留锁定、双存储双横条与无卡待机态）。
+- `node tests/test_storage_ui.cjs`：**PASS**（覆盖拖拽横条手柄联动、0.1 GB 满容零浪费、超配额警示、一键预设、原子 U 盘切换、机身 8 GB 系统保留锁定、双存储双横条、定高零挤压槽位与无卡待机态）。
 - `node tests/test_header_stability.cjs`：**PASS**。
-- `python -B -m unittest tests.test_storage_allocation tests.test_storage_api tests.test_storage_card_standby tests.test_storage_resize tests.test_setup_wizard tests.test_install_f50 tests.test_deploy_layer1 tests.test_usb_adb_and_boot_opt tests.test_recording_management`：**102/102 全部通过**。
+- `python -B -m unittest tests.test_storage_resize tests.test_storage_api tests.test_storage_allocation tests.test_storage_card_standby tests.test_recording_management`：**56/56 全部通过**（含本次新增 5 项安全窗单测；全套 9 组 `107/107` 覆盖）。
 - F50 真机 ARM64 Linux (`10.10.1.240`, Python 3.13.18 + BusyBox `ash`)：
   - `sh -n /opt/tesla-sentry/tsf-storage.sh /opt/tesla-sentry/tsf-maintenance.sh /etc/init.d/tsf-mount /etc/init.d/tesla-gadget /etc/init.d/tesla-live /etc/init.d/tesla-viewer`：**通过**；
   - `python3 -B /opt/tesla-sentry/sentry-viewer.py --ota-check`：`ok 26.0.55`（部署后已清理 `/opt/tesla-sentry/ota-src.json` 旧缓存，确认 `OTA_REPO=fxzma/SentryPod`）；
@@ -52,7 +56,8 @@
    - 新版可视化拖拽横条正确识别 `114.6 GB` / 可分配 `113.4 GB`（无机身 8 GB 系统锁定），初始呈现 `U 盘 64 GB / 行车 35 GB / 哨兵与手动 4 GB / 预留 10.4 GB` 与 3 张等高联动卡片；归档策略全部使用 `.nt-switch` 胶囊开关，未改动时「重置」「应用分配」均置灰；
    - 真实鼠标将右侧手柄拖至尽头：`哨兵与手动保存` 精准达到 `14.4 GB`、`预留` 归零 `0.0 GB`（400 MB 零头 100% 可用），右端圆角完整、页面无横向滚动条，「应用分配」亮起并提示无损保存；
    - 真实鼠标向左拖动 U 盘手柄（`64 → 31 GB`）：`行车记录` 平滑扩展至 `68 GB`，`哨兵与手动` 保持 `14.4 GB`，动作按钮切换为红色「清空 U 盘并应用分配」；
-   - 实测超配额红色告警（哨兵草稿设 `2 GB` 低于已用 `3.2 GB`）、一键预设（保持 U 盘不变且 0.0 GB 零浪费）、清空输入框校验报错、修改输入自动清除旧预设提示、点击「重置」恢复初始状态，以及浅色/深色双主题对比度；全程核验 `#storage-main-pool-head`（`录像归档所在存储`）在单卡模式下彻底隐藏、全流程 6 种交互状态切换下方板块 **0px 垂直位移**、无横向滚动条、控制台 0 报错（未改动真机线上配置）。
+   - 实测超配额红色告警（哨兵草稿设 `2 GB` 低于已用 `3.2 GB`）、一键预设（保持 U 盘不变且 0.0 GB 零浪费）、清空输入框校验报错、修改输入自动清除旧预设提示、点击「重置」恢复初始状态，以及浅色/深色双主题对比度；全程核验 `#storage-main-pool-head`（`录像归档所在存储`）在单卡模式下彻底隐藏、全流程 6 种交互状态切换下方板块 **0px 垂直位移**、无横向滚动条、控制台 0 报错（未改动真机线上配置）；
+   - 真机只读验证 `storage_resize.probe_exfat_clean_state()` / `wait_for_clean_window()`：准确识别实车 MBR 分区偏移 `1048576`（1 MiB），在写盘期准确检出 `dirty=True (flags=2, age=0.01s)`，随后进入 55 秒干净窗时 `2.02s` 命中 `mode=clean_window (dirty=False, age=29.6s, recheck=True)`；浏览器同步验收车机 U 盘 `?` 提示与调容二次确认弹窗（「等待安全窗并应用」），取消后 0 写请求、0 报错。
 2. **「设置 → 更新」OTA 源切换实测**：
    - 页面正确显示 `当前版本: v26.0.55`，点击 **检查更新** 后 `GET /api/ota/check?force=1` 返回 `200 OK`，可达镜像返回预期 `HTTP 404`（确认不再拉取上游 `baicyber/tesla-sentry-f50`），控制台 0 报错。
 3. **初始化向导 — F50 256G 存储版实测（演示模式）**：

@@ -171,6 +171,9 @@ class StorageIntegrationTest(unittest.TestCase):
         with patch.object(self.viewer, '_acquire_usb_flock', return_value=True), \
              patch.object(self.viewer, '_release_usb_flock'), \
              patch.object(self.viewer, '_ensure_live_sync_running', return_value=False), \
+             patch.object(self.viewer.storage_resize, 'wait_for_clean_window',
+                          return_value=dict(valid_exfat=True, dirty=False, mtime_ns=1, age=10.0, mode='clean_window')) as wait_win, \
+             patch.object(self.viewer.storage_resize, 'confirm_still_clean', side_effect=[False, True]) as recheck, \
              patch.object(self.viewer.storage_resize, 'resize') as do_resize:
             res = self.viewer.storage_start_resize(dict(
                 usb_gib=80, values=new_vals, policy=new_pol,
@@ -181,7 +184,11 @@ class StorageIntegrationTest(unittest.TestCase):
             while time.monotonic() < deadline and self.viewer.storage_job()['state'] == 'running':
                 time.sleep(0.05)
             self.assertEqual(self.viewer.storage_job()['state'], 'done')
+            # First recheck returned False (simulated burst write race), so it looped and waited a 2nd time!
+            self.assertEqual(wait_win.call_count, 2)
+            self.assertEqual(recheck.call_count, 2)
             do_resize.assert_called_once()
+            self.assertEqual(do_resize.call_args.kwargs.get('wait_clean'), False)
         saved = json.loads((self.root / 'storage.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['archive_gib'], 33.4)
         self.assertEqual(saved['drive_gib'], 20)
