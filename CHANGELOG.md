@@ -6,6 +6,19 @@
 
 ---
 
+## [26.0.55] - 2026-11-30
+
+### 新增与完善
+- **完整打包可逆 MU300 USB 启动协调补丁，全新 F50 开箱即达单次极速出盘（零反复拔插）**：
+  - 新增 [scripts/mu300-usb-boot.py](scripts/mu300-usb-boot.py)（同步纳入 `.run` / `.apk` 与 `/opt/tesla-sentry/`），支持 `--check` / `--apply` / `--revert`；
+  - 在全新安装（`install()`）与覆盖安装（`overwrite_install()`）阶段自动检测原版 MU300 固件的 3 个 USB 启动脚本（`/etc/hotplug.d/iface/10-mu300-usb`、`/opt/mu300/bin/mu300-usb-reset`、`/opt/mu300/bin/mu300-adbd`）：
+    - 按精确锚点幂等插入带 `# BEGIN/END SENTRYPOD USB-BOOT` 标记的轻量协调判断并写入 `/etc/mu300/usb-storage-boot`，跳过插在特斯拉车机上开机 10 秒 / 48 秒的无 DHCP 强制重枚举（关闭 USB ADB 后开机约 17 秒即可一次到位导出 U 盘，全程零闪断）；
+    - 修改前自动保存 `.bak.sentrypod-orig` 原始备份并在替换前执行 `sh -n` 语法预检；若固件结构不匹配则安全跳过绝不半改；若安装中途失败自动完整回滚；随时可执行 `python3 -B /opt/tesla-sentry/mu300-usb-boot.py --revert` 一键无损还原原版脚本。
+
+> 验收记录：[VERIFY-26.0.55.md](docs/verification/VERIFY-26.0.55.md)
+
+---
+
 ## [26.0.54] - 2026-11-30
 
 ### 修复与加固

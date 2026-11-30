@@ -178,6 +178,8 @@ sh scripts/setup-remote-access.sh --env /root/device.env --apply
 | 程序与主配置 | `/opt/tesla-sentry`、`/etc/tesla-sentry.conf` | 主配置由安装器统一生成并写入真实 `TSF_CARD_UUID` |
 
 > 若旧设备原将外置 TF 卡挂载在 `/mnt/mu300-disk` 或将镜像命名为 `teslacam64.img`，选择 **覆盖安装** 时安装器会自动将其统一挂载到 `/mnt/mmc` 并以同分区零拷贝方式归位至 `/mnt/mmc/tesla-sentry/`（完整保留全部历史录像与 U 盘数据）。
+>
+> **MU300 开机 USB 单次快速出盘协调**：全新安装与覆盖安装时，安装器通过 [scripts/mu300-usb-boot.py](../scripts/mu300-usb-boot.py) 自动为原版 MU300 固件的 `10-mu300-usb`、`mu300-usb-reset` 与 `mu300-adbd` 注入带备份的可逆协调判断并启用 `/etc/mu300/usb-storage-boot`，消除插在特斯拉车机上开机 10s / 48s 的重复 USB 重枚举（在网页「设置」中关闭 USB ADB 后开机约 17 秒即可一次挂载 U 盘；如需随时还原原版 MU300 脚本，执行 `python3 -B /opt/tesla-sentry/mu300-usb-boot.py --revert`）。
 
 ### 挂载 ext4 数据盘
 

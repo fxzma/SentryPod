@@ -501,21 +501,92 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(self.installer.path('/opt/mu300/keep-firmware.sh').is_file())
         self.assertTrue(self.installer.path('/mnt/mmc/keep-other-file.txt').is_file())
 
-    def test_mu300_usb_storage_boot_flag_only_written_when_firmware_supports_it(self):
+    def test_mu300_usb_storage_boot_patches_stock_firmware_idempotently_and_reverts_cleanly(self):
         self.prepare_device()
-        # Case 1: /etc/mu300 exists, but firmware scripts do NOT support usb-storage-boot -> must NOT create flag
+        # Plant pristine stock MU300-Linux scripts (NO usb-storage-boot anywhere)
         self.installer.path('/etc/mu300').mkdir(parents=True, exist_ok=True)
+        self.installer.path('/etc/hotplug.d/iface').mkdir(parents=True, exist_ok=True)
         self.installer.path('/opt/mu300/bin').mkdir(parents=True, exist_ok=True)
-        self.installer.path('/opt/mu300/bin/mu300-usb-reset').write_text('#!/bin/sh\necho legacy\n', encoding='utf-8')
-        self.assertFalse(self.installer._ensure_mu300_usb_storage_boot())
-        self.assertFalse(self.installer.path('/etc/mu300/usb-storage-boot').exists())
 
-        # Case 2: Firmware natively checks usb-storage-boot -> fresh install creates flag cleanly
-        self.installer.path('/opt/mu300/bin/mu300-usb-reset').write_text(
-            '#!/bin/sh\n[ ! -f /etc/mu300/usb-storage-boot ] || exit 0\n', encoding='utf-8',
+        stock_hotplug = (
+            '#!/bin/sh\n'
+            '[ "$ACTION" = ifup ] && [ "$INTERFACE" = lan ] || exit 0\n'
+            '[ "${MU300_USB_SKIP_REBIND:-0}" = 1 ] && exit 0\n'
+            'stamp=/tmp/mu300-usb-rebound\n'
         )
+        stock_reset = (
+            '#!/bin/sh\n'
+            'RUN=${MU300_RUN_DIR:-/run}\n'
+            '[ "$(cat "$ROLE" 2>/dev/null)" = host ] && exit 0\n'
+            'if [ ! -d "$G" ]; then\n'
+            '    mount -t configfs configfs /sys/kernel/config\n'
+            'fi\n'
+        )
+        stock_adbd = (
+            '#!/bin/sh\n'
+            'case ${1:-status} in\n'
+            '    run) run ;;\n'
+            '    stop) teardown ;;\n'
+            'esac\n'
+        )
+        p_hot = self.installer.path('/etc/hotplug.d/iface/10-mu300-usb')
+        p_rst = self.installer.path('/opt/mu300/bin/mu300-usb-reset')
+        p_adb = self.installer.path('/opt/mu300/bin/mu300-adbd')
+        p_hot.write_text(stock_hotplug, encoding='utf-8')
+        p_rst.write_text(stock_reset, encoding='utf-8')
+        p_adb.write_text(stock_adbd, encoding='utf-8')
+
+        # Fresh install automatically patches all 3 stock MU300 scripts, keeps .bak backups, and creates flag
         self.assertTrue(self.installer.install())
         self.assertEqual(self.installer.path('/etc/mu300/usb-storage-boot').read_text(encoding='utf-8').strip(), '1')
+        for p in (p_hot, p_rst, p_adb):
+            txt = p.read_text(encoding='utf-8')
+            self.assertIn('# BEGIN SENTRYPOD USB-BOOT', txt)
+            self.assertIn('/etc/mu300/usb-storage-boot', txt)
+            self.assertTrue(p.with_name(p.name + '.bak.sentrypod-orig').is_file())
+        self.assertIn('/run/mu300-adb-start-finished', p_adb.read_text(encoding='utf-8'))
+
+        # Re-applying is strictly idempotent (zero duplicate markers)
+        mod = self.installer._load_mu300_usb_boot()
+        res2 = mod.apply(root=self.root)
+        self.assertTrue(res2['applied'])
+        self.assertEqual(res2['patched'], [])
+        self.assertFalse(res2['flag_created'])
+        self.assertEqual(p_hot.read_text(encoding='utf-8').count('# BEGIN SENTRYPOD USB-BOOT'), 1)
+
+        # Reverting cleanly restores exact original stock scripts, removes backups and flag
+        rev = mod.revert(root=self.root)
+        self.assertEqual(len(rev['reverted']), 3)
+        self.assertTrue(rev['flag_removed'])
+        self.assertEqual(p_hot.read_text(encoding='utf-8'), stock_hotplug)
+        self.assertEqual(p_rst.read_text(encoding='utf-8'), stock_reset)
+        self.assertEqual(p_adb.read_text(encoding='utf-8'), stock_adbd)
+        self.assertFalse(self.installer.path('/etc/mu300/usb-storage-boot').exists())
+        self.assertFalse(p_hot.with_name(p_hot.name + '.bak.sentrypod-orig').exists())
+
+        # Incompatible firmware without matching anchors must remain completely untouched
+        p_hot.write_text('#!/bin/sh\necho unknown-hotplug\n', encoding='utf-8')
+        p_rst.write_text('#!/bin/sh\necho unknown-reset\n', encoding='utf-8')
+        res_bad = mod.apply(root=self.root)
+        self.assertFalse(res_bad['applied'])
+        self.assertEqual(res_bad['reason'], 'anchor_not_found')
+        self.assertFalse(self.installer.path('/etc/mu300/usb-storage-boot').exists())
+        self.assertEqual(p_hot.read_text(encoding='utf-8'), '#!/bin/sh\necho unknown-hotplug\n')
+
+    def test_failed_install_rolls_back_mu300_usb_boot_patches(self):
+        self.prepare_device()
+        self.installer.path('/etc/mu300').mkdir(parents=True, exist_ok=True)
+        self.installer.path('/opt/mu300/bin').mkdir(parents=True, exist_ok=True)
+        stock_reset = '#!/bin/sh\n[ "$(cat "$ROLE" 2>/dev/null)" = host ] && exit 0\n'
+        p_rst = self.installer.path('/opt/mu300/bin/mu300-usb-reset')
+        p_rst.write_text(stock_reset, encoding='utf-8')
+
+        # Force failure right after MU300 patch (during crontab write)
+        with patch.object(self.installer, 'cron_text', side_effect=OSError('simulated cron failure')):
+            with self.assertRaisesRegex(OSError, 'simulated cron failure'):
+                self.installer.install()
+        self.assertEqual(p_rst.read_text(encoding='utf-8'), stock_reset)
+        self.assertFalse(self.installer.path('/etc/mu300/usb-storage-boot').exists())
 
 
 if __name__ == '__main__':

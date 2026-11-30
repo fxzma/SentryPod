@@ -35,6 +35,8 @@ class DeployLayer1Test(unittest.TestCase):
         payload = installer.payload()
         self.assertIn('/opt/tesla-sentry/tesla-usb-start.sh', payload)
         self.assertTrue(payload['/opt/tesla-sentry/tesla-usb-start.sh'].is_file())
+        self.assertIn('/opt/tesla-sentry/mu300-usb-boot.py', payload)
+        self.assertTrue(payload['/opt/tesla-sentry/mu300-usb-boot.py'].is_file())
         self.assertIn('tesla-usb-start.sh', (REPO / 'openwrt/init.d/tsf-mount').read_text(encoding='utf-8'))
         self.assertIn('tesla-usb-start.sh', (REPO / 'openwrt/init.d/tesla-gadget').read_text(encoding='utf-8'))
         self.assertIn('tesla-usb-start.sh', (REPO / 'scripts/usb-selfheal.sh').read_text(encoding='utf-8'))

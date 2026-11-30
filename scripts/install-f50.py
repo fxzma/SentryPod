@@ -2,6 +2,7 @@
 """Install or safely upgrade SentryPod on an ARM64 F50/OpenWrt device."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -23,7 +24,8 @@ APP = '/opt/tesla-sentry'
 CONF = '/etc/tesla-sentry.conf'
 SERVICES = ('tsf-mount', 'tesla-gadget', 'tesla-live', 'tesla-viewer')
 SCRIPTS = ('mkexfat.py', 'tesla-gadget.sh', 'tesla-usb-start.sh', 'tesla-img.sh', 'tesla-sync.sh',
-           'usb-selfheal.sh', 'tsf-check.sh', 'tsf-storage.sh', 'tsf-maintenance.sh', 'ffmpeg-system.py')
+           'usb-selfheal.sh', 'tsf-check.sh', 'tsf-storage.sh', 'tsf-maintenance.sh', 'ffmpeg-system.py',
+           'mu300-usb-boot.py')
 GIB = 1 << 30
 MARKER = 'installation.json'
 
@@ -609,29 +611,27 @@ class Installer:
                     return True
         return False
 
-    def _ensure_mu300_usb_storage_boot(self, created=None):
-        """Enable /etc/mu300/usb-storage-boot ONLY when MU300 firmware scripts natively support it."""
-        mu_dir = self.path('/etc/mu300')
-        if not mu_dir.is_dir():
-            return False
-        flag = mu_dir / 'usb-storage-boot'
-        if flag.exists():
-            return False
-        supported = False
-        for probe in ('/opt/mu300/bin/mu300-usb-reset', '/etc/hotplug.d/iface/10-mu300-usb'):
-            probe_path = self.path(probe)
-            if probe_path.is_file():
-                try:
-                    if 'usb-storage-boot' in probe_path.read_text(encoding='utf-8', errors='ignore'):
-                        supported = True
-                        break
-                except OSError:
-                    pass
-        if not supported:
-            return False
-        write(flag, '1\n', 0o644, created=created)
-        print('检测到固件原生支持 MU300 USB 启动协调，已启用 /etc/mu300/usb-storage-boot（避免开机多次 USB 重枚举）')
-        return True
+    def _load_mu300_usb_boot(self):
+        mod_path = self.source / 'scripts/mu300-usb-boot.py'
+        if not mod_path.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location('tsf_mu300_usb_boot', mod_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def _ensure_mu300_usb_storage_boot(self):
+        """Idempotently patch stock MU300 USB boot scripts (with backup & sh -n check) and enable usb-storage-boot."""
+        mod = self._load_mu300_usb_boot()
+        if mod is None:
+            return {'applied': False, 'reason': 'missing_helper', 'patched': [], 'flag_created': False}
+        res = mod.apply(root=self.root)
+        if res.get('applied'):
+            print('已配置 MU300 USB 启动协调（新补丁 %d 项，已有支持 %d 项；/etc/mu300/usb-storage-boot 已启用，避免开机 10s/48s 重复重枚举）' %
+                  (len(res.get('patched') or []), len(res.get('already_supported') or [])))
+        elif res.get('reason') == 'anchor_not_found':
+            print('提示：检测到 MU300 固件脚本版本结构不匹配，已安全跳过固件侧 USB 协调补丁（不影响主功能运行）')
+        return res
 
     def clean_existing(self):
         """Completely remove existing/legacy installation before fresh apply (requires --confirm-clean)."""
@@ -1093,6 +1093,7 @@ class Installer:
         old_cron = None
         old_cron_mode = 0o600
         cron_changed = False
+        mu300_patch = None
         try:
             old_cron = cron_path.read_bytes() if cron_path.exists() else None
             old_cron_mode = cron_path.stat().st_mode & 0o777 if cron_path.exists() else 0o600
@@ -1167,7 +1168,7 @@ class Installer:
                 target = self.path('/etc/rc.d/' + name)
                 target.symlink_to('../init.d/tsf-mount')
                 created.append(target)
-            self._ensure_mu300_usb_storage_boot(created=created)
+            mu300_patch = self._ensure_mu300_usb_storage_boot()
             cron_new = self.cron_text((old_cron or b'').decode('utf-8'))
             if (cron_path.read_bytes() if cron_path.exists() else None) != old_cron:
                 raise InstallError('安装期间定时任务被其他程序修改，停止发布')
@@ -1178,6 +1179,14 @@ class Installer:
             cron_changed = True
             # OpenWrt cron observes the crontab directory without a restart.
         except BaseException:
+            if mu300_patch and (mu300_patch.get('patched') or mu300_patch.get('flag_created')):
+                mod = self._load_mu300_usb_boot()
+                if mod is not None:
+                    mod.revert(
+                        root=self.root,
+                        only_files=mu300_patch.get('patched') or [],
+                        remove_flag=('force' if mu300_patch.get('flag_created') else False),
+                    )
             if cron_changed:
                 if old_cron is None:
                     cron_path.unlink()

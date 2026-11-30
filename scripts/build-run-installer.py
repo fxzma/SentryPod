@@ -31,6 +31,7 @@ INCLUDE_FILES = (
     'scripts/ffmpeg-system.py',
     'scripts/install-f50.py',
     'scripts/mkexfat.py',
+    'scripts/mu300-usb-boot.py',
     'scripts/prepare-card.py',
     'scripts/setup-remote-access.sh',
     'scripts/setup-wizard.py',
