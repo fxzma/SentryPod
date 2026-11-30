@@ -59,6 +59,47 @@ _usleep() {
     /opt/mu300/bin/busybox usleep "$1" 2>/dev/null || usleep "$1" 2>/dev/null || sleep 1
 }
 
+BOOT_LOCK=${TSF_USB_BOOT_LOCK:-/run/tsf-usb-start.lock}
+PLAT_LOCK=${MU300_USB_LOCK:-/run/mu300-usb-rebind.lock}
+PLAT_LOCK_HELD=0
+
+release_usb_locks() {
+    if [ "$PLAT_LOCK_HELD" = "1" ]; then
+        rm -f "$PLAT_LOCK/pid" 2>/dev/null
+        rmdir "$PLAT_LOCK" 2>/dev/null || :
+        PLAT_LOCK_HELD=0
+    fi
+}
+
+acquire_usb_locks() {
+    # Skip when already serialized by tesla-usb-start.sh to avoid self-deadlock.
+    [ "${TSF_USB_START_COORDINATED:-0}" = "1" ] && return 0
+    if command -v flock >/dev/null 2>&1; then
+        mkdir -p "$(dirname "$BOOT_LOCK")" 2>/dev/null || :
+        if exec 8>"$BOOT_LOCK" 2>/dev/null; then
+            flock -x -w 30 8 || { echo "ERROR: 等待 USB 导出串行锁超时"; exit 1; }
+        fi
+    fi
+    plat_parent=$(dirname "$PLAT_LOCK")
+    if [ -d "$plat_parent" ] && [ -w "$plat_parent" ]; then
+        trap release_usb_locks EXIT
+        trap 'exit 1' HUP INT TERM
+        lw=0
+        while ! mkdir "$PLAT_LOCK" 2>/dev/null; do
+            lpid=$(cat "$PLAT_LOCK/pid" 2>/dev/null || true)
+            if [ -n "$lpid" ] && ! kill -0 "$lpid" 2>/dev/null; then
+                rm -f "$PLAT_LOCK/pid" 2>/dev/null
+                rmdir "$PLAT_LOCK" 2>/dev/null && continue
+            fi
+            [ "$lw" -lt 30 ] || { echo "ERROR: 等待平台 USB 重绑锁超时"; exit 1; }
+            sleep 1
+            lw=$((lw + 1))
+        done
+        PLAT_LOCK_HELD=1
+        echo $$ > "$PLAT_LOCK/pid" 2>/dev/null || :
+    fi
+}
+
 status() {
     echo "gadget : $GADGET (config=$CONF_NAME)"
     echo "udc    : $UDC  state=$(state)"
@@ -70,6 +111,7 @@ status() {
 
 do_on() {
     [ -f "$IMG" ] || { echo "ERROR: 镜像不存在: $IMG"; exit 1; }
+    acquire_usb_locks
     if [ -e "$FUNC_DIR" ] && [ -L "$LINK" ] &&
         [ "$(cat "$GADGET/UDC" 2>/dev/null)" = "$UDC" ] &&
         [ "$(cat "$FUNC_DIR/lun.0/file" 2>/dev/null)" = "$IMG" ]; then
@@ -127,6 +169,7 @@ do_on() {
 }
 
 do_off() {
+    acquire_usb_locks
     log "=== OFF: removing mass_storage ==="
     unbind; sleep 1
     rm -f "$LINK" 2>/dev/null
@@ -138,6 +181,7 @@ do_off() {
 
 # 只重新绑定 UDC (镜像管理模式结束后用)
 do_restore() {
+    acquire_usb_locks
     bind; sleep 2
     log "restore bind, state=$(state)"
     echo "RESTORED (state=$(state))"

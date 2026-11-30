@@ -397,12 +397,20 @@ class InstallTest(unittest.TestCase):
             '*/2 * * * * /opt/tesla-sentry/usb-selfheal.sh\n',
             encoding='utf-8',
         )
-        # Detection must flag non-standard mountpoint, image, archive, and cache paths
+        # Plant legacy duplicate /etc/rc.d boot symlinks and MU300 firmware supporting usb-storage-boot
+        for dup in ('S99tesla-gadget', 'S99tesla-live', 'S99tesla-viewer'):
+            (self.installer.path('/etc/rc.d') / dup).symlink_to('../init.d/' + dup[3:])
+        self.installer.path('/etc/mu300').mkdir(parents=True, exist_ok=True)
+        self.installer.path('/opt/mu300/bin').mkdir(parents=True, exist_ok=True)
+        self.installer.path('/opt/mu300/bin/mu300-usb-reset').write_text(
+            '#!/bin/sh\n[ ! -f /etc/mu300/usb-storage-boot ] || exit 0\n', encoding='utf-8',
+        )
+        # Detection must flag non-standard mountpoint, image, archive, cache paths, and duplicate boot entries
         before = self.module.detect_existing_install(self.root, '/mnt/mmc')
         self.assertEqual(before['status'], 'incompatible')
         self.assertTrue(before['has_recordings'])
         joined_issues = '\n'.join(before['issues'])
-        for token in ('TSF_CARD_MNT', 'TSF_IMG', 'TSF_ARCHIVE', 'TSF_CACHE', 'TSF_CARD_UUID'):
+        for token in ('TSF_CARD_MNT', 'TSF_IMG', 'TSF_ARCHIVE', 'TSF_CACHE', 'TSF_CARD_UUID', 'S99tesla-gadget'):
             self.assertIn(token, joined_issues)
 
         self.args.apply = True
@@ -413,6 +421,11 @@ class InstallTest(unittest.TestCase):
 
         # Must have mounted /dev/mmcblk1p1 onto canonical /mnt/mmc
         self.assertTrue(any('mount' in str(c[0]) and '/dev/mmcblk1p1' in c and '/mnt/mmc' in c for c in self.commands))
+        # Legacy duplicate rc.d entries removed; only S08tsf-mount/K99tsf-mount remain; MU300 boot flag enabled
+        for dup in ('S99tesla-gadget', 'S99tesla-live', 'S99tesla-viewer'):
+            self.assertFalse((self.installer.path('/etc/rc.d') / dup).exists())
+        self.assertTrue(self.installer.path('/etc/rc.d/S08tsf-mount').exists())
+        self.assertEqual(self.installer.path('/etc/mu300/usb-storage-boot').read_text(encoding='utf-8').strip(), '1')
         # Legacy image and recordings moved zero-copy into canonical /mnt/mmc/tesla-sentry/
         self.assertTrue((self.installer.path('/mnt/mmc/tesla-sentry/teslacam.img')).is_file())
         self.assertFalse((mu_disk / 'teslacam64.img').exists())
@@ -487,6 +500,22 @@ class InstallTest(unittest.TestCase):
         self.assertFalse(self.installer.path('/mnt/mmc/archive').exists())
         self.assertTrue(self.installer.path('/opt/mu300/keep-firmware.sh').is_file())
         self.assertTrue(self.installer.path('/mnt/mmc/keep-other-file.txt').is_file())
+
+    def test_mu300_usb_storage_boot_flag_only_written_when_firmware_supports_it(self):
+        self.prepare_device()
+        # Case 1: /etc/mu300 exists, but firmware scripts do NOT support usb-storage-boot -> must NOT create flag
+        self.installer.path('/etc/mu300').mkdir(parents=True, exist_ok=True)
+        self.installer.path('/opt/mu300/bin').mkdir(parents=True, exist_ok=True)
+        self.installer.path('/opt/mu300/bin/mu300-usb-reset').write_text('#!/bin/sh\necho legacy\n', encoding='utf-8')
+        self.assertFalse(self.installer._ensure_mu300_usb_storage_boot())
+        self.assertFalse(self.installer.path('/etc/mu300/usb-storage-boot').exists())
+
+        # Case 2: Firmware natively checks usb-storage-boot -> fresh install creates flag cleanly
+        self.installer.path('/opt/mu300/bin/mu300-usb-reset').write_text(
+            '#!/bin/sh\n[ ! -f /etc/mu300/usb-storage-boot ] || exit 0\n', encoding='utf-8',
+        )
+        self.assertTrue(self.installer.install())
+        self.assertEqual(self.installer.path('/etc/mu300/usb-storage-boot').read_text(encoding='utf-8').strip(), '1')
 
 
 if __name__ == '__main__':

@@ -6,6 +6,20 @@
 
 ---
 
+## [26.0.54] - 2026-11-30
+
+### 修复与加固
+- **消除开机阶段 USB 虚拟 U 盘并发重复挂载与多次重枚举**：
+  - [scripts/tesla-gadget.sh](scripts/tesla-gadget.sh) 新增 `acquire_usb_locks()` / `release_usb_locks()`（在非 `tesla-usb-start.sh` 协调路径直调 `on/off/restore` 时自动获取 `/run/tsf-usb-start.lock` 与平台 `/run/mu300-usb-rebind.lock`，含死进程僵锁清理，并在持锁后复检 `ALREADY-ON`），彻底防止并发双 `ON` 或与 MU300 原生 `10-mu300-usb` / `mu300-adbd` 互踢；
+  - [scripts/tesla-usb-start.sh](scripts/tesla-usb-start.sh) 增加 `TSF_ADB_BOOT_WAIT`（默认 `20s`）友好上限等待、调容恢复保护与平台僵锁清理，避免部分固件未写入 `/run/mu300-adb-start-finished` 时干等 90 秒导致 U 盘导不出；
+  - [openwrt/init.d/tsf-mount](openwrt/init.d/tsf-mount)、[openwrt/init.d/tesla-gadget](openwrt/init.d/tesla-gadget) 与 [scripts/usb-selfheal.sh](scripts/usb-selfheal.sh) 统一优先通过 `tesla-usb-start.sh` 串行导出（不再受限是否预先存在 `/etc/mu300/usb-storage-boot`），且 `usb-selfheal.sh` 检测到开机导出锁正在持有时直接静默跳过；
+  - [scripts/install-f50.py](scripts/install-f50.py) 的 `detect_existing_install()` 自动检测 `/etc/rc.d/` 中遗留的重复启动入口（`S*tesla-gadget`/`tesla-live`/`tesla-viewer`），`overwrite_install()` 覆盖安装时自动清理，保持全机仅由唯一门控 `S08tsf-mount` 拉起服务；
+  - 全新安装与覆盖安装新增 `_ensure_mu300_usb_storage_boot()`：仅当只读检测到设备固件的 `mu300-usb-reset` / `10-mu300-usb` 原生支持 `usb-storage-boot` 协议时，自动启用 `/etc/mu300/usb-storage-boot`，消除插在特斯拉车机上开机 10s / 48s 的无 DHCP 强制 USB 重枚举。
+
+> 验收记录：[VERIFY-26.0.54.md](docs/verification/VERIFY-26.0.54.md)
+
+---
+
 ## [26.0.53] - 2026-11-30
 
 ### 变更与加固

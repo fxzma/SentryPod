@@ -25,6 +25,10 @@ GADGET_SH="$TSF_DIR/tesla-gadget.sh"
 # 跨进程互斥: 拿不到锁立刻退出 (下一轮 cron 再来)
 exec 9>"$LOCK" 2>/dev/null || exit 0
 flock -n 9 || exit 0
+BOOT_LOCK="${TSF_USB_BOOT_LOCK:-/run/tsf-usb-start.lock}"
+if [ -d "$(dirname "$BOOT_LOCK")" ] && exec 8>"$BOOT_LOCK" 2>/dev/null; then
+    flock -n 8 || exit 0
+fi
 
 find_gadget() {
     if [ -n "$TSF_GADGET" ] && [ -d "$TSF_GADGET" ]; then echo "$TSF_GADGET"; return 0; fi
@@ -68,9 +72,9 @@ REASON=""
 [ "$CUR_LUN" != "$IMG" ] && REASON="${REASON}LUN='${CUR_LUN}'; "
 [ -z "$CUR_UDC" ] && REASON="${REASON}UDC unbound; "
 echo "[$(date +%Y-%m-%d\ %H:%M:%S)] selfheal: ${REASON}re-exporting" >> "$LOG"
-# 后台任务必须关掉 fd 9, 否则会继承锁直到它退出
-if [ -f /etc/mu300/usb-storage-boot ] && [ -x "$TSF_DIR/tesla-usb-start.sh" ]; then
-    setsid sh "$TSF_DIR/tesla-usb-start.sh" </dev/null >>"$LOG" 2>&1 9>&- &
+# 后台任务必须关掉锁 fd (8/9), 否则会继承锁直到它退出
+if [ -x "$TSF_DIR/tesla-usb-start.sh" ]; then
+    setsid sh "$TSF_DIR/tesla-usb-start.sh" </dev/null >>"$LOG" 2>&1 8>&- 9>&- &
 else
-    setsid sh "$GADGET_SH" on </dev/null >>"$LOG" 2>&1 9>&- &
+    setsid sh "$GADGET_SH" on </dev/null >>"$LOG" 2>&1 8>&- 9>&- &
 fi

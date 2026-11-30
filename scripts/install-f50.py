@@ -235,6 +235,15 @@ def detect_existing_install(root=Path('/'), data_mount='/mnt/mmc'):
         if legacy_storage:
             issues.append('storage.json 含旧版或不合法配置（' + legacy_storage + '）')
 
+    rc_dir = p('/etc/rc.d')
+    if rc_dir.is_dir():
+        dup_rcs = sorted(
+            item.name for item in rc_dir.iterdir()
+            if item.name.startswith('S') and any(item.name.endswith(s) for s in ('tesla-gadget', 'tesla-live', 'tesla-viewer'))
+        )
+        if dup_rcs:
+            issues.append('开机自启中存在重复入口（' + '、'.join(dup_rcs) + '），易导致开机重复挂载车机 U 盘')
+
     cron_file = p('/etc/crontabs/root')
     if cron_file.is_file():
         cron_raw = cron_file.read_text(encoding='utf-8', errors='ignore')
@@ -600,6 +609,30 @@ class Installer:
                     return True
         return False
 
+    def _ensure_mu300_usb_storage_boot(self, created=None):
+        """Enable /etc/mu300/usb-storage-boot ONLY when MU300 firmware scripts natively support it."""
+        mu_dir = self.path('/etc/mu300')
+        if not mu_dir.is_dir():
+            return False
+        flag = mu_dir / 'usb-storage-boot'
+        if flag.exists():
+            return False
+        supported = False
+        for probe in ('/opt/mu300/bin/mu300-usb-reset', '/etc/hotplug.d/iface/10-mu300-usb'):
+            probe_path = self.path(probe)
+            if probe_path.is_file():
+                try:
+                    if 'usb-storage-boot' in probe_path.read_text(encoding='utf-8', errors='ignore'):
+                        supported = True
+                        break
+                except OSError:
+                    pass
+        if not supported:
+            return False
+        write(flag, '1\n', 0o644, created=created)
+        print('检测到固件原生支持 MU300 USB 启动协调，已启用 /etc/mu300/usb-storage-boot（避免开机多次 USB 重枚举）')
+        return True
+
     def clean_existing(self):
         """Completely remove existing/legacy installation before fresh apply (requires --confirm-clean)."""
         self.validate_options()
@@ -906,14 +939,20 @@ class Installer:
                 os.chmod(storage_path, 0o600)
                 print('已迁移旧版 storage.json -> %s（原文件已备份至 %s）' % (migrated_vals, bak.name))
 
-            # Ensure rc.d boot links for tsf-mount and clean legacy cron entries
+            # Ensure single rc.d boot gate (tsf-mount only); strip duplicate legacy S*/K* links for sub-services
             rc_dir = self.path('/etc/rc.d')
             rc_dir.mkdir(parents=True, exist_ok=True)
+            for item in list(rc_dir.iterdir()):
+                if any(item.name.endswith(s) for s in ('tesla-gadget', 'tesla-live', 'tesla-viewer')):
+                    if item.is_symlink() or item.is_file():
+                        item.unlink()
             for name in ('S08tsf-mount', 'K99tsf-mount'):
                 target = rc_dir / name
                 if os.path.lexists(target):
                     target.unlink()
                 target.symlink_to('../init.d/tsf-mount')
+
+            self._ensure_mu300_usb_storage_boot()
 
             cron_path = self.path('/etc/crontabs/root')
             cron_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1128,6 +1167,7 @@ class Installer:
                 target = self.path('/etc/rc.d/' + name)
                 target.symlink_to('../init.d/tsf-mount')
                 created.append(target)
+            self._ensure_mu300_usb_storage_boot(created=created)
             cron_new = self.cron_text((old_cron or b'').decode('utf-8'))
             if (cron_path.read_bytes() if cron_path.exists() else None) != old_cron:
                 raise InstallError('安装期间定时任务被其他程序修改，停止发布')

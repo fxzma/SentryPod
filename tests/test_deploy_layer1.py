@@ -38,6 +38,16 @@ class DeployLayer1Test(unittest.TestCase):
         self.assertIn('tesla-usb-start.sh', (REPO / 'openwrt/init.d/tsf-mount').read_text(encoding='utf-8'))
         self.assertIn('tesla-usb-start.sh', (REPO / 'openwrt/init.d/tesla-gadget').read_text(encoding='utf-8'))
         self.assertIn('tesla-usb-start.sh', (REPO / 'scripts/usb-selfheal.sh').read_text(encoding='utf-8'))
+        # Serialization must NOT be gated off on fresh devices lacking /etc/mu300/usb-storage-boot
+        for rel in ('openwrt/init.d/tsf-mount', 'openwrt/init.d/tesla-gadget', 'scripts/usb-selfheal.sh'):
+            self.assertNotIn('/etc/mu300/usb-storage-boot', (REPO / rel).read_text(encoding='utf-8'))
+        gadget_sh = (REPO / 'scripts/tesla-gadget.sh').read_text(encoding='utf-8')
+        self.assertIn('acquire_usb_locks', gadget_sh)
+        self.assertIn('TSF_USB_START_COORDINATED', gadget_sh)
+        self.assertIn('mu300-usb-rebind.lock', gadget_sh)
+        usb_start = (REPO / 'scripts/tesla-usb-start.sh').read_text(encoding='utf-8')
+        self.assertIn('TSF_ADB_BOOT_WAIT', usb_start)
+        self.assertIn('kill -0', usb_start)
 
     def test_ffmpeg_ensure_reuses_compliant_system_binary_without_bundle(self):
         self.enterContext(patch.object(self.ffmpeg_mod, 'BUNDLE', self.root / 'no-media'))
