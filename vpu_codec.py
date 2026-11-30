@@ -1,0 +1,1047 @@
+#!/usr/bin/env python3
+"""Unified Unisoc T760 (F50) hardware VPU & FFmpeg software video codec engine for SentryPod.
+
+Supports switching between:
+  - decode/transcode engine: "hw" (Unisoc T760 VPU hardware decode + hardware 1/2 scale + hardware encode,
+                                   with automatic graceful fallback to SW if hardware is unavailable)
+                             "sw" (FFmpeg CPU software decode/encode)
+  - video output codec:      "h264" (AVC / avc1 — universal compatibility)
+                             "h265" (HEVC / hvc1 — smaller files & faster VPU throughput)
+"""
+from collections import OrderedDict
+import json
+import math
+import os
+import platform
+import shlex
+import shutil
+import signal
+import stat
+import struct
+import subprocess
+import threading
+import time
+
+DECODE_MODES = ("hw", "sw")
+DEFAULT_DECODE_MODE = "hw"
+VIDEO_CODECS = ("h264", "h265")
+DEFAULT_VIDEO_CODEC = "h264"
+
+EXPECTED_KERNEL = os.environ.get("TSF_VPU_EXPECTED_KVER", "5.4.254-gb50db5b6224c")
+ANDROID_ROOT = os.environ.get("TSF_ANDROID_ROOT", "/opt/mu300/android")
+CHROOT_CANDIDATES = ("/opt/sentrypod-vpu", "/tmp/vpu-poc")
+VPU_BINARIES = ("vpu_h264_dec", "vpu_h265_dec", "vpu_h264_enc", "vpu_h265_enc")
+VPU_LIBS = (
+    "libmemion.so",
+    "libomx_avcdec_hw_sprd.so",
+    "libomx_avcenc_hw_sprd.so",
+    "libomx_hevcdec_hw_sprd.so",
+    "libomx_hevcenc_hw_sprd.so",
+)
+
+# Exact RFC 6381 MSE MIME strings verified from F50 VPU & FFmpeg outputs
+MIME_HW_H264 = 'video/mp4; codecs="avc1.4D4029"'
+MIME_SW_H264_720 = 'video/mp4; codecs="avc1.42C01F"'
+MIME_SW_H264_SD = 'video/mp4; codecs="avc1.42C01E"'
+MIME_H265 = 'video/mp4; codecs="hvc1.1.6.L120.B0"'
+
+_LOAD_LOCK = threading.Lock()
+_LAST_LOAD_ATTEMPT = 0.0
+_PROBE_CACHE = OrderedDict()
+_PROBE_CACHE_LOCK = threading.Lock()
+_PROBE_CACHE_MAX = 256
+_KF_CACHE = OrderedDict()
+_KF_CACHE_LOCK = threading.Lock()
+_KF_CACHE_MAX = 256
+
+
+def normalize_decode_mode(val, default=DEFAULT_DECODE_MODE):
+    s = str(val or "").strip().lower()
+    if s in DECODE_MODES:
+        return s
+    return default
+
+
+def normalize_video_codec(val, default=DEFAULT_VIDEO_CODEC):
+    s = str(val or "").strip().lower()
+    if s in ("hevc", "h.265", "265"):
+        return "h265"
+    if s in ("avc", "h.264", "264"):
+        return "h264"
+    if s in VIDEO_CODECS:
+        return s
+    return default
+
+
+def preview_mime(quality, codec="h264", hw=False):
+    c = normalize_video_codec(codec)
+    if c == "h265":
+        return MIME_H265
+    if hw:
+        return MIME_HW_H264
+    return MIME_SW_H264_720 if quality == "720p" else MIME_SW_H264_SD
+
+
+def _is_char_dev(path):
+    try:
+        return stat.S_ISCHR(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _find_loader_script():
+    candidates = [
+        os.path.join(os.environ.get("TSF_DIR", "/opt/tesla-sentry"), "vpu-load.sh"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts", "vpu-load.sh"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "vpu-load.sh"),
+    ]
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    return ""
+
+
+def _pick_chroot_vpu_dir(android_root=None):
+    aroot = android_root or ANDROID_ROOT
+    override = os.environ.get("TSF_VPU_CHROOT_REL", "").strip()
+    dirs = ([override] if override else []) + list(CHROOT_CANDIDATES)
+    for rel in dirs:
+        full = os.path.join(aroot, rel.lstrip("/"))
+        if all(os.path.isfile(os.path.join(full, b)) for b in VPU_BINARIES):
+            return rel
+    return override or CHROOT_CANDIDATES[0]
+
+
+def ensure_vpu_ready(force=False, android_root=None):
+    """Ensure VPU kernel modules and chroot binaries are loaded (rate-limited)."""
+    global _LAST_LOAD_ATTEMPT
+    if os.name != "posix" or platform.system() != "Linux":
+        return False
+    st = probe_vpu_status(auto_load=False, android_root=android_root)
+    if st["hw_available"]:
+        return True
+    loader = _find_loader_script()
+    if not loader or not os.path.isfile("/bin/sh"):
+        return False
+    now = time.monotonic()
+    with _LOAD_LOCK:
+        if not force and (now - _LAST_LOAD_ATTEMPT) < 30.0:
+            return False
+        _LAST_LOAD_ATTEMPT = now
+        try:
+            r = subprocess.run(["/bin/sh", loader], capture_output=True, timeout=15)
+            return r.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+
+def probe_vpu_status(auto_load=False, android_root=None):
+    """Probe whether Unisoc T760 VPU hardware decode/encode is available on this device."""
+    aroot = android_root or ANDROID_ROOT
+    if auto_load:
+        ensure_vpu_ready(force=False, android_root=aroot)
+
+    kver = platform.release()
+    chroot_bin = shutil.which("chroot") or ("/usr/sbin/chroot" if os.path.isfile("/usr/sbin/chroot") else "")
+    # Inside Android 13 chroot, /system/bin/linker64 is often an absolute symlink to /apex/...
+    linker_ok = (
+        os.path.lexists(os.path.join(aroot, "system/bin/linker64"))
+        or os.path.isfile(os.path.join(aroot, "apex/com.android.runtime/bin/linker64"))
+    )
+    dev_vsp = _is_char_dev("/dev/sprd_vsp") and _is_char_dev(os.path.join(aroot, "dev/sprd_vsp"))
+    dev_enc0 = _is_char_dev("/dev/vpu_enc0") and _is_char_dev(os.path.join(aroot, "dev/vpu_enc0"))
+    dev_ion = _is_char_dev("/dev/ion") and _is_char_dev(os.path.join(aroot, "dev/ion"))
+
+    chroot_rel = _pick_chroot_vpu_dir(aroot)
+    vpu_dir = os.path.join(aroot, chroot_rel.lstrip("/"))
+    bins = {b: os.path.isfile(os.path.join(vpu_dir, b)) for b in VPU_BINARIES}
+    libs = {lib: os.path.isfile(os.path.join(vpu_dir, lib)) for lib in VPU_LIBS}
+
+    hw_ok = bool(chroot_bin and linker_ok and dev_vsp and dev_enc0 and dev_ion and all(bins.values()) and all(libs.values()))
+    reason = ""
+    if not hw_ok:
+        if os.name != "posix" or platform.system() != "Linux":
+            reason = "非 Linux F50 设备环境"
+        elif not linker_ok:
+            reason = "未检测到 MU300 Android 运行环境 (/opt/mu300/android)"
+        elif not chroot_bin:
+            reason = "系统缺少 chroot 工具"
+        elif not (dev_vsp and dev_enc0 and dev_ion):
+            if kver != EXPECTED_KERNEL:
+                reason = "当前内核 %s 与 VPU 驱动 (%s) 不匹配" % (kver, EXPECTED_KERNEL)
+            else:
+                reason = "VPU 驱动模块未加载 (/dev/sprd_vsp 或 /dev/vpu_enc0 不可用)"
+        elif not all(bins.values()):
+            missing = [k for k, ok in bins.items() if not ok]
+            reason = "缺少硬编解码运行程序: %s" % ", ".join(missing)
+        elif not all(libs.values()):
+            missing = [k for k, ok in libs.items() if not ok]
+            reason = "缺少展锐 VPU 动态库: %s" % ", ".join(missing)
+
+    return {
+        "hw_available": hw_ok,
+        "hw_reason": reason,
+        "kernel": kver,
+        "expected_kernel": EXPECTED_KERNEL,
+        "chroot_bin": chroot_bin,
+        "android_root": aroot,
+        "chroot_dir": chroot_rel,
+        "loader_present": bool(_find_loader_script()),
+        "devices": {"vsp": dev_vsp, "enc0": dev_enc0, "ion": dev_ion},
+        "binaries": {
+            "h264_dec": bins["vpu_h264_dec"],
+            "h265_dec": bins["vpu_h265_dec"],
+            "h264_enc": bins["vpu_h264_enc"],
+            "h265_enc": bins["vpu_h265_enc"],
+        },
+        "libs_ok": all(libs.values()),
+    }
+
+
+def get_codec_status(settings_dict, auto_load=False, android_root=None):
+    """Build full API payload for /api/video-codec and UI rendering."""
+    mode = normalize_decode_mode((settings_dict or {}).get("video_decode_mode"))
+    codec = normalize_video_codec((settings_dict or {}).get("video_codec"))
+    probe = probe_vpu_status(auto_load=(auto_load and mode == "hw"), android_root=android_root)
+    eff_mode = "hw" if (mode == "hw" and probe["hw_available"]) else "sw"
+    return {
+        "ok": True,
+        "mode": mode,
+        "codec": codec,
+        "effective_mode": eff_mode,
+        "hw_available": probe["hw_available"],
+        "hw_reason": probe["hw_reason"],
+        "fallback_active": bool(mode == "hw" and not probe["hw_available"]),
+        "kernel": probe["kernel"],
+        "expected_kernel": probe["expected_kernel"],
+        "chroot_dir": probe["chroot_dir"],
+        "loader_present": probe["loader_present"],
+        "devices": probe["devices"],
+        "binaries": probe["binaries"],
+        "libs_ok": probe["libs_ok"],
+        "preview_mime": {
+            "360p": preview_mime("360p", codec, hw=(eff_mode == "hw")),
+            "480p": preview_mime("480p", codec, hw=(eff_mode == "hw")),
+            "720p": preview_mime("720p", codec, hw=(eff_mode == "hw")),
+        },
+    }
+
+
+def kill_proc_tree(proc, sig=None):
+    """Send signal to a Popen process and its entire process group (safe on Windows & POSIX)."""
+    if proc is None:
+        return
+    is_kill = (sig is None) or (sig == getattr(signal, "SIGKILL", None))
+    eff_sig = (getattr(signal, "SIGKILL", None) or signal.SIGTERM) if sig is None else sig
+    pid = getattr(proc, "pid", None)
+    if os.name == "posix" and hasattr(os, "killpg") and isinstance(pid, int) and pid > 0:
+        try:
+            os.killpg(os.getpgid(pid), eff_sig)
+            return
+        except (OSError, ProcessLookupError, PermissionError):
+            pass
+    try:
+        if is_kill:
+            proc.kill()
+        else:
+            proc.send_signal(eff_sig)
+    except (OSError, ProcessLookupError):
+        pass
+
+
+def can_hw_half_scale(src_w, src_h, dst_w, dst_h):
+    """Return (half_w, half_h) if VPU hardware 1/2 downscale can safely serve dst_w x dst_h."""
+    if not (src_w and src_h and dst_w and dst_h):
+        return None
+    if src_w < 640 or src_h < 480:
+        return None
+    if (src_w % 32) != 0 or (src_h % 32) != 0:
+        return None
+    hw, hh = src_w // 2, src_h // 2
+    if dst_w <= hw and dst_h <= hh:
+        return (hw, hh)
+    return None
+
+
+def _parse_fps(val):
+    if not val:
+        return 0.0
+    s = str(val).strip()
+    if "/" in s:
+        a, _, b = s.partition("/")
+        try:
+            fa, fb = float(a), float(b)
+            if fb > 0 and fa > 0:
+                return fa / fb
+        except ValueError:
+            return 0.0
+        return 0.0
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
+
+
+def probe_video_stream(inp, ffprobe_bin="/usr/bin/ffprobe"):
+    """Probe (codec, width, height, fps) for a local file, subfile protocol, or HTTP stream with LRU caching."""
+    if not inp or not ffprobe_bin or not os.path.isfile(ffprobe_bin):
+        return None
+    s_inp = str(inp)
+    ckey = s_inp
+    is_proto = s_inp.startswith(("http://", "https://", "subfile,", "concat:", "file:"))
+    if not is_proto:
+        try:
+            st = os.stat(s_inp)
+            ckey = (s_inp, st.st_size, st.st_mtime_ns)
+        except OSError:
+            return None
+    with _PROBE_CACHE_LOCK:
+        hit = _PROBE_CACHE.get(ckey)
+        if hit is not None:
+            _PROBE_CACHE.move_to_end(ckey)
+            return dict(hit)
+    try:
+        r = subprocess.run(
+            [ffprobe_bin, "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=codec_name,width,height,r_frame_rate,avg_frame_rate",
+             "-of", "json", str(inp)],
+            capture_output=True, text=True, timeout=8,
+        )
+        if r.returncode != 0:
+            return None
+        data = json.loads(r.stdout or "{}")
+        streams = data.get("streams") or []
+        if not streams:
+            return None
+        st0 = streams[0]
+        codec = str(st0.get("codec_name") or "").lower()
+        w = int(st0.get("width") or 0)
+        h = int(st0.get("height") or 0)
+        fps = _parse_fps(st0.get("avg_frame_rate")) or _parse_fps(st0.get("r_frame_rate")) or 36.0
+        if fps < 1.0 or fps > 120.0:
+            fps = 36.0
+        info = {"codec": codec, "width": w, "height": h, "fps": fps}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    with _PROBE_CACHE_LOCK:
+        _PROBE_CACHE[ckey] = info
+        if len(_PROBE_CACHE) > _PROBE_CACHE_MAX:
+            _PROBE_CACHE.popitem(last=False)
+    return dict(info)
+
+
+def _read_mp4_keyframes(fp, open_media_fn=None):
+    """Parse MP4 moov (mdhd + stts + stss) to return sorted list of keyframe timestamps in seconds."""
+    if open_media_fn is not None:
+        opener = lambda: open_media_fn(fp)
+    elif isinstance(fp, str) and os.path.isfile(fp):
+        opener = lambda: open(fp, "rb")
+    else:
+        return None
+    try:
+        with opener() as f:
+            f.seek(0, 2)
+            fsize = f.tell()
+            pos = 0
+            moov = None
+            while pos + 8 <= fsize:
+                f.seek(pos)
+                hdr = f.read(8)
+                if len(hdr) < 8:
+                    break
+                size, typ = struct.unpack(">I4s", hdr)
+                hsz = 8
+                if size == 1:
+                    ext = f.read(8)
+                    if len(ext) < 8:
+                        break
+                    size = struct.unpack(">Q", ext)[0]
+                    hsz = 16
+                elif size == 0:
+                    size = fsize - pos
+                if size < hsz:
+                    break
+                if typ == b"moov":
+                    if size - hsz > 16 * 1024 * 1024:
+                        return None
+                    f.seek(pos + hsz)
+                    moov = f.read(size - hsz)
+                    break
+                pos += size
+            if not moov:
+                return None
+    except OSError:
+        return None
+
+    def iter_boxes(buf, s, e):
+        i = s
+        while i + 8 <= e:
+            sz, typ = struct.unpack_from(">I4s", buf, i)
+            hsz = 8
+            if sz == 1 and i + 16 <= e:
+                sz = struct.unpack_from(">Q", buf, i + 8)[0]
+                hsz = 16
+            elif sz == 0:
+                sz = e - i
+            if sz < hsz or i + sz > e:
+                break
+            yield typ, i + hsz, i + sz
+            i += sz
+
+    def find1(name, s, e):
+        for typ, cs, ce in iter_boxes(moov, s, e):
+            if typ == name:
+                return cs, ce
+        return None
+
+    for typ, ts, te in iter_boxes(moov, 0, len(moov)):
+        if typ != b"trak":
+            continue
+        mdia = find1(b"mdia", ts, te)
+        if not mdia:
+            continue
+        minf = find1(b"minf", mdia[0], mdia[1])
+        if not minf:
+            continue
+        stbl = find1(b"stbl", minf[0], minf[1])
+        if not stbl:
+            continue
+        stsd = find1(b"stsd", stbl[0], stbl[1])
+        if not stsd:
+            continue
+        if moov.find(b"avcC", stsd[0], stsd[1]) < 0 and moov.find(b"hvcC", stsd[0], stsd[1]) < 0:
+            continue
+        mdhd = find1(b"mdhd", mdia[0], mdia[1])
+        stts = find1(b"stts", stbl[0], stbl[1])
+        stss = find1(b"stss", stbl[0], stbl[1])
+        if not (mdhd and stts):
+            return None
+        ver = moov[mdhd[0]]
+        timescale = struct.unpack_from(">I", moov, mdhd[0] + (20 if ver == 1 else 12))[0]
+        if not timescale:
+            return None
+        # Decode stts into cumulative sample start ticks
+        entry_cnt = struct.unpack_from(">I", moov, stts[0] + 4)[0]
+        if entry_cnt > 100000:
+            return None
+        sample_starts = []
+        tick = 0
+        off = stts[0] + 8
+        for _ in range(entry_cnt):
+            if off + 8 > stts[1]:
+                break
+            cnt, delta = struct.unpack_from(">II", moov, off)
+            off += 8
+            if len(sample_starts) + cnt > 120000:
+                return None
+            for _ in range(cnt):
+                sample_starts.append(tick)
+                tick += delta
+        if not sample_starts:
+            return None
+        if not stss:
+            # Every frame is a keyframe
+            return [t / float(timescale) for t in sample_starts]
+        ss_cnt = struct.unpack_from(">I", moov, stss[0] + 4)[0]
+        kfs = []
+        off = stss[0] + 8
+        for _ in range(ss_cnt):
+            if off + 4 > stss[1]:
+                break
+            idx1 = struct.unpack_from(">I", moov, off)[0]  # 1-based sample index
+            off += 4
+            if 1 <= idx1 <= len(sample_starts):
+                kfs.append(sample_starts[idx1 - 1] / float(timescale))
+        return sorted(kfs) if kfs else None
+    return None
+
+
+def find_keyframe_before(fp, start_sec, open_media_fn=None):
+    """Return (kf_sec, seek_arg_sec, trim_sec) for exact frame-accurate HW seek.
+
+    - kf_sec: timestamp of the nearest keyframe <= start_sec.
+    - seek_arg_sec: safe `-ss` argument passed to ffmpeg demuxer so it always lands on kf_sec
+                    (slightly past kf_sec but strictly before next keyframe).
+    - trim_sec: exact seconds to skip after decoding to land on start_sec.
+    """
+    start_sec = max(0.0, float(start_sec or 0.0))
+    if start_sec <= 0.005:
+        return 0.0, 0.0, 0.0
+    ckey = None
+    if isinstance(fp, str):
+        try:
+            st = os.stat(fp)
+            ckey = (fp, st.st_size, st.st_mtime_ns)
+        except OSError:
+            ckey = None
+    elif hasattr(fp, "cat") and hasattr(fp, "event") and hasattr(fp, "name"):
+        ckey = (fp.cat, fp.event, fp.name, getattr(fp, "size", 0), getattr(fp, "mtime_ns", 0))
+
+    kfs = None
+    if ckey is not None:
+        with _KF_CACHE_LOCK:
+            kfs = _KF_CACHE.get(ckey)
+            if kfs is not None:
+                _KF_CACHE.move_to_end(ckey)
+    if kfs is None:
+        kfs = _read_mp4_keyframes(fp, open_media_fn=open_media_fn)
+        if kfs is not None and ckey is not None:
+            with _KF_CACHE_LOCK:
+                _KF_CACHE[ckey] = kfs
+                if len(_KF_CACHE) > _KF_CACHE_MAX:
+                    _KF_CACHE.popitem(last=False)
+    if not kfs:
+        return None
+    # Last keyframe <= start_sec + 2ms tolerance (avoids jumping 0.5s back when kf is at 1.0017s)
+    best_i = 0
+    for i, t in enumerate(kfs):
+        if t <= start_sec + 0.002:
+            best_i = i
+        else:
+            break
+    kf_sec = kfs[best_i]
+    next_kf = kfs[best_i + 1] if (best_i + 1) < len(kfs) else (kf_sec + 1.0)
+    # Place -ss safely past kf_sec (if > 0) so ffmpeg never snaps to previous keyframe due to rounding
+    if kf_sec <= 0.005:
+        seek_arg = 0.0
+    else:
+        margin = min(0.015, max(0.002, (next_kf - kf_sec) * 0.25))
+        seek_arg = kf_sec + margin
+    trim_sec = max(0.0, start_sec - kf_sec)
+    return kf_sec, seek_arg, trim_sec
+
+
+def sw_encode_args(codec, preset="superfast", crf=None, kbps=None, threads=None, extra_x264=None,
+                   profile_baseline_level=None, gop=None, sc_threshold=None, force_kf=None):
+    """Build FFmpeg software video encoder argument list for h264 (libx264) or h265 (libx265)."""
+    c = normalize_video_codec(codec)
+    args = []
+    if c == "h265":
+        # libx265 supports ultrafast/superfast/veryfast; zero-latency tune avoided for compatibility
+        p265 = "ultrafast" if preset == "ultrafast_zl" else preset
+        args += ["-c:v", "libx265", "-pix_fmt", "yuv420p", "-tag:v", "hvc1", "-preset", p265]
+        x265_params = ["log-level=none"]
+        if threads:
+            x265_params.append("pools=%s" % threads)
+        if gop:
+            # Disable B-frames for segmented MSE/HLS so first packet always has pts_time=0.000000
+            x265_params.append("keyint=%d:min-keyint=%d:scenecut=0:bframes=0" % (int(gop), int(gop)))
+        args += ["-x265-params", ":".join(x265_params)]
+    else:
+        args += ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+        if profile_baseline_level:
+            args += ["-profile:v", "baseline", "-level", str(profile_baseline_level)]
+        if threads:
+            args += ["-threads:v", str(threads)]
+        if preset == "ultrafast_zl":
+            args += ["-preset", "ultrafast", "-tune", "zerolatency"]
+        else:
+            args += ["-preset", preset]
+        if extra_x264:
+            args += ["-x264-params", extra_x264]
+        if gop:
+            args += ["-g", str(int(gop))]
+        if sc_threshold is not None:
+            args += ["-sc_threshold", str(int(sc_threshold))]
+
+    if force_kf:
+        args += ["-force_key_frames", force_kf]
+
+    if kbps is not None:
+        k = max(120, int(kbps))
+        args += ["-b:v", "%dk" % k, "-maxrate", "%dk" % (k * 3 // 2), "-bufsize", "%dk" % (k * 3)]
+    elif crf is not None:
+        args += ["-crf", str(int(crf))]
+    return args
+
+
+def hw_export_bitrate_kbps(width, height, fps, codec="h264", quality="720p"):
+    """Choose a balanced VPU hardware CBR/VBR bitrate (kbps) for exported MP4s."""
+    px = max(1, int(width) * int(height))
+    fps = max(10, int(fps or 15))
+    # Baseline target around 3.2 Mbps for 1280x960@30fps H.264, scaled smoothly by pixels & fps
+    ref_px = 1280.0 * 960.0
+    if quality == "orig":
+        base_30 = 3200.0
+    elif quality == "720p":
+        base_30 = 2600.0
+    elif quality == "480p":
+        base_30 = 1600.0
+    else:
+        base_30 = 1100.0
+    scale_px = math.pow(px / ref_px, 0.72)
+    scale_fps = math.pow(fps / 30.0, 0.55)
+    kbps = base_30 * scale_px * scale_fps
+    if normalize_video_codec(codec) == "h265":
+        kbps *= 0.85
+    return max(350, min(5000, int(round(kbps / 50.0) * 50)))
+
+
+def _vpu_dec_cmd(src_codec, src_w, src_h, scale_wh, probe):
+    dec_bin = "vpu_h265_dec" if src_codec == "hevc" else "vpu_h264_dec"
+    chroot_bin = shlex.quote(probe["chroot_bin"])
+    aroot = shlex.quote(probe["android_root"])
+    bin_path = shlex.quote(probe["chroot_dir"].rstrip("/") + "/" + dec_bin)
+    if scale_wh:
+        return "%s %s %s %d %d %d %d" % (chroot_bin, aroot, bin_path, src_w, src_h, scale_wh[0], scale_wh[1])
+    return "%s %s %s %d %d" % (chroot_bin, aroot, bin_path, src_w, src_h)
+
+
+def _vpu_enc_cmd(out_codec, width, height, fps, bps, gop, probe):
+    enc_bin = "vpu_h265_enc" if normalize_video_codec(out_codec) == "h265" else "vpu_h264_enc"
+    chroot_bin = shlex.quote(probe["chroot_bin"])
+    aroot = shlex.quote(probe["android_root"])
+    bin_path = shlex.quote(probe["chroot_dir"].rstrip("/") + "/" + enc_bin)
+    return "%s %s %s %d %d %d %d %d" % (
+        chroot_bin, aroot, bin_path, int(width), int(height), int(fps), int(bps), int(gop)
+    )
+
+
+def _annexb_demux_cmd(ffmpeg_bin, inp, src_codec, ss=None, dur=None):
+    bsf = "hevc_mp4toannexb" if src_codec == "hevc" else "h264_mp4toannexb"
+    fmt = "hevc" if src_codec == "hevc" else "h264"
+    parts = [ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error"]
+    if ss is not None and ss > 0.005:
+        parts += ["-ss", "%.3f" % ss]
+    parts += ["-i", str(inp)]
+    if dur is not None and dur > 0.05:
+        parts += ["-t", "%.3f" % dur]
+    parts += ["-map", "0:v:0", "-an", "-c:v", "copy", "-bsf:v", bsf, "-f", fmt, "-"]
+    return " ".join(shlex.quote(x) for x in parts)
+
+
+def _can_hw_encode_size(width, height):
+    return bool(width >= 128 and height >= 96 and (width % 8) == 0 and (height % 8) == 0)
+
+
+def _can_hw_decode_stream(src_info):
+    if not src_info:
+        return False
+    if src_info.get("codec") not in ("h264", "hevc"):
+        return False
+    w, h = int(src_info.get("width") or 0), int(src_info.get("height") or 0)
+    return w >= 128 and h >= 96 and (w % 2) == 0 and (h % 2) == 0
+
+
+def build_variant_cmd(inp, tmp_out, width, height, kbps, mode, codec, ffmpeg_bin, ffprobe_bin,
+                      fps=24, src_info=None, probe=None):
+    """Build command list for full-clip quality variant transcoding (360p/480p/720p).
+
+    Returns (cmd_list, used_hw: bool).
+    """
+    m = normalize_decode_mode(mode)
+    c = normalize_video_codec(codec)
+    w, h = int(width), int(height)
+    if m == "hw":
+        pr = probe if probe is not None else probe_vpu_status(auto_load=True)
+        si = src_info if src_info is not None else probe_video_stream(inp, ffprobe_bin)
+        if pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
+            src_w, src_h, src_fps = si["width"], si["height"], si["fps"]
+            scale_wh = can_hw_half_scale(src_w, src_h, w, h)
+            dec_w, dec_h = scale_wh if scale_wh else (src_w, src_h)
+            demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"])
+            dec = _vpu_dec_cmd(si["codec"], src_w, src_h, scale_wh, pr)
+            vf_parts = []
+            if (dec_w, dec_h) != (w, h):
+                vf_parts.append("scale=%d:%d:flags=fast_bilinear" % (w, h))
+            vf_parts.append("fps=%d" % int(fps))
+            filt = " ".join(shlex.quote(x) for x in [
+                ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
+                "-r", "%.3f" % src_fps, "-i", "-",
+                "-filter_threads", "1", "-vf", ",".join(vf_parts),
+                "-pix_fmt", "nv12", "-f", "rawvideo", "-",
+            ])
+            enc = _vpu_enc_cmd(c, w, h, fps, int(kbps) * 1000, int(fps) * 2, pr)
+            raw_fmt = "hevc" if c == "h265" else "h264"
+            mux_parts = [
+                ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-r", str(int(fps)), "-f", raw_fmt, "-i", "-", "-map", "0:v:0",
+                "-c:v", "copy",
+            ]
+            if c == "h265":
+                mux_parts += ["-tag:v", "hvc1"]
+            mux_parts += ["-movflags", "+faststart", "-f", "mp4", "-y", str(tmp_out)]
+            mux = " ".join(shlex.quote(x) for x in mux_parts)
+            script = "unset LD_PRELOAD LD_LIBRARY_PATH; echo 300 > /proc/self/oom_score_adj 2>/dev/null; (%s | %s | %s | %s | %s)" % (
+                demux, dec, filt, enc, mux
+            )
+            return ["sh", "-c", script], True
+
+    # Software fallback or explicit SW mode
+    enc_args = sw_encode_args(c, preset="superfast", kbps=kbps, threads=2)
+    cmd = [
+        "sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
+        ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-filter_threads", "1", "-threads", "2", "-i", str(inp),
+        "-vf", "scale=%d:%d,fps=%d" % (w, h, int(fps)),
+        *enc_args,
+        "-c:a", "copy", "-movflags", "+faststart", "-f", "mp4", "-y", str(tmp_out),
+    ]
+    return cmd, False
+
+
+def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds, width, height,
+                            bitrate, transport, mode, codec, ffmpeg_bin, ffprobe_bin,
+                            threads="2", use_ultrafast=False, quality="480p",
+                            open_media_fn=None, src_info=None, probe=None):
+    """Build command list for 1-second segmented live preview (MSE fMP4 or Safari HLS TS).
+
+    Returns (cmd_list, used_hw: bool).
+    """
+    m = normalize_decode_mode(mode)
+    c = normalize_video_codec(codec)
+    w, h = int(width), int(height)
+    start_sec = float(index * seconds)
+    n_frames = max(1, math.ceil(length * 24 - 0.0001))
+
+    if m == "hw":
+        pr = probe if probe is not None else probe_vpu_status(auto_load=True)
+        si = src_info if src_info is not None else probe_video_stream(inp, ffprobe_bin)
+        kf_info = find_keyframe_before(fp, start_sec, open_media_fn=open_media_fn) if (pr["hw_available"] and _can_hw_decode_stream(si)) else None
+        if pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h) and (kf_info is not None or start_sec <= 0.005):
+            if kf_info is not None:
+                _kf_sec, seek_arg, trim_sec = kf_info
+            else:
+                seek_arg, trim_sec = 0.0, 0.0
+            src_w, src_h, src_fps = si["width"], si["height"], si["fps"]
+            scale_wh = can_hw_half_scale(src_w, src_h, w, h)
+            dec_w, dec_h = scale_wh if scale_wh else (src_w, src_h)
+            demux_dur = length + trim_sec + 0.6
+            demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur)
+            dec = _vpu_dec_cmd(si["codec"], src_w, src_h, scale_wh, pr)
+
+            vf_parts = ["setpts=PTS-STARTPTS", "fps=24:start_time=0"]
+            if (dec_w, dec_h) != (w, h):
+                vf_parts.append("scale=%d:%d:flags=fast_bilinear" % (w, h))
+            vf_parts.append("tpad=stop_mode=clone:stop_duration=0.1")
+
+            filt_parts = [
+                ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
+                "-r", "%.3f" % src_fps,
+            ]
+            if trim_sec > 0.005:
+                filt_parts += ["-ss", "%.3f" % trim_sec]
+            filt_parts += [
+                "-i", "-", "-frames:v", str(n_frames), "-filter_threads", "1",
+                "-vf", ",".join(vf_parts), "-pix_fmt", "nv12", "-f", "rawvideo", "-",
+            ]
+            filt = " ".join(shlex.quote(x) for x in filt_parts)
+            enc = _vpu_enc_cmd(c, w, h, 24, int(bitrate) * 1000, int(24 * seconds), pr)
+
+            raw_fmt = "hevc" if c == "h265" else "h264"
+            mux_parts = [
+                ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-r", "24", "-f", raw_fmt, "-i", "-", "-map", "0:v:0", "-c:v", "copy",
+            ]
+            if c == "h265" and transport != "ts":
+                mux_parts += ["-tag:v", "hvc1"]
+            mux_parts += [
+                "-f", "segment", "-segment_time_delta", "0.020833",
+                "-segment_start_number", str(index),
+            ]
+            if count > 1:
+                mux_parts += ["-segment_times", ",".join(str(i * seconds) for i in range(1, count))]
+            else:
+                mux_parts += ["-segment_time", "86400"]
+            if transport == "ts":
+                mux_parts += [
+                    "-initial_offset", str(index * seconds), "-segment_format", "mpegts",
+                    "-segment_format_options", "mpegts_copyts=1:mpegts_flags=+initial_discontinuity",
+                ]
+            else:
+                mux_parts += [
+                    "-reset_timestamps", "1", "-segment_format", "mp4",
+                    "-segment_format_options", "movflags=+empty_moov+default_base_moof+frag_keyframe",
+                ]
+            mux_parts += ["-y", str(tmp_pattern)]
+            mux = " ".join(shlex.quote(x) for x in mux_parts)
+            script = "unset LD_PRELOAD LD_LIBRARY_PATH; echo 300 > /proc/self/oom_score_adj 2>/dev/null; (%s | %s | %s | %s | %s)" % (
+                demux, dec, filt, enc, mux
+            )
+            return ["sh", "-c", script], True
+
+    # Software path (H.264 or H.265)
+    level = "3.1" if quality == "720p" else "3.0"
+    scale = "scale=%d:%d:flags=fast_bilinear" % (w, h)
+    preset = ("ultrafast_zl" if c == "h264" else "ultrafast") if use_ultrafast else "superfast"
+    enc_args = sw_encode_args(
+        c, preset=preset, kbps=bitrate, threads=threads,
+        profile_baseline_level=(level if c == "h264" else None),
+        gop=24 * seconds, sc_threshold=0,
+        force_kf="expr:gte(t,n_forced*%d)" % seconds,
+    )
+    cmd = [
+        "sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
+        ffmpeg_bin, "-nostdin", "-loglevel", "error", "-ss", str(index * seconds),
+        "-threads", str(threads), "-i", str(inp),
+        "-frames:v", str(n_frames), "-map", "0:v:0", "-an", "-filter_threads", "1",
+        "-vf", "setpts=PTS-STARTPTS,fps=24:start_time=0," + scale + ",tpad=stop_mode=clone:stop_duration=0.1",
+        *enc_args,
+        "-f", "segment", "-segment_time_delta", "0.020833", "-segment_start_number", str(index),
+    ]
+    if count > 1:
+        cmd += ["-segment_times", ",".join(str(i * seconds) for i in range(1, count))]
+    else:
+        cmd += ["-segment_time", "86400"]
+    if transport == "ts":
+        cmd += [
+            "-initial_offset", str(index * seconds), "-segment_format", "mpegts",
+            "-segment_format_options", "mpegts_copyts=1:mpegts_flags=+initial_discontinuity",
+        ]
+    else:
+        cmd += [
+            "-reset_timestamps", "1", "-segment_format", "mp4",
+            "-segment_format_options", "movflags=+empty_moov+default_base_moof+frag_keyframe",
+        ]
+    cmd += ["-y", str(tmp_pattern)]
+    return cmd, False
+
+
+def build_push_video_cmd(fp, inp, tmp_out, ss, dur, target_w, target_h, kbps, ass_path, font_dir,
+                         mode, codec, ffmpeg_bin, ffprobe_bin, open_media_fn=None, probe=None):
+    """Build command list for push notification clip transcode (10-60s, optional ASS watermark).
+
+    Returns (cmd_list, used_hw: bool).
+    """
+    m = normalize_decode_mode(mode)
+    c = normalize_video_codec(codec)
+    ow, oh = int(target_w), int(target_h)
+    if m == "hw":
+        pr = probe if probe is not None else probe_vpu_status(auto_load=True)
+        si = probe_video_stream(inp, ffprobe_bin)
+        kf_info = find_keyframe_before(fp, ss, open_media_fn=open_media_fn) if (pr["hw_available"] and _can_hw_decode_stream(si)) else None
+        if pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(ow, oh) and (kf_info is not None or ss <= 0.005):
+            if kf_info is not None:
+                _kf_sec, seek_arg, trim_sec = kf_info
+            else:
+                seek_arg, trim_sec = 0.0, 0.0
+            src_w, src_h, src_fps = si["width"], si["height"], si["fps"]
+            out_fps = max(15, min(30, int(round(src_fps))))
+            scale_wh = can_hw_half_scale(src_w, src_h, ow, oh)
+            dec_w, dec_h = scale_wh if scale_wh else (src_w, src_h)
+            demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=(dur + trim_sec + 1.0))
+            dec = _vpu_dec_cmd(si["codec"], src_w, src_h, scale_wh, pr)
+
+            vf_parts = []
+            if (dec_w, dec_h) != (ow, oh):
+                vf_parts.append("scale=%d:%d" % (ow, oh))
+            vf_parts.append("fps=%d" % out_fps)
+            if ass_path:
+                vf_parts.append("subtitles='%s':fontsdir='%s'" % (
+                    ass_path.replace(":", "\\:").replace("'", ""),
+                    (font_dir or "").replace("'", ""),
+                ))
+            filt_parts = [
+                ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
+                "-r", "%.3f" % src_fps,
+            ]
+            if trim_sec > 0.005:
+                filt_parts += ["-ss", "%.3f" % trim_sec]
+            filt_parts += [
+                "-i", "-", "-t", "%.3f" % float(dur), "-filter_threads", "1",
+                "-vf", ",".join(vf_parts), "-pix_fmt", "nv12", "-f", "rawvideo", "-",
+            ]
+            filt = " ".join(shlex.quote(x) for x in filt_parts)
+            enc = _vpu_enc_cmd(c, ow, oh, out_fps, int(kbps) * 1000, out_fps, pr)
+            raw_fmt = "hevc" if c == "h265" else "h264"
+            mux_parts = [
+                ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-r", str(out_fps), "-f", raw_fmt, "-i", "-", "-map", "0:v:0", "-c:v", "copy",
+            ]
+            if c == "h265":
+                mux_parts += ["-tag:v", "hvc1"]
+            mux_parts += ["-movflags", "+faststart", "-f", "mp4", "-y", str(tmp_out)]
+            mux = " ".join(shlex.quote(x) for x in mux_parts)
+            script = "unset LD_PRELOAD LD_LIBRARY_PATH; echo 300 > /proc/self/oom_score_adj 2>/dev/null; (%s | %s | %s | %s | %s)" % (
+                demux, dec, filt, enc, mux
+            )
+            return ["sh", "-c", script], True
+
+    vf = "scale=-2:%d" % oh
+    if ass_path:
+        vf += ",subtitles='%s':fontsdir='%s'" % (
+            ass_path.replace(":", "\\:").replace("'", ""),
+            (font_dir or "").replace("'", ""),
+        )
+    enc_args = sw_encode_args(c, preset="superfast", kbps=kbps, threads=4)
+    cmd = [
+        "sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
+        ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "4",
+        "-ss", "%.2f" % float(ss), "-t", str(dur), "-i", str(inp),
+        "-vf", vf, *enc_args,
+        "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", "-y", str(tmp_out),
+    ]
+    return cmd, False
+
+
+def build_export_single_hw_cmd(fp, inp, out_path, ss, seg_dur, ow, oh, fps, ass_path, font_dir,
+                               codec, quality, ffmpeg_bin, ffprobe_bin, open_media_fn=None, probe=None):
+    """Build single-camera single-segment HW decode + optional watermark + HW encode command.
+
+    Returns cmd list or None if HW cannot handle this input/size.
+    """
+    pr = probe if probe is not None else probe_vpu_status(auto_load=True)
+    if not pr["hw_available"] or not _can_hw_encode_size(ow, oh):
+        return None
+    si = probe_video_stream(inp, ffprobe_bin)
+    if not _can_hw_decode_stream(si):
+        return None
+    ss = max(0.0, float(ss or 0.0))
+    kf_info = find_keyframe_before(fp, ss, open_media_fn=open_media_fn) if ss > 0.02 else (0.0, 0.0, 0.0)
+    if kf_info is None:
+        return None
+    _kf_sec, seek_arg, trim_sec = kf_info
+    src_w, src_h, src_fps = si["width"], si["height"], si["fps"]
+    scale_wh = can_hw_half_scale(src_w, src_h, ow, oh)
+    dec_w, dec_h = scale_wh if scale_wh else (src_w, src_h)
+    demux_dur = (float(seg_dur) + trim_sec + 1.0) if (seg_dur and seg_dur > 0.05) else None
+    demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur)
+    dec = _vpu_dec_cmd(si["codec"], src_w, src_h, scale_wh, pr)
+
+    vf_parts = []
+    if (dec_w, dec_h) != (ow, oh):
+        vf_parts.append("scale=%d:%d" % (ow, oh))
+    vf_parts.append("setsar=1")
+    vf_parts.append("fps=%d" % int(fps))
+    if ass_path:
+        vf_parts.append("subtitles='%s':fontsdir='%s'" % (
+            ass_path.replace(":", "\\:").replace("'", ""),
+            (font_dir or "").replace("'", ""),
+        ))
+    filt_parts = [
+        ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
+        "-r", "%.3f" % src_fps,
+    ]
+    if trim_sec > 0.005:
+        filt_parts += ["-ss", "%.3f" % trim_sec]
+    filt_parts += ["-i", "-"]
+    if seg_dur and seg_dur > 0.05:
+        filt_parts += ["-t", "%.3f" % float(seg_dur)]
+    filt_parts += ["-filter_threads", "1", "-vf", ",".join(vf_parts), "-pix_fmt", "nv12", "-f", "rawvideo", "-"]
+    filt = " ".join(shlex.quote(x) for x in filt_parts)
+
+    kbps = hw_export_bitrate_kbps(ow, oh, fps, codec=codec, quality=quality)
+    c = normalize_video_codec(codec)
+    enc = _vpu_enc_cmd(c, ow, oh, int(fps), kbps * 1000, max(15, int(fps)), pr)
+    raw_fmt = "hevc" if c == "h265" else "h264"
+    mux_parts = [
+        ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-r", str(int(fps)), "-f", raw_fmt, "-i", "-", "-map", "0:v:0", "-c:v", "copy",
+    ]
+    if c == "h265":
+        mux_parts += ["-tag:v", "hvc1"]
+    mux_parts += ["-movflags", "+faststart", "-progress", "pipe:1", "-nostats", "-f", "mp4", "-y", str(out_path)]
+    mux = " ".join(shlex.quote(x) for x in mux_parts)
+    script = "unset LD_PRELOAD LD_LIBRARY_PATH; echo 800 > /proc/self/oom_score_adj 2>/dev/null; (%s | %s | %s | %s | %s)" % (
+        demux, dec, filt, enc, mux
+    )
+    return ["sh", "-c", script]
+
+
+def build_export_multicam_hw_cmd(cam_items, tmpdir, out_path, cells, positions, ow, oh, fps,
+                                 ass_path, font_dir, codec, quality, ffmpeg_bin, ffprobe_bin,
+                                 open_media_fn=None, probe=None):
+    """Build direct single-pass multi-camera (2-4 cam) VPU HW-scaled xstack + HW encode pipeline.
+
+    cam_items: list of (fp, inp, ss, seg_dur) for each camera (single-segment per camera).
+    Uses VPU hardware 1/2 downscale (e.g. 1280x960 -> 640x480) directly inside each decoder,
+    eliminating 75% of pipe traffic and intermediate disk re-encoding.
+    Returns cmd list or None if HW cannot handle any stream or size.
+    """
+    n = len(cam_items)
+    if n < 2 or n > 4:
+        return None
+    pr = probe if probe is not None else probe_vpu_status(auto_load=True)
+    if not pr["hw_available"] or not _can_hw_encode_size(ow, oh):
+        return None
+
+    probed = []
+    for i, (fp, inp, ss, seg_dur) in enumerate(cam_items):
+        si = probe_video_stream(inp, ffprobe_bin)
+        if not _can_hw_decode_stream(si):
+            return None
+        ss_v = max(0.0, float(ss or 0.0))
+        kf_info = find_keyframe_before(fp, ss_v, open_media_fn=open_media_fn) if ss_v > 0.02 else (0.0, 0.0, 0.0)
+        if kf_info is None:
+            return None
+        cw, ch = cells[i]
+        scale_wh = can_hw_half_scale(si["width"], si["height"], cw, ch)
+        dec_w, dec_h = scale_wh if scale_wh else (si["width"], si["height"])
+        probed.append((si, kf_info, scale_wh, dec_w, dec_h, cw, ch, inp, seg_dur))
+
+    # Build POSIX shell script that creates FIFOs, runs N parallel HW decoders, and pipes xstack -> HW enc -> mux
+    lines = [
+        "unset LD_PRELOAD LD_LIBRARY_PATH",
+        "echo 800 > /proc/self/oom_score_adj 2>/dev/null",
+        "PIDS=''",
+        "cleanup() { for p in $PIDS; do kill $p 2>/dev/null || true; done; }",
+        "trap cleanup EXIT INT TERM",
+    ]
+    ff_inputs = []
+    fc_parts = []
+    for i, (si, kf_info, scale_wh, dec_w, dec_h, cw, ch, inp, seg_dur) in enumerate(probed):
+        fifo = os.path.join(tmpdir, "hwc%d.fifo" % i)
+        lines.append("rm -f %s && mkfifo %s" % (shlex.quote(fifo), shlex.quote(fifo)))
+        _kf_sec, seek_arg, trim_sec = kf_info
+        demux_dur = (float(seg_dur) + trim_sec + 1.0) if (seg_dur and seg_dur > 0.05) else None
+        demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur)
+        dec = _vpu_dec_cmd(si["codec"], si["width"], si["height"], scale_wh, pr)
+        lines.append("(%s | %s > %s) &" % (demux, dec, shlex.quote(fifo)))
+        lines.append('PIDS="$PIDS $!"')
+
+        ff_inputs += [
+            "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
+            "-r", "%.3f" % si["fps"],
+        ]
+        if trim_sec > 0.005:
+            ff_inputs += ["-ss", "%.3f" % trim_sec]
+        if seg_dur and seg_dur > 0.05:
+            ff_inputs += ["-t", "%.3f" % float(seg_dur)]
+        ff_inputs += ["-i", fifo]
+
+        chain = []
+        if (dec_w, dec_h) != (cw, ch):
+            chain.append("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d" % (cw, ch, cw, ch))
+        chain.append("setsar=1")
+        chain.append("fps=%d" % int(fps))
+        fc_parts.append("[%d:v]%s[v%d]" % (i, ",".join(chain), i))
+
+    layout = "|".join("%d_%d" % (positions[i][0], positions[i][1]) for i in range(n))
+    fc_parts.append("".join("[v%d]" % i for i in range(n)) + "xstack=inputs=%d:layout=%s:fill=black[vg]" % (n, layout))
+    last = "[vg]"
+    if ass_path:
+        sub = "subtitles='%s':fontsdir='%s'" % (
+            ass_path.replace(":", "\\:").replace("'", ""),
+            (font_dir or "").replace("'", ""),
+        )
+        fc_parts.append("%s%s[vout]" % (last, sub))
+        last = "[vout]"
+
+    stack_cmd = " ".join(shlex.quote(x) for x in (
+        [ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1"]
+        + ff_inputs
+        + ["-filter_complex", ";".join(fc_parts), "-map", last, "-an", "-pix_fmt", "nv12", "-f", "rawvideo", "-"]
+    ))
+    kbps = hw_export_bitrate_kbps(ow, oh, fps, codec=codec, quality=quality)
+    c = normalize_video_codec(codec)
+    enc_cmd = _vpu_enc_cmd(c, ow, oh, int(fps), kbps * 1000, max(15, int(fps)), pr)
+    raw_fmt = "hevc" if c == "h265" else "h264"
+    mux_parts = [
+        ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-r", str(int(fps)), "-f", raw_fmt, "-i", "-", "-map", "0:v:0", "-c:v", "copy",
+    ]
+    if c == "h265":
+        mux_parts += ["-tag:v", "hvc1"]
+    mux_parts += ["-movflags", "+faststart", "-progress", "pipe:1", "-nostats", "-f", "mp4", "-y", str(out_path)]
+    mux_cmd = " ".join(shlex.quote(x) for x in mux_parts)
+
+    lines.append("%s | %s | %s" % (stack_cmd, enc_cmd, mux_cmd))
+    lines.append("RC=$?")
+    lines.append("cleanup")
+    lines.append("wait 2>/dev/null || true")
+    lines.append("exit $RC")
+    return ["sh", "-c", "\n".join(lines)]

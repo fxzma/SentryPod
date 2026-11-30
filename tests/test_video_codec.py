@@ -1,0 +1,287 @@
+"""Unit and HTTP API regression tests for VPU hardware/software video codec switching."""
+from http.client import HTTPConnection
+import importlib.util
+import json
+import os
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+import vpu_codec
+
+
+def _box(typ, payload):
+    return struct.pack(">I4s", 8 + len(payload), typ) + payload
+
+
+def _make_minimal_mp4(timescale=36000, frame_delta=1000, total_frames=180, key_interval=18):
+    """Build a minimal valid MP4 moov box with mdhd + stts + stss + avcC for keyframe parser tests."""
+    mdhd = _box(b"mdhd", struct.pack(">4sIIIIHH", b"\x00\x00\x00\x00", 0, 0, timescale, frame_delta * total_frames, 0, 0))
+    stsd = _box(b"stsd", b"\x00\x00\x00\x00\x00\x00\x00\x01" + _box(b"avc1", b"\x00" * 78 + _box(b"avcC", b"\x01\x4d\x40\x29\xff")))
+    stts = _box(b"stts", struct.pack(">4sIII", b"\x00\x00\x00\x00", 1, total_frames, frame_delta))
+    kf_indices = list(range(1, total_frames + 1, key_interval))
+    stss = _box(b"stss", struct.pack(">4sI", b"\x00\x00\x00\x00", len(kf_indices)) + struct.pack(">%dI" % len(kf_indices), *kf_indices))
+    stbl = _box(b"stbl", stsd + stts + stss)
+    minf = _box(b"minf", stbl)
+    mdia = _box(b"mdia", mdhd + minf)
+    trak = _box(b"trak", mdia)
+    moov = _box(b"moov", trak)
+    ftyp = _box(b"ftyp", b"isom\x00\x00\x02\x00isom")
+    return ftyp + moov
+
+
+class VpuCodecUnitTest(unittest.TestCase):
+    def test_normalization_and_mime_strings(self):
+        self.assertEqual(vpu_codec.normalize_decode_mode("HW"), "hw")
+        self.assertEqual(vpu_codec.normalize_decode_mode("sw"), "sw")
+        self.assertEqual(vpu_codec.normalize_decode_mode("invalid"), "hw")
+        self.assertEqual(vpu_codec.normalize_video_codec("HEVC"), "h265")
+        self.assertEqual(vpu_codec.normalize_video_codec("h.265"), "h265")
+        self.assertEqual(vpu_codec.normalize_video_codec("h264"), "h264")
+        self.assertEqual(vpu_codec.normalize_video_codec("unknown"), "h264")
+
+        self.assertIn("hvc1.", vpu_codec.preview_mime("480p", "h265", hw=True))
+        self.assertIn("avc1.4D4029", vpu_codec.preview_mime("480p", "h264", hw=True))
+        self.assertIn("avc1.42C01E", vpu_codec.preview_mime("480p", "h264", hw=False))
+        self.assertIn("avc1.42C01F", vpu_codec.preview_mime("720p", "h264", hw=False))
+
+    def test_can_hw_half_scale_rules(self):
+        # Tesla 1280x960 -> 640x480 / 480x360 uses VPU hardware 1/2 downscale
+        self.assertEqual(vpu_codec.can_hw_half_scale(1280, 960, 640, 480), (640, 480))
+        self.assertEqual(vpu_codec.can_hw_half_scale(1280, 960, 480, 360), (640, 480))
+        # 720p (960x720) needs > 640x480 so uses full-res VPU decode
+        self.assertIsNone(vpu_codec.can_hw_half_scale(1280, 960, 960, 720))
+        # Non-32-aligned source (e.g. HW4 1448x938) disables HW 1/2 scale cleanly
+        self.assertIsNone(vpu_codec.can_hw_half_scale(1448, 938, 640, 480))
+
+    def test_find_keyframe_before_mp4(self):
+        with tempfile.TemporaryDirectory() as td:
+            mp4 = Path(td) / "clip.mp4"
+            mp4.write_bytes(_make_minimal_mp4(timescale=36000, frame_delta=1000, total_frames=180, key_interval=18))
+            # Keyframes are at 0.0, 0.5, 1.0, 1.5, 2.0, ...
+            self.assertEqual(vpu_codec.find_keyframe_before(str(mp4), 0.0), (0.0, 0.0, 0.0))
+            kf, seek_arg, trim = vpu_codec.find_keyframe_before(str(mp4), 2.25)
+            self.assertAlmostEqual(kf, 2.0, places=3)
+            self.assertGreater(seek_arg, 2.0)
+            self.assertLess(seek_arg, 2.5)
+            self.assertAlmostEqual(trim, 0.25, places=3)
+
+    def test_hw_and_sw_pipeline_builders(self):
+        fake_probe_ok = {
+            "hw_available": True,
+            "hw_reason": "",
+            "kernel": vpu_codec.EXPECTED_KERNEL,
+            "expected_kernel": vpu_codec.EXPECTED_KERNEL,
+            "chroot_bin": "/usr/sbin/chroot",
+            "android_root": "/opt/mu300/android",
+            "chroot_dir": "/opt/sentrypod-vpu",
+            "loader_present": True,
+            "devices": {"vsp": True, "enc0": True, "ion": True},
+            "binaries": {"h264_dec": True, "h265_dec": True, "h264_enc": True, "h265_enc": True},
+            "libs_ok": True,
+        }
+        fake_probe_no = dict(fake_probe_ok, hw_available=False, hw_reason="no device")
+        si_264 = {"codec": "h264", "width": 1280, "height": 960, "fps": 36.0}
+        si_265 = {"codec": "hevc", "width": 1280, "height": 960, "fps": 36.0}
+
+        # 1. HW 480p H.265 variant uses VPU 1/2 downscale (1280 960 640 480) + vpu_h265_enc + hvc1
+        cmd, used_hw = vpu_codec.build_variant_cmd(
+            "/clip.mp4", "/out.tmp", 640, 480, 500, "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
+            src_info=si_264, probe=fake_probe_ok,
+        )
+        self.assertTrue(used_hw)
+        script = cmd[-1]
+        self.assertIn("unset LD_PRELOAD LD_LIBRARY_PATH", script)
+        self.assertIn("vpu_h264_dec 1280 960 640 480", script)
+        self.assertIn("vpu_h265_enc 640 480 24 500000", script)
+        self.assertIn("-map 0:v:0", script)
+        self.assertIn("-tag:v hvc1", script)
+
+        # 1b. SW H.265 segmented preview disables B-frames so pts_time starts at 0.000000 for MSE
+        sw_prev, _ = vpu_codec.build_preview_parts_cmd(
+            "/clip.mp4", "/clip.mp4", "/tmp/p_%d.mp4", 0, 4, 4.0, 1, 640, 480, 500, "mp4",
+            "sw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", probe=fake_probe_no,
+        )
+        self.assertTrue(any("bframes=0" in str(a) for a in sw_prev))
+
+        # 1c. probe_video_stream accepts FFmpeg subfile protocol without calling os.stat on the URL
+        fake_ffprobe_out = json.dumps({"streams": [{"codec_name": "h264", "width": 1280, "height": 960, "avg_frame_rate": "36/1"}]})
+        with patch.object(vpu_codec.os.path, "isfile", return_value=True), \
+             patch.object(vpu_codec.subprocess, "run", return_value=types.SimpleNamespace(returncode=0, stdout=fake_ffprobe_out)):
+            si_sub = vpu_codec.probe_video_stream("subfile,,start,100,end,200,,:/mnt/mmc/tesla-sentry/teslacam.img", "/usr/bin/ffprobe")
+        self.assertEqual(si_sub, {"codec": "h264", "width": 1280, "height": 960, "fps": 36.0})
+
+        # 2. HW 720p from HEVC source uses vpu_h265_dec full-res + vpu_h264_enc
+        cmd2, used_hw2 = vpu_codec.build_variant_cmd(
+            "/clip.mp4", "/out.tmp", 960, 720, 900, "hw", "h264", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
+            src_info=si_265, probe=fake_probe_ok,
+        )
+        self.assertTrue(used_hw2)
+        self.assertIn("vpu_h265_dec 1280 960 ", cmd2[-1])
+        self.assertIn("vpu_h264_enc 960 720 24 900000", cmd2[-1])
+
+        # 3. HW unavailable falls back to SW libx265/libx264 cleanly
+        cmd_fb, used_fb = vpu_codec.build_variant_cmd(
+            "/clip.mp4", "/out.tmp", 640, 480, 500, "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
+            src_info=si_264, probe=fake_probe_no,
+        )
+        self.assertFalse(used_fb)
+        self.assertIn("libx265", cmd_fb)
+        self.assertIn("hvc1", cmd_fb)
+
+        # 4. Explicit SW H.264 uses libx264
+        cmd_sw, used_sw = vpu_codec.build_variant_cmd(
+            "/clip.mp4", "/out.tmp", 640, 480, 500, "sw", "h264", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
+            src_info=si_264, probe=fake_probe_ok,
+        )
+        self.assertFalse(used_sw)
+        self.assertIn("libx264", cmd_sw)
+
+        # 5. 4-cam HW grid uses 4 parallel VPU 1/2 downscale decoders + xstack + VPU HW encode
+        with patch.object(vpu_codec, "probe_video_stream", return_value=si_264):
+            cam_items = [("/c%d.mp4" % i, "/c%d.mp4" % i, 0.0, 10.0) for i in range(4)]
+            cells = [(640, 480)] * 4
+            pos = [(0, 0), (640, 0), (0, 480), (640, 480)]
+            gcmd = vpu_codec.build_export_multicam_hw_cmd(
+                cam_items, "/tmp/t", "/tmp/out.mp4", cells, pos, 1280, 960, 15, "", "",
+                "h265", "orig", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", probe=fake_probe_ok,
+            )
+        self.assertIsNotNone(gcmd)
+        gscript = gcmd[-1]
+        self.assertEqual(gscript.count("vpu_h264_dec 1280 960 640 480"), 4)
+        self.assertIn("xstack=inputs=4", gscript)
+        self.assertIn("vpu_h265_enc 1280 960 15", gscript)
+        self.assertIn("-tag:v hvc1", gscript)
+
+    def test_vpu_runtime_contains_only_compiled_artifacts_no_source(self):
+        vpu_dir = REPO / "vpu-runtime"
+        self.assertTrue(vpu_dir.is_dir(), "vpu-runtime directory missing")
+        forbidden_ext = {".c", ".h", ".cc", ".cpp", ".hpp", ".S", ".patch", ".diff"}
+        files = [p for p in vpu_dir.rglob("*") if p.is_file()]
+        self.assertGreaterEqual(len(files), 12)
+        for p in files:
+            self.assertNotIn(p.suffix.lower(), forbidden_ext, f"Source file leaked into public repo: {p}")
+            self.assertNotEqual(p.name.lower(), "makefile")
+
+
+class VideoCodecApiTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.archive = self.root / "archive"
+        ev = self.archive / "SentryClips" / "2026-12-01_06-00-00"
+        ev.mkdir(parents=True)
+        (ev / "2026-12-01_06-00-00-front.mp4").write_bytes(_make_minimal_mp4())
+        (ev / "event.json").write_text("{}", encoding="utf-8")
+
+        env = dict(
+            TSF_ARCHIVE=str(self.archive),
+            TSF_CACHE=str(self.root / "cache"),
+            TSF_AUTH_FILE=str(self.root / "auth.conf"),
+            TSF_SETTINGS=str(self.root / "settings.json"),
+        )
+        self.enterContext(patch.dict(os.environ, env))
+        spec = importlib.util.spec_from_file_location("vc_viewer", REPO / "sentry-viewer.py")
+        self.viewer = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"fcntl": types.ModuleType("fcntl")} if os.name == "nt" else {}):
+            spec.loader.exec_module(self.viewer)
+        self.viewer.AUTH_ON = False
+
+        self.server = self.enterContext(self.viewer.BoundedServer(("127.0.0.1", 0), self.viewer.Handler))
+        t = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02})
+        t.start()
+        self.addCleanup(t.join)
+        self.addCleanup(self.server.shutdown)
+
+    def req(self, method, path, body=None):
+        conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            headers = {"Content-Type": "application/json"} if body is not None else {}
+            payload = json.dumps(body).encode("utf-8") if body is not None else None
+            conn.request(method, path, body=payload, headers=headers)
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+        finally:
+            conn.close()
+
+    def test_video_codec_get_post_persistence_and_validation(self):
+        fake_probe = {
+            "hw_available": True, "hw_reason": "", "kernel": "5.4.254-gb50db5b6224c",
+            "expected_kernel": "5.4.254-gb50db5b6224c", "chroot_bin": "/usr/sbin/chroot",
+            "android_root": "/opt/mu300/android", "chroot_dir": "/opt/sentrypod-vpu",
+            "loader_present": True, "devices": {"vsp": True, "enc0": True, "ion": True},
+            "binaries": {"h264_dec": True, "h265_dec": True, "h264_enc": True, "h265_enc": True},
+            "libs_ok": True,
+        }
+        with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value=fake_probe), \
+             patch.object(self.viewer.vpu_codec, "ensure_vpu_ready", return_value=True):
+            st, d0 = self.req("GET", "/api/video-codec")
+            self.assertEqual(st, 200)
+            self.assertEqual((d0["mode"], d0["codec"], d0["effective_mode"]), ("hw", "h264", "hw"))
+
+            st, d1 = self.req("POST", "/api/video-codec", {"mode": "sw", "codec": "h265"})
+            self.assertEqual(st, 200)
+            self.assertTrue(d1["ok"])
+            self.assertEqual((d1["mode"], d1["codec"], d1["effective_mode"]), ("sw", "h265", "sw"))
+
+            # Persisted into settings.json and reflected by /api/settings
+            st_s, s_data = self.req("GET", "/api/settings")
+            self.assertEqual(st_s, 200)
+            self.assertEqual(s_data["video_decode_mode"], "sw")
+            self.assertEqual(s_data["video_codec"], "h265")
+
+            # Switch back to hw + h265
+            st2, d2 = self.req("POST", "/api/video-codec", {"mode": "hw"})
+            self.assertEqual(st2, 200)
+            self.assertEqual((d2["mode"], d2["codec"], d2["effective_mode"]), ("hw", "h265", "hw"))
+
+            # Reject invalid inputs
+            st_bad, bad = self.req("POST", "/api/video-codec", {"mode": "gpu"})
+            self.assertEqual(st_bad, 400)
+            self.assertFalse(bad["ok"])
+            st_bad2, bad2 = self.req("POST", "/api/video-codec", {"codec": "vp9"})
+            self.assertEqual(st_bad2, 400)
+            self.assertFalse(bad2["ok"])
+
+    def test_playback_source_hevc_negotiation_and_variant_key_separation(self):
+        fp = str(self.archive / "SentryClips" / "2026-12-01_06-00-00" / "2026-12-01_06-00-00-front.mp4")
+        self.viewer.save_settings({"video_decode_mode": "hw", "video_codec": "h264"})
+        p_hw264 = self.viewer._variant_path(fp, "480p")
+        self.viewer.save_settings({"video_decode_mode": "hw", "video_codec": "h265"})
+        p_hw265 = self.viewer._variant_path(fp, "480p")
+        self.viewer.save_settings({"video_decode_mode": "sw", "video_codec": "h265"})
+        p_sw265 = self.viewer._variant_path(fp, "480p")
+        self.assertEqual(len({p_hw264, p_hw265, p_sw265}), 3)
+
+        fake_probe = {
+            "hw_available": True, "hw_reason": "", "kernel": "5.4.254-gb50db5b6224c",
+            "expected_kernel": "5.4.254-gb50db5b6224c", "chroot_bin": "/usr/sbin/chroot",
+            "android_root": "/opt/mu300/android", "chroot_dir": "/opt/sentrypod-vpu",
+            "loader_present": True, "devices": {"vsp": True, "enc0": True, "ion": True},
+            "binaries": {"h264_dec": True, "h265_dec": True, "h264_enc": True, "h265_enc": True},
+            "libs_ok": True,
+        }
+        self.viewer.save_settings({"video_decode_mode": "hw", "video_codec": "h265"})
+        url = "/media/SentryClips/2026-12-01_06-00-00/2026-12-01_06-00-00-front.mp4"
+        with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value=fake_probe), \
+             patch.object(self.viewer.os, "access", return_value=True), \
+             patch.object(self.viewer, "preview_cores", return_value=3):
+            st1, d_hevc = self.req("GET", f"/api/playback-source?file={url}&q=480p&parts=1&hevc=1")
+            st2, d_nohevc = self.req("GET", f"/api/playback-source?file={url}&q=480p&parts=1&hevc=0")
+        self.assertEqual(st1, 200)
+        self.assertEqual(d_hevc["codec"], "h265")
+        self.assertIn("hvc1.", d_hevc["mime"])
+        self.assertEqual(d_hevc["engine"], "hw")
+        self.assertEqual(st2, 200)
+        self.assertEqual(d_nohevc["codec"], "h264")
+        self.assertIn("avc1.4D4029", d_nohevc["mime"])
+
+
+if __name__ == "__main__":
+    unittest.main()

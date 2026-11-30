@@ -44,6 +44,7 @@ import storage_allocation
 import storage_resize
 import exfat_volume
 import image_media
+import vpu_codec
 
 # ---- 配置加载兜底 ----
 # OpenWrt procd 不会把 init.d 脚本里 export 的变量传给服务进程 (实测 /proc/PID/environ 为空),
@@ -481,6 +482,8 @@ OTA_SIDECARS = (
     ("image_media.py", "image_media.py", b"class ImageIndex", 2000),
     ("storage_allocation.py", "storage_allocation.py", b"def load_policy", 1000),
     ("storage_resize.py", "storage_resize.py", b"def resize", 1000),
+    ("vpu_codec.py", "vpu_codec.py", b"def probe_vpu_status", 1000),
+    ("scripts/vpu-load.sh", "vpu-load.sh", b"#!/bin/sh", 200),
     ("scripts/prepare-card.py", "prepare-card.py", b"def discover_cards", 2000),
     ("scripts/mu300-usb-boot.py", "mu300-usb-boot.py", b"def apply", 1000),
     ("scripts/tesla-gadget.sh", "tesla-gadget.sh", b"#!/bin/sh", 200),
@@ -494,7 +497,7 @@ OTA_SIDECARS = (
     ("tesla-live-sync.py", "tesla-live-sync.py", b"def do_sync", 2000),
 )
 OTA_SIDECAR_ALLOW_CREATE = frozenset((
-    "exfat_volume.py", "image_media.py", "storage_resize.py",
+    "exfat_volume.py", "image_media.py", "storage_resize.py", "vpu_codec.py", "vpu-load.sh",
     "prepare-card.py", "mu300-usb-boot.py", "tesla-usb-start.sh",
 ))
 
@@ -1011,7 +1014,11 @@ BRAND_LOGO_B64 = (
 
 
 def load_settings():
-    d = {"auto_update": True, "ui_style": "default", "brand_name": "", "brand_logo": ""}
+    d = {
+        "auto_update": True, "ui_style": "default", "brand_name": "", "brand_logo": "",
+        "video_decode_mode": vpu_codec.DEFAULT_DECODE_MODE,
+        "video_codec": vpu_codec.DEFAULT_VIDEO_CODEC,
+    }
     try:
         with open(SETTINGS_FILE, encoding="utf-8") as f:
             j = json.load(f)
@@ -1030,9 +1037,53 @@ def load_settings():
             lg = str(j.get("brand_logo") or "")
             if lg and "/" not in lg and "\\" not in lg and lg.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
                 d["brand_logo"] = lg
+            if "video_decode_mode" in j:
+                d["video_decode_mode"] = vpu_codec.normalize_decode_mode(j.get("video_decode_mode"))
+            if "video_codec" in j:
+                d["video_codec"] = vpu_codec.normalize_video_codec(j.get("video_codec"))
     except (OSError, ValueError):
         pass
     return d
+
+
+def video_codec_prefs():
+    """Return persisted (decode_mode, video_codec): ('hw'|'sw', 'h264'|'h265')."""
+    s = load_settings()
+    return (
+        vpu_codec.normalize_decode_mode(s.get("video_decode_mode")),
+        vpu_codec.normalize_video_codec(s.get("video_codec")),
+    )
+
+
+def video_codec_status(auto_load=False):
+    return vpu_codec.get_codec_status(load_settings(), auto_load=auto_load)
+
+
+def video_codec_set(mode=None, codec=None):
+    patch = {}
+    if mode is not None:
+        raw_m = str(mode).strip().lower()
+        if raw_m not in vpu_codec.DECODE_MODES:
+            return False, "无效的解码引擎参数（仅支持 hw 或 sw）", video_codec_status(), 400
+        patch["video_decode_mode"] = raw_m
+    if codec is not None:
+        raw_c = str(codec).strip().lower()
+        if raw_c not in ("h264", "h265", "avc", "hevc"):
+            return False, "无效的编码格式参数（仅支持 h264 或 h265）", video_codec_status(), 400
+        patch["video_codec"] = vpu_codec.normalize_video_codec(raw_c)
+    if not patch:
+        return False, "未提供 mode 或 codec 参数", video_codec_status(), 400
+    save_settings(patch)
+    if patch.get("video_decode_mode") == "hw":
+        vpu_codec.ensure_vpu_ready(force=True)
+    st = video_codec_status(auto_load=False)
+    m_lbl = "硬件加速 (VPU)" if st["mode"] == "hw" else "CPU 软解 (FFmpeg)"
+    c_lbl = "H.265 (HEVC)" if st["codec"] == "h265" else "H.264 (AVC)"
+    if st["fallback_active"]:
+        msg = "已保存（%s · %s），当前设备硬解未就绪将自动回退软解" % (m_lbl, c_lbl)
+    else:
+        msg = "已切换为 %s · %s" % (m_lbl, c_lbl)
+    return True, msg, st, 200
 
 
 def save_settings(patch):
@@ -2454,6 +2505,18 @@ html[data-theme="dark"] .scs-badge.warn { color:#eab308; }
 .policy-meta small { display:block; margin-top:2px; font-size:12px; color:var(--muted); line-height:1.45; }
 .policy-ctrl { flex:none; display:inline-flex; align-items:center; gap:8px; }
 .policy-lock-tag { font-size:11.5px; color:var(--muted); padding:2px 7px; border-radius:4px; background:var(--panel2); border:1px solid var(--line); white-space:nowrap; }
+.vc-row { display:flex; flex-direction:column; gap:8px; padding:10px 0; border-bottom:1px solid var(--line); }
+.vc-row:last-child { border-bottom:0; padding-bottom:2px; }
+.vc-row-head { display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:24px; }
+.vc-row-head strong { font-size:13.5px; font-weight:600; color:var(--text); }
+.vc-badge { min-width:74px; text-align:center; font-size:11.5px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); background:var(--panel2); color:var(--muted); white-space:nowrap; }
+.vc-badge.ok { color:var(--success-text, #1a7f37); border-color:rgba(26,127,55,.35); background:rgba(26,127,55,.10); }
+.vc-badge.warn { color:var(--warn-text, #b45309); border-color:rgba(180,83,9,.35); background:rgba(180,83,9,.10); }
+.vc-desc { font-size:12px; color:var(--muted); line-height:1.45; min-height:35px; }
+.vc-status { margin-top:10px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--panel2); display:flex; flex-direction:column; gap:4px; min-height:78px; box-sizing:border-box; }
+.vc-st-line { font-size:12px; color:var(--muted); line-height:20px; height:20px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.vc-st-line b { color:var(--text); font-weight:600; }
+#vc-msg { margin-top:8px; min-height:22px; height:22px; line-height:22px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .nt-switch:disabled { cursor:not-allowed; opacity:.65; }
 #tab-notify > form { max-width:820px; }
 .nt-card { background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden; transition:border-color .16s ease,background-color .16s ease; }
@@ -3012,6 +3075,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
 <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.5-2M12 14v3"/></symbol>
 <symbol id="i-link" viewBox="0 0 24 24"><path d="M9.6 14.4a4.2 4.2 0 0 0 6 0l2.6-2.6a4.2 4.2 0 0 0-6-6l-1.5 1.5"/><path d="M14.4 9.6a4.2 4.2 0 0 0-6 0L5.8 12.2a4.2 4.2 0 0 0 6 6l1.5-1.5"/></symbol>
 <symbol id="i-brand" viewBox="0 0 24 24"><path d="M12 3.6l2.35 4.05 4.55.7-3.3 3.2.8 4.55L12 13.95 7.6 16.1l.8-4.55-3.3-3.2 4.55-.7z"/></symbol>
+<symbol id="i-video" viewBox="0 0 24 24"><rect x="3.2" y="5.6" width="13.2" height="12.8" rx="2"/><path d="m16.4 10 4.4-2.6v9.2L16.4 14"/></symbol>
 </defs></svg>
 <header class="app-header"><h1><img class="blogo" id="blogo" src="/api/brand/logo" alt=""><span id="bname">SentryPod</span></h1><span class="sub" id="stat"></span>
 <div class="system-status" aria-label="系统状态">
@@ -3273,6 +3337,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
     <button class="stab" id="st-audio" onclick="stab('audio')"><svg class="ic"><use href="#i-volume"/></svg>锁车语音</button>
     <button class="stab" id="st-wraps" onclick="stab('wraps')"><svg class="ic"><use href="#i-brush"/></svg>涂装</button>
     <h3>系统与偏好</h3>
+    <button class="stab" id="st-video" onclick="stab('video')"><svg class="ic"><use href="#i-video"/></svg>视频编解码</button>
     <button class="stab" id="st-notify" onclick="stab('notify')"><svg class="ic"><use href="#i-bell"/></svg>推送</button>
     <button class="stab" id="st-auth" onclick="stab('auth')"><svg class="ic"><use href="#i-key"/></svg>账号</button>
     <button class="stab" id="st-adb" onclick="stab('adb')"><svg class="ic"><use href="#i-usb"/></svg>USB 调试</button>
@@ -3719,6 +3784,42 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
     <div class="hint" id="pw-msg"></div>
     <div class="hint" style="margin-top:12px"><span>用户名</span>: <b id="pw-user">admin</b></div>
     <div class="updbtns" style="margin-top:16px"><button type="button" class="mini logout" onclick="doLogout()">退出登录</button></div>
+  </div>
+  <div id="tab-video" style="display:none">
+    <div class="hint">控制设备端清晰度转码、实时预览分片、四宫格导出与推送视频所使用的解码/编码引擎及视频格式（写入 <code>settings.json</code>，立即生效）。</div>
+    <div class="storage-policy" id="vc-card">
+      <div class="vc-row">
+        <div class="vc-row-head">
+          <strong>解码与转码引擎</strong>
+          <span class="vc-badge" id="vc-mode-badge">读取中…</span>
+        </div>
+        <div class="exp-seg" id="vc-mode-seg" role="group" aria-label="解码与转码引擎">
+          <button type="button" id="vc-mode-hw" onclick="vcSave({mode:'hw'})">硬件加速（VPU 硬解/硬编）</button>
+          <button type="button" id="vc-mode-sw" onclick="vcSave({mode:'sw'})">CPU 软解（FFmpeg）</button>
+        </div>
+        <div class="vc-desc" id="vc-mode-desc">展锐 T760 VPU 硬解硬编 + 硬件 1/2 缩放，大幅降低 CPU 占用与发热量；硬件不可用时自动优雅回退 CPU 软解。</div>
+      </div>
+      <div class="vc-row">
+        <div class="vc-row-head">
+          <strong>视频编码格式</strong>
+          <span class="vc-badge" id="vc-codec-badge">H.264</span>
+        </div>
+        <div class="exp-seg" id="vc-codec-seg" role="group" aria-label="视频编码格式">
+          <button type="button" id="vc-codec-h264" onclick="vcSave({codec:'h264'})">H.264 (AVC)</button>
+          <button type="button" id="vc-codec-h265" onclick="vcSave({codec:'h265'})">H.265 (HEVC)</button>
+        </div>
+        <div class="vc-desc" id="vc-codec-desc">H.264 全平台、浏览器与微信兼容性最佳；H.265 同画质更省体积且 VPU 吞吐更高（不支持 HEVC 的浏览器预览自动回落 H.264）。</div>
+      </div>
+    </div>
+    <div class="vc-status" id="vc-status">
+      <div class="vc-st-line" id="vc-st-eff">当前生效：<b>—</b></div>
+      <div class="vc-st-line" id="vc-st-hw">VPU 硬件状态：—</div>
+      <div class="vc-st-line" id="vc-st-browser">当前浏览器 H.265 预览支持：—</div>
+    </div>
+    <div class="updbtns" style="margin-top:10px">
+      <button type="button" class="mini" id="vc-refresh" style="flex:none;padding:0 16px" onclick="vcLoad(true)">刷新 / 检测硬解驱动</button>
+    </div>
+    <div class="hint" id="vc-msg" role="status" aria-live="polite"></div>
   </div>
   <div id="tab-adb" style="display:none">
     <div class="hint">控制 F50 的 USB ADB 调试开关（写入 <code>/etc/mu300/adb</code>，重启与升级后保持）。</div>
@@ -5226,13 +5327,20 @@ const PREVIEW_START_SECONDS = 1.5;
 const PREVIEW_HD_START_SECONDS = 2;
 const PREVIEW_HD_RECOVERY_SECONDS = 2;
 const PREVIEW_HD_READ_AHEAD_SECONDS = 18;
-function previewMime(quality) {
+function previewMime(quality, codec, mimeOverride) {
+  if (mimeOverride) return mimeOverride;
+  if (codec === 'h265' || codec === 'hevc') return 'video/mp4; codecs="hvc1.1.6.L120.B0"';
   return quality === '720p' ? 'video/mp4; codecs="avc1.42C01F"' : 'video/mp4; codecs="avc1.42C01E"';
 }
-function supportsPreviewMse(quality) {
+function supportsHevcMse() {
   const Ctor = (typeof window !== 'undefined' && (window.MediaSource || window.ManagedMediaSource)) ||
     (typeof MediaSource !== 'undefined' ? MediaSource : (typeof ManagedMediaSource !== 'undefined' ? ManagedMediaSource : null));
-  return !!(Ctor && typeof Ctor.isTypeSupported === 'function' && Ctor.isTypeSupported(previewMime(quality)));
+  return !!(Ctor && typeof Ctor.isTypeSupported === 'function' && Ctor.isTypeSupported('video/mp4; codecs="hvc1.1.6.L120.B0"'));
+}
+function supportsPreviewMse(quality, codec, mimeOverride) {
+  const Ctor = (typeof window !== 'undefined' && (window.MediaSource || window.ManagedMediaSource)) ||
+    (typeof MediaSource !== 'undefined' ? MediaSource : (typeof ManagedMediaSource !== 'undefined' ? ManagedMediaSource : null));
+  return !!(Ctor && typeof Ctor.isTypeSupported === 'function' && Ctor.isTypeSupported(previewMime(quality, codec, mimeOverride)));
 }
 function usesPreviewParts(file) {
   return curQ !== 'orig' && videoDuration(file) &&
@@ -5258,7 +5366,10 @@ function previewReadyToPlay(video) {
 async function readySource(file, quality, signal, openParts) {
   if (quality === 'orig') return file.url + '?watch=' + watchId;
   const params = new URLSearchParams({file: file.url, q: quality});
-  if (openParts) params.set('parts', '1');
+  if (openParts) {
+    params.set('parts', '1');
+    if (typeof supportsHevcMse === 'function' && supportsHevcMse()) params.set('hevc', '1');
+  }
   const deadline = performance.now() + 30000;
   let info;
   while (!signal.aborted) {
@@ -5284,18 +5395,19 @@ async function readySource(file, quality, signal, openParts) {
     await new Promise(resolve => setTimeout(resolve, Math.min(500, Math.max(0, deadline - performance.now()))));
   }
   if (signal.aborted) return null;
-  const {state, seconds} = info;
-  if (state === 'parts' && openParts && !signal.aborted) return openParts(seconds, quality);
+  const {state, seconds, codec, mime} = info;
+  if (state === 'parts' && openParts && !signal.aborted) return openParts(seconds, quality, codec, mime);
   if (state === 'pending' || state === 'cooling') return null;
   if (state !== 'ready') throw Error('quality');
   return file.url + '?q=' + quality + '&exact=1&watch=' + watchId;
 }
 
-function previewStream(video, file, seconds, quality, signal, failed) {
+function previewStream(video, file, seconds, quality, signal, failed, codec, mimeOverride) {
   video.dataset.parts = '1';
   const params = new URLSearchParams({file:file.url, q:quality, watch:watchId});
-  const mime = previewMime(quality);
-  if (!supportsPreviewMse(quality)) {
+  if (codec) params.set('codec', codec);
+  const mime = previewMime(quality, codec, mimeOverride);
+  if (!supportsPreviewMse(quality, codec, mimeOverride)) {
     params.set('at', String(clipOffset));
     return '/api/playback-preview/index.m3u8?' + params;
   }
@@ -5673,7 +5785,7 @@ async function cachePreviewFiles(files, slot, offset, nextClip) {
   const jobs = [];
   for (const file of files) {
     if (signal.aborted) return;
-    const source = await readySource(file, quality, signal, seconds => seconds).catch(() => null);
+    const source = await readySource(file, quality, signal, (seconds, _q, codec) => ({seconds, codec})).catch(() => null);
     if (signal.aborted) return;
     if (typeof source === 'string') {
       if (nextClip && camSel !== 'all' && currentClip()?.key !== slot.nextKey) {
@@ -5682,11 +5794,13 @@ async function cachePreviewFiles(files, slot, offset, nextClip) {
       }
       continue;
     }
-    if (!(source > 0)) continue;
-    const end = Math.max(1, Math.ceil((file.duration - .08) / source));
-    const start = Math.min(end, Math.max(1, Math.ceil(previewLeadForQuality() * baseRate / source)));
-    const index = Math.floor(offset / source);
-    jobs.push({file, end, start, index, seconds: source});
+    const partSec = typeof source === 'number' ? source : (source && source.seconds);
+    const partCodec = (source && typeof source === 'object' && source.codec) || '';
+    if (!(partSec > 0)) continue;
+    const end = Math.max(1, Math.ceil((file.duration - .08) / partSec));
+    const start = Math.min(end, Math.max(1, Math.ceil(previewLeadForQuality() * baseRate / partSec)));
+    const index = Math.floor(offset / partSec);
+    jobs.push({file, end, start, index, seconds: partSec, codec: partCodec});
   }
   // 先给下一段的每路攒够起播缓存，再轮流补到片尾。
   for (const limit of (nextClip ? ['start', 'end'] : ['end'])) {
@@ -5699,6 +5813,7 @@ async function cachePreviewFiles(files, slot, offset, nextClip) {
         }
         if (job.index >= job[limit]) continue;
         const query = new URLSearchParams({file: job.file.url, q: quality, part: job.index, ahead: '1', cache_only: '1'});
+        if (job.codec) query.set('codec', job.codec);
         if (limit === 'start') query.set('warm', '1');
         const response = await fetch('/api/playback-preview/part.' + transport + '?' + query, {signal}).catch(() => null);
         if (signal.aborted) return;
@@ -6160,7 +6275,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     const streamFailed = () => { if (v._onStreamFail) v._onStreamFail(); };
     const resolve = async () => {
       try {
-        const openParts = usesPreviewParts(file) ? (seconds, quality) => previewStream(v, file, seconds, quality, signal, streamFailed) : null;
+        const openParts = usesPreviewParts(file) ? (seconds, quality, codec, mime) => previewStream(v, file, seconds, quality, signal, streamFailed, codec, mime) : null;
         const url = await readySource(file, curQ, signal, openParts);
         if (signal.aborted) return;
         if (url) { v.src = url; setTimeout(armSourceStart, 0); }
@@ -8761,7 +8876,7 @@ function stab(which) {
   storageHelpClose();
   document.getElementById('panel').classList.add('settings-detail');
   document.getElementById('st-archive').classList.remove('active');
-  ['files', 'storage', 'audio', 'wraps', 'notify', 'auth', 'adb', 'lang', 'skin', 'brand', 'update'].forEach(k => {
+  ['files', 'storage', 'audio', 'wraps', 'video', 'notify', 'auth', 'adb', 'lang', 'skin', 'brand', 'update'].forEach(k => {
     const b = document.getElementById('st-' + k), t = document.getElementById('tab-' + k);
     if (b) b.classList.toggle('active', k === which);
     if (t) t.style.display = k === which ? '' : 'none';
@@ -8769,6 +8884,7 @@ function stab(which) {
   document.getElementById('settings-title').textContent = document.getElementById('st-' + which).textContent;
   document.querySelector('.settings-content').scrollTop = 0;
   if (which === 'audio') refreshAudio();
+  if (which === 'video') vcLoad(false);
   if (which === 'update') { otaCheck(false); autoLoad(); }
   if (which === 'notify') ntLoad();
   if (which === 'auth') pwLoad();
@@ -10031,6 +10147,136 @@ async function pwSave() {
     m.textContent = '✅ ' + j.msg;
     m.style.color = 'var(--success-text)';
   } catch (e) { m.textContent = t('修改失败') + ': ' + e; m.style.color = 'var(--danger-text)'; }
+}
+
+/* ---------- 视频编解码设置 (硬解/软解 + H.264/H.265) ---------- */
+let vcState = null;
+let vcBusy = false;
+function vcRender(j) {
+  vcState = j || null;
+  const hwBtn = document.getElementById('vc-mode-hw');
+  const swBtn = document.getElementById('vc-mode-sw');
+  const h264Btn = document.getElementById('vc-codec-h264');
+  const h265Btn = document.getElementById('vc-codec-h265');
+  const mBadge = document.getElementById('vc-mode-badge');
+  const cBadge = document.getElementById('vc-codec-badge');
+  const stEff = document.getElementById('vc-st-eff');
+  const stHw = document.getElementById('vc-st-hw');
+  const stBr = document.getElementById('vc-st-browser');
+  if (!hwBtn || !swBtn || !h264Btn || !h265Btn) return;
+
+  const mode = (j && j.mode === 'sw') ? 'sw' : 'hw';
+  const codec = (j && j.codec === 'h265') ? 'h265' : 'h264';
+  const eff = (j && j.effective_mode === 'hw') ? 'hw' : 'sw';
+  const hwAvail = !!(j && j.hw_available);
+
+  hwBtn.classList.toggle('on', mode === 'hw');
+  swBtn.classList.toggle('on', mode === 'sw');
+  hwBtn.setAttribute('aria-pressed', String(mode === 'hw'));
+  swBtn.setAttribute('aria-pressed', String(mode === 'sw'));
+
+  h264Btn.classList.toggle('on', codec === 'h264');
+  h265Btn.classList.toggle('on', codec === 'h265');
+  h264Btn.setAttribute('aria-pressed', String(codec === 'h264'));
+  h265Btn.setAttribute('aria-pressed', String(codec === 'h265'));
+
+  if (mBadge) {
+    if (mode === 'sw') {
+      mBadge.className = 'vc-badge';
+      mBadge.textContent = 'CPU 软解';
+    } else if (hwAvail) {
+      mBadge.className = 'vc-badge ok';
+      mBadge.textContent = 'VPU 硬解';
+    } else {
+      mBadge.className = 'vc-badge warn';
+      mBadge.textContent = '回退软解';
+    }
+  }
+  if (cBadge) {
+    cBadge.className = 'vc-badge' + (codec === 'h265' ? ' ok' : '');
+    cBadge.textContent = codec === 'h265' ? 'H.265' : 'H.264';
+  }
+  if (stEff) {
+    const effTxt = (eff === 'hw' ? '展锐 T760 VPU 硬解/硬编' : 'FFmpeg CPU 软解/软编') +
+      ' · ' + (codec === 'h265' ? 'H.265 (HEVC / hvc1)' : 'H.264 (AVC / avc1)');
+    stEff.innerHTML = '当前生效：<b>' + esc(effTxt) + '</b>';
+    stEff.title = '当前生效：' + effTxt;
+  }
+  if (stHw) {
+    let hwTxt;
+    if (hwAvail) {
+      hwTxt = '已就绪（/dev/sprd_vsp + /dev/vpu_enc0 + 4 组 H.264/H.265 硬编解码器）';
+    } else {
+      hwTxt = '未就绪（' + ((j && j.hw_reason) || '硬件不可用，已自动回退软解') + '）';
+    }
+    stHw.textContent = 'VPU 硬件状态：' + hwTxt;
+    stHw.title = stHw.textContent;
+  }
+  if (stBr) {
+    const hevcMse = (typeof supportsHevcMse === 'function') && supportsHevcMse();
+    const brTxt = hevcMse
+      ? '支持（MSE 可直播 H.265 实时分片）'
+      : '不支持 MSE HEVC（选 H.265 时预览自动兼容 H.264，导出仍输出 H.265）';
+    stBr.textContent = '当前浏览器 H.265 预览：' + brTxt;
+    stBr.title = stBr.textContent;
+  }
+}
+function vcSetDisabled(disabled) {
+  vcBusy = !!disabled;
+  ['vc-mode-hw', 'vc-mode-sw', 'vc-codec-h264', 'vc-codec-h265', 'vc-refresh'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = !!disabled;
+  });
+}
+async function vcLoad(forceLoad) {
+  const msg = document.getElementById('vc-msg');
+  if (forceLoad) {
+    vcSetDisabled(true);
+    if (msg) { msg.textContent = '正在检测 VPU 硬件与驱动状态…'; msg.style.color = ''; msg.title = msg.textContent; }
+  }
+  try {
+    const url = '/api/video-codec' + (forceLoad ? '?load=1' : '');
+    const j = await (await fetch(url, { cache: 'no-store' })).json();
+    vcRender(j);
+    if (forceLoad && msg) {
+      msg.textContent = j.hw_available ? '✅ VPU 硬件加速驱动与 4 组编解码器已就绪' : ('⚠️ ' + (j.hw_reason || '未检测到 VPU 硬件'));
+      msg.style.color = j.hw_available ? 'var(--success-text)' : 'var(--warn-text, var(--muted))';
+      msg.title = msg.textContent;
+    }
+  } catch (e) {
+    if (msg) { msg.textContent = '读取编解码状态失败: ' + e; msg.style.color = 'var(--danger-text)'; msg.title = msg.textContent; }
+  } finally {
+    if (forceLoad) vcSetDisabled(false);
+  }
+}
+async function vcSave(patch) {
+  if (vcBusy) return;
+  const msg = document.getElementById('vc-msg');
+  vcSetDisabled(true);
+  if (msg) { msg.textContent = '正在保存设置…'; msg.style.color = ''; msg.title = msg.textContent; }
+  try {
+    const r = await fetch('/api/video-codec', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch || {})
+    });
+    const j = await r.json();
+    if (j && j.mode) vcRender(j);
+    if (!j || !j.ok) {
+      const em = (j && j.msg) || '保存失败';
+      if (msg) { msg.textContent = '❌ ' + em; msg.style.color = 'var(--danger-text)'; msg.title = msg.textContent; }
+      toast('❌ ' + em);
+    } else {
+      const okTxt = '✅ ' + (j.msg || '设置已生效');
+      if (msg) { msg.textContent = okTxt; msg.style.color = j.fallback_active ? 'var(--warn-text, var(--muted))' : 'var(--success-text)'; msg.title = okTxt; }
+      toast(okTxt);
+    }
+  } catch (e) {
+    if (msg) { msg.textContent = '❌ 保存失败: ' + e; msg.style.color = 'var(--danger-text)'; msg.title = msg.textContent; }
+    toast('❌ 保存失败: ' + e);
+  } finally {
+    vcSetDisabled(false);
+  }
 }
 
 /* ---------- USB ADB 调试开关 (MU300 / F50) ---------- */
@@ -15084,6 +15330,8 @@ def _make_push_video(fp, off, quality="480p", dur=30):
             ss = max(0.0, min(ss, clip_dur - dur))
     except Exception:
         pass
+    sw, sh = probe_size(fp) or (1280, 960)
+    ow = max(2, int(round(sw * float(h) / max(1, sh) / 2.0)) * 2)
     ass = ""
     try:
         if dur >= 10:
@@ -15095,37 +15343,39 @@ def _make_push_video(fp, off, quality="480p", dur=30):
                 meta = {}
             # 单路是 scale=-2:h, 真实宽度由源宽高比决定 (特斯拉原片 4:3 → 720p 只有 960 宽)。
             # ASS 的 PlayRes 必须等于真实输出尺寸, 否则 x 坐标会被按比例压缩而字号不变。
-            sw, sh = probe_size(fp) or (1280, 960)
-            ow = max(2, int(round(sw * float(h) / max(1, sh) / 2.0)) * 2)
             ass = _wm_ass(fp, ss, dur, meta, size=(ow, h)) or ""
     except Exception:
         ass = ""
-    key = hashlib.md5(("%s|%d|%.2f|%s|%d|%s" % (fp, int(off), ss, quality, dur, "wm3" if ass else "-")).encode()).hexdigest()[:16]
+    mode, codec = video_codec_prefs()
+    key = hashlib.md5(("%s|%d|%.2f|%s|%d|%s|%s|%s" % (fp, int(off), ss, quality, dur, "wm3" if ass else "-", mode, codec)).encode()).hexdigest()[:16]
     out = os.path.join(RES_DIR, "push-%s.mp4" % key)
     if os.path.isfile(out) and os.path.getsize(out) > 0:
         return out
     if not os.path.isfile(FFMPEG_BIN):
         raise RuntimeError("设备上没有 ffmpeg")
     tmp = out + ".%d.tmp" % os.getpid()
-    vf = "scale=-2:%d" % h
+    cmd, used_hw = vpu_codec.build_push_video_cmd(
+        fp, fp, tmp, ss, dur, ow, h, kbps, ass, _font_dir(),
+        mode, codec, FFMPEG_BIN, FFPROBE_BIN, open_media_fn=_open_media,
+    )
+    env = dict(os.environ)
     if ass:
-        vf += ",subtitles='%s':fontsdir='%s'" % (ass.replace(":", "\\:").replace("'", ""),
-                                                 _font_dir().replace("'", ""))
-    cmd = ["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
-           FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "4",
-           "-ss", "%.2f" % ss, "-t", str(dur), "-i", fp,
-           "-vf", vf,
-           "-c:v", "libx264", "-preset", "superfast",
-           "-b:v", "%dk" % kbps, "-maxrate", "%dk" % (kbps * 3 // 2), "-bufsize", "%dk" % (kbps * 3),
-           "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", "-y", tmp]
+        fc = _wm_fontconf()
+        if fc:
+            env["FONTCONFIG_FILE"] = fc
     try:
-        env = dict(os.environ)
-        if ass:
-            fc = _wm_fontconf()
-            if fc:
-                env["FONTCONFIG_FILE"] = fc
         with Q_SEM:        # 与点播转码共用并发闸门: 设备上 ffmpeg 总数恒定, 叠加会触发内核 lockup 重启
             r = subprocess.run(cmd, capture_output=True, timeout=300, env=env)
+            if used_hw and (r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                sw_cmd, _ = vpu_codec.build_push_video_cmd(
+                    fp, fp, tmp, ss, dur, ow, h, kbps, ass, _font_dir(),
+                    "sw", codec, FFMPEG_BIN, FFPROBE_BIN, open_media_fn=_open_media,
+                )
+                r = subprocess.run(sw_cmd, capture_output=True, timeout=300, env=env)
     except subprocess.TimeoutExpired:
         try:
             os.unlink(tmp)
@@ -15154,22 +15404,41 @@ def _transcode_push_upload(src, quality="480p"):
         st = os.stat(src)
     except OSError:
         raise RuntimeError("上传的片段不存在")
-    key = hashlib.md5(("%d|%d|%s" % (st.st_size, int(st.st_mtime), quality)).encode()).hexdigest()[:16]
+    mode, codec = video_codec_prefs()
+    key = hashlib.md5(("%d|%d|%s|%s|%s" % (st.st_size, int(st.st_mtime), quality, mode, codec)).encode()).hexdigest()[:16]
     out = os.path.join(RES_DIR, "push-manual-%s.mp4" % key)
     if os.path.isfile(out) and os.path.getsize(out) > 0:
         return out, probe_duration(out) or 0.0
     if not os.path.isfile(FFMPEG_BIN):
         raise RuntimeError("设备上没有 ffmpeg")
     tmp = out + ".%d.tmp" % os.getpid()
-    cmd = ["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
-           FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
-           "-i", src, "-vf", "scale=-2:%d" % h,
-           "-c:v", "libx264", "-preset", "superfast",
-           "-b:v", "%dk" % kbps, "-maxrate", "%dk" % (kbps * 3 // 2), "-bufsize", "%dk" % (kbps * 3),
-           "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", "-y", tmp]
+    sw_w, sw_h = probe_size(src) or (1280, 960)
+    ow = max(2, int(round(sw_w * float(h) / max(1, sw_h) / 2.0)) * 2)
+    cmd, used_hw = vpu_codec.build_variant_cmd(
+        src, tmp, ow, h, kbps, mode, codec, FFMPEG_BIN, FFPROBE_BIN, fps=24,
+    )
+    if not used_hw:
+        enc_args = vpu_codec.sw_encode_args(codec, preset="superfast", kbps=kbps)
+        cmd = ["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
+               FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
+               "-i", src, "-vf", "scale=-2:%d" % h,
+               *enc_args,
+               "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", "-y", tmp]
     try:
         with Q_SEM:        # 与点播转码共用并发闸门, 防止多路 ffmpeg 叠加触发内核 lockup 重启
             r = subprocess.run(cmd, capture_output=True, timeout=900)
+            if used_hw and (r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                enc_args = vpu_codec.sw_encode_args(codec, preset="superfast", kbps=kbps)
+                sw_cmd = ["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
+                          FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
+                          "-i", src, "-vf", "scale=-2:%d" % h,
+                          *enc_args,
+                          "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", "-y", tmp]
+                r = subprocess.run(sw_cmd, capture_output=True, timeout=900)
     except subprocess.TimeoutExpired:
         try:
             os.unlink(tmp)
@@ -15850,18 +16119,21 @@ def notify_status():
     }
 
 
-def _variant_path(fp, qv):
-    """清晰度缓存文件路径; 源文件一变 (size/mtime/镜像簇) 自然换 key, 不会拿旧缓存糊弄"""
+def _variant_path(fp, qv, codec=None, mode=None):
+    """清晰度缓存文件路径; 源文件或编解码引擎/格式一变自然换 key, 不会拿旧缓存糊弄"""
     try:
         ident, sz, _mtime_ns, mtime = _media_stat_key(fp)
     except OSError:
         return ""
-    key = hashlib.md5(("%s|%d|%d|%s|%s" % (ident, sz, mtime, qv, RES_ENC_VER)).encode()).hexdigest()
+    pref_m, pref_c = video_codec_prefs()
+    m = vpu_codec.normalize_decode_mode(mode if mode is not None else pref_m)
+    c = vpu_codec.normalize_video_codec(codec if codec is not None else pref_c)
+    key = hashlib.md5(("%s|%d|%d|%s|%s|%s|%s" % (ident, sz, mtime, qv, RES_ENC_VER, m, c)).encode()).hexdigest()
     return os.path.join(RES_DIR, key + ".mp4")
 
 
-def _variant_ready(fp, qv):
-    p = _variant_path(fp, qv)
+def _variant_ready(fp, qv, codec=None, mode=None):
+    p = _variant_path(fp, qv, codec=codec, mode=mode)
     try:
         return bool(p) and os.path.getsize(p) > 0
     except OSError:
@@ -15959,7 +16231,7 @@ class SentryPreviewJobs:
     def discard(self, key):
         proc, tmp, _mask, _deadline = self.stopped.pop(key)
         if proc.poll() is None:
-            proc.kill()
+            vpu_codec.kill_proc_tree(proc)
         proc.wait()
         try:
             os.unlink(tmp)
@@ -15982,7 +16254,7 @@ class SentryPreviewJobs:
             return False
         if not preview_memory_available():
             return False
-        proc.send_signal(signal.SIGSTOP)
+        vpu_codec.kill_proc_tree(proc, signal.SIGSTOP)
         self.stopped[key] = (proc, tmp, mask, deadline)
         return True
 
@@ -16024,13 +16296,15 @@ def run_variant(cmd, wanted, jobs=None, key=None, preferred=None, hd_preview=Fal
         pin = [sys.executable, '-c', launcher, cpu_list]
         if preferred and not jobs and shutil.which('taskset'):
             pin = ['taskset', '-c', cpu_list]
-        proc = subprocess.Popen(pin + cmd,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        popen_kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if os.name == "posix":
+            popen_kw["start_new_session"] = True
+        proc = subprocess.Popen(pin + cmd, **popen_kw)
         deadline = time.monotonic() + 900
     parked = False
     try:
         if saved:
-            proc.send_signal(signal.SIGCONT)
+            vpu_codec.kill_proc_tree(proc, signal.SIGCONT)
         while time.monotonic() < deadline:
             try:
                 return proc.wait(timeout=poll_interval) == 0
@@ -16045,23 +16319,28 @@ def run_variant(cmd, wanted, jobs=None, key=None, preferred=None, hd_preview=Fal
                     return False
                 new_mask = cpu_mask(count)
                 if new_mask != mask:
-                    for tid in os.listdir('/proc/%d/task' % proc.pid):
+                    try:
+                        tids = os.listdir('/proc/%d/task' % proc.pid)
+                    except OSError:
+                        tids = ()
+                    for tid in tids:
                         try:
                             os.sched_setaffinity(int(tid), new_mask)
-                        except ProcessLookupError:
+                        except (ProcessLookupError, OSError):
                             continue
                     mask = new_mask
         return False
     finally:
         if not parked and proc.poll() is None:
-            proc.kill()
+            vpu_codec.kill_proc_tree(proc)
             proc.wait()
 
 
 def get_variant(fp, qv, slot=True, wanted=None, jobs=None):
     """返回 qv 清晰度的缓存文件路径; 没有就排队转码一份 (最多2个并发), 失败回退原文件。
     slot=False 表示调用方自己已持有 Q_SEM 名额 (后台预热用, 免得跟用户请求抢两个槽)"""
-    out = _variant_path(fp, qv)
+    mode, codec = video_codec_prefs()
+    out = _variant_path(fp, qv, codec=codec, mode=mode)
     if not out:
         return fp
     if os.path.isfile(out) and os.path.getsize(out) > 0:
@@ -16089,17 +16368,21 @@ def get_variant(fp, qv, slot=True, wanted=None, jobs=None):
         w, h, kbps = RES_SCALE[qv]
         tmp = out + ".%d_%d.tmp" % (os.getpid(), threading.get_ident())
         # 子进程把 oom_score_adj 调回正数 (父进程是 -300 会被继承), OOM 时优先杀转码而不是主服务
-        cmd = ["sh", "-c",
-               'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
-               FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
-               "-filter_threads", "1", "-threads", "2", "-i", inp,
-               "-vf", "scale=%d:%d,fps=24" % (w, h),
-               "-c:v", "libx264", "-threads:v", "2", "-preset", "superfast",
-               "-b:v", "%dk" % kbps, "-maxrate", "%dk" % (kbps * 3 // 2),
-               "-bufsize", "%dk" % (kbps * 3),
-               "-c:a", "copy", "-movflags", "+faststart", "-f", "mp4", "-y", tmp]
+        cmd, used_hw = vpu_codec.build_variant_cmd(
+            inp, tmp, w, h, kbps, mode, codec, FFMPEG_BIN, FFPROBE_BIN, fps=24,
+        )
         try:
-            if run_variant(cmd, wanted, jobs, (fp, qv)) and os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
+            ok = run_variant(cmd, wanted, jobs, (fp, qv))
+            if used_hw and not (ok and os.path.isfile(tmp) and os.path.getsize(tmp) > 0) and (wanted is None or wanted()):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                sw_cmd, _ = vpu_codec.build_variant_cmd(
+                    inp, tmp, w, h, kbps, "sw", codec, FFMPEG_BIN, FFPROBE_BIN, fps=24,
+                )
+                ok = run_variant(sw_cmd, wanted, jobs, (fp, qv))
+            if ok and os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
                 os.replace(tmp, out)
                 schedule_res_cleanup()
                 return out
@@ -16223,8 +16506,8 @@ def live_demand(body):
     return files
 
 
-def playback_variant_state(fp, qv):
-    if _variant_ready(fp, qv):
+def playback_variant_state(fp, qv, codec=None, mode=None):
+    if _variant_ready(fp, qv, codec=codec, mode=mode):
         return "ready"
     if not os.access(FFMPEG_BIN, os.X_OK):
         return "failed"
@@ -16252,7 +16535,7 @@ def _preview_batch_size(quality, ahead, warm, startup_boost, cache_only=False):
 
 
 def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead, connected, warm=False,
-                          startup_boost=False, cache_only=False):
+                          startup_boost=False, cache_only=False, codec=None):
     seconds = PREVIEW_PART_SECONDS
     end = max(1, math.ceil((duration - .08) / seconds))
     fast_hd = quality == '720p'
@@ -16265,35 +16548,20 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
             break
     length = duration - index * seconds if index + count == end else count * seconds
     width, height, bitrate = RES_SCALE[quality]
-    level = "3.1" if quality == "720p" else "3.0"
-    scale = "scale=%d:%d:flags=fast_bilinear" % (width, height)
     threads = "3" if cores >= 3 else "2"
     use_ultrafast = fast_hd or cores <= 2
-    enc_flags = ["-preset", "ultrafast", "-tune", "zerolatency"] if use_ultrafast else ["-preset", "superfast"]
+    mode, pref_codec = video_codec_prefs()
+    out_codec = vpu_codec.normalize_video_codec(codec if codec is not None else pref_codec)
     try:
         inp = ffmpeg_input_for(fp)
     except OSError:
         return
     tmp = prefix + "%d-%d-%%d.tmp" % (os.getpid(), threading.get_ident())
-    cmd = ["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
-           FFMPEG_BIN, "-nostdin", "-loglevel", "error", "-ss", str(index * seconds), "-threads", threads, "-i", inp,
-           "-frames:v", str(max(1, math.ceil(length * 24 - .0001))), "-map", "0:v:0", "-an", "-filter_threads", "1",
-           "-vf", "setpts=PTS-STARTPTS,fps=24:start_time=0," + scale + ",tpad=stop_mode=clone:stop_duration=0.1",
-           "-c:v", "libx264", "-pix_fmt", "yuv420p",
-           "-profile:v", "baseline", "-level", level, "-threads:v", threads, *enc_flags,
-           "-b:v", "%dk" % bitrate, "-maxrate", "%dk" % (bitrate * 3 // 2), "-bufsize", "%dk" % (bitrate * 3),
-           "-g", str(24 * seconds), "-sc_threshold", "0", "-force_key_frames", "expr:gte(t,n_forced*%d)" % seconds,
-           "-f", "segment", "-segment_time_delta", "0.020833", "-segment_start_number", str(index)]
-    if count > 1:
-        cmd += ["-segment_times", ",".join(str(i * seconds) for i in range(1, count))]
-    else:
-        cmd += ["-segment_time", "86400"]
-    if transport == "ts":
-        cmd += ["-initial_offset", str(index * seconds), "-segment_format", "mpegts",
-                "-segment_format_options", "mpegts_copyts=1:mpegts_flags=+initial_discontinuity"]
-    else:
-        cmd += ["-reset_timestamps", "1", "-segment_format", "mp4",
-                "-segment_format_options", "movflags=+empty_moov+default_base_moof+frag_keyframe"]
+    cmd, used_hw = vpu_codec.build_preview_parts_cmd(
+        fp, inp, tmp, index, count, length, seconds, width, height, bitrate, transport,
+        mode, out_codec, FFMPEG_BIN, FFPROBE_BIN, threads=threads, use_ultrafast=use_ultrafast,
+        quality=quality, open_media_fn=_open_media,
+    )
     published = set()
 
     def publish(finished=False):
@@ -16323,9 +16591,23 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
         camera_index = CAM_ORDER6.index(cam) if cam in CAM_ORDER6 else 0
         rot_pool = _BIG_CORE_ROTATIONS if cores >= 3 else _BIG_CORE_ROTATIONS_2
         preferred = rot_pool[(index + camera_index) % len(rot_pool)]
-        complete = run_variant(cmd + ["-y", tmp], connected, preferred=preferred, hd_preview=fast_hd,
+        complete = run_variant(cmd, connected, preferred=preferred, hd_preview=fast_hd,
                                startup_boost=fast_hd and startup_boost, on_poll=publish, poll_interval=0.04)
         publish(complete)
+        if used_hw and not complete and not published and connected():
+            for part in range(index, index + count):
+                try:
+                    os.unlink(tmp % part)
+                except FileNotFoundError:
+                    pass
+            sw_cmd, _ = vpu_codec.build_preview_parts_cmd(
+                fp, inp, tmp, index, count, length, seconds, width, height, bitrate, transport,
+                "sw", out_codec, FFMPEG_BIN, FFPROBE_BIN, threads=threads, use_ultrafast=use_ultrafast,
+                quality=quality, open_media_fn=_open_media,
+            )
+            complete = run_variant(sw_cmd, connected, preferred=preferred, hd_preview=fast_hd,
+                                   startup_boost=fast_hd and startup_boost, on_poll=publish, poll_interval=0.04)
+            publish(complete)
     finally:
         for part in range(index, index + count):
             try:
@@ -16345,10 +16627,12 @@ def _stream_covers(stream, prefix, transport, index, priority):
 
 
 def preview_part(fp, quality, index, duration, transport, ahead, connected, warm=False, prime=False, cache_only=False,
-                 lead_ds=999):
+                 lead_ds=999, codec=None):
     """Encode the requested time window in the same thermal and CPU slot as full previews."""
     global _active_stream
-    key = os.path.basename(_variant_path(fp, quality))
+    mode, pref_codec = video_codec_prefs()
+    out_codec = vpu_codec.normalize_video_codec(codec if codec is not None else pref_codec)
+    key = os.path.basename(_variant_path(fp, quality, codec=out_codec, mode=mode))
     if not key:
         return None
     prefix = os.path.join(RES_DIR, "sentry-3-%s-" % key[:-4])
@@ -16473,10 +16757,10 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 global _active_stream
                 try:
                     encode_fn = _encode_preview_parts
-                    if cache_only and encode_fn is _ORIGINAL_ENCODE_PREVIEW_PARTS:
+                    if encode_fn is _ORIGINAL_ENCODE_PREVIEW_PARTS:
                         encode_fn(fp, quality, prefix, index, duration, transport,
                                   ahead or prime or cache_only, stream_still_needed, warm,
-                                  startup_boost=prime, cache_only=True)
+                                  startup_boost=prime, cache_only=cache_only, codec=out_codec)
                     else:
                         encode_fn(fp, quality, prefix, index, duration, transport,
                                   ahead or prime or cache_only, stream_still_needed, warm,
@@ -16788,6 +17072,9 @@ def _stitch_worker(job_id, paths, out_path, total):
         W, H = 960, 540      # 两路时整幅 1920x540, 负载可控
     else:
         W, H = 640, 360
+    mode, codec = video_codec_prefs()
+    enc_args = vpu_codec.sw_encode_args(codec, preset="veryfast", crf=28, threads=2,
+                                        extra_x264=("ref=2:bframes=0" if codec == "h264" else None))
     cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y",
            "-filter_threads", "1"]
     for f in paths:
@@ -16799,8 +17086,7 @@ def _stitch_worker(job_id, paths, out_path, total):
     layout = "|".join("%d_%d" % ((i % cols) * W, (i // cols) * H) for i in range(n))
     fc.append("".join(f"[v{i}]" for i in range(n)) + f"xstack=inputs={n}:layout={layout}:fill=black[vout]")
     cmd += ["-filter_complex", ";".join(fc), "-map", "[vout]", "-map", "0:a?",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p",
-            "-threads", "2", "-x264-params", "ref=2:bframes=0",
+            *enc_args,
             "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
             "-progress", "pipe:1", "-nostats", out_path]
     try:
@@ -16979,10 +17265,7 @@ def cancel_export(job_id):
             job["done_at"] = time.time()
             out_path = job.get("out_path")
     if proc is not None:
-        try:
-            proc.kill()
-        except OSError:
-            pass
+        vpu_codec.kill_proc_tree(proc)
     if out_path:
         try:
             if os.path.isfile(out_path):
@@ -16996,7 +17279,10 @@ def _ffrun(cmd, timeout=900, job_id=None, cancel_ev=None):
     if cancel_ev is not None and cancel_ev.is_set():
         return -2, "已取消"
     try:
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        pkw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if os.name == "posix":
+            pkw["start_new_session"] = True
+        p = subprocess.Popen(cmd, **pkw)
     except Exception as ex:
         return -1, str(ex)
     if job_id:
@@ -17011,17 +17297,11 @@ def _ffrun(cmd, timeout=900, job_id=None, cancel_ev=None):
         pass
     try:
         if cancel_ev is not None and cancel_ev.is_set():
-            try:
-                p.kill()
-            except OSError:
-                pass
+            vpu_codec.kill_proc_tree(p)
             return -2, "已取消"
         out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            p.kill()
-        except OSError:
-            pass
+        vpu_codec.kill_proc_tree(p)
         return -1, "转码超时"
     finally:
         if job_id:
@@ -17118,34 +17398,7 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p", meta=None, push
 
         enc_cap = 86 if push_info else 99
         step1_cap = 62 if push_info else 70
-
-        # 第一步: 多路时逐路降采样+裁切拼接 (峰值仅 1 路解码, 保护内存与温控)
-        small = []
-        if n > 1:
-            for i, segs in enumerate(cam_segs):
-                if is_cancelled():
-                    return
-                setpct(i / float(n) * step1_cap, "正在处理第 %d/%d 路画面…" % (i + 1, n))
-                sp = os.path.join(tmpdir, "c%d.mp4" % i)
-                cw, ch = cell[i] if i < len(cell) else (CW, CH)
-                vf = ("scale=%d:%d:force_original_aspect_ratio=increase,"
-                      "crop=%d:%d,setsar=1,fps=%d" % (cw, ch, cw, ch, fps))
-                in_args, fc_parts, out_pad = build_trim_inputs(segs, vf)
-                cmd_one = ([FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2"]
-                           + in_args + ["-filter_complex", ";".join(fc_parts), "-map", out_pad, "-an",
-                                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
-                                        "-threads", "2", "-y", sp])
-                code, err = _ffrun(cmd_one, timeout=600, job_id=job_id, cancel_ev=cancel_ev)
-                if is_cancelled():
-                    return
-                if code != 0 or not os.path.isfile(sp):
-                    fail(err or ("第 %d 路降采样失败" % (i + 1)))
-                    return
-                small.append(sp)
-                setpct((i + 1) / float(n) * step1_cap)
-
-        if is_cancelled():
-            return
+        mode, codec = video_codec_prefs()
 
         ass = ""
         if wm:
@@ -17167,88 +17420,155 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p", meta=None, push
             fail("水印生成失败 (设备缺少中文字体?) — 请点「安装字体」后重试")
             return
 
-        setpct(step1_cap if n > 1 else 5, "正在编码输出 MP4…")
-        cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "1"]
-        fc = []
-        if n == 1:
-            vf_one = "scale=%d:%d,setsar=1,fps=%d" % (OW, OH, fps)
-            in_args, fc_parts, last = build_trim_inputs(cam_segs[0], vf_one)
-            cmd += in_args
-            fc += fc_parts
-        else:
-            for f in small:
-                cmd += ["-i", f]
-            for i in range(n):
-                fc.append("[%d:v]setsar=1[v%d]" % (i, i))
-            cells = "|".join("%d_%d" % (pos[i][0], pos[i][1]) for i in range(n))
-            fc.append("".join("[v%d]" % i for i in range(n)) +
-                      "xstack=inputs=%d:layout=%s:fill=black[vg]" % (n, cells))
-            last = "[vg]"
-        if ass:
-            sub = "subtitles='%s':fontsdir='%s'" % (ass.replace(":", "\\:").replace("'", ""),
-                                                    _font_dir().replace("'", ""))
-            fc.append("%s%s[vout]" % (last, sub))
-            last = "[vout]"
-        cmd += ["-filter_complex", ";".join(fc), "-map", last, "-an",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-pix_fmt", "yuv420p",
-                "-threads", "2", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out_path]
         env = dict(os.environ)
         if ass:
             fcnf = _wm_fontconf()
             if fcnf:
                 env["FONTCONFIG_FILE"] = fcnf
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-        with STITCH_LOCK:
-            job = STITCH_JOBS.get(job_id)
-            if job:
-                job["proc"] = p
-        try:
-            with open("/proc/%d/oom_score_adj" % p.pid, "w") as f:
-                f.write("800")
-        except OSError:
-            pass
-        base_pct = step1_cap if n > 1 else 5
-        span_pct = max(1, enc_cap - base_pct)
-        deadline = time.time() + max(600, (total or 60) * 40)
-        try:
-            for raw in p.stdout:
-                if is_cancelled():
-                    try:
-                        p.kill()
-                    except OSError:
-                        pass
-                    break
-                line = raw.decode("utf-8", "ignore").strip()
-                if line.startswith("out_time_us=") and total:
-                    try:
-                        done = int(line.split("=", 1)[1]) / 1000000.0
-                        setpct(base_pct + min(span_pct, done / float(total) * span_pct))
-                    except ValueError:
-                        pass
-                if time.time() > deadline:
-                    try:
-                        p.kill()
-                    except OSError:
-                        pass
-                    break
-            err = p.stderr.read().decode("utf-8", "ignore")
-            code = p.wait()
-        finally:
+
+        def _run_progress_cmd(run_cmd, base_pct, span_pct):
+            pkw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+            if os.name == "posix":
+                pkw["start_new_session"] = True
+            p = subprocess.Popen(run_cmd, **pkw)
             with STITCH_LOCK:
                 job = STITCH_JOBS.get(job_id)
-                if job and job.get("proc") is p:
-                    job["proc"] = None
-        if is_cancelled():
+                if job:
+                    job["proc"] = p
             try:
-                if os.path.isfile(out_path):
-                    os.unlink(out_path)
+                with open("/proc/%d/oom_score_adj" % p.pid, "w") as f:
+                    f.write("800")
             except OSError:
                 pass
-            return
-        if not (code == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 0):
-            tail = [x for x in (err or "").strip().splitlines() if x.strip()]
-            fail(tail[-1] if tail else ("ffmpeg 退出码 %d" % code))
-            return
+            deadline = time.time() + max(600, (total or 60) * 40)
+            try:
+                for raw in p.stdout:
+                    if is_cancelled():
+                        vpu_codec.kill_proc_tree(p)
+                        break
+                    line = raw.decode("utf-8", "ignore").strip()
+                    if line.startswith("out_time_us=") and total:
+                        try:
+                            done = int(line.split("=", 1)[1]) / 1000000.0
+                            setpct(base_pct + min(span_pct, done / float(total) * span_pct))
+                        except ValueError:
+                            pass
+                    if time.time() > deadline:
+                        vpu_codec.kill_proc_tree(p)
+                        break
+                err_txt = p.stderr.read().decode("utf-8", "ignore")
+                rc = p.wait()
+            finally:
+                with STITCH_LOCK:
+                    job = STITCH_JOBS.get(job_id)
+                    if job and job.get("proc") is p:
+                        job["proc"] = None
+            return rc, err_txt
+
+        # 优先尝试单遍 VPU 硬件加速管线（单路直出或 2-4 路 VPU 硬件 1/2 缩放 + xstack + 硬编）
+        hw_done = False
+        if mode == "hw" and all(len(segs) == 1 for segs in cam_segs):
+            hw_cmd = None
+            if n == 1:
+                fp0, ss0, dur0 = cam_segs[0][0]
+                hw_cmd = vpu_codec.build_export_single_hw_cmd(
+                    fp0, ffmpeg_input_for(fp0), out_path, ss0, dur0, OW, OH, fps,
+                    ass, _font_dir(), codec, q, FFMPEG_BIN, FFPROBE_BIN, open_media_fn=_open_media,
+                )
+            elif 2 <= n <= 4:
+                cam_items = [(segs[0][0], ffmpeg_input_for(segs[0][0]), segs[0][1], segs[0][2]) for segs in cam_segs]
+                hw_cmd = vpu_codec.build_export_multicam_hw_cmd(
+                    cam_items, tmpdir, out_path, cell, pos, OW, OH, fps,
+                    ass, _font_dir(), codec, q, FFMPEG_BIN, FFPROBE_BIN, open_media_fn=_open_media,
+                )
+            if hw_cmd:
+                c_tag = "H.265" if codec == "h265" else "H.264"
+                setpct(5, "正在 VPU 硬件加速合成 %s MP4…" % c_tag)
+                code, err = _run_progress_cmd(hw_cmd, 5, max(1, enc_cap - 5))
+                if is_cancelled():
+                    try:
+                        if os.path.isfile(out_path):
+                            os.unlink(out_path)
+                    except OSError:
+                        pass
+                    return
+                if code == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+                    hw_done = True
+                else:
+                    try:
+                        if os.path.isfile(out_path):
+                            os.unlink(out_path)
+                    except OSError:
+                        pass
+
+        if not hw_done:
+            # 软件编码路径（用户选 CPU 软解、多段拼接或硬解异常回退）
+            small = []
+            if n > 1:
+                enc_step1 = vpu_codec.sw_encode_args(codec, preset="veryfast", crf=24, threads=2)
+                for i, segs in enumerate(cam_segs):
+                    if is_cancelled():
+                        return
+                    setpct(i / float(n) * step1_cap, "正在处理第 %d/%d 路画面…" % (i + 1, n))
+                    sp = os.path.join(tmpdir, "c%d.mp4" % i)
+                    cw, ch = cell[i] if i < len(cell) else (CW, CH)
+                    vf = ("scale=%d:%d:force_original_aspect_ratio=increase,"
+                          "crop=%d:%d,setsar=1,fps=%d" % (cw, ch, cw, ch, fps))
+                    in_args, fc_parts, out_pad = build_trim_inputs(segs, vf)
+                    cmd_one = ([FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2"]
+                               + in_args + ["-filter_complex", ";".join(fc_parts), "-map", out_pad, "-an",
+                                            *enc_step1, "-threads", "2", "-y", sp])
+                    code, err = _ffrun(cmd_one, timeout=600, job_id=job_id, cancel_ev=cancel_ev)
+                    if is_cancelled():
+                        return
+                    if code != 0 or not os.path.isfile(sp):
+                        fail(err or ("第 %d 路降采样失败" % (i + 1)))
+                        return
+                    small.append(sp)
+                    setpct((i + 1) / float(n) * step1_cap)
+
+            if is_cancelled():
+                return
+
+            setpct(step1_cap if n > 1 else 5, "正在编码输出 MP4…")
+            cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "1"]
+            fc = []
+            if n == 1:
+                vf_one = "scale=%d:%d,setsar=1,fps=%d" % (OW, OH, fps)
+                in_args, fc_parts, last = build_trim_inputs(cam_segs[0], vf_one)
+                cmd += in_args
+                fc += fc_parts
+            else:
+                for f in small:
+                    cmd += ["-i", f]
+                for i in range(n):
+                    fc.append("[%d:v]setsar=1[v%d]" % (i, i))
+                cells = "|".join("%d_%d" % (pos[i][0], pos[i][1]) for i in range(n))
+                fc.append("".join("[v%d]" % i for i in range(n)) +
+                          "xstack=inputs=%d:layout=%s:fill=black[vg]" % (n, cells))
+                last = "[vg]"
+            if ass:
+                sub = "subtitles='%s':fontsdir='%s'" % (ass.replace(":", "\\:").replace("'", ""),
+                                                        _font_dir().replace("'", ""))
+                fc.append("%s%s[vout]" % (last, sub))
+                last = "[vout]"
+            enc_final = vpu_codec.sw_encode_args(codec, preset="veryfast", crf=25, threads=2)
+            cmd += ["-filter_complex", ";".join(fc), "-map", last, "-an",
+                    *enc_final, "-threads", "2", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out_path]
+            base_pct = step1_cap if n > 1 else 5
+            span_pct = max(1, enc_cap - base_pct)
+            code, err = _run_progress_cmd(cmd, base_pct, span_pct)
+            if is_cancelled():
+                try:
+                    if os.path.isfile(out_path):
+                        os.unlink(out_path)
+                except OSError:
+                    pass
+                return
+            if not (code == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 0):
+                tail = [x for x in (err or "").strip().splitlines() if x.strip()]
+                fail(tail[-1] if tail else ("ffmpeg 退出码 %d" % code))
+                return
 
         out_size = os.path.getsize(out_path)
         done_msg = ""
@@ -18155,6 +18475,9 @@ class Handler(BaseHTTPRequestHandler):
                         "#EXT-X-TARGETDURATION:%d" % seconds, "#EXT-X-MEDIA-SEQUENCE:0",
                         "#EXT-X-START:TIME-OFFSET=%.4f,PRECISE=YES" % at]
             fields = {"file": url, "q": quality}
+            req_codec = query.get("codec", [""])[0].strip().lower()
+            if req_codec in vpu_codec.VIDEO_CODECS:
+                fields["codec"] = req_codec
             watch = playback_watch(query)
             if watch:
                 fields["watch"] = watch
@@ -18179,6 +18502,8 @@ class Handler(BaseHTTPRequestHandler):
         ahead = query.get("ahead") == ["1"]
         prime = transport == "mp4" and query.get("prime") == ["1"]
         cache_only = query.get("cache_only") == ["1"]
+        req_codec = query.get("codec", [""])[0].strip().lower()
+        part_codec = req_codec if req_codec in vpu_codec.VIDEO_CODECS else None
         try:
             lead_ds = int(query.get("lead", ["999"])[0])
         except ValueError:
@@ -18186,7 +18511,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = preview_part(fp, quality, int(index), duration, transport, ahead, connected,
                                 warm=ahead and not prime and query.get("warm") == ["1"], prime=prime,
-                                cache_only=cache_only, lead_ds=lead_ds)
+                                cache_only=cache_only, lead_ds=lead_ds, codec=part_codec)
         except (OSError, ValueError):
             return self._send(422, b"preview encoding failed", "text/plain")
         if not connected():
@@ -18896,11 +19221,22 @@ class Handler(BaseHTTPRequestHandler):
             if not fp:
                 self._json({"state": "missing"}, 404)
                 return
-            state = playback_variant_state(fp, quality)
+            mode, pref_codec = video_codec_prefs()
+            eff_hw = (mode == "hw" and vpu_codec.probe_vpu_status(auto_load=True)["hw_available"])
+            client_hevc = query.get("hevc", ["0"])[0] == "1"
+            prev_codec = "h265" if (pref_codec == "h265" and client_hevc) else "h264"
+            prev_mime = vpu_codec.preview_mime(quality, prev_codec, hw=eff_hw)
+            state = playback_variant_state(fp, quality, codec=prev_codec, mode=("hw" if eff_hw else "sw"))
             if state in ("pending", "cooling") and query.get("parts") == ["1"]:
-                self._json({"state": "parts", "seconds": PREVIEW_PART_SECONDS})
+                self._json({
+                    "state": "parts", "seconds": PREVIEW_PART_SECONDS,
+                    "codec": prev_codec, "mime": prev_mime, "engine": ("hw" if eff_hw else "sw"),
+                })
             else:
-                self._json({"state": state})
+                self._json({
+                    "state": state, "codec": prev_codec, "mime": prev_mime,
+                    "engine": ("hw" if eff_hw else "sw"),
+                })
         elif path == "/api/events":
             self._json(list_events(trips=True))
         elif path == "/api/live/ready":
@@ -18947,12 +19283,21 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError, TypeError) as exc:
                 self._json(dict(ok=False, msg='无法读取存储分配：' + str(exc)), 400)
         elif path == "/api/settings":
-            self._json({"ok": True, "auto_update": load_settings().get("auto_update", True),
-                        "ui_style": load_settings().get("ui_style", "default"),
+            st_s = load_settings()
+            self._json({"ok": True, "auto_update": st_s.get("auto_update", True),
+                        "ui_style": st_s.get("ui_style", "default"),
                         "brand_name": brand_name(), "brand_default": BRAND_NAME_DEFAULT,
-                        "brand_logo": load_settings().get("brand_logo", ""),
+                        "brand_logo": st_s.get("brand_logo", ""),
                         "brand_logo_v": brand_logo_ver(),
+                        "video_decode_mode": st_s.get("video_decode_mode", vpu_codec.DEFAULT_DECODE_MODE),
+                        "video_codec": st_s.get("video_codec", vpu_codec.DEFAULT_VIDEO_CODEC),
                         "auto_checked": AUTO_UPD["last_check"], "auto_msg": AUTO_UPD["last_result"]})
+        elif path == "/api/video-codec":
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            force_load = q.get("load", ["0"])[0] == "1"
+            if force_load:
+                vpu_codec.ensure_vpu_ready(force=True)
+            self._json(video_codec_status(auto_load=not force_load))
         elif path == "/api/system/adb":
             self._json(usb_adb_status())
         elif path == "/api/font":
@@ -19790,6 +20135,21 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/usb/detach":
             ok, msg = usb_detach()
             self._json({"ok": ok, "msg": "已恢复车机导出" if ok else msg})
+        elif path == "/api/video-codec":
+            body = self._read_json()
+            if body == "TOOBIG":
+                self._json({"ok": False, "msg": "请求体过大"}, 413)
+                return
+            if not isinstance(body, dict):
+                self._json({"ok": False, "msg": "参数错误"}, 400)
+                return
+            ok, msg, st, code = video_codec_set(
+                mode=body.get("mode") if "mode" in body else None,
+                codec=body.get("codec") if "codec" in body else None,
+            )
+            st["ok"] = ok
+            st["msg"] = msg
+            self._json(st, code)
         elif path == "/api/system/adb":
             body = self._read_json()
             if body == "TOOBIG":

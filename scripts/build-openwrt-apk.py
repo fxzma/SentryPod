@@ -95,11 +95,12 @@ def stage_rootfs(source, stage_dir):
         dst = inst_root / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         data = src.read_bytes()
-        is_exec = rel.endswith(run_builder.EXEC_SUFFIXES) or rel.startswith(run_builder.EXEC_PREFIXES)
-        if is_exec:
+        is_text_exec = rel.endswith(run_builder.EXEC_SUFFIXES) or rel.startswith(run_builder.EXEC_PREFIXES)
+        is_bin_exec = rel.startswith(getattr(run_builder, 'BIN_EXEC_PREFIXES', ()))
+        if is_text_exec:
             data = data.replace(b'\r\n', b'\n')
         dst.write_bytes(data)
-        dst.chmod(0o755 if is_exec else 0o644)
+        dst.chmod(0o755 if (is_text_exec or is_bin_exec) else 0o644)
 
     # First-run OpenWrt procd init script
     setup_init = stage / 'etc/init.d/tesla-setup'

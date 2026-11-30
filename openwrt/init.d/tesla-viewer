@@ -7,6 +7,8 @@ start_service() {
     # 查看器本体与全部配置位于机身 /opt/tesla-sentry, 即使未插 TF 卡也允许启动进入无卡待机态,
     # 供用户在「设置 -> 存储分配」里识别、挂载或格式化外置 TF 卡。
     set -a; [ -f /etc/tesla-sentry.conf ] && . /etc/tesla-sentry.conf; set +a
+    # 启动前按需加载 F50 VPU 硬编解码内核模块并同步 Android chroot 产物（不兼容内核自动静默跳过）
+    [ -x "$TSF_DIR/vpu-load.sh" ] && "$TSF_DIR/vpu-load.sh" >/dev/null 2>&1 || true
     procd_open_instance
     procd_set_param command "${TSF_PYTHON:-/usr/bin/python3}" "$TSF_DIR/sentry-viewer.py"
     procd_set_param respawn 3600 5 0

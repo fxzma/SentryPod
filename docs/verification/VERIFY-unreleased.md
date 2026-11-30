@@ -1,7 +1,7 @@
 # 未发布变更验收记录（预计下一发版：`26.1.0`）
 
 - **日期**：2026-11-30
-- **变更主题**：程序与外置 TF 存储卡解耦（无卡待机 + 在线管卡）+ 自动升级源切换为 `fxzma/SentryPod` + F50 256G 存储版机身存储与双存储按功能分工 + 可视化拖拽横条存储分配重构 + U 盘调容 55 秒无写入安全窗门禁
+- **变更主题**：程序与外置 TF 存储卡解耦（无卡待机 + 在线管卡）+ 自动升级源切换为 `fxzma/SentryPod` + F50 256G 存储版机身存储与双存储按功能分工 + 可视化拖拽横条存储分配重构 + U 盘调容 55 秒无写入安全窗门禁 + F50 VPU 硬件编解码与 H.264/H.265 设置切换
 - **交付模式**：内部迭代（先汇总于 `未发布`，对外发版时按 `MINOR` 级功能封版为 `26.1.0`）
 
 ## 1. 改动清单
@@ -33,6 +33,12 @@
   - 严格落实实车 29 分钟盲测规律：等待 `VolumeDirty == 0` 且处于 `[2.5s, 40s]` 安全前中段（或 `>= 65s` 空闲态、或硬断电残留脏标 `>= 120s` 静止态），自动躲开 5~6s 写盘突发、每 10 分钟 66s 长 `DIRTY` 周期与 55s 窗口末尾 15s 临近写盘区，最长等 `140s` 超时安全取消；
   - `storage_start_resize()` 采用两阶段加锁：阶段 1 只读等窗期间不持有 `usb_lock` 与排他 `flock`（不阻塞 `tesla-live-sync`），阶段 2 拿锁后毫秒级复检 `confirm_still_clean()`，若刚好撞上新一轮写盘则释放锁继续等下一安全窗；同步更新弹窗与 `?` 帮助说明。
 - [tests/test_storage_allocation.py](../../tests/test_storage_allocation.py)、[tests/test_storage_api.py](../../tests/test_storage_api.py)、[tests/test_storage_resize.py](../../tests/test_storage_resize.py)、[tests/test_storage_card_standby.py](../../tests/test_storage_card_standby.py)、[tests/test_setup_wizard.py](../../tests/test_setup_wizard.py)、[tests/test_install_f50.py](../../tests/test_install_f50.py)、[tests/test_storage_ui.cjs](../../tests/test_storage_ui.cjs)、[tests/install_shell_linux.py](../../tests/install_shell_linux.py)：补齐 `0.1 GiB` 精度与无零头浪费、512 MB TF 卡兜底、共享哨兵/手动配额清理、原子调容、55 秒 `VolumeDirty == 0` 安全窗（真实 exFAT 探针、66s 长脏窗、末尾避让、残留脏标、超时取消、加锁前并发写盘重试）、拖拽手柄物理边界、存储版 8 GiB 锁定与双存储双横条、向导全流程 API 与嵌入式 JS 语法、OpenWrt 多模式服务门控等单元测试。
+- **F50 VPU 硬件编解码引擎与设置页硬解/软解、H.264/H.265 切换**：
+  - [vpu_codec.py](../../vpu_codec.py)：统一硬件/软件视频管线模块，支持 `hw`（展锐 T760 VPU 硬解 + VPU 硬件 1/2 缩放 + 硬编，不可用时自动优雅回退软解）与 `sw`（FFmpeg 软解/软编）、`h264`（`avc1`）与 `h265`（`hvc1`）；实现 `probe_vpu_status()`、`ensure_vpu_ready()`、`probe_video_stream()`（兼容本地文件、HTTP 与 FFmpeg `subfile,` 镜像直读）、`find_keyframe_before()`（纯 Python MP4 `moov/stss/stts` 精准定位，免 ffprobe 开销）、`can_hw_half_scale()`、`kill_proc_tree()`（进程组原子暂停/终止防孤儿 VPU 进程），以及全部 5 类管线构造（清晰度缓存、1s MSE/HLS 实时预览、推送视频、单路导出、2–4 路单遍硬件缩放 `xstack` 四宫格导出）；针对 OpenWrt `procd` 注入的 `LD_PRELOAD=/lib/libsetlbf.so` 在 `chroot` 前显式 `unset LD_PRELOAD LD_LIBRARY_PATH`，为所有分段/导出复用器显式补齐 `-map 0:v:0`，并为 `libx265` 软解预览禁用 B 帧（`bframes=0`）确保首帧 `pts_time=0.000000`。
+  - [vpu-runtime/](../../vpu-runtime/) + [scripts/vpu-load.sh](../../scripts/vpu-load.sh) + [openwrt/init.d/tesla-viewer](../../openwrt/init.d/tesla-viewer)：仅纳入编译后的二进制运行产物（3 枚内核模块 `sprd-ion.ko`/`sprd-vpu-pw-domain.ko`/`vpu.ko`、4 枚已忽略 `SIGPIPE` 实现零 IOVA 泄漏退出的 Bionic 硬编解码 CLI、5 枚展锐 OMX 动态库，总计 643 KiB，不含任何编解码器或驱动源码）；开机由 `tesla-viewer` 启动脚本幂等调用 `vpu-load.sh` 按内核版本校验加载模块并同步至 `/opt/mu300/android/opt/sentrypod-vpu/`。
+  - [sentry-viewer.py](../../sentry-viewer.py)：`load_settings()` / `GET /api/settings` 持久化 `video_decode_mode`（默认 `hw`）与 `video_codec`（默认 `h264`）；新增 `GET/POST /api/video-codec`；`_variant_path()` 按 `(mode, codec)` 隔离缓存键；`get_variant()`、`_encode_preview_parts()`、`_make_push_video()`、`_transcode_push_upload()`、`_export_worker()`、`_stitch_worker()` 全面接入 `vpu_codec`（含异常自动回退软解）；`/api/playback-source` 与前端 `readySource()` / `previewStream()` 新增浏览器 `hevc=1/0` MSE 能力协商与精确 MIME 下发（H.264 硬编 `avc1.4D4029` / H.265 `hvc1.1.6.L120.B0`，不支持 HEVC MSE 的浏览器预览自动兼容 H.264）；新增「设置 → 视频编解码」标签页（`#tab-video`），全部状态栏与 `#vc-msg` 采用定高防挤压布局。
+  - [scripts/install-f50.py](../../scripts/install-f50.py)、[scripts/build-run-installer.py](../../scripts/build-run-installer.py)、[scripts/build-openwrt-apk.py](../../scripts/build-openwrt-apk.py)：集成 `vpu_codec.py`、`vpu-load.sh` 与 `vpu-runtime/` 二进制产物部署与打包（`BIN_EXEC_PREFIXES` 严格保持二进制零换行改写）。
+  - [tests/test_video_codec.py](../../tests/test_video_codec.py)：新增 7 项单元与 HTTP API 回归测试（含 `vpu-runtime/` 源码零泄漏守卫、`subfile,` 探测、`unset LD_PRELOAD`、`-map 0:v:0`、`bframes=0`、`/api/video-codec` 持久化与校验、`/api/playback-source` HEVC 协商）。
 
 ## 2. 本地与 ARM64 回归测试
 
@@ -66,3 +72,8 @@
    - 选「双存储按功能分工」完整展示 3 项功能（车机 U 盘 / 历史录像归档 / 转码缓存）切换开关，挂载演示 TF 卡进入第 3 步后准确渲染机身（含 8 GiB 系统保留）+ TF 卡（无系统保留限制）两张独立容量条，联动拖拽滑块与输入校验正常，控制台 0 报错。
 4. **初始化向导 — F50 64G 普通版实测（演示模式）**：
    - 第 2 步识别为 `F50 普通版 · 仅安装程序本体`（`根分区总容量 31.6 GiB`），仅「仅外置 TF 卡」可选，「仅机身内部存储」与「双存储按功能分工」均正确置灰禁用并标注 `仅存储版可用`，控制台 0 报错。
+5. **F50 真机「设置 → 视频编解码」与 VPU 硬解 H.265 / H.264 480p 实时播放验收（`http://10.10.1.240:8080/`）**：
+   - **设置页与零位移**：原生桌面视口下打开「设置 → 视频编解码」，准确显示 `VPU 硬解`、`H.264`、硬件 `已就绪（/dev/sprd_vsp + /dev/vpu_enc0 + 4 组 H.264/H.265 硬编解码器）` 及当前浏览器 H.265 MSE 支持状态；连续切换 `CPU 软解 → H.265 → 硬件加速 → 刷新检测`，Chrome Performance Trace 实测 **`CLS: 0.00`**（`#vc-status` / `#vc-refresh` / `#support-box` 全程 **0px 垂直位移**，无横向滚动条）；整页刷新后 `hw + h265` 配置持久保持。
+   - **H.265 VPU 硬解 480p 实时播放**：实测 USB 镜像直读哨兵片段 `SentryClips/2026-11-28_16-48-39`，`/api/playback-source` 返回 `engine: "hw", codec: "h265", mime: 'video/mp4; codecs="hvc1.1.6.L120.B0"'`，首片 `part=32` 实测 `0.38s` 真硬件生成（`65,341 B`、`Main L120`、`start_time=0.000000`），网络分片顺滑递增 `part=32 → 33 → … → 59`，画面流畅播放推进 `+23.3s`，设备稳态 CPU 仅 **`6.4%–8.8%`**、温度 **`45.8°C–49.6°C`**，控制台 0 报错。
+   - **H.264 VPU 硬解 480p 实时播放**：切回 `hw + h264`，`/api/playback-source` 返回 `engine: "hw", codec: "h264", mime: 'video/mp4; codecs="avc1.4D4029"'`，首片 `part=32` 实测 `0.35s` 真硬件生成（`66,570 B`、`Main L41`、`start_time=0.000000`），分片顺序加载 `part=32 → 59`，画面流畅推进 `+28.0s`，设备 CPU 仅 **`5.7%–7.6%`**、温度 **`46.4°C–51.3°C`**，控制台 0 报错。
+   - **F50 后台 4 路导出与内核洁净度**：实机验证 10s `480p` 完整转码（H.264 `1.98s` / H.265 `1.96s`）与 4 路 5s `1280×960` 四宫格单遍硬件缩放合成（H.264 `3.88s` / H.265 `3.80s`），全部通过 `ffmpeg -v error -f null -` 校验且内核 `dmesg` **0 告警 / 0 IOVA 泄漏**；本地 96 项 Python 单测 + 4 块内联 JS 语法 + 7 组 Node `.cjs` 测试全部通过。

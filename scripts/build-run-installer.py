@@ -20,6 +20,7 @@ INCLUDE_FILES = (
     'image_media.py',
     'storage_allocation.py',
     'storage_resize.py',
+    'vpu_codec.py',
     'openwrt/tesla-sentry.conf.example',
     'openwrt/init.d/tsf-mount',
     'openwrt/init.d/tesla-gadget',
@@ -43,11 +44,25 @@ INCLUDE_FILES = (
     'scripts/tsf-maintenance.sh',
     'scripts/tsf-storage.sh',
     'scripts/usb-selfheal.sh',
+    'scripts/vpu-load.sh',
     'scripts/wg-home-watchdog.sh',
+    'vpu-runtime/ko/sprd-ion.ko',
+    'vpu-runtime/ko/sprd-vpu-pw-domain.ko',
+    'vpu-runtime/ko/vpu.ko',
+    'vpu-runtime/bin/vpu_h264_dec',
+    'vpu-runtime/bin/vpu_h265_dec',
+    'vpu-runtime/bin/vpu_h264_enc',
+    'vpu-runtime/bin/vpu_h265_enc',
+    'vpu-runtime/lib/libmemion.so',
+    'vpu-runtime/lib/libomx_avcdec_hw_sprd.so',
+    'vpu-runtime/lib/libomx_avcenc_hw_sprd.so',
+    'vpu-runtime/lib/libomx_hevcdec_hw_sprd.so',
+    'vpu-runtime/lib/libomx_hevcenc_hw_sprd.so',
 )
 
 EXEC_SUFFIXES = ('.sh', '.py')
 EXEC_PREFIXES = ('openwrt/init.d/',)
+BIN_EXEC_PREFIXES = ('vpu-runtime/bin/',)
 
 
 def detect_version(source):
@@ -78,13 +93,15 @@ def collect_payload_tar_gz(source, allow_dirty=False):
             if not src.is_file():
                 raise FileNotFoundError(f'打包缺少文件：{rel}')
             data = src.read_bytes()
-            # Normalize shell/init/python scripts to LF
-            if rel.endswith(EXEC_SUFFIXES) or rel.startswith(EXEC_PREFIXES):
+            # Normalize shell/init/python scripts to LF (never touch binary ELF/.ko/.so files)
+            is_text_exec = rel.endswith(EXEC_SUFFIXES) or rel.startswith(EXEC_PREFIXES)
+            is_bin_exec = rel.startswith(BIN_EXEC_PREFIXES)
+            if is_text_exec:
                 data = data.replace(b'\r\n', b'\n')
             info = tarfile.TarInfo(rel)
             info.size = len(data)
             info.mtime = 0
-            info.mode = 0o755 if (rel.endswith(EXEC_SUFFIXES) or rel.startswith(EXEC_PREFIXES)) else 0o644
+            info.mode = 0o755 if (is_text_exec or is_bin_exec) else 0o644
             tf.addfile(info, io.BytesIO(data))
     return buf.getvalue(), commit
 

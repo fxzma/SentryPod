@@ -25,7 +25,7 @@ CONF = '/etc/tesla-sentry.conf'
 SERVICES = ('tsf-mount', 'tesla-gadget', 'tesla-live', 'tesla-viewer')
 SCRIPTS = ('mkexfat.py', 'prepare-card.py', 'tesla-gadget.sh', 'tesla-usb-start.sh', 'tesla-img.sh',
            'tesla-sync.sh', 'usb-selfheal.sh', 'tsf-check.sh', 'tsf-storage.sh', 'tsf-maintenance.sh',
-           'ffmpeg-system.py', 'mu300-usb-boot.py')
+           'ffmpeg-system.py', 'mu300-usb-boot.py', 'vpu-load.sh')
 GIB = 1 << 30
 MARKER = 'installation.json'
 
@@ -474,11 +474,34 @@ class Installer:
     def payload(self):
         result = {APP + '/' + name: self.source / name
                   for name in ('sentry-viewer.py', 'tesla-live-sync.py', 'storage_allocation.py',
-                               'storage_resize.py', 'exfat_volume.py', 'image_media.py')}
+                               'storage_resize.py', 'exfat_volume.py', 'image_media.py', 'vpu_codec.py')}
         result.update({APP + '/' + name: self.source / 'scripts' / name for name in SCRIPTS})
         result.update({'/etc/init.d/' + name: self.source / 'openwrt/init.d' / name
                        for name in SERVICES})
         return result
+
+    def deploy_vpu_runtime(self, target_app_dir):
+        """Copy compiled VPU runtime binary artifacts (ko/bin/lib) to <app>/vpu if present."""
+        src_root = self.source / 'vpu-runtime'
+        if not src_root.is_dir():
+            return 0
+        count = 0
+        for sub, mode in (('ko', 0o644), ('bin', 0o755), ('lib', 0o644)):
+            sdir = src_root / sub
+            if not sdir.is_dir():
+                continue
+            ddir = target_app_dir / 'vpu' / sub
+            ddir.mkdir(parents=True, exist_ok=True)
+            for src in sorted(sdir.iterdir()):
+                if not src.is_file():
+                    continue
+                dst = ddir / src.name
+                tmp = dst.with_name('.' + dst.name + '.new-' + secrets.token_hex(4))
+                shutil.copyfile(src, tmp)
+                os.chmod(tmp, mode)
+                tmp.replace(dst)
+                count += 1
+        return count
 
     def source_hashes(self):
         return {dest: hashlib.sha256(src.read_text(encoding='utf-8').encode()).hexdigest()
@@ -1018,6 +1041,7 @@ class Installer:
                 tmp = target.with_name('.' + target.name + '.new-' + secrets.token_hex(4))
                 write(tmp, src.read_text(encoding='utf-8'), 0o755)
                 tmp.replace(target)
+            self.deploy_vpu_runtime(app_dir)
 
             # Preserve existing credentials/settings or create defaults if absent
             auth_file = app_dir / 'auth.conf'
@@ -1298,6 +1322,7 @@ class Installer:
             for dest, src in self.payload().items():
                 if dest.startswith(APP + '/'):
                     write(app_stage / Path(dest).name, src.read_text(encoding='utf-8'), 0o755)
+            self.deploy_vpu_runtime(app_stage)
             password = None
             pw_file = getattr(self.args, 'password_file', None)
             if pw_file:
@@ -1435,6 +1460,7 @@ class Installer:
                     write(tmp, src.read_text(encoding='utf-8'), 0o755)
                     tmp.replace(target)
                     updated.append(dest)
+            self.deploy_vpu_runtime(app_dir)
             marker = app_dir / MARKER
             if marker.is_file():
                 try:
