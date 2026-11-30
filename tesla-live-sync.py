@@ -86,11 +86,11 @@ FREE_MIN_MB = int(os.environ.get("TSF_FREE_MIN_MB", "4096"))
 def refresh_storage_settings():
     global FREE_MIN_MB, ARCHIVE_SENTRY, ARCHIVE_SAVED, ARCHIVE_RECENT, _LAST_POLICY
     try:
-        FREE_MIN_MB = int(storage_allocation.load()['free_min_gib'] * 1024)
+        FREE_MIN_MB = int(storage_allocation.load_runtime_limits()['free_min_gib'] * 1024)
     except (OSError, ValueError, TypeError):
         pass
     try:
-        policy = storage_allocation.load_policy()
+        policy = storage_allocation.load_policy_compatible()
         ARCHIVE_SENTRY = policy['archive_sentry']
         ARCHIVE_SAVED = policy['archive_saved']
         ARCHIVE_RECENT = policy['archive_recent']
@@ -859,58 +859,62 @@ def main():
     next_scan = dict.fromkeys(intervals, 0)
     recent = RecentSchedule()
     while True:
-        delay = min(next_scan.values()) - time.monotonic()
-        if delay > 0:
-            time.sleep(delay)
-        now = time.monotonic()
-        cats = tuple(cat for cat, tick in next_scan.items() if tick <= now)
-        if not cats:
-            continue
-        for cat in cats:
-            next_scan[cat] = recent.next_check(now) if cat == "RecentClips" else now + intervals[cat]
-        refresh_storage_settings()
-        free_mb = archive_free_mb()
-        if free_mb < FREE_MIN_MB:
-            now_wall = time.time()
-            if now_wall >= free_log_at:
-                log("归档空间不足 (%s MB)，暂停事件拷贝同步" % free_mb)
-                free_log_at = now_wall + FREE_LOG_INTERVAL
-            if ARCHIVE_RECENT or "RecentClips" not in cats:
-                continue
-            # 直读模式不写归档盘, 空间不足时仍继续检测 RecentClips 就绪并推实时通知
-            cats = ("RecentClips",)
-        lk = usb_shared_lock()
-        if lk is None:
-            # 网页正在管理U盘 / 定时归档正在挂载: 跳过本轮。
-            # 节流日志: 万一锁文件不可写导致长期停摆, 仍要留下线索。
-            lock_miss += 1
-            if lock_miss in (1, 20, 80):
-                log("跳过本轮: U盘被网页管理/归档占用, 或锁文件不可写 (%s), 连续 %d 轮" % (USB_LOCK, lock_miss))
-            continue
-        lock_miss = 0
         try:
-            # 网页正在管理U盘(已挂载)时跳过, 避免与挂载视图不一致
-            if os.path.ismount(MNT):
+            delay = min(next_scan.values()) - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            now = time.monotonic()
+            cats = tuple(cat for cat, tick in next_scan.items() if tick <= now)
+            if not cats:
                 continue
-            try:
-                exfat, changed = monitor.poll(state)
-                if exfat is None:
+            for cat in cats:
+                next_scan[cat] = recent.next_check(now) if cat == "RecentClips" else now + intervals[cat]
+            refresh_storage_settings()
+            free_mb = archive_free_mb()
+            if free_mb < FREE_MIN_MB:
+                now_wall = time.time()
+                if now_wall >= free_log_at:
+                    log("归档空间不足 (%s MB)，暂停事件拷贝同步" % free_mb)
+                    free_log_at = now_wall + FREE_LOG_INTERVAL
+                if ARCHIVE_RECENT or "RecentClips" not in cats:
                     continue
-                if changed:
-                    log('exFAT 卷已就绪，恢复同步')
-                    recent = RecentSchedule()
-            except (OSError, ValueError) as ex:
-                if time.monotonic() >= volume_log_at:
-                    log('等待可读 exFAT 卷: %s' % ex)
-                    volume_log_at = time.monotonic() + 60
+                # 直读模式不写归档盘, 空间不足时仍继续检测 RecentClips 就绪并推实时通知
+                cats = ("RecentClips",)
+            lk = usb_shared_lock()
+            if lk is None:
+                # 网页正在管理U盘 / 定时归档正在挂载: 跳过本轮。
+                # 节流日志: 万一锁文件不可写导致长期停摆, 仍要留下线索。
+                lock_miss += 1
+                if lock_miss in (1, 20, 80):
+                    log("跳过本轮: U盘被网页管理/归档占用, 或锁文件不可写 (%s), 连续 %d 轮" % (USB_LOCK, lock_miss))
                 continue
-            do_sync(exfat, state, cats=cats, recent=recent)
-            if "RecentClips" in cats:
-                next_scan["RecentClips"] = recent.next_check(now)
+            lock_miss = 0
+            try:
+                # 网页正在管理U盘(已挂载)时跳过, 避免与挂载视图不一致
+                if os.path.ismount(MNT):
+                    continue
+                try:
+                    exfat, changed = monitor.poll(state)
+                    if exfat is None:
+                        continue
+                    if changed:
+                        log('exFAT 卷已就绪，恢复同步')
+                        recent = RecentSchedule()
+                except (OSError, ValueError) as ex:
+                    if time.monotonic() >= volume_log_at:
+                        log('等待可读 exFAT 卷: %s' % ex)
+                        volume_log_at = time.monotonic() + 60
+                    continue
+                do_sync(exfat, state, cats=cats, recent=recent)
+                if "RecentClips" in cats:
+                    next_scan["RecentClips"] = recent.next_check(now)
+            except Exception as e:
+                log("轮询异常: %s" % e)
+            finally:
+                usb_unlock(lk)
         except Exception as e:
-            log("轮询异常: %s" % e)
-        finally:
-            usb_unlock(lk)
+            log("主循环异常: %s" % e)
+            time.sleep(2)
 
 
 if __name__ == "__main__":

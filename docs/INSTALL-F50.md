@@ -39,7 +39,7 @@ sh /tmp/tesla-sentry-f50-<版本>.run
 
 1. 运行后自动补齐 Python 运行环境并启动临时 Web 向导（默认监听 `8088` 端口），终端会打印访问地址与一次性 **6 位安装配对码**（同时以 `0600` 权限写入 `/tmp/tsf-setup-token`）。
 2. 在手机或电脑浏览器打开 `http://<F50-IP>:8088/`，输入 6 位配对码解锁：
-   - **第 1 步 · 环境自检**：自动核对架构、OpenWrt/procd、USB Gadget/UDC 与基础工具状态；若检测到已有安装，直接提供「安全原地升级」入口，绝不误触发格式化。
+   - **第 1 步 · 环境自检**：自动核对架构、OpenWrt/procd、USB Gadget/UDC 与基础工具状态；若检测到已有 SentryPod 安装，直接提供「安全原地升级」；若检测到上游旧主线或其他不兼容旧版本，自动列出具体不兼容项并提示选择 **「覆盖安装（保留录像与凭据，自动备份迁移旧配置）」** 或 **「清除旧安装并全新重装（输入 `CLEAR` 二次确认）」**。
    - **第 2 步 · 外置 TF 卡识别与初始化**：
      - 后端通过 [prepare-card.py](../scripts/prepare-card.py) **硬屏蔽机身内置 eMMC、系统根/overlay/opt 所在盘、只读卡、小于 16 GiB 磁盘以及安装程序自身所在磁盘**，绝不会误格机身闪存；
      - 已有 ext4 分区可一键直接挂载；新卡（exFAT / 未分区）在明确警示并**准确输入设备名（如 `mmcblk1`）二次确认**后，自动创建 MBR 单分区 `/dev/mmcblk1p1` + `ext4`（卷标 `TSF_DATA`，保留块 1%）并挂载至 `/mnt/mmc`。
@@ -90,6 +90,7 @@ sh bootstrap-f50.sh --upgrade --start
 | `--wizard-port <N>` | 自定义 Web 安装向导监听端口（默认 `8088`） |
 | `--card-dev <dev>` / `--card-uuid <uuid>` | `/mnt/mmc` 未挂载时自动挂载指定已有 ext4 分区 |
 | `--format-card <disk> --confirm-wipe <disk>` | 非交互初始化外置 TF 卡为 MBR 单分区 ext4（须通过硬件防误格护栏且确认词精确匹配磁盘名） |
+| `--existing <overwrite\|clean> [--confirm-clean]` | 检测到不兼容旧版本时的处理方式：`overwrite` 覆盖程序并备份迁移旧配置（保留录像与凭据）；`clean` 配合 `--confirm-clean` 清除旧安装与 `tesla-sentry/` 残留后全新重装 |
 | `--size-gb <N>` / `--archive-gb <N>` / `--drive-gb <N>` | 自定义 U 盘容量、归档总额与行车记录配额（单位 GiB） |
 | `--port <N>` / `--data-mount <path>` | 自定义 Web 监听端口（默认 `8080`）与数据盘挂载点（默认 `/mnt/mmc`） |
 | `--ffmpeg-url <url> --ffmpeg-sha256 <hash>` | 指定自定义 ARM64 静态 FFmpeg 下载地址与 SHA-256 |

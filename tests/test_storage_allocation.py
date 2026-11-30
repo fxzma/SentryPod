@@ -60,6 +60,53 @@ class StorageTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             storage.load(path)
 
+    def test_legacy_zero_and_partial_settings_normalize_safely_for_disk_and_runtime(self):
+        disk = dict(budget_bytes=232 * storage.GIB, usb_bytes=64 * storage.GIB,
+                    archive_bytes=30 * storage.GIB, drive_bytes=18 * storage.GIB, cache_gib=4)
+        path = self.root / 'storage.json'
+        # Old mainline storage.json using 0 for unlimited archive/drive
+        path.write_text(json.dumps(dict(archive_gib=0, drive_gib=0, free_min_gib=4, free_target_gib=20)), encoding='utf-8')
+
+        # Strict load() still rejects 0, while load_runtime_limits() keeps 0 (no surprise deletion) and honors free_min/target
+        with self.assertRaises(ValueError):
+            storage.load(path)
+        rt = storage.load_runtime_limits(path)
+        self.assertEqual(rt, dict(archive_gib=0, drive_gib=0, free_min_gib=4, free_target_gib=20))
+
+        # load_for_disk() maps 0 to full card headroom within budget and returns legacy notice
+        vals, notice = storage.load_for_disk(disk, path)
+        self.assertEqual(vals['archive_gib'], 144)  # 232 - 64 - 4 - 20
+        self.assertEqual(vals['drive_gib'], round(144 * 0.7))
+        self.assertEqual(vals['free_min_gib'], 4)
+        self.assertEqual(vals['free_target_gib'], 20)
+        storage.validate_values(vals, 64)
+        storage.check_budget(vals, 64, disk)
+        self.assertIn('archive_gib=0', notice)
+        self.assertIn('drive_gib=0', notice)
+        self.assertIn('archive_gib=0', storage.inspect_legacy_file(path))
+
+        # Partial legacy JSON and corrupt JSON also fall back cleanly without raising
+        path.write_text('{"archive_gib": 39, "archive_sentry": 1}\n', encoding='utf-8')
+        vals_partial, notice_partial = storage.load_for_disk(disk, path)
+        self.assertEqual(vals_partial['archive_gib'], 39)
+        self.assertTrue(1 <= vals_partial['drive_gib'] <= 39)
+        self.assertTrue(notice_partial)
+        self.assertTrue(storage.load_policy_compatible(path)['archive_sentry'])
+
+        path.write_text('{broken json', encoding='utf-8')
+        vals_corrupt, notice_corrupt = storage.load_for_disk(disk, path)
+        storage.validate_values(vals_corrupt, 64)
+        storage.check_budget(vals_corrupt, 64, disk)
+        self.assertIn('格式异常', notice_corrupt)
+        self.assertEqual(storage.load_policy_compatible(path), storage.policy_defaults())
+
+        # Valid modern storage.json returns empty notice
+        storage.save(self.values, path)
+        vals_ok, notice_ok = storage.load_for_disk(disk, path)
+        self.assertEqual(vals_ok, self.values)
+        self.assertEqual(notice_ok, '')
+        self.assertEqual(storage.inspect_legacy_file(path), '')
+
     def test_archive_policy_defaults_validation_and_persistence(self):
         path = self.root / 'storage.json'
         self.assertEqual(storage.load_policy(path), dict(archive_sentry=True, archive_saved=True, archive_recent=False))

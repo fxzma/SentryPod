@@ -23,6 +23,8 @@ CARD_DEV=""
 CARD_UUID=""
 FORMAT_CARD=""
 CONFIRM_WIPE=""
+EXISTING_POLICY=""
+CONFIRM_CLEAN=0
 WIZARD_PORT="8088"
 DATA_MOUNT="/mnt/mmc"
 SIZE_GB="64"
@@ -55,6 +57,8 @@ usage() {
   --card-uuid <uuid>   数据盘未挂载时按 UUID 自动挂载已有 ext4 分区
   --format-card <disk> 非交互格式化指定外置 TF 卡（如 mmcblk1，须配合 --confirm-wipe）
   --confirm-wipe <d>   与 --format-card 配合，须精确等于磁盘名以确认清空数据
+  --existing <策略>    检测到不兼容旧安装时：overwrite（覆盖程序并迁移旧配置，保留录像）或 clean（清除重装）
+  --confirm-clean      与 --existing clean 配合，显式确认清除旧程序、旧配置及数据盘 tesla-sentry 目录
   --size-gb <N>        车机虚拟 U 盘镜像容量 GiB（默认 64）
   --archive-gb <N>     归档总额度 GiB（默认 34）
   --drive-gb <N>       行车记录配额 GiB（默认 12）
@@ -86,6 +90,8 @@ while [ "$#" -gt 0 ]; do
         --card-uuid) shift; CARD_UUID="${1:-}" ;;
         --format-card) shift; FORMAT_CARD="${1:-}" ;;
         --confirm-wipe) shift; CONFIRM_WIPE="${1:-}" ;;
+        --existing) shift; EXISTING_POLICY="${1:-}" ;;
+        --confirm-clean) CONFIRM_CLEAN=1 ;;
         --data-mount) shift; DATA_MOUNT="${1:-}" ;;
         --size-gb) shift; SIZE_GB="${1:-}" ;;
         --archive-gb) shift; ARCHIVE_GB="${1:-}" ;;
@@ -312,10 +318,60 @@ ensure_packages
 ensure_data_mount
 ensure_ffmpeg
 
+# 4.5 交互终端下检测已有/不兼容旧安装，提示用户选择「覆盖」或「清除」
+prompt_existing_if_needed() {
+    [ "$MODE" = "apply" ] || return 0
+    [ -z "$EXISTING_POLICY" ] || return 0
+    [ -t 0 ] || return 0
+    local py="$TSF_SOURCE/runtime/bin/python3"
+    [ -x "$py" ] || py=$(command -v python3 || true)
+    [ -n "$py" ] || return 0
+    local info status
+    info=$("$py" -B "$TSF_SOURCE/scripts/install-f50.py" --inspect-existing --data-mount "$DATA_MOUNT" 2>/dev/null || true)
+    [ -n "$info" ] || return 0
+    status=$("$py" -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("status","none"))' "$info" 2>/dev/null || echo "none")
+    [ "$status" != "none" ] || return 0
+    echo ""
+    if [ "$status" = "incompatible" ]; then
+        echo "[bootstrap-f50] 检测到本机存在不兼容的旧版本安装："
+    else
+        echo "[bootstrap-f50] 检测到本机已安装 SentryPod："
+    fi
+    "$py" -c 'import json,sys; d=json.loads(sys.argv[1]); [print("  - " + x) for x in d.get("issues",[])]; print("  已有路径：" + "、".join(d.get("paths",[])))' "$info"
+    echo "请选择处理方式："
+    echo "  1) 覆盖安装（更新程序与服务脚本，自动备份并迁移旧配置，保留现有录像与 U 盘）"
+    echo "  2) 清除旧安装并全新重装（删除 /opt/tesla-sentry、/etc/tesla-sentry.conf 及 $DATA_MOUNT/tesla-sentry 录像）"
+    echo "  3) 取消退出"
+    printf '请输入选项 [1/2/3]: '
+    read -r ans || ans="3"
+    case "$ans" in
+        1)
+            EXISTING_POLICY="overwrite"
+            ;;
+        2)
+            printf '确认清除旧安装及 %s/tesla-sentry 下的历史录像？请输入 CLEAR 确认: ' "$DATA_MOUNT"
+            read -r confirm_ans || confirm_ans=""
+            if [ "$confirm_ans" = "CLEAR" ]; then
+                EXISTING_POLICY="clean"
+                CONFIRM_CLEAN=1
+            else
+                die "未确认清除，已取消安装。"
+            fi
+            ;;
+        *)
+            die "已取消安装，未改动设备。"
+            ;;
+    esac
+}
+
+prompt_existing_if_needed
+
 # 5. 执行主程序安装或升级
 set -- sh "$TSF_SOURCE/install.sh"
 if [ "$MODE" = "apply" ]; then
     set -- "$@" --apply --data-mount "$DATA_MOUNT" --size-gb "$SIZE_GB" --archive-gb "$ARCHIVE_GB" --drive-gb "$DRIVE_GB" --port "$PORT"
+    [ -n "$EXISTING_POLICY" ] && set -- "$@" --existing "$EXISTING_POLICY"
+    [ "$CONFIRM_CLEAN" = "1" ] && set -- "$@" --confirm-clean
     [ ! -f "$TSF_SOURCE/media/manifest.json" ] && set -- "$@" --allow-system-ffmpeg
     [ "$DO_START" = "1" ] && set -- "$@" --start
 elif [ "$MODE" = "upgrade" ]; then

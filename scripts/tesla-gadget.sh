@@ -97,7 +97,7 @@ do_on() {
         if [ "$bound" = "$UDC" ]; then
             if [ "$st" = "configured" ]; then
                 break
-            elif [ "$st" = "not attached" ]; then
+            elif [ "$st" = "not attached" ] || [ "$st" = "suspended" ] || [ "$st" = "powered" ] || [ "$st" = "default" ]; then
                 na_cnt=$((na_cnt + 1))
                 [ "$na_cnt" -ge 5 ] && break
             else
@@ -109,7 +109,7 @@ do_on() {
     bad=0
     [ "$bound" = "$UDC" ] || bad=1
     case "$st" in
-        configured|addressed|"not attached") ;;
+        configured|addressed|suspended|powered|default|"not attached") ;;
         *) bad=1 ;;
     esac
     if [ "$bad" = "1" ]; then
@@ -121,7 +121,9 @@ do_on() {
         bind; sleep 2
         echo "ERROR: 绑定失败已回滚, state=$(state)"; exit 1
     fi
-    echo "TESLA-GADGET-ON (state=$st, bound=$bound, waiting-for-host=$([ "$st" = "not attached" ] && echo yes || echo no))"
+    waiting="no"
+    [ "$st" = "configured" ] || [ "$st" = "addressed" ] || waiting="yes"
+    echo "TESLA-GADGET-ON (state=$st, bound=$bound, waiting-for-host=$waiting)"
 }
 
 do_off() {

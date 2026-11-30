@@ -34,6 +34,14 @@ def _load_prepare_card(source_dir):
     return mod
 
 
+def _load_install_f50(source_dir):
+    mod_path = Path(source_dir) / 'scripts/install-f50.py'
+    spec = importlib.util.spec_from_file_location('tsf_install_f50', mod_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def detect_version(source_dir):
     viewer = Path(source_dir) / 'sentry-viewer.py'
     try:
@@ -77,13 +85,14 @@ class WizardState:
     def __init__(self, source_dir, data_mount='/mnt/mmc', target_port=8080, wizard_port=8088,
                  root=Path('/'), token=None, token_file='/tmp/tsf-setup-token', demo=False,
                  env_file='', ffmpeg_url='', ffmpeg_sha256='', no_download=False,
-                 skip_pkgs=False, skip_font=False):
+                 skip_pkgs=False, skip_font=False, demo_existing=None):
         self.source = Path(source_dir).resolve()
         self.data_mount = data_mount
         self.target_port = int(target_port)
         self.wizard_port = int(wizard_port)
         self.root = Path(root)
         self.demo = bool(demo)
+        self.demo_existing = demo_existing
         self.env_file = env_file or ''
         self.ffmpeg_url = ffmpeg_url or ''
         self.ffmpeg_sha256 = ffmpeg_sha256 or ''
@@ -92,6 +101,7 @@ class WizardState:
         self.skip_font = bool(skip_font)
         self.version = detect_version(self.source)
         self.prepare_card = _load_prepare_card(self.source)
+        self.install_f50 = _load_install_f50(self.source)
 
         self.token = str(token) if token else f'{secrets.randbelow(900000) + 100000}'
         self.token_file = Path(token_file) if token_file else None
@@ -121,16 +131,15 @@ class WizardState:
 
     def existing_install(self):
         if self.demo:
-            return {'exists': False, 'has_conf': False, 'has_app': False, 'has_marker': False}
-        has_conf = (self.root / 'etc/tesla-sentry.conf').is_file()
-        has_app = (self.root / 'opt/tesla-sentry/sentry-viewer.py').is_file()
-        has_marker = (self.root / 'opt/tesla-sentry/installation.json').is_file()
-        return {
-            'exists': has_conf or has_app or has_marker,
-            'has_conf': has_conf,
-            'has_app': has_app,
-            'has_marker': has_marker,
-        }
+            if isinstance(self.demo_existing, dict):
+                return dict(self.demo_existing)
+            return {
+                'exists': False, 'compatible': False, 'incompatible': False, 'status': 'none',
+                'detected_version': '', 'issues': [], 'paths': [],
+                'has_conf': False, 'has_app': False, 'has_marker': False,
+                'has_data': False, 'has_recordings': False,
+            }
+        return self.install_f50.detect_existing_install(root=self.root, data_mount=self.data_mount)
 
     def verify_pin(self, pin):
         now = time.monotonic()
@@ -399,9 +408,13 @@ class WizardState:
             if self.install_state == 'running':
                 raise RuntimeError('已有安装任务正在运行')
             mode = payload.get('mode', 'apply')
-            if mode not in ('apply', 'upgrade'):
+            if mode not in ('apply', 'upgrade', 'overwrite'):
                 raise ValueError('无效的安装模式')
+            existing = self.existing_install()
+            clean_existing = (payload.get('existing_action') == 'clean' and payload.get('confirm_clean') is True)
             if mode == 'apply':
+                if existing.get('exists') and not clean_existing:
+                    raise ValueError('检测到本机已有旧版本安装，请先选择「覆盖安装」或确认「清除旧安装后全新重装」')
                 self.validate_quota(payload.get('size_gb', 64), payload.get('archive_gb', 34), payload.get('drive_gb', 12))
                 port = int(payload.get('port', self.target_port))
                 if not 1 <= port <= 65535:
@@ -423,14 +436,26 @@ class WizardState:
                     {'id': 'apply', 'label': '原地更新程序与脚本（保留录像与配置）', 'status': 'pending', 'detail': ''},
                     {'id': 'health', 'label': '重启服务并校验健康接口', 'status': 'pending', 'detail': ''},
                 ]
-            else:
+            elif mode == 'overwrite':
                 self.install_steps = [
                     {'id': 'pkgs', 'label': '检查并补齐系统依赖包', 'status': 'pending', 'detail': ''},
                     {'id': 'ffmpeg', 'label': '校验 / 安装 ARM64 静态 FFmpeg', 'status': 'pending', 'detail': ''},
+                    {'id': 'apply', 'label': '覆盖程序与服务脚本并迁移旧配置（保留录像与 U 盘）', 'status': 'pending', 'detail': ''},
+                    {'id': 'health', 'label': '重启服务并校验健康接口', 'status': 'pending', 'detail': ''},
+                ]
+            else:
+                steps = [
+                    {'id': 'pkgs', 'label': '检查并补齐系统依赖包', 'status': 'pending', 'detail': ''},
+                    {'id': 'ffmpeg', 'label': '校验 / 安装 ARM64 静态 FFmpeg', 'status': 'pending', 'detail': ''},
+                ]
+                if clean_existing:
+                    steps.append({'id': 'clean', 'label': '清除旧版程序、旧配置及历史残留', 'status': 'pending', 'detail': ''})
+                steps.extend([
                     {'id': 'apply', 'label': '创建虚拟 U 盘镜像与系统服务', 'status': 'pending', 'detail': ''},
                     {'id': 'extras', 'label': '写入可选推送配置与水印字体', 'status': 'pending', 'detail': ''},
                     {'id': 'health', 'label': '启动服务并检查 Web 入口', 'status': 'pending', 'detail': ''},
-                ]
+                ])
+                self.install_steps = steps
 
         t = threading.Thread(target=self._run_install_worker, args=(dict(payload),), daemon=True)
         t.start()
@@ -546,7 +571,11 @@ class WizardState:
                     self._log(f'模拟执行：{step["label"]}')
                     time.sleep(0.35)
                     self._set_step(step['id'], 'done', '已完成')
-                gen_pw = secrets.token_urlsafe(12) if payload.get('auto_password') else ''
+                gen_pw = secrets.token_urlsafe(12) if (mode == 'apply' and payload.get('auto_password')) else ''
+                pw_display = (
+                    '（保留原有登录密码）' if mode in ('upgrade', 'overwrite')
+                    else (gen_pw or '（已使用你设置的密码）')
+                )
                 with self.lock:
                     self.install_state = 'done'
                     self.completed = True
@@ -554,7 +583,7 @@ class WizardState:
                         'mode': mode,
                         'port': port,
                         'user': 'admin',
-                        'password_display': gen_pw or '（已使用你设置的密码）',
+                        'password_display': pw_display,
                         'password_generated': bool(gen_pw),
                         'demo': True,
                     }
@@ -585,6 +614,56 @@ class WizardState:
                     self.install_result = {'mode': 'upgrade', 'port': port, 'user': 'admin', 'password_display': '（保持原有密码不变）'}
                 return
 
+            if mode == 'overwrite':
+                self._set_step('pkgs', 'running', '检查系统软件包...')
+                if not self.skip_pkgs and not (self.source / 'runtime').is_dir():
+                    pkgs = ['python3', 'python3-lzma', 'python3-openssl', 'python3-urllib', 'blkid', 'flock', 'ca-bundle']
+                    if shutil.which('apk'):
+                        missing = [p for p in pkgs if subprocess.run(['apk', 'info', '-e', p], capture_output=True).returncode != 0]
+                        if missing:
+                            subprocess.run(['apk', 'update'], capture_output=True, timeout=60)
+                            self._run_cmd_stream(['apk', 'add', *missing], timeout=180)
+                    elif shutil.which('opkg'):
+                        missing = [p for p in pkgs if 'Status: install' not in
+                                   subprocess.run(['opkg', 'status', p], capture_output=True, text=True).stdout]
+                        if missing:
+                            subprocess.run(['opkg', 'update'], capture_output=True, timeout=60)
+                            self._run_cmd_stream(['opkg', 'install', *missing], timeout=180)
+                self._set_step('pkgs', 'done', '系统依赖齐全')
+
+                self._set_step('ffmpeg', 'running', '校验 / 获取 ARM64 静态 FFmpeg...')
+                ff_cmd = [py, '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--ensure']
+                if self.ffmpeg_url:
+                    ff_cmd += ['--url', self.ffmpeg_url]
+                if self.ffmpeg_sha256:
+                    ff_cmd += ['--sha256', self.ffmpeg_sha256]
+                if self.no_download:
+                    ff_cmd.append('--no-download')
+                self._run_cmd_stream(ff_cmd, timeout=420)
+                self._set_step('ffmpeg', 'done', '/usr/bin/ffmpeg 已达标')
+
+                self._set_step('apply', 'running', '正在覆盖旧版并备份迁移配置...')
+                ow_cmd = [
+                    py, '-B', str(self.source / 'scripts/install-f50.py'),
+                    '--apply', '--existing', 'overwrite', '--start',
+                    '--data-mount', self.data_mount,
+                    '--port', str(port),
+                ]
+                if not (self.source / 'media/manifest.json').is_file():
+                    ow_cmd.append('--allow-system-ffmpeg')
+                self._run_cmd_stream(ow_cmd, timeout=300)
+                self._set_step('apply', 'done', '覆盖与旧配置迁移完成')
+                self._set_step('health', 'done', '服务已重启并通过健康检查')
+                self._disable_setup_service()
+                with self.lock:
+                    self.install_state = 'done'
+                    self.completed = True
+                    self.install_result = {
+                        'mode': 'overwrite', 'port': port, 'user': 'admin',
+                        'password_display': '（保留原登录密码；如原设备无密码请查看 /opt/tesla-sentry/auth.conf）',
+                    }
+                return
+
             # Fresh apply
             self._set_step('pkgs', 'running', '检查系统软件包...')
             if not self.skip_pkgs and not (self.source / 'runtime').is_dir():
@@ -613,6 +692,9 @@ class WizardState:
             self._run_cmd_stream(ff_cmd, timeout=420)
             self._set_step('ffmpeg', 'done', '/usr/bin/ffmpeg 已达标')
 
+            clean_existing = (payload.get('existing_action') == 'clean' and payload.get('confirm_clean') is True)
+            if clean_existing:
+                self._set_step('clean', 'running', '正在清除旧版安装并准备全新重装...')
             self._set_step('apply', 'running', '正在创建虚拟 U 盘镜像与服务配置...')
             inst_cmd = [
                 py, '-B', str(self.source / 'scripts/install-f50.py'),
@@ -623,6 +705,8 @@ class WizardState:
                 '--drive-gb', str(int(payload.get('drive_gb', 12))),
                 '--port', str(port),
             ]
+            if clean_existing:
+                inst_cmd += ['--existing', 'clean', '--confirm-clean']
             if not (self.source / 'media/manifest.json').is_file():
                 inst_cmd.append('--allow-system-ffmpeg')
             custom_pw = ''
@@ -634,6 +718,8 @@ class WizardState:
                     f.write(custom_pw + '\n')
                 inst_cmd += ['--password-file', pw_tmp]
             self._run_cmd_stream(inst_cmd, timeout=420)
+            if clean_existing:
+                self._set_step('clean', 'done', '旧版残留已清除')
             self._set_step('apply', 'done', '镜像、配置与服务已发布')
 
             self._set_step('extras', 'running', '配置可选通知与水印字体...')
@@ -894,10 +980,26 @@ details.opt[open] summary::before{transform:rotate(90deg)}
     <h2>1. 设备环境自检</h2>
     <p class="sub">确认 ARM64 F50 固件、USB Gadget 控制器与基础系统工具状态；缺失的软件依赖将在安装阶段自动补齐。</p>
     <div id="existing-banner" class="banner warn hidden">
-      <div class="banner-row">
-        <div><strong>检测到本机已安装 SentryPod。</strong>为保护现有录像与配置，建议直接执行安全原地升级。</div>
-        <button class="btn primary sm" id="btn-upgrade-now" type="button">安全原地升级</button>
+      <div class="banner-row" style="align-items:flex-start">
+        <div style="flex:1 1 260px">
+          <div id="existing-title"><strong>检测到本机已安装 SentryPod。</strong></div>
+          <ul id="existing-issues" class="hidden" style="margin:6px 0 6px 18px;padding:0;font-size:12.5px"></ul>
+          <div id="existing-desc" style="font-size:12.5px;margin-top:4px">请选择处理方式：覆盖安装（保留现有录像与密码，自动备份迁移旧配置）或清除旧安装后全新重装。</div>
+        </div>
+        <div class="btn-group">
+          <button class="btn primary sm" id="btn-upgrade-now" type="button">安全原地升级</button>
+          <button class="btn primary sm hidden" id="btn-overwrite-now" type="button">覆盖安装（保留录像）</button>
+          <button class="btn sm" id="btn-open-clean" type="button">清除并全新重装…</button>
+        </div>
       </div>
+      <div id="clean-box" class="wipe-box hidden">
+        <p><strong>注意：</strong>清除重装将停止旧服务并删除 <code class="mono">/opt/tesla-sentry</code>、<code class="mono">/etc/tesla-sentry.conf</code> 及数据盘 <code class="mono">tesla-sentry/</code> 目录下的历史录像与旧 U 盘镜像（不格式化 TF 卡其它文件）。确认后将进入全新配置流程，请输入 <code class="mono">CLEAR</code> 确认：</p>
+        <div class="wipe-row">
+          <input class="text-input" style="max-width:180px" id="clean-confirm-in" placeholder="输入 CLEAR">
+          <button class="btn danger sm" id="btn-confirm-clean" type="button">确认清除并进入重装</button>
+        </div>
+      </div>
+      <div id="clean-armed" class="hidden" style="margin-top:10px;font-size:13px;font-weight:600;color:var(--danger)">✓ 已选择「清除旧安装并全新重装」，请点击下方「下一步」继续配置容量与新密码（在第 5 步执行安装时正式清除）。</div>
     </div>
     <div id="env-err" class="banner err hidden"></div>
     <div class="list" id="env-list"></div>
@@ -1056,7 +1158,8 @@ const $ = id => document.getElementById(id);
 const S = {
   step: 0, unlocked: false, targetPort: 8080, demo: false,
   env: null, cards: null, allocation: null, pollTimer: null,
-  size_gb: 64, archive_gb: 34, drive_gb: 12
+  size_gb: 64, archive_gb: 34, drive_gb: 12,
+  cleanExisting: false
 };
 
 // Theme init
@@ -1108,7 +1211,30 @@ async function loadEnv(){
   try{
     const env = await api('/api/setup/env');
     S.env = env;
-    $('existing-banner').classList.toggle('hidden', !env.existing_install?.exists);
+    const ex = env.existing_install || {};
+    const banner = $('existing-banner');
+    banner.classList.toggle('hidden', !ex.exists);
+    if(ex.exists){
+      const incomp = Boolean(ex.incompatible || ex.status === 'incompatible');
+      banner.className = 'banner ' + (incomp ? 'err' : 'warn');
+      const verTag = ex.detected_version ? ('（v' + ex.detected_version + '）') : '';
+      $('existing-title').innerHTML = incomp
+        ? '<strong>检测到不兼容的旧版本安装' + esc(verTag) + '。</strong>'
+        : '<strong>检测到本机已安装 SentryPod' + esc(verTag) + '。</strong>';
+      const issues = ex.issues || [];
+      $('existing-issues').classList.toggle('hidden', !issues.length);
+      $('existing-issues').innerHTML = issues.map(i => '<li>' + esc(i) + '</li>').join('');
+      $('existing-desc').textContent = incomp
+        ? '请选择一种处理方式：推荐「覆盖安装」（自动更新程序与服务脚本、备份并迁移旧配置，保留历史录像与 U 盘）；若需彻底从零开始，可选择「清除并全新重装」。'
+        : '为保护现有录像与配置，推荐直接执行安全原地升级；如需彻底重装，也可选择「清除并全新重装」。';
+      $('btn-upgrade-now').classList.toggle('hidden', incomp);
+      $('btn-overwrite-now').classList.toggle('hidden', !incomp);
+      $('clean-armed').classList.toggle('hidden', !S.cleanExisting);
+    } else {
+      S.cleanExisting = false;
+      $('clean-box').classList.add('hidden');
+      $('clean-armed').classList.add('hidden');
+    }
     $('env-list').innerHTML = env.checks.map(c => `
       <div class="row">
         <div class="row-main">
@@ -1117,7 +1243,7 @@ async function loadEnv(){
         </div>
         <span class="badge ${c.status}">${c.status==='ok'?'通过':c.status==='warn'?'待自动处理':'不满足'}</span>
       </div>`).join('');
-    $('btn-to-2').disabled = !env.can_proceed;
+    $('btn-to-2').disabled = !env.can_proceed || (Boolean(ex.exists) && !S.cleanExisting);
   }catch(e){
     $('env-err').textContent = e.message;
     $('env-err').classList.remove('hidden');
@@ -1331,14 +1457,19 @@ async function startInstall(mode){
         feishu_webhook: $('nt-fs').value.trim(),
       }
     };
+    if(S.cleanExisting){
+      body.existing_action = 'clean';
+      body.confirm_clean = true;
+    }
   }
   try{
     await api('/api/setup/install', body);
     showStep(5);
     pollProgress();
   }catch(e){
-    cfgErr.textContent = e.message;
-    cfgErr.classList.remove('hidden');
+    const errEl = S.step === 1 ? $('env-err') : cfgErr;
+    errEl.textContent = e.message;
+    errEl.classList.remove('hidden');
   }
 }
 
@@ -1407,6 +1538,20 @@ $('unlock-form').onsubmit = async ev => {
 
 $('btn-env-refresh').onclick = loadEnv;
 $('btn-upgrade-now').onclick = () => startInstall('upgrade');
+$('btn-overwrite-now').onclick = () => startInstall('overwrite');
+$('btn-open-clean').onclick = () => $('clean-box').classList.toggle('hidden');
+$('btn-confirm-clean').onclick = () => {
+  $('env-err').classList.add('hidden');
+  if(($('clean-confirm-in').value || '').trim() !== 'CLEAR'){
+    $('env-err').textContent = '请准确输入 CLEAR 以确认清除旧安装及历史录像。';
+    $('env-err').classList.remove('hidden');
+    return;
+  }
+  S.cleanExisting = true;
+  $('clean-box').classList.add('hidden');
+  $('clean-armed').classList.remove('hidden');
+  $('btn-to-2').disabled = !S.env?.can_proceed;
+};
 $('btn-to-2').onclick = async () => { showStep(2); await loadCards(); };
 $('btn-back-1').onclick = () => showStep(1);
 $('btn-card-refresh').onclick = loadCards;
@@ -1582,18 +1727,59 @@ def run_cli_wizard(state):
         print('环境检查未通过，请先解决上述问题。', file=sys.stderr)
         return 1
 
-    if env['existing_install']['exists']:
-        ans = input('\n检测到本机已有安装，是否执行安全原地升级（保留录像与配置）？[Y/n]: ').strip().lower()
-        if ans in ('', 'y', 'yes'):
-            state.start_install({'mode': 'upgrade', 'port': state.target_port})
-            while state.progress_snapshot()['state'] == 'running':
-                time.sleep(0.5)
-            snap = state.progress_snapshot()
-            for l in snap['logs']:
-                print(l)
-            return 0 if snap['state'] == 'done' else 1
-        print('已取消操作。')
-        return 0
+    clean_existing = False
+    ex = env['existing_install']
+    if ex['exists']:
+        if ex.get('incompatible'):
+            ver_tag = f' (v{ex["detected_version"]})' if ex.get('detected_version') else ''
+            print(f'\n检测到本机存在不兼容的旧版本安装{ver_tag}：')
+            for issue in ex.get('issues', []):
+                print(f'  - {issue}')
+            print('请选择处理方式：')
+            print('  1) 覆盖安装（推荐：更新全部程序与服务脚本，自动备份并迁移旧配置，保留历史录像与 U 盘）')
+            print(f'  2) 清除旧安装并全新重装（删除 /opt/tesla-sentry、/etc/tesla-sentry.conf 及 {state.data_mount}/tesla-sentry 录像）')
+            print('  3) 取消退出')
+            choice = input('请输入选项 [1/2/3]: ').strip()
+            if choice == '1':
+                state.start_install({'mode': 'overwrite', 'port': state.target_port})
+                while state.progress_snapshot()['state'] == 'running':
+                    time.sleep(0.5)
+                snap = state.progress_snapshot()
+                for l in snap['logs']:
+                    print(l)
+                return 0 if snap['state'] == 'done' else 1
+            if choice == '2':
+                confirm = input(f'确认清除旧安装及 {state.data_mount}/tesla-sentry 下的历史录像？请输入 CLEAR 确认: ').strip()
+                if confirm != 'CLEAR':
+                    print('未确认清除，已取消操作。')
+                    return 0
+                clean_existing = True
+            else:
+                print('已取消操作。')
+                return 0
+        else:
+            print('\n检测到本机已安装 SentryPod：')
+            print('  1) 安全原地升级（默认，保留录像与配置）')
+            print(f'  2) 清除旧安装并全新重装（删除 {state.data_mount}/tesla-sentry 历史录像与旧配置）')
+            print('  3) 取消退出')
+            choice = input('请输入选项 [1/2/3]（默认 1）: ').strip() or '1'
+            if choice == '1':
+                state.start_install({'mode': 'upgrade', 'port': state.target_port})
+                while state.progress_snapshot()['state'] == 'running':
+                    time.sleep(0.5)
+                snap = state.progress_snapshot()
+                for l in snap['logs']:
+                    print(l)
+                return 0 if snap['state'] == 'done' else 1
+            if choice == '2':
+                confirm = input(f'确认清除旧安装及 {state.data_mount}/tesla-sentry 下的历史录像？请输入 CLEAR 确认: ').strip()
+                if confirm != 'CLEAR':
+                    print('未确认清除，已取消操作。')
+                    return 0
+                clean_existing = True
+            else:
+                print('已取消操作。')
+                return 0
 
     cards = state.scan_cards()
     if not cards['mounted']:
@@ -1638,10 +1824,14 @@ def run_cli_wizard(state):
             return 1
 
     print('\n开始安装，请保持设备供电...')
-    state.start_install({
+    install_req = {
         'mode': 'apply', 'size_gb': size_gb, 'archive_gb': archive_gb, 'drive_gb': drive_gb,
         'port': port, 'auto_password': auto_pw, 'password': pw, 'install_font': True,
-    })
+    }
+    if clean_existing:
+        install_req['existing_action'] = 'clean'
+        install_req['confirm_clean'] = True
+    state.start_install(install_req)
     seen = 0
     while True:
         snap = state.progress_snapshot()

@@ -204,7 +204,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.0.51"
+APP_VERSION = "26.0.52"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "baicyber/tesla-sentry-f50")
 _OTA_DEFAULT = ",".join([
@@ -8939,6 +8939,9 @@ async function storageLoad() {
     storageRenderAllocation();
     storageRenderUsage();
     storageShowJob(data.job);
+    if (data.legacy_notice && !['running', 'recovery'].includes(data.job.state)) {
+      storageMessage(data.legacy_notice, false);
+    }
   } catch (error) { if (request === storageRequest) { storageData = null; storageRenderAllocation(); storageMessage(error.message); } }
 }
 function storageShowJob(job) {
@@ -12071,7 +12074,7 @@ if storage_resize.pending_recovery(IMG):
 def refresh_storage_settings():
     global ARCHIVE_TOTAL_GB, DRIVE_MAX_GB, FREE_MIN_MB, FREE_TARGET_MB
     try:
-        values = storage_allocation.load()
+        values = storage_allocation.load_runtime_limits()
     except (OSError, ValueError, TypeError):
         return
     ARCHIVE_TOTAL_GB = values['archive_gib']
@@ -12093,13 +12096,14 @@ def storage_busy():
 
 
 def storage_status():
-    values = storage_allocation.load()
-    policy = storage_allocation.load_policy()
     disk = storage_allocation.snapshot(IMG, ARCHIVE, os.environ.get('TSF_CACHE', '/opt/mu300'))
+    values, legacy_notice = storage_allocation.load_for_disk(disk)
+    policy = storage_allocation.load_policy_compatible()
     disk['usb_used_bytes'] = _exfat_used(IMG)
     return dict(ok=True, values=values, policy=policy, disk=disk,
                 revision=storage_allocation.revision(values, IMG, policy),
-                job=storage_job(), usb_gib=disk['usb_bytes'] / storage_allocation.GIB)
+                job=storage_job(), usb_gib=disk['usb_bytes'] / storage_allocation.GIB,
+                legacy_notice=legacy_notice)
 
 
 def storage_apply(body):
@@ -12127,6 +12131,20 @@ def storage_apply(body):
         storage_allocation.save(values, policy=policy)
         refresh_storage_settings()
         return storage_status()
+
+
+def _ensure_live_sync_running():
+    """Ensure tesla-live sync daemon is running after USB resize completes."""
+    try:
+        if _proc_running(LIVE_SCRIPT):
+            return False
+        if os.path.isfile("/etc/init.d/tesla-live"):
+            subprocess.Popen(["/etc/init.d/tesla-live", "start"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def storage_start_resize(body):
@@ -12171,6 +12189,8 @@ def storage_start_resize(body):
                         IMAGE_INDEX.invalidate()
                         if not recovery:
                             _release_usb_flock()
+                if not recovery:
+                    _ensure_live_sync_running()
                 with _storage_job_lock:
                     _storage_job.update(state='done', message='容量调整完成', percent=100)
             except Exception as exc:
@@ -12334,7 +12354,7 @@ class DriveArchive:
             if (kind != "drive" or "DriveClips/" + name in pruned
                     or os.path.exists(os.path.join(retained, name))):
                 continue
-            if size > DRIVE_MAX_GB * (1 << 30):
+            if DRIVE_MAX_GB > 0 and size > DRIVE_MAX_GB * (1 << 30):
                 full = True
                 continue
             if from_image:

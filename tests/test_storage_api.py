@@ -126,6 +126,75 @@ class StorageIntegrationTest(unittest.TestCase):
         self.assertIn('seg.hidden = !visible;', html)
         self.assertIn('seg.style.flexGrow = visible ? String(val) : \'0\';', html)
 
+    def test_legacy_zero_storage_json_remains_readable_editable_and_safe(self):
+        # Simulate upgrading from an older mainline device where archive_gib=0 / drive_gib=0 meant unlimited
+        (self.root / 'storage.json').write_text(
+            json.dumps(dict(archive_gib=0, drive_gib=0, free_min_gib=4, free_target_gib=12)),
+            encoding='utf-8',
+        )
+        # Runtime refresh must keep 0 (unlimited) instead of tightening caps and auto-deleting old clips,
+        # while still applying valid free_min_gib / free_target_gib.
+        self.viewer.refresh_storage_settings()
+        self.assertEqual(self.viewer.ARCHIVE_TOTAL_GB, 0)
+        self.assertEqual(self.viewer.DRIVE_MAX_GB, 0)
+        self.assertEqual(self.viewer.FREE_MIN_MB, 4 * 1024)
+        self.assertEqual(self.viewer.FREE_TARGET_MB, 12 * 1024)
+
+        # /api/storage (storage_status) must succeed instead of 400-disabling all buttons
+        status = self.viewer.storage_status()
+        self.assertTrue(status['ok'])
+        self.assertEqual(status['values']['archive_gib'], 40)  # 120 - 64 - 4 - 12
+        self.assertEqual(status['values']['drive_gib'], 28)    # round(40 * 0.7) >= 18 used
+        self.assertEqual(status['values']['free_min_gib'], 4)
+        self.assertEqual(status['values']['free_target_gib'], 12)
+        self.assertIn('archive_gib=0', status['legacy_notice'])
+        self.assertIn('drive_gib=0', status['legacy_notice'])
+
+        # Saving from UI migrates storage.json cleanly and clears legacy_notice
+        saved = self.viewer.storage_apply(dict(values=status['values'], revision=status['revision']))
+        self.assertTrue(saved['ok'])
+        self.assertEqual(saved['legacy_notice'], '')
+        self.assertEqual(json.loads((self.root / 'storage.json').read_text(encoding='utf-8'))['archive_gib'], 40)
+        self.assertEqual(self.viewer.ARCHIVE_TOTAL_GB, 40)
+        self.assertEqual(self.viewer.DRIVE_MAX_GB, 28)
+
+        # Even before saving, resizing USB down works without crashing on legacy 0 values
+        (self.root / 'storage.json').write_text(
+            json.dumps(dict(archive_gib=0, drive_gib=0, free_min_gib=4, free_target_gib=12)),
+            encoding='utf-8',
+        )
+        legacy_st = self.viewer.storage_status()
+        with patch.object(self.viewer.threading, 'Thread') as worker:
+            res = self.viewer.storage_start_resize(dict(
+                usb_gib=32, revision=legacy_st['revision'], confirmed=True, clear_confirmed=True
+            ))
+            self.assertTrue(res['ok'])
+            worker.assert_called_once()
+
+        # Live sync refresh also tolerates legacy 0 storage.json and honors free_min_gib
+        spec = importlib.util.spec_from_file_location('storage_sync_legacy', REPO / 'tesla-live-sync.py')
+        sync = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {'fcntl': types.ModuleType('fcntl')} if os.name == 'nt' else {}):
+            spec.loader.exec_module(sync)
+        sync.refresh_storage_settings()
+        self.assertEqual(sync.FREE_MIN_MB, 4 * 1024)
+
+    def test_ensure_live_sync_running_starts_stopped_service_after_resize(self):
+        with patch.object(self.viewer, '_proc_running', return_value=True), \
+                patch.object(self.viewer.os.path, 'isfile', return_value=True), \
+                patch.object(self.viewer.subprocess, 'Popen') as popen:
+            self.assertFalse(self.viewer._ensure_live_sync_running())
+            popen.assert_not_called()
+        with patch.object(self.viewer, '_proc_running', return_value=False), \
+                patch.object(self.viewer.os.path, 'isfile', return_value=True), \
+                patch.object(self.viewer.subprocess, 'Popen') as popen:
+            self.assertTrue(self.viewer._ensure_live_sync_running())
+            popen.assert_called_once_with(
+                ['/etc/init.d/tesla-live', 'start'],
+                stdout=self.viewer.subprocess.DEVNULL,
+                stderr=self.viewer.subprocess.DEVNULL,
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

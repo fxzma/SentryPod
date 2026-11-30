@@ -137,6 +137,34 @@ class ResizeTest(unittest.TestCase):
         self.assertEqual(self.image.read_bytes(), b'original-image')
         self.assertEqual(self.binding.read_text().strip(), '')
 
+    def test_resize_restores_missing_massstorage_config_symlink(self):
+        conf_dir = self.gadget / 'configs/c.1'
+        conf_dir.mkdir(parents=True)
+        link = conf_dir / 'massstorage'
+        if resize.os.name == 'nt':
+            # Windows may lack symlink privilege; stub symlink_to & lexists-compatible link check cleanly
+            with patch.object(Path, 'symlink_to', lambda p, target: p.write_text('link:' + str(target), encoding='utf-8')):
+                link.write_text('link:' + str(self.gadget / 'functions/mass_storage.0'), encoding='utf-8')
+                def simulate_platform_strip(args):
+                    # Simulate MU300 USB watchdog stripping massstorage link during mkexfat
+                    if link.exists():
+                        link.unlink()
+                    return self.command(args)
+                with patch.object(resize, 'command', side_effect=simulate_platform_strip):
+                    self.run_resize()
+                self.assertTrue(link.exists())
+        else:
+            link.symlink_to(self.gadget / 'functions/mass_storage.0')
+            def simulate_platform_strip(args):
+                if link.is_symlink():
+                    link.unlink()
+                return self.command(args)
+            with patch.object(resize, 'command', side_effect=simulate_platform_strip):
+                self.run_resize()
+            self.assertTrue(link.is_symlink())
+        self.assertEqual(self.binding.read_text().strip(), 'controller')
+        self.assertEqual(self.lun.read_text().strip(), str(self.image))
+
 
 if __name__ == '__main__':
     unittest.main()

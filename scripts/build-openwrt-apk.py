@@ -25,13 +25,24 @@ POST_INSTALL_SCRIPT = '''#!/bin/sh
 set -u
 INSTALLER_DIR="/usr/share/tesla-sentry-installer"
 
-if [ -f /etc/tesla-sentry.conf ] || [ -f /opt/tesla-sentry/installation.json ]; then
-    echo "[tesla-sentry-f50] 检测到已有安装，执行安全原地升级（保留录像、凭据与用户配置）..."
+if [ -f /opt/tesla-sentry/installation.json ]; then
+    echo "[tesla-sentry-f50] 检测到已有 SentryPod 安装，执行安全原地升级（保留录像、凭据与用户配置）..."
     if /usr/bin/python3 -B "$INSTALLER_DIR/scripts/install-f50.py" --upgrade --start; then
         [ -x /etc/init.d/tesla-setup ] && /etc/init.d/tesla-setup disable >/dev/null 2>&1 || true
     else
         echo "[tesla-sentry-f50] 自动原地升级未完成，请手动执行：sh $INSTALLER_DIR/bootstrap-f50.sh --upgrade --start" >&2
     fi
+elif [ -f /etc/tesla-sentry.conf ] || [ -f /opt/tesla-sentry/sentry-viewer.py ]; then
+    if [ -x /etc/init.d/tesla-setup ]; then
+        /etc/init.d/tesla-setup enable >/dev/null 2>&1 || true
+        /etc/init.d/tesla-setup start >/dev/null 2>&1 || true
+    fi
+    echo "============================================================"
+    echo "检测到旧版或不兼容的已有安装，需由您选择「覆盖安装」或「清除重装」："
+    echo "  1. 浏览器打开：http://<F50-IP>:8088/ （或在 LuCI 点击「服务 -> SentryPod」）"
+    echo "  2. 查看 6 位安装配对码：cat /tmp/tsf-setup-token"
+    echo "  3. 或在 SSH 执行：sh $INSTALLER_DIR/bootstrap-f50.sh --apply --start --existing overwrite"
+    echo "============================================================"
 else
     if [ -x /etc/init.d/tesla-setup ]; then
         /etc/init.d/tesla-setup enable >/dev/null 2>&1 || true

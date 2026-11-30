@@ -35,15 +35,39 @@ find_gadget() {
 }
 
 [ -f "$IMG" ] || exit 0
+# 容量调整残留恢复文件期间不自动干预，避免覆盖恢复现场
+for tsf_pending in "$IMG.resize-state" "$IMG.resize-new" "$IMG.resize-backup"; do
+    [ ! -e "$tsf_pending" ] || exit 0
+done
 GADGET=$(find_gadget) || exit 0
+CONF_NAME="${TSF_GADGET_CONFIG:-c.1}"
+[ -d "$GADGET/configs/$CONF_NAME" ] || CONF_NAME=$(ls "$GADGET/configs" 2>/dev/null | head -1)
+LINK="$GADGET/configs/$CONF_NAME/massstorage"
 LUN="$GADGET/functions/mass_storage.0/lun.0/file"
 
 # 网页正在管理(镜像已挂载) → 不干预
 grep -q " $MNT " /proc/mounts && exit 0
-# LUN 已绑定 → 无需处理
-[ -n "$(cat "$LUN" 2>/dev/null)" ] && exit 0
 
-echo "[$(date +%Y-%m-%d\ %H:%M:%S)] selfheal: LUN empty (host ejected?), re-exporting" >> "$LOG"
+# 同时校验配置软链接、LUN 绑定路径和 UDC 绑定状态（避免只剩 ncm/acm 时误判为正常）
+LINK_OK=0
+if [ -L "$LINK" ]; then
+    LINK_OK=1
+else
+    for f in "$GADGET/configs/$CONF_NAME"/mass*; do
+        [ -L "$f" ] && { LINK_OK=1; break; }
+    done
+fi
+CUR_LUN=$(cat "$LUN" 2>/dev/null)
+CUR_UDC=$(cat "$GADGET/UDC" 2>/dev/null)
+if [ "$LINK_OK" = "1" ] && [ "$CUR_LUN" = "$IMG" ] && [ -n "$CUR_UDC" ]; then
+    exit 0
+fi
+
+REASON=""
+[ "$LINK_OK" != "1" ] && REASON="${REASON}massstorage link missing; "
+[ "$CUR_LUN" != "$IMG" ] && REASON="${REASON}LUN='${CUR_LUN}'; "
+[ -z "$CUR_UDC" ] && REASON="${REASON}UDC unbound; "
+echo "[$(date +%Y-%m-%d\ %H:%M:%S)] selfheal: ${REASON}re-exporting" >> "$LOG"
 # 后台任务必须关掉 fd 9, 否则会继承锁直到它退出
 if [ -f /etc/mu300/usb-storage-boot ] && [ -x "$TSF_DIR/tesla-usb-start.sh" ]; then
     setsid sh "$TSF_DIR/tesla-usb-start.sh" </dev/null >>"$LOG" 2>&1 9>&- &

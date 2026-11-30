@@ -262,6 +262,88 @@ class SetupWizardWebApiTest(unittest.TestCase):
         status, _, _ = self._req('POST', '/api/setup/install', {'mode': 'apply'})
         self.assertEqual(status, 410)
 
+    def test_incompatible_legacy_install_requires_overwrite_or_confirmed_clean(self):
+        legacy_info = {
+            'exists': True, 'compatible': False, 'incompatible': True, 'status': 'incompatible',
+            'detected_version': '2.8.42',
+            'issues': ['缺少 SentryPod 安装清单（属于早期主线或手动部署版本）', 'storage.json 含旧版配置（archive_gib=0）'],
+            'paths': ['/opt/tesla-sentry', '/etc/tesla-sentry.conf'],
+            'has_conf': True, 'has_app': True, 'has_marker': False, 'has_data': True, 'has_recordings': True,
+        }
+        # 1) Test overwrite flow on incompatible existing install
+        st_ow = self.mod.WizardState(source_dir=REPO, demo=True, token='135790', token_file=None, demo_existing=legacy_info)
+        srv_ow = self.mod.ThreadingHTTPServer(('127.0.0.1', 0), self.mod.make_handler(st_ow))
+        t_ow = threading.Thread(target=srv_ow.serve_forever, daemon=True)
+        t_ow.start()
+        self.addCleanup(srv_ow.server_close)
+        self.addCleanup(srv_ow.shutdown)
+
+        def req(port, method, path, body=None, cookie=''):
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+            hdrs = {'Cookie': cookie} if cookie else {}
+            raw = None
+            if body is not None:
+                raw = json.dumps(body).encode('utf-8')
+                hdrs['Content-Type'] = 'application/json'
+            conn.request(method, path, body=raw, headers=hdrs)
+            resp = conn.getresponse()
+            data = resp.read()
+            sc = resp.getheader('Set-Cookie') or ''
+            conn.close()
+            return resp.status, data, sc.split(';', 1)[0] if sc else cookie
+
+        port_ow = srv_ow.server_address[1]
+        status, _, ck = req(port_ow, 'POST', '/api/setup/unlock', {'pin': '135790'})
+        self.assertEqual(status, 200)
+        status, raw, _ = req(port_ow, 'GET', '/api/setup/env', cookie=ck)
+        env = json.loads(raw)
+        self.assertEqual(env['existing_install']['status'], 'incompatible')
+        self.assertEqual(len(env['existing_install']['issues']), 2)
+
+        # Plain apply without clean confirmation must be rejected (400)
+        req(port_ow, 'POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1'}, cookie=ck)
+        status, raw, _ = req(port_ow, 'POST', '/api/setup/install', {
+            'mode': 'apply', 'size_gb': 64, 'archive_gb': 34, 'drive_gb': 12, 'port': 8080, 'auto_password': True,
+        }, cookie=ck)
+        self.assertEqual(status, 400)
+        self.assertIn('覆盖安装', raw.decode('utf-8'))
+
+        # Overwrite mode succeeds cleanly
+        status, _, _ = req(port_ow, 'POST', '/api/setup/install', {'mode': 'overwrite', 'port': 8080}, cookie=ck)
+        self.assertEqual(status, 202)
+        for _ in range(60):
+            _, raw, _ = req(port_ow, 'GET', '/api/setup/progress', cookie=ck)
+            snap = json.loads(raw)
+            if snap['state'] != 'running':
+                break
+            time.sleep(0.1)
+        self.assertEqual(snap['state'], 'done')
+        self.assertEqual(snap['result']['mode'], 'overwrite')
+
+        # 2) Test clean reinstall flow with explicit confirmation
+        st_cl = self.mod.WizardState(source_dir=REPO, demo=True, token='246802', token_file=None, demo_existing=legacy_info)
+        srv_cl = self.mod.ThreadingHTTPServer(('127.0.0.1', 0), self.mod.make_handler(st_cl))
+        t_cl = threading.Thread(target=srv_cl.serve_forever, daemon=True)
+        t_cl.start()
+        self.addCleanup(srv_cl.server_close)
+        self.addCleanup(srv_cl.shutdown)
+        port_cl = srv_cl.server_address[1]
+        _, _, ck2 = req(port_cl, 'POST', '/api/setup/unlock', {'pin': '246802'})
+        req(port_cl, 'POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1'}, cookie=ck2)
+        status, _, _ = req(port_cl, 'POST', '/api/setup/install', {
+            'mode': 'apply', 'existing_action': 'clean', 'confirm_clean': True,
+            'size_gb': 64, 'archive_gb': 34, 'drive_gb': 12, 'port': 8080, 'auto_password': True,
+        }, cookie=ck2)
+        self.assertEqual(status, 202)
+        for _ in range(60):
+            _, raw, _ = req(port_cl, 'GET', '/api/setup/progress', cookie=ck2)
+            snap2 = json.loads(raw)
+            if snap2['state'] != 'running':
+                break
+            time.sleep(0.1)
+        self.assertEqual(snap2['state'], 'done')
+        self.assertTrue(any(s['id'] == 'clean' for s in snap2['steps']))
+
     def test_wizard_embedded_js_syntax(self):
         m = re.search(r'<script>(.*?)</script>', self.mod.WIZARD_HTML, re.S)
         self.assertIsNotNone(m)

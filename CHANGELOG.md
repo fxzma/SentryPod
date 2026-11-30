@@ -6,6 +6,33 @@
 
 ---
 
+## [26.0.52] - 2026-11-30
+
+### 新增
+- **安装时自动检测不兼容旧版本，并引导用户明确选择「覆盖」或「清除重装」**：
+  - [scripts/install-f50.py](scripts/install-f50.py) 新增 `detect_existing_install()`（及只读检测参数 `--inspect-existing`），自动识别上游旧主线（`v2.x`）、缺少 `installation.json`、缺核心模块/启动脚本、旧版 `/etc/tesla-sentry.conf`（缺 `TSF_CARD_UUID`、`/opt/mu300` 或 `0` 配额）、旧版 `storage.json` 及散落旧定时任务；
+  - 新增 `--existing overwrite`（覆盖安装：更新全部程序与服务脚本、自动备份并修复 `/etc/tesla-sentry.conf` 与旧 `0` 值 `storage.json`、清理重复旧定时任务，完整保留历史录像、车机 U 盘与登录凭据）与 `--existing clean --confirm-clean`（清除重装：停止旧服务、解绑旧 `mass_storage`、清除旧安装及数据盘 `tesla-sentry/` 残留后全新安装，不触碰 TF 卡其它文件与无关定时任务）；默认 `--apply` 继续拒绝无授权覆盖；
+  - [scripts/setup-wizard.py](scripts/setup-wizard.py)（Web 图形向导与 `--cli` 终端向导）、[bootstrap-f50.sh](bootstrap-f50.sh) 与 [scripts/build-openwrt-apk.py](scripts/build-openwrt-apk.py) 全链路接入不兼容版本提示，向导界面与终端均清晰列出不兼容原因，并由用户选择 **「覆盖安装（保留录像与配置）」** 或 **「清除旧安装并全新重装（输入 `CLEAR` 二次确认）」**。
+
+### 修复
+- **兼容老版本主线升级遗留的 `storage.json` 配置（`0` 表示不限制 / 缺字段 / 异常值），修复「存储分配」页按钮全部被禁用的问题**：
+  - [storage_allocation.py](storage_allocation.py) 新增 `load_for_disk()`、`normalize_for_disk()`、`load_runtime_limits()`、`load_policy_compatible()` 与 `inspect_legacy_file()`，同时将默认 `TSF_ARCHIVE_TOTAL_GB` 兜底值由 `6` 统一为 `34`（避免与 `TSF_DRIVE_MAX_GB=12` 冲突）；
+  - 当旧设备升级后 `storage.json` 含 `archive_gib=0`、`drive_gib=0`（老版本语义为不限制）、缺项、非整数 GiB 或格式异常时，[sentry-viewer.py](sentry-viewer.py) 的 `/api/storage` 不再返回 HTTP 400 锁死「保存归档设置」和「调整 U 盘容量」按钮，而是基于当前存储卡真实预算与已用空间自动换算合法建议配额，并在页面展示清晰迁移提示，用户可直接微调保存或调整 U 盘容量；
+  - 后台清理与同步链路（[sentry-viewer.py](sentry-viewer.py) 与 [tesla-live-sync.py](tesla-live-sync.py) 的 `refresh_storage_settings()`）在用户尚未保存新配额前保持旧 `0` 语义，绝不因静默套用小配额而误删现有录像，同时正常生效 `free_min_gib` / `free_target_gib` 低空间保护；
+  - [scripts/install-f50.py](scripts/install-f50.py) 原地升级 `--upgrade` 继续完整保留原 `storage.json`，并在检测到旧版配置时输出明确引导提示。
+- **修复网页调整 U 盘容量后 `mass_storage` 功能可能从 USB Gadget 丢失导致车机看不到 U 盘的问题**：
+  - [storage_resize.py](storage_resize.py) 调容全程接入平台 USB 重绑锁（`/run/mu300-usb-rebind.lock`）防止平台 USB 守护进程中途重配 gadget 踢掉 `mass_storage`；解绑后增加短暂稳定等待，并在恢复导出与回滚时同步校验并补建 `configs/<conf>/massstorage` 软链接与 `mass_storage.0` 功能目录；
+  - [scripts/tesla-gadget.sh](scripts/tesla-gadget.sh) 将 UDC 的 `suspended` / `powered` / `default` 纳入正常已绑定状态（插在充电口或休眠车机上不再误判 `BIND FAILED` 而把 `mass_storage` 删掉回滚）；
+  - [scripts/usb-selfheal.sh](scripts/usb-selfheal.sh) 补全对 `configs/<conf>/massstorage` 软链接、`lun.0/file == $IMG` 与 `UDC` 绑定的三项联合校验，并跳过调容恢复残留期间的误干预。
+- **加固同步服务 `tesla-live` 在调容与运行期异常后的自动恢复**：
+  - [tesla-live-sync.py](tesla-live-sync.py) 主循环补齐顶层异常兜底，避免调容或存储抖动引发进程意外退出；
+  - [sentry-viewer.py](sentry-viewer.py) 在 U 盘容量调整完成并释放锁后自动检查 `tesla-live` 是否存活，若已停止立即调用 `/etc/init.d/tesla-live start` 拉起；
+  - [scripts/tsf-maintenance.sh](scripts/tsf-maintenance.sh) 每 2 分钟维护巡检同步核查 `tesla-live` 状态（仅在数据盘就绪、查看器运行且无调容恢复残留时生效），意外停止时自动恢复。
+
+> 验收记录：[VERIFY-26.0.52.md](docs/verification/VERIFY-26.0.52.md)
+
+---
+
 ## [26.0.51] - 2026-11-29
 
 ### 变更

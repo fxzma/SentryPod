@@ -36,8 +36,13 @@ def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true', help='只检查（默认）')
-    mode.add_argument('--apply', action='store_true', help='安装到全新设备')
+    mode.add_argument('--apply', action='store_true', help='安装到全新设备（配合 --existing 可覆盖或清除旧版）')
     mode.add_argument('--upgrade', action='store_true', help='原地升级已有设备上的程序与脚本（保留录像、凭据与用户配置）')
+    mode.add_argument('--inspect-existing', action='store_true', help='只读检测本机是否已有安装及是否兼容（输出 JSON）')
+    parser.add_argument('--existing', choices=('fail', 'overwrite', 'clean'), default='fail',
+                        help='检测到已有/不兼容旧安装时的处理策略：fail（默认拒绝）、overwrite（覆盖程序并迁移配置，保留录像）、clean（清除旧安装后全新重装）')
+    parser.add_argument('--confirm-clean', action='store_true',
+                        help='与 --existing clean 配合，显式确认清除旧程序、旧配置及数据盘 tesla-sentry 目录')
     parser.add_argument('--start', action='store_true', help='安装或升级成功后启动/重启服务')
     parser.add_argument('--allow-system-ffmpeg', action='store_true',
                         help='无随包 media/ 时允许使用已通过能力校验的系统 /usr/bin/ffmpeg 与 /usr/bin/ffprobe')
@@ -69,6 +74,152 @@ def write(path, content, mode=0o644, created=None):
         stream.write(content)
         stream.flush()
         os.fsync(stream.fileno())
+
+
+def _parse_kv_file(path):
+    result = {}
+    if not path.is_file():
+        return result
+    for line in path.read_text(encoding='utf-8', errors='ignore').splitlines():
+        s = line.strip()
+        if not s or s.startswith('#') or '=' not in s:
+            continue
+        k, v = s.split('=', 1)
+        result[k.strip()] = v.strip().strip('"\'')
+    return result
+
+
+def _detect_viewer_version(viewer_path):
+    if not viewer_path.is_file():
+        return ''
+    try:
+        with viewer_path.open('r', encoding='utf-8', errors='ignore') as stream:
+            for idx, line in enumerate(stream):
+                if idx > 1000:
+                    break
+                m = re.match(r'^(?:APP_)?VERSION\s*=\s*["\']([^"\']+)["\']', line.strip())
+                if m:
+                    return m.group(1)
+    except OSError:
+        return ''
+    return ''
+
+
+def _parse_major_version(ver):
+    m = re.match(r'^(\d+)\.', str(ver or '').strip())
+    return int(m.group(1)) if m else None
+
+
+def detect_existing_install(root=Path('/'), data_mount='/mnt/mmc'):
+    """Inspect target root for existing SentryPod or legacy/incompatible installations."""
+    root = Path(root)
+    p = lambda absolute: root / absolute.lstrip('/')
+    data_home = data_mount.rstrip('/') + '/tesla-sentry'
+
+    app_dir = p(APP)
+    conf_file = p(CONF)
+    viewer_file = app_dir / 'sentry-viewer.py'
+    marker_file = app_dir / MARKER
+    storage_file = app_dir / 'storage.json'
+    data_dir = p(data_home)
+    init_files = [('/etc/init.d/' + name, p('/etc/init.d/' + name)) for name in SERVICES]
+
+    found_paths = []
+    for label, path_obj in [(APP, app_dir), (CONF, conf_file), (data_home, data_dir), *init_files]:
+        if os.path.lexists(path_obj):
+            found_paths.append(label)
+
+    has_app = viewer_file.is_file()
+    has_conf = conf_file.is_file()
+    has_marker = marker_file.is_file()
+    has_data = data_dir.is_dir()
+    has_recordings = any(
+        (data_dir / 'archive' / cat).is_dir() and any((data_dir / 'archive' / cat).iterdir())
+        for cat in ('SentryClips', 'SavedClips', 'DriveClips')
+    ) if (data_dir / 'archive').is_dir() else False
+
+    if not found_paths:
+        return {
+            'exists': False, 'compatible': False, 'incompatible': False, 'status': 'none',
+            'detected_version': '', 'issues': [], 'paths': [],
+            'has_conf': False, 'has_app': False, 'has_marker': False,
+            'has_data': False, 'has_recordings': False,
+        }
+
+    detected_ver = _detect_viewer_version(viewer_file)
+    issues = []
+
+    if not has_app:
+        issues.append('检测到不完整的历史残留文件（缺少 /opt/tesla-sentry/sentry-viewer.py）')
+    if not has_marker:
+        issues.append('缺少 SentryPod 安装清单（属于早期主线或手动部署版本）')
+    else:
+        try:
+            saved_marker = json.loads(marker_file.read_text(encoding='utf-8'))
+            if not isinstance(saved_marker, dict) or not isinstance(saved_marker.get('files'), dict):
+                issues.append('installation.json 清单格式不兼容或已损坏')
+        except (OSError, ValueError):
+            issues.append('installation.json 清单损坏无法解析')
+
+    major = _parse_major_version(detected_ver)
+    if detected_ver and major is not None and major < 26:
+        issues.append(f'检测到旧主线版本 v{detected_ver}，与 SentryPod 26.x 服务脚本及存储配置不兼容')
+
+    if has_app:
+        missing_mods = [name for name in ('storage_allocation.py', 'exfat_volume.py', 'image_media.py')
+                        if not (app_dir / name).is_file()]
+        if missing_mods:
+            issues.append('缺少 SentryPod 核心模块（' + '、'.join(missing_mods) + '）')
+        missing_inits = [name for name in ('tsf-mount', 'tesla-viewer', 'tesla-live')
+                         if not p('/etc/init.d/' + name).is_file()]
+        if missing_inits:
+            issues.append('缺少 SentryPod 服务脚本（' + '、'.join(missing_inits) + '）')
+
+    if has_conf:
+        kv = _parse_kv_file(conf_file)
+        conf_issues = []
+        if not kv.get('TSF_CARD_UUID'):
+            conf_issues.append('缺少 TSF_CARD_UUID')
+        if kv.get('TSF_CACHE', '').startswith('/opt/mu300'):
+            conf_issues.append('TSF_CACHE 仍指向旧路径 /opt/mu300')
+        for k in ('TSF_ARCHIVE_TOTAL_GB', 'TSF_DRIVE_MAX_GB'):
+            if kv.get(k) == '0':
+                conf_issues.append(f'{k}=0')
+        if conf_issues:
+            issues.append('/etc/tesla-sentry.conf 为旧版格式（' + '、'.join(conf_issues) + '）')
+    elif has_app:
+        issues.append('缺少 /etc/tesla-sentry.conf 主配置文件')
+
+    if storage_file.is_file():
+        legacy_storage = storage_allocation.inspect_legacy_file(storage_file)
+        if legacy_storage:
+            issues.append('storage.json 含旧版或不合法配置（' + legacy_storage + '）')
+
+    cron_file = p('/etc/crontabs/root')
+    if cron_file.is_file():
+        cron_raw = cron_file.read_text(encoding='utf-8', errors='ignore')
+        stripped = re.sub(r'# BEGIN F50 DEVICE SOURCE.*?# END F50 DEVICE SOURCE\n?', '', cron_raw, flags=re.S)
+        if any(tok in line and not line.strip().startswith('#')
+               for line in stripped.splitlines()
+               for tok in ('tesla-sync.sh', 'usb-selfheal.sh', 'tsf-maintenance.sh',
+                           'tesla-gadget.sh', 'tesla-usb-start.sh', 'sentry-viewer.py', 'tesla-live-sync.py')):
+            issues.append('定时任务中存在早期手动添加的旧维护或 @reboot 条目')
+
+    incompatible = bool(issues)
+    return {
+        'exists': True,
+        'compatible': not incompatible,
+        'incompatible': incompatible,
+        'status': 'incompatible' if incompatible else 'compatible',
+        'detected_version': detected_ver,
+        'issues': issues,
+        'paths': found_paths,
+        'has_conf': has_conf,
+        'has_app': has_app,
+        'has_marker': has_marker,
+        'has_data': has_data,
+        'has_recordings': has_recordings,
+    }
 
 
 class Installer:
@@ -133,6 +284,10 @@ class Installer:
             raise InstallError('端口须在 1～65535 范围内')
         if self.args.start and not (self.args.apply or self.args.upgrade):
             raise InstallError('--start 需要同时指定 --apply 或 --upgrade')
+        if getattr(self.args, 'existing', 'fail') == 'clean' and not getattr(self.args, 'confirm_clean', False):
+            raise InstallError('选择清除旧安装（--existing clean）会删除旧程序、旧配置及数据盘 tesla-sentry 目录，必须同时传入 --confirm-clean 确认')
+        if getattr(self.args, 'existing', 'fail') != 'fail' and self.args.upgrade:
+            raise InstallError('--existing 选项仅与 --apply 搭配使用')
 
     def required_bytes(self):
         # Cache budget plus free-space target are reserved even for sparse images.
@@ -176,11 +331,23 @@ class Installer:
                                else [self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--verify-installed'])
                 run(ffmpeg_args, timeout=120)
                 return True
-            raise InstallError('已有安装与当前代码或参数不同；本脚本仅用于全新安装，不覆盖现有安装')
+            info = detect_existing_install(self.root, self.args.data_mount)
+            detail = ('（' + '；'.join(info['issues']) + '）') if info['issues'] else ''
+            raise InstallError(
+                '已有安装与当前代码或参数不同%s；请选择处理方式：'
+                '原地升级（--upgrade）、覆盖安装（--apply --existing overwrite，保留录像与凭据）'
+                '或清除重装（--apply --existing clean --confirm-clean）' % detail
+            )
         targets = [APP, CONF, self.data_home] + ['/etc/init.d/' + name for name in SERVICES]
         for target in targets:
             if os.path.lexists(self.path(target)):
-                raise InstallError('发现已有路径 %s；停止安装，保留原有内容' % target)
+                info = detect_existing_install(self.root, self.args.data_mount)
+                detail = ('：' + '；'.join(info['issues'])) if info['issues'] else ''
+                raise InstallError(
+                    '发现已有路径 %s（可能存在不兼容的旧版本安装%s）；停止安装，保留原有内容。'
+                    '请选择处理方式：覆盖安装（--apply --existing overwrite，保留录像与凭据）'
+                    '或清除重装（--apply --existing clean --confirm-clean，清空旧安装与历史录像）' % (target, detail)
+                )
         return False
 
     def options_record(self):
@@ -193,7 +360,7 @@ class Installer:
             options['media'] = hashlib.sha256(media_manifest.read_bytes()).hexdigest()
         return options
 
-    def configuration(self):
+    def configuration(self, overrides=None):
         settings = dict(TSF_DIR=APP, TSF_CARD_UUID=self.device['uuid'],
                         TSF_CARD_MNT=self.args.data_mount,
                         TSF_IMG=self.data_home + '/teslacam.img',
@@ -213,6 +380,8 @@ class Installer:
                         TSF_DISK_GUARD_INTERVAL=60, TSF_FREE_MIN_MB=4096, TSF_FREE_TARGET_MB=10240,
                         TSF_LIVE_INTERVAL=15, TSF_SYNC_FAIL_RETRY_SEC=300,
                         TSF_SYNC_FAIL_RETRY_MAX_SEC=1800)
+        if overrides:
+            settings.update({k: v for k, v in overrides.items() if v not in (None, '')})
         if self.runtime:
             runtime = APP + '/runtime'
             settings.update(TSF_PYTHON=runtime + '/bin/python3', TSF_FONTS=runtime + '/fonts')
@@ -222,19 +391,355 @@ class Installer:
             settings['PATH'] = runtime + '/bin:/usr/sbin:/usr/bin:/sbin:/bin'
         return ''.join('%s=%s\n' % item for item in settings.items())
 
-    def cron_text(self, original):
+    def cron_text(self, original, strip_legacy=False):
         start, end = '# BEGIN F50 DEVICE SOURCE', '# END F50 DEVICE SOURCE'
         if start in original or end in original:
             raise_if = original.count(start) != 1 or original.count(end) != 1
             if raise_if or original.index(start) > original.index(end):
-                raise InstallError('F50 定时任务区块不完整')
-            original = re.sub(re.escape(start) + r'.*?' + re.escape(end) + r'\n?',
-                              '', original, flags=re.S)
+                if strip_legacy:
+                    original = re.sub(r'# (?:BEGIN|END) F50 DEVICE SOURCE\n?', '', original)
+                else:
+                    raise InstallError('F50 定时任务区块不完整')
+            else:
+                original = re.sub(re.escape(start) + r'.*?' + re.escape(end) + r'\n?',
+                                  '', original, flags=re.S)
+        if strip_legacy:
+            kept = []
+            for line in original.splitlines():
+                if not line.strip().startswith('#') and any(
+                    tok in line for tok in ('tesla-sync.sh', 'usb-selfheal.sh', 'tsf-maintenance.sh',
+                                            'tesla-gadget.sh', 'tesla-usb-start.sh', 'sentry-viewer.py', 'tesla-live-sync.py')
+                ):
+                    continue
+                kept.append(line)
+            original = '\n'.join(kept)
         prefix = '/etc/init.d/tesla-viewer running >/dev/null 2>&1 && /bin/sh ' + APP + '/'
-        return (original.rstrip('\n') + '\n' + start + '\n' +
+        body = original.rstrip('\n')
+        sep = '\n' if body else ''
+        return (body + sep + start + '\n' +
                 '*/2 * * * * ' + prefix + 'tsf-maintenance.sh usb >/dev/null 2>&1\n' +
                 '*/10 * * * * ' + prefix + 'tsf-maintenance.sh audio >/dev/null 2>&1\n' +
                 end + '\n')
+
+    def _strip_cron_only(self, original):
+        start, end = '# BEGIN F50 DEVICE SOURCE', '# END F50 DEVICE SOURCE'
+        text = re.sub(re.escape(start) + r'.*?' + re.escape(end) + r'\n?', '', original, flags=re.S)
+        text = re.sub(r'# (?:BEGIN|END) F50 DEVICE SOURCE\n?', '', text)
+        kept = []
+        for line in text.splitlines():
+            if not line.strip().startswith('#') and any(
+                tok in line for tok in ('tesla-sync.sh', 'usb-selfheal.sh', 'tsf-maintenance.sh',
+                                        'tesla-gadget.sh', 'tesla-usb-start.sh', 'sentry-viewer.py', 'tesla-live-sync.py')
+            ):
+                continue
+            kept.append(line)
+        cleaned = '\n'.join(kept).rstrip('\n')
+        return (cleaned + '\n') if cleaned else ''
+
+    def _stop_existing_services(self, disable=False):
+        if self.root != Path('/'):
+            return
+        for svc in ('tesla-viewer', 'tesla-live', 'tesla-gadget', 'tsf-mount'):
+            init_script = self.path('/etc/init.d/' + svc)
+            if init_script.is_file():
+                subprocess.run([str(init_script), 'stop'], capture_output=True, timeout=20, check=False)
+                if disable:
+                    subprocess.run([str(init_script), 'disable'], capture_output=True, timeout=10, check=False)
+
+    def _detach_legacy_usb_gadget(self):
+        gadget_root = self.path('/sys/kernel/config/usb_gadget')
+        if not gadget_root.is_dir():
+            return
+        for gadget in gadget_root.iterdir():
+            if not gadget.is_dir():
+                continue
+            funcs = list(gadget.glob('functions/mass_storage*'))
+            if not funcs:
+                continue
+            udc_file = gadget / 'UDC'
+            prev_udc = ''
+            if self.root == Path('/') and udc_file.is_file():
+                try:
+                    prev_udc = udc_file.read_text(encoding='utf-8').strip()
+                    if prev_udc:
+                        udc_file.write_text('\n', encoding='utf-8')
+                except OSError:
+                    pass
+            for link in gadget.glob('configs/*/mass_storage*'):
+                try:
+                    link.unlink()
+                except OSError:
+                    pass
+            for fn in funcs:
+                try:
+                    if fn.is_symlink() or fn.is_file():
+                        fn.unlink()
+                    elif fn.is_dir():
+                        shutil.rmtree(fn, ignore_errors=True)
+                except OSError:
+                    pass
+            if self.root == Path('/') and prev_udc and udc_file.is_file():
+                try:
+                    udc_file.write_text(prev_udc + '\n', encoding='utf-8')
+                except OSError:
+                    pass
+
+    def clean_existing(self):
+        """Completely remove existing/legacy installation before fresh apply (requires --confirm-clean)."""
+        self.validate_options()
+        if not getattr(self.args, 'confirm_clean', False):
+            raise InstallError('清除已有安装必须传入 --confirm-clean 确认')
+        if platform.system() != 'Linux' or platform.machine() not in ('aarch64', 'arm64'):
+            raise InstallError('安装目标须为 ARM64 Linux F50；本机测试请运行 tests/test_install_f50.py')
+        if os.geteuid() != 0:
+            raise InstallError('请用 root 执行')
+
+        self._stop_existing_services(disable=True)
+        self._detach_legacy_usb_gadget()
+
+        removed = []
+        for target_abs in (APP, CONF, self.data_home):
+            target = self.path(target_abs)
+            if os.path.lexists(target):
+                if target.is_symlink() or target.is_file():
+                    target.unlink()
+                else:
+                    shutil.rmtree(target)
+                removed.append(target_abs)
+        for name in SERVICES:
+            target = self.path('/etc/init.d/' + name)
+            if os.path.lexists(target):
+                target.unlink()
+                removed.append('/etc/init.d/' + name)
+        rc_dir = self.path('/etc/rc.d')
+        if rc_dir.is_dir():
+            for item in list(rc_dir.iterdir()):
+                if any(item.name.endswith(s) for s in SERVICES):
+                    if item.is_symlink() or item.is_file():
+                        item.unlink()
+                        removed.append('/etc/rc.d/' + item.name)
+        cron_path = self.path('/etc/crontabs/root')
+        if cron_path.is_file():
+            old_mode = cron_path.stat().st_mode & 0o777
+            old_text = cron_path.read_text(encoding='utf-8', errors='ignore')
+            new_text = self._strip_cron_only(old_text)
+            if new_text != old_text:
+                tmp = cron_path.with_name('.tsf-cron-' + secrets.token_hex(6))
+                write(tmp, new_text, old_mode)
+                tmp.replace(cron_path)
+                removed.append('/etc/crontabs/root(旧任务条目)')
+        print('已清除旧版安装残留（%d 项）：%s' % (len(removed), '、'.join(removed) if removed else '无残留'))
+        return removed
+
+    def overwrite_install(self):
+        """Overwrite legacy/incompatible installation in-place while preserving recordings, U-disk, credentials, and backups."""
+        self.validate_options()
+        if platform.system() != 'Linux' or platform.machine() not in ('aarch64', 'arm64'):
+            raise InstallError('安装目标须为 ARM64 Linux F50；本机测试请运行 tests/test_install_f50.py')
+        if os.geteuid() != 0:
+            raise InstallError('请用 root 执行')
+        if not self.path('/etc/rc.common').is_file() or not self.path('/etc/init.d/cron').is_file():
+            raise InstallError('需要 OpenWrt procd 与 cron；本安装器不安装系统固件')
+        runtime_files = self.runtime_files()
+        for name in ('blkid', 'flock', 'mount', 'umount', 'readlink', 'setsid'):
+            if not self.tool(name):
+                raise InstallError('缺少工具：' + name)
+        run([self.python() if self.runtime else '/usr/bin/python3', '-c',
+             'import sys,ssl,fcntl,http.server,zipfile,threading; assert sys.version_info >= (3,11)'])
+        for dest, src in self.payload().items():
+            if not src.is_file():
+                raise InstallError('安装包缺少：' + str(src))
+            if dest.endswith('.py'):
+                compile(src.read_text(encoding='utf-8'), str(src), 'exec')
+
+        mounts = [line.split() for line in self.path('/proc/mounts').read_text().splitlines()]
+        conf_path = self.path(CONF)
+        old_kv = _parse_kv_file(conf_path)
+        # Preserve legacy custom data mountpoint (e.g. /mnt/mu300-disk) when default /mnt/mmc is not mounted
+        mounted = next((row for row in mounts if row[1] == self.args.data_mount), None)
+        if not mounted:
+            candidates = []
+            if old_kv.get('TSF_CARD_MNT'):
+                candidates.append(old_kv['TSF_CARD_MNT'])
+            for k in ('TSF_IMG', 'TSF_ARCHIVE'):
+                v = old_kv.get(k, '')
+                if v.startswith('/'):
+                    for row in sorted(mounts, key=lambda r: len(r[1]), reverse=True):
+                        if row[1] != '/' and row[2] == 'ext4' and 'rw' in row[3].split(',') and (v == row[1] or v.startswith(row[1].rstrip('/') + '/')):
+                            candidates.append(row[1])
+                            break
+            for cand in candidates:
+                row = next((r for r in mounts if r[1] == cand and r[2] == 'ext4' and 'rw' in r[3].split(',')), None)
+                if row:
+                    self.args.data_mount = cand
+                    mounted = row
+                    break
+        if not mounted or mounted[2] != 'ext4' or 'rw' not in mounted[3].split(','):
+            raise InstallError('数据盘须预先以 ext4 读写挂载到 ' + self.args.data_mount)
+        uuid = run([self.tool('blkid'), '-o', 'value', '-s', 'UUID', mounted[0]]).strip()
+        if not re.fullmatch(r'[A-Za-z0-9-]+', uuid):
+            raise InstallError('无法读取数据盘 UUID')
+
+        gadgets = list(self.path('/sys/kernel/config/usb_gadget').glob('*/configs'))
+        if len(gadgets) != 1:
+            raise InstallError('需要固件预先建立唯一 USB Gadget；请先完成固件 USB 配置')
+        gadget = gadgets[0].parent
+        configs = [p.name for p in gadgets[0].iterdir() if p.is_dir()]
+        controllers = [p.name for p in self.path('/sys/class/udc').iterdir()]
+        bound = (gadget / 'UDC').read_text().strip()
+        if len(configs) != 1 or not controllers or (not bound and len(controllers) != 1):
+            raise InstallError('USB 配置或控制器不唯一；请先在固件中选择正确的 USB Device 控制器')
+        udc = bound or controllers[0]
+        losetup = self.tool('losetup')
+        if not losetup and self.path('/opt/mu300/busybox-bin/losetup').is_file():
+            losetup = '/opt/mu300/busybox-bin/losetup'
+        if not losetup:
+            raise InstallError('缺少可执行的 losetup')
+        loop = run([losetup, '-f']).strip()
+        if not re.fullmatch(r'/dev/loop[0-9]+', loop):
+            loop = '/dev/loop3'
+        self.device = dict(uuid=uuid, gadget='/' + gadget.relative_to(self.root).as_posix(),
+                           gadget_config=configs[0], udc=udc, losetup=losetup, loop=loop)
+
+        if getattr(self.args, 'allow_system_ffmpeg', False) and not (self.source / 'media/manifest.json').is_file():
+            run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')], timeout=120)
+        else:
+            run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--install'], timeout=420)
+
+        lock = self.path('/tmp/tsf-install.lock')
+        try:
+            lock.mkdir()
+        except FileExistsError as exc:
+            raise InstallError('另一安装或升级任务正在执行，或上次中断留下 /tmp/tsf-install.lock') from exc
+        stamp = time.strftime('%Y%m%d-%H%M%S')
+        backups = []
+        try:
+            self._stop_existing_services(disable=False)
+            app_dir = self.path(APP)
+            app_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(app_dir, 0o755)
+            data_dir = self.path(self.data_home)
+            for sub in ('archive', 'cache', 'logs'):
+                (data_dir / sub).mkdir(parents=True, exist_ok=True)
+
+            if self.runtime:
+                for name, info in runtime_files.items():
+                    target = app_dir / 'runtime' / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(self.runtime / name, target)
+                    os.chmod(target, info['mode'])
+                shutil.copyfile(self.runtime / 'manifest.json', app_dir / 'runtime/manifest.json')
+
+            for dest, src in self.payload().items():
+                target = self.path(dest)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                tmp = target.with_name('.' + target.name + '.new-' + secrets.token_hex(4))
+                write(tmp, src.read_text(encoding='utf-8'), 0o755)
+                tmp.replace(target)
+
+            # Preserve existing credentials/settings or create defaults if absent
+            auth_file = app_dir / 'auth.conf'
+            if not auth_file.is_file():
+                password = None
+                pw_file = getattr(self.args, 'password_file', None)
+                if pw_file:
+                    raw_pw = Path(pw_file).read_text(encoding='utf-8').rstrip('\r\n')
+                    if not 6 <= len(raw_pw) <= 128 or '\n' in raw_pw or '\r' in raw_pw:
+                        raise InstallError('自定义管理员密码须为 6～128 位单行字符')
+                    password = raw_pw
+                if not password:
+                    password = secrets.token_urlsafe(18)
+                write(auth_file, 'user=admin\npass=%s\nsecret=%s\nttl=2592000\n' %
+                      (password, secrets.token_hex(32)), 0o600)
+            settings_file = app_dir / 'settings.json'
+            if not settings_file.is_file():
+                write(settings_file, '{"auto_update": false}\n', 0o600)
+
+            # Preserve legacy custom TSF_IMG / TSF_ARCHIVE on the mounted data card (e.g. /mnt/mu300-disk/teslacam64.img)
+            mnt_prefix = self.args.data_mount.rstrip('/') + '/'
+            old_img = old_kv.get('TSF_IMG', '')
+            if old_img.startswith(mnt_prefix) and self.path(old_img).is_file() and self.path(old_img).stat().st_size > 0:
+                img_abs = old_img
+            else:
+                img_abs = self.data_home + '/teslacam.img'
+            old_arc = old_kv.get('TSF_ARCHIVE', '')
+            if old_arc.startswith(mnt_prefix) and self.path(old_arc).is_dir():
+                arc_abs = old_arc
+            else:
+                arc_abs = self.data_home + '/archive'
+
+            image = self.path(img_abs)
+            image.parent.mkdir(parents=True, exist_ok=True)
+            archive_dir = self.path(arc_abs)
+            archive_dir.mkdir(parents=True, exist_ok=True)
+            if not image.is_file() or image.stat().st_size == 0:
+                run([self.python(), '-B', str(self.source / 'scripts/mkexfat.py'),
+                     str(image), str(self.args.size_gb)])
+                with image.open('rb') as stream:
+                    header = stream.read(11)
+                if header[3:11] != b'EXFAT   ':
+                    raise InstallError('新镜像校验失败')
+
+            # Backup & regenerate clean /etc/tesla-sentry.conf (preserving existing port, image, and archive paths)
+            if conf_path.is_file():
+                bak = conf_path.with_name(f'tesla-sentry.conf.bak.overwrite-{stamp}')
+                shutil.copy2(conf_path, bak)
+                backups.append(str(bak))
+                if old_kv.get('TSF_PORT', '').isdigit() and self.args.port == 8080:
+                    self.args.port = int(old_kv['TSF_PORT'])
+            tmp_conf = conf_path.with_name('.tesla-sentry.conf.new-' + secrets.token_hex(4))
+            write(tmp_conf, self.configuration(overrides={'TSF_IMG': img_abs, 'TSF_ARCHIVE': arc_abs}), 0o644)
+            tmp_conf.replace(conf_path)
+
+            # Backup & migrate incompatible legacy storage.json (e.g. archive_gib=0 / drive_gib=0)
+            storage_path = app_dir / 'storage.json'
+            if storage_path.is_file() and storage_allocation.inspect_legacy_file(storage_path):
+                bak = app_dir / f'storage.json.bak.overwrite-{stamp}'
+                shutil.copy2(storage_path, bak)
+                os.chmod(bak, 0o600)
+                backups.append(str(bak))
+                try:
+                    disk = storage_allocation.snapshot(image, archive_dir, data_dir / 'cache')
+                except (OSError, ValueError, AttributeError):
+                    usage = shutil.disk_usage(self.path(self.args.data_mount))
+                    disk = dict(budget_bytes=usage.free + image.stat().st_size,
+                                usb_bytes=image.stat().st_size,
+                                archive_bytes=0, drive_bytes=0, cache_gib=storage_allocation.CACHE_GIB)
+                migrated_vals, _ = storage_allocation.load_for_disk(disk, storage_path)
+                migrated_policy = storage_allocation.load_policy_compatible(storage_path)
+                storage_allocation.save(migrated_vals, path=storage_path, policy=migrated_policy)
+                os.chmod(storage_path, 0o600)
+                print('已迁移旧版 storage.json -> %s（原文件已备份至 %s）' % (migrated_vals, bak.name))
+
+            # Ensure rc.d boot links for tsf-mount and clean legacy cron entries
+            rc_dir = self.path('/etc/rc.d')
+            rc_dir.mkdir(parents=True, exist_ok=True)
+            for name in ('S08tsf-mount', 'K99tsf-mount'):
+                target = rc_dir / name
+                if os.path.lexists(target):
+                    target.unlink()
+                target.symlink_to('../init.d/tsf-mount')
+
+            cron_path = self.path('/etc/crontabs/root')
+            cron_path.parent.mkdir(parents=True, exist_ok=True)
+            old_cron = cron_path.read_text(encoding='utf-8', errors='ignore') if cron_path.is_file() else ''
+            old_mode = cron_path.stat().st_mode & 0o777 if cron_path.is_file() else 0o600
+            cron_new = self.cron_text(old_cron, strip_legacy=True)
+            tmp_cron = cron_path.with_name('.tsf-cron-' + secrets.token_hex(6))
+            write(tmp_cron, cron_new, old_mode)
+            tmp_cron.replace(cron_path)
+
+            # Write managed installation manifest
+            marker = app_dir / MARKER
+            tmp_marker = marker.with_name('.installation.json.new-' + secrets.token_hex(4))
+            write(tmp_marker, json.dumps({'files': self.source_hashes(),
+                                          'options': self.options_record()}, indent=2) + '\n', 0o644)
+            tmp_marker.replace(marker)
+        finally:
+            if lock.exists():
+                lock.rmdir()
+        print('覆盖安装完成（已保留现有录像、车机 U 盘镜像与登录凭据；备份文件：%d 个）。' % len(backups))
+        return True
 
     def preflight(self, install_media=False):
         self.validate_options()
@@ -500,6 +1005,9 @@ class Installer:
             if lock.exists():
                 lock.rmdir()
         print('升级完成，共更新 %d 个文件（已保留凭据、推送/存储配置、镜像与全部录像）。' % len(updated))
+        legacy_storage = storage_allocation.inspect_legacy_file(app_dir / 'storage.json')
+        if legacy_storage:
+            print('提示：检测到 %s，已自动启用兼容模式保护现有录像；升级后在网页「设置 → 存储分配」核对并保存即可切换为新格式。' % legacy_storage)
         return True
 
     def restart_upgraded(self):
@@ -549,12 +1057,26 @@ class Installer:
 
 
 def main(argv=None):
-    installer = Installer(Path(__file__).resolve().parents[1], arguments(argv))
+    args = arguments(argv)
+    if getattr(args, 'inspect_existing', False):
+        print(json.dumps(detect_existing_install(Path('/'), args.data_mount), ensure_ascii=False))
+        return 0
+    installer = Installer(Path(__file__).resolve().parents[1], args)
     try:
         if installer.args.apply:
-            installed = installer.install()
-            if installed and installer.args.start:
-                installer.start()
+            if installer.args.existing == 'overwrite':
+                installed = installer.overwrite_install()
+                if installed and installer.args.start:
+                    installer.restart_upgraded()
+            elif installer.args.existing == 'clean':
+                installer.clean_existing()
+                installed = installer.install()
+                if installed and installer.args.start:
+                    installer.start()
+            else:
+                installed = installer.install()
+                if installed and installer.args.start:
+                    installer.start()
         elif installer.args.upgrade:
             installer.upgrade()
             if installer.args.start:
