@@ -62,6 +62,18 @@ assert.equal(vm.runInContext('bufferedPosition(seam,36.99999976158142)',ctx),37,
   'microsecond MSE boundary seam snaps to adjacent buffered range');
 assert.equal(vm.runInContext('hasBufferedTime(seam,36.99999976158142,37.5)',ctx),true,
   'microsecond MSE seam between adjacent parts stays playable');
+// Sub-second gap (e.g. 0.46s) between two already-buffered ranges snaps cleanly at trailing edge;
+// a full missing 1s part (gap >= 1.0s) must NEVER be bridged.
+vm.runInContext(`const subgap={dataset:{mse:'1'},buffered:{length:2,start:i=>i?5:1,end:i=>i?7:4.54}};`,ctx);
+assert.equal(vm.runInContext('bufferedPosition(subgap,4.5)',ctx),5,
+  'trailing edge before sub-second gap snaps to next already-buffered range');
+assert.equal(vm.runInContext('hasBufferedTime(subgap,4.2,5.5)',ctx),true,
+  'hasBufferedTime walks across a <=0.65s sub-second seam between already-buffered ranges');
+vm.runInContext(`const missingPart={dataset:{mse:'1'},buffered:{length:2,start:i=>i?5:1,end:i=>i?7:4}};`,ctx);
+assert.equal(vm.runInContext('bufferedPosition(missingPart,3.98)',ctx),3.98,
+  'full missing 1s part must never be bridged');
+assert.equal(vm.runInContext('hasBufferedTime(missingPart,3.5,5.5)',ctx),false,
+  'hasBufferedTime must not bridge a missing 1s part');
 vm.runInContext(`
 ${fn('startLivePreview')}
 let opened;

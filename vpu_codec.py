@@ -8,6 +8,7 @@ Supports switching between:
   - video output codec:      "h264" (AVC / avc1 — universal compatibility)
                              "h265" (HEVC / hvc1 — smaller files & faster VPU throughput)
 """
+import bisect
 from collections import OrderedDict
 import json
 import math
@@ -438,8 +439,11 @@ def probe_video_stream(inp, ffprobe_bin="/usr/bin/ffprobe"):
     return dict(info)
 
 
-def _read_mp4_keyframes(fp, open_media_fn=None):
-    """Parse MP4 moov (mdhd + stts + stss) to return sorted list of keyframe timestamps in seconds."""
+def _read_mp4_timing(fp, open_media_fn=None):
+    """Parse MP4 moov (mdhd + stts + stss) to return exact per-frame start times, keyframes, and duration.
+
+    Returns dict {"kfs": [(sample_idx, sec), ...], "starts": [sec, ...], "duration": float} or None.
+    """
     if open_media_fn is not None:
         opener = lambda: open_media_fn(fp)
     elif isinstance(fp, str) and os.path.isfile(fp):
@@ -528,11 +532,12 @@ def _read_mp4_keyframes(fp, open_media_fn=None):
         timescale = struct.unpack_from(">I", moov, mdhd[0] + (20 if ver == 1 else 12))[0]
         if not timescale:
             return None
-        # Decode stts into cumulative sample start ticks
+        inv_ts = 1.0 / float(timescale)
+        # Decode stts into cumulative sample start seconds
         entry_cnt = struct.unpack_from(">I", moov, stts[0] + 4)[0]
         if entry_cnt > 100000:
             return None
-        sample_starts = []
+        starts = []
         tick = 0
         off = stts[0] + 8
         for _ in range(entry_cnt):
@@ -540,16 +545,17 @@ def _read_mp4_keyframes(fp, open_media_fn=None):
                 break
             cnt, delta = struct.unpack_from(">II", moov, off)
             off += 8
-            if len(sample_starts) + cnt > 120000:
+            if len(starts) + cnt > 120000:
                 return None
             for _ in range(cnt):
-                sample_starts.append(tick)
+                starts.append(tick * inv_ts)
                 tick += delta
-        if not sample_starts:
+        if not starts:
             return None
+        total_dur = tick * inv_ts
         if not stss:
-            # Every frame is a keyframe
-            return [t / float(timescale) for t in sample_starts]
+            kfs = [(i, t) for i, t in enumerate(starts)]
+            return {"kfs": kfs, "starts": starts, "duration": total_dur}
         ss_cnt = struct.unpack_from(">I", moov, stss[0] + 4)[0]
         kfs = []
         off = stss[0] + 8
@@ -558,10 +564,48 @@ def _read_mp4_keyframes(fp, open_media_fn=None):
                 break
             idx1 = struct.unpack_from(">I", moov, off)[0]  # 1-based sample index
             off += 4
-            if 1 <= idx1 <= len(sample_starts):
-                kfs.append(sample_starts[idx1 - 1] / float(timescale))
-        return sorted(kfs) if kfs else None
+            if 1 <= idx1 <= len(starts):
+                kfs.append((idx1 - 1, starts[idx1 - 1]))
+        if not kfs:
+            return None
+        kfs.sort(key=lambda item: item[1])
+        return {"kfs": kfs, "starts": starts, "duration": total_dur}
     return None
+
+
+def _read_mp4_keyframes(fp, open_media_fn=None):
+    """Parse MP4 moov (mdhd + stts + stss) to return sorted list of keyframe timestamps in seconds."""
+    timing = _read_mp4_timing(fp, open_media_fn=open_media_fn)
+    if not timing:
+        return None
+    return [t for _, t in timing["kfs"]]
+
+
+def _get_mp4_timing(fp, open_media_fn=None):
+    ckey = None
+    if isinstance(fp, str):
+        try:
+            st = os.stat(fp)
+            ckey = (fp, st.st_size, st.st_mtime_ns)
+        except OSError:
+            ckey = None
+    elif hasattr(fp, "cat") and hasattr(fp, "event") and hasattr(fp, "name"):
+        ckey = (fp.cat, fp.event, fp.name, getattr(fp, "size", 0), getattr(fp, "mtime_ns", 0))
+
+    timing = None
+    if ckey is not None:
+        with _KF_CACHE_LOCK:
+            timing = _KF_CACHE.get(ckey)
+            if timing is not None:
+                _KF_CACHE.move_to_end(ckey)
+    if timing is None:
+        timing = _read_mp4_timing(fp, open_media_fn=open_media_fn)
+        if timing is not None and ckey is not None:
+            with _KF_CACHE_LOCK:
+                _KF_CACHE[ckey] = timing
+                if len(_KF_CACHE) > _KF_CACHE_MAX:
+                    _KF_CACHE.popitem(last=False)
+    return timing
 
 
 def find_keyframe_before(fp, start_sec, open_media_fn=None):
@@ -575,40 +619,19 @@ def find_keyframe_before(fp, start_sec, open_media_fn=None):
     start_sec = max(0.0, float(start_sec or 0.0))
     if start_sec <= 0.005:
         return 0.0, 0.0, 0.0
-    ckey = None
-    if isinstance(fp, str):
-        try:
-            st = os.stat(fp)
-            ckey = (fp, st.st_size, st.st_mtime_ns)
-        except OSError:
-            ckey = None
-    elif hasattr(fp, "cat") and hasattr(fp, "event") and hasattr(fp, "name"):
-        ckey = (fp.cat, fp.event, fp.name, getattr(fp, "size", 0), getattr(fp, "mtime_ns", 0))
-
-    kfs = None
-    if ckey is not None:
-        with _KF_CACHE_LOCK:
-            kfs = _KF_CACHE.get(ckey)
-            if kfs is not None:
-                _KF_CACHE.move_to_end(ckey)
-    if kfs is None:
-        kfs = _read_mp4_keyframes(fp, open_media_fn=open_media_fn)
-        if kfs is not None and ckey is not None:
-            with _KF_CACHE_LOCK:
-                _KF_CACHE[ckey] = kfs
-                if len(_KF_CACHE) > _KF_CACHE_MAX:
-                    _KF_CACHE.popitem(last=False)
-    if not kfs:
+    timing = _get_mp4_timing(fp, open_media_fn=open_media_fn)
+    if not timing or not timing.get("kfs"):
         return None
+    kfs = timing["kfs"]
     # Last keyframe <= start_sec + 2ms tolerance (avoids jumping 0.5s back when kf is at 1.0017s)
     best_i = 0
-    for i, t in enumerate(kfs):
+    for i, (_ki, t) in enumerate(kfs):
         if t <= start_sec + 0.002:
             best_i = i
         else:
             break
-    kf_sec = kfs[best_i]
-    next_kf = kfs[best_i + 1] if (best_i + 1) < len(kfs) else (kf_sec + 1.0)
+    kf_sec = kfs[best_i][1]
+    next_kf = kfs[best_i + 1][1] if (best_i + 1) < len(kfs) else (kf_sec + 1.0)
     # Place -ss safely past kf_sec (if > 0) so ffmpeg never snaps to previous keyframe due to rounding
     if kf_sec <= 0.005:
         seek_arg = 0.0
@@ -617,6 +640,59 @@ def find_keyframe_before(fp, start_sec, open_media_fn=None):
         seek_arg = kf_sec + margin
     trim_sec = max(0.0, start_sec - kf_sec)
     return kf_sec, seek_arg, trim_sec
+
+
+def plan_hw_window(fp, start_sec, length, fallback_fps=36.0, open_media_fn=None):
+    """Plan exact VFR-safe HW decode/filter window from MP4 stts + stss tables.
+
+    Tesla nighttime clips frequently vary between 24 fps and 36 fps inside the same 1-minute MP4.
+    Using whole-file avg_frame_rate on raw decoded NV12 frames compresses 24 fps sections by 1.4x
+    and truncates the final segment of each preview batch (causing MSE gaps and refetch loops).
+    Returns (kf_sec, seek_arg, trim_sec_filt, local_fps, demux_dur) or None if unseekable.
+    """
+    start_sec = max(0.0, float(start_sec or 0.0))
+    length = max(0.05, float(length or 1.0))
+    fb_fps = max(5.0, min(120.0, float(fallback_fps or 36.0)))
+    timing = _get_mp4_timing(fp, open_media_fn=open_media_fn)
+    if not timing or not timing.get("kfs") or not timing.get("starts"):
+        if start_sec <= 0.005:
+            return 0.0, 0.0, 0.0, fb_fps, length + 0.35
+        return None
+    kfs = timing["kfs"]
+    starts = timing["starts"]
+    total_dur = max(float(timing.get("duration") or 0.0), starts[-1] + 1.0 / fb_fps)
+
+    best_i = 0
+    for i, (_ki, t) in enumerate(kfs):
+        if t <= start_sec + 0.002:
+            best_i = i
+        else:
+            break
+    kf_idx, kf_sec = kfs[best_i]
+    next_kf = kfs[best_i + 1][1] if (best_i + 1) < len(kfs) else (kf_sec + 1.0)
+    if kf_sec <= 0.005:
+        seek_arg = 0.0
+    else:
+        margin = min(0.015, max(0.002, (next_kf - kf_sec) * 0.25))
+        seek_arg = kf_sec + margin
+
+    if start_sec <= 0.005:
+        first_idx = kf_idx
+    else:
+        first_idx = max(kf_idx, bisect.bisect_left(starts, start_sec - 0.002, kf_idx))
+    end_sec = start_sec + length
+    end_idx = bisect.bisect_left(starts, end_sec - 0.002, first_idx)
+    trim_frames = max(0, first_idx - kf_idx)
+    win_frames = max(1, end_idx - first_idx)
+    actual_start = starts[first_idx] if first_idx < len(starts) else start_sec
+    actual_end = starts[end_idx] if end_idx < len(starts) else total_dur
+    actual_span = max(0.04, actual_end - actual_start)
+    local_fps = max(5.0, min(120.0, win_frames / actual_span))
+    trim_sec_filt = trim_frames / local_fps
+    # +0.20s (~5-7 packets) past end_sec ensures VPU decoder flushes every frame in [first_idx, end_idx)
+    # without decoding 0.6s of excess frames on short seek batches.
+    demux_dur = max(0.25, (end_sec - kf_sec) + 0.20)
+    return kf_sec, seek_arg, trim_sec_filt, local_fps, demux_dur
 
 
 def sw_encode_args(codec, preset="superfast", crf=None, kbps=None, threads=None, extra_x264=None,
@@ -812,28 +888,26 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
     if m == "hw":
         pr = probe if probe is not None else probe_vpu_status(auto_load=True)
         si = src_info if src_info is not None else probe_video_stream(inp, ffprobe_bin)
-        kf_info = find_keyframe_before(fp, start_sec, open_media_fn=open_media_fn) if (pr["hw_available"] and _can_hw_decode_stream(si)) else None
-        if pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h) and (kf_info is not None or start_sec <= 0.005):
-            if kf_info is not None:
-                _kf_sec, seek_arg, trim_sec = kf_info
-            else:
-                seek_arg, trim_sec = 0.0, 0.0
-            src_w, src_h, src_fps = si["width"], si["height"], si["fps"]
+        win = plan_hw_window(
+            fp, start_sec, length, fallback_fps=(si["fps"] if si else 36.0), open_media_fn=open_media_fn
+        ) if (pr["hw_available"] and _can_hw_decode_stream(si)) else None
+        if pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h) and win is not None:
+            _kf_sec, seek_arg, trim_sec, local_fps, demux_dur = win
+            src_w, src_h = si["width"], si["height"]
             scale_wh = can_hw_half_scale(src_w, src_h, w, h)
             dec_w, dec_h = scale_wh if scale_wh else (src_w, src_h)
-            demux_dur = length + trim_sec + 0.6
             demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur, low_latency=True)
             dec = _vpu_dec_cmd(si["codec"], src_w, src_h, scale_wh, pr)
 
             vf_parts = ["setpts=PTS-STARTPTS", "fps=24:start_time=0"]
             if (dec_w, dec_h) != (w, h):
                 vf_parts.append("scale=%d:%d:flags=fast_bilinear" % (w, h))
-            vf_parts.append("tpad=stop_mode=clone:stop_duration=0.1")
+            vf_parts.append("tpad=stop_mode=clone:stop_duration=0.25")
 
             filt_parts = [
                 ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
                 "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
-                "-r", "%.3f" % src_fps,
+                "-r", "%.3f" % local_fps,
             ]
             if trim_sec > 0.005:
                 filt_parts += ["-ss", "%.3f" % trim_sec]

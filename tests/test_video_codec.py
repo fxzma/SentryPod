@@ -457,6 +457,96 @@ class VideoCodecApiTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
             self.assertIn(b"ok ", r.stdout.lower())
 
+    def test_vfr_plan_hw_window_and_dual_slot_hw_preview(self):
+        # Build a VFR MP4: first 10s at 24 fps (240 frames, delta=1500 @ ts=36000),
+        # next 10s at 36 fps (360 frames, delta=1000 @ ts=36000) -> avg fps = 30.0.
+        timescale = 36000
+        mdhd = _box(b"mdhd", struct.pack(">4sIIIIHH", b"\x00\x00\x00\x00", 0, 0, timescale, 20 * timescale, 0, 0))
+        stsd = _box(b"stsd", b"\x00\x00\x00\x00\x00\x00\x00\x01" + _box(b"avc1", b"\x00" * 78 + _box(b"avcC", b"\x01\x4d\x40\x29\xff")))
+        stts = _box(b"stts", struct.pack(">4sIIIII", b"\x00\x00\x00\x00", 2, 240, 1500, 360, 1000))
+        kf_indices = list(range(1, 241, 18)) + list(range(241, 601, 27))
+        stss = _box(b"stss", struct.pack(">4sI", b"\x00\x00\x00\x00", len(kf_indices)) + struct.pack(">%dI" % len(kf_indices), *kf_indices))
+        moov = _box(b"moov", _box(b"trak", _box(b"mdia", mdhd + _box(b"minf", _box(b"stbl", stsd + stts + stss)))))
+        vfr_mp4 = self.root / "vfr_night.mp4"
+        vfr_mp4.write_bytes(_box(b"ftyp", b"isom\x00\x00\x02\x00isom") + moov)
+
+        # In the 24fps night section [1s..5s], local_fps must be 24.0 (NOT whole-file avg 30.0!)
+        kf1, seek1, trim1, fps1, demux1 = vpu_codec.plan_hw_window(str(vfr_mp4), 1.0, 4.0, fallback_fps=30.0)
+        self.assertAlmostEqual(kf1, 0.75, places=3)
+        self.assertAlmostEqual(fps1, 24.0, places=2)
+        self.assertAlmostEqual(trim1, 0.25, places=3)
+        self.assertLess(demux1, 4.6)
+
+        # In the 36fps bright section [12s..16s], local_fps must be 36.0
+        _kf2, _seek2, _trim2, fps2, _demux2 = vpu_codec.plan_hw_window(str(vfr_mp4), 12.0, 4.0, fallback_fps=30.0)
+        self.assertAlmostEqual(fps2, 36.0, places=2)
+
+        # build_preview_parts_cmd must pass -r 24.000 (not -r 30.000) into rawvideo filt
+        fake_probe = {
+            "hw_available": True, "hw_reason": "", "kernel": vpu_codec.EXPECTED_KERNEL,
+            "expected_kernel": vpu_codec.EXPECTED_KERNEL, "chroot_bin": "/usr/sbin/chroot",
+            "android_root": "/opt/mu300/android", "chroot_dir": "/opt/vpu-runtime",
+            "loader_present": True, "devices": {"vsp": True, "enc0": True, "ion": True},
+            "binaries": {"h264_dec": True, "h265_dec": True, "h264_enc": True, "h265_enc": True},
+            "libs_ok": True,
+        }
+        cmd, used_hw = vpu_codec.build_preview_parts_cmd(
+            str(vfr_mp4), str(vfr_mp4), "/tmp/p_%d.tmp", 1, 4, 4.0, 1, 480, 360, 320, "mp4",
+            "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
+            src_info={"codec": "h264", "width": 1280, "height": 960, "fps": 30.0},
+            probe=fake_probe,
+        )
+        self.assertTrue(used_hw)
+        self.assertIn("-r 24.000", cmd[-1])
+        self.assertNotIn("-r 30.000", cmd[-1])
+
+        # Verify HW batch sizing: seek (ahead=False, prime=True) stays compact (2s for 360p/480p, 3s for 720p)
+        # while steady-state ahead scales to 8s and warm uses 3s in one pipeline.
+        self.assertEqual(self.viewer._preview_batch_size("360p", False, False, True, hw=True), 2)
+        self.assertEqual(self.viewer._preview_batch_size("720p", False, False, True, hw=True), 3)
+        self.assertEqual(self.viewer._preview_batch_size("360p", True, False, False, hw=True), 8)
+        self.assertEqual(self.viewer._preview_batch_size("360p", True, True, False, hw=True), 3)
+
+        # Dual-slot HW preview scheduler: two cameras run concurrently when _hw_preview_slots == 2
+        # and Q_SEM is cleanly released when both complete.
+        from concurrent.futures import ThreadPoolExecutor
+        ev_dir = self.root / "par_test"
+        ev_dir.mkdir()
+        cam_a = ev_dir / "2026-12-01_06-00-00-front.mp4"
+        cam_b = ev_dir / "2026-12-01_06-00-00-back.mp4"
+        cam_a.write_bytes(b"a")
+        cam_b.write_bytes(b"b")
+        both_in = threading.Barrier(2, timeout=3)
+        concurrent_peak = [0]
+        cur_active = [0]
+        lock = threading.Lock()
+
+        def par_encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+            with lock:
+                cur_active[0] += 1
+                concurrent_peak[0] = max(concurrent_peak[0], cur_active[0])
+            try:
+                both_in.wait()
+                Path(f"{prefix}{index}.{transport}").write_bytes(b"ok-part")
+                with self.viewer._part_ready_changed:
+                    self.viewer._part_ready_changed.notify_all()
+            finally:
+                with lock:
+                    cur_active[0] -= 1
+
+        with patch.object(self.viewer, "preview_cores", return_value=3), \
+             patch.object(self.viewer, "_hw_preview_slots", return_value=2), \
+             patch.object(self.viewer, "_encode_preview_parts", side_effect=par_encode), \
+             ThreadPoolExecutor(max_workers=2) as pool:
+            fa = pool.submit(self.viewer.preview_part, str(cam_a), "360p", 0, 10, "mp4", False, lambda: True)
+            fb = pool.submit(self.viewer.preview_part, str(cam_b), "360p", 0, 10, "mp4", False, lambda: True)
+            self.assertEqual(fa.result(timeout=4), b"ok-part")
+            self.assertEqual(fb.result(timeout=4), b"ok-part")
+        self.assertEqual(concurrent_peak[0], 2, "two cameras must run concurrently in 2-slot HW mode")
+        # Wait briefly for daemon stream cleanup and verify Q_SEM is free
+        self.assertTrue(self.viewer.Q_SEM.acquire(timeout=2), "Q_SEM must be released after parallel HW streams exit")
+        self.viewer.Q_SEM.release()
+
 
 if __name__ == "__main__":
     unittest.main()

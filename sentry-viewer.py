@@ -5527,8 +5527,16 @@ function resetPlaybackClock() {
 function hasBufferedTime(video, time, through = time) {
   time = bufferedPosition(video, time);
   for (let i = 0; i < video.buffered.length; ++i) {
-    const end = video.buffered.end(i);
-    if (video.buffered.start(i) <= time && time < end && through <= end + .001) return true;
+    let end = video.buffered.end(i);
+    if (video.buffered.start(i) <= time && time < end) {
+      if (video.dataset.mse) {
+        while (i + 1 < video.buffered.length && video.buffered.start(i + 1) - end <= .65) {
+          i += 1;
+          end = Math.max(end, video.buffered.end(i));
+        }
+      }
+      if (through <= end + .001) return true;
+    }
   }
   return false;
 }
@@ -5537,13 +5545,16 @@ function bufferedPosition(video, time) {
   // Independently encoded previews can begin a few milliseconds after the cut,
   // and adjacent MSE ranges can leave a microsecond truncation seam (e.g. 36.999999 -> 37).
   // Snap within that encoded second, across sub-millisecond boundary drift (<= 0.002s),
-  // or across a sub-frame seam right after an already-buffered preceding range; never bridge a missing part.
+  // across a sub-frame seam right after an already-buffered preceding range, or across a
+  // sub-second gap (<= 0.65s) between two already-buffered ranges when playback reaches
+  // the trailing edge of the preceding range; never bridge a missing 1s+ part.
   if (video.dataset.mse) for (let i = 0; i < video.buffered.length; ++i) {
     const start = video.buffered.start(i);
     if (start > time && (
         (start - time <= .045 && Math.floor(start) === Math.floor(time)) ||
         start - time <= .002 ||
-        (i > 0 && start - time <= .045 && time - video.buffered.end(i - 1) <= .045))) return start;
+        (i > 0 && start - time <= .045 && time - video.buffered.end(i - 1) <= .045) ||
+        (i > 0 && time >= video.buffered.end(i - 1) - .06 && start - video.buffered.end(i - 1) <= .65))) return start;
   }
   return time;
 }
@@ -5863,9 +5874,12 @@ function setCam(cam) {
 
 const hlsPreview = document.createElement('video').canPlayType('application/vnd.apple.mpegurl');
 const PREVIEW_START_SECONDS = 1.5;
+const PREVIEW_360_START_SECONDS = 0.95;
+const PREVIEW_480_START_SECONDS = 1.2;
 const PREVIEW_HD_START_SECONDS = 2;
 const PREVIEW_HD_RECOVERY_SECONDS = 2;
 const PREVIEW_HD_READ_AHEAD_SECONDS = 18;
+let _partsSpecCache = null;
 function previewMime(quality, codec, mimeOverride) {
   if (mimeOverride) return mimeOverride;
   if (codec === 'h265' || codec === 'hevc') return 'video/mp4; codecs="hvc1.1.6.L120.B0"';
@@ -5894,8 +5908,11 @@ function hasPreviewLead(video, at = video.currentTime) {
   return hasBufferedTime(video, at, through);
 }
 
-function previewLeadForQuality() {
-  return curQ === '720p' ? PREVIEW_HD_START_SECONDS : PREVIEW_START_SECONDS;
+function previewLeadForQuality(q = curQ) {
+  if (q === '720p') return PREVIEW_HD_START_SECONDS;
+  if (q === '360p') return PREVIEW_360_START_SECONDS;
+  if (q === '480p') return PREVIEW_480_START_SECONDS;
+  return PREVIEW_START_SECONDS;
 }
 
 function previewReadyToPlay(video) {
@@ -5904,10 +5921,20 @@ function previewReadyToPlay(video) {
 
 async function readySource(file, quality, signal, openParts) {
   if (quality === 'orig') return file.url + '?watch=' + watchId;
+  const wantHevc = !!(openParts && typeof supportsHevcMse === 'function' && supportsHevcMse());
+  // DriveClips/RecentClips never pre-encode whole-file variants; reuse recent parts descriptor
+  // across 1-minute clips to skip 4x /api/playback-source RTTs on every cross-minute seek.
+  if (openParts && typeof _partsSpecCache !== 'undefined' && _partsSpecCache &&
+      _partsSpecCache.quality === quality && _partsSpecCache.hevc === wantHevc &&
+      performance.now() - _partsSpecCache.at < 60000 &&
+      /^\/media\/(DriveClips|RecentClips)\//.test(file.url || '')) {
+    if (signal.aborted) return null;
+    return openParts(_partsSpecCache.seconds, quality, _partsSpecCache.codec, _partsSpecCache.mime);
+  }
   const params = new URLSearchParams({file: file.url, q: quality});
   if (openParts) {
     params.set('parts', '1');
-    if (typeof supportsHevcMse === 'function' && supportsHevcMse()) params.set('hevc', '1');
+    if (wantHevc) params.set('hevc', '1');
   }
   const deadline = performance.now() + 30000;
   let info;
@@ -5935,7 +5962,12 @@ async function readySource(file, quality, signal, openParts) {
   }
   if (signal.aborted) return null;
   const {state, seconds, codec, mime} = info;
-  if (state === 'parts' && openParts && !signal.aborted) return openParts(seconds, quality, codec, mime);
+  if (state === 'parts' && openParts && !signal.aborted) {
+    if (typeof _partsSpecCache !== 'undefined') {
+      _partsSpecCache = {quality, hevc: wantHevc, seconds, codec, mime, at: performance.now()};
+    }
+    return openParts(seconds, quality, codec, mime);
+  }
   if (state === 'pending' || state === 'cooling') return null;
   if (state !== 'ready') throw Error('quality');
   return file.url + '?q=' + quality + '&exact=1&watch=' + watchId;
@@ -5952,7 +5984,9 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
   }
   video.dataset.mse = '1';
   video.dataset.startBuffer = '1';
-  video.dataset.previewLead = String(quality === '720p' ? PREVIEW_HD_START_SECONDS : PREVIEW_START_SECONDS);
+  video.dataset.previewLead = String(typeof previewLeadForQuality === 'function'
+    ? previewLeadForQuality(quality)
+    : (quality === '720p' ? PREVIEW_HD_START_SECONDS : PREVIEW_START_SECONDS));
   const readAhead = quality === '720p' ? PREVIEW_HD_READ_AHEAD_SECONDS : 20;
   const hasStdMse = typeof window !== 'undefined' ? !!window.MediaSource : typeof MediaSource !== 'undefined';
   const MediaSourceCtor = (typeof window !== 'undefined' && (window.MediaSource || window.ManagedMediaSource)) ||
@@ -5968,6 +6002,7 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
   let buffer, timer, fetching = null, stopped = false, retryAt = 0;
   let fetchingIndex = -1, fetchingPriority = 2, fetchingSeekRevision = 0;
   let waitingIndex = -1, waitingSeekRevision = -1, waitingSince = 0;
+  let lastAppendedIndex = -1, lastAppendedRev = -1, samePartAppends = 0;
   let finalPartEnd = 0;
   const total = Math.max(1, Math.ceil((file.duration - .08) / seconds));
   const seekPos = v => {
@@ -6040,17 +6075,45 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
       // The buffered end is exclusive. A paused seek onto that boundary needs
       // the next part, even when it is within the normal timestamp tolerance.
       if (start > targetAt || end <= targetAt) continue;
-      bufferedEnd = end;
-      if (!wantedPlay || end - targetAt >= readAhead * baseRate || end >= file.duration - .045) {
+      let mergedEnd = end;
+      // Walk past any sub-second seam (<= 0.65s) into an already-buffered next part
+      // so a slightly short part can never trap fill() in an infinite refetch loop.
+      while (i + 1 < buffer.buffered.length && buffer.buffered.start(i + 1) - mergedEnd <= .65) {
+        i += 1;
+        mergedEnd = Math.max(mergedEnd, buffer.buffered.end(i));
+      }
+      bufferedEnd = mergedEnd;
+      if (!wantedPlay || mergedEnd - targetAt >= readAhead * baseRate || mergedEnd >= file.duration - .045) {
         waitingIndex = -1;
         if (fetching) fetching.abort();
         return;
       }
-      index = Math.max(index, Math.round(end / seconds));
+      index = Math.max(index, Math.round(mergedEnd / seconds));
       boundaryNext = -1;
       break;
     }
     if (boundaryNext >= 0) index = Math.max(index, boundaryNext);
+    // Double-guard: if the chosen part index is already covered in buffer.buffered, advance past it
+    // instead of re-fetching the identical part from HTTP cache at 70 req/s forever.
+    for (let guard = 0; guard < total && index < total; ++guard) {
+      const partStart = index * seconds;
+      const partNeedEnd = Math.min(file.duration - .1, (index + 1) * seconds - .15);
+      let coveredEnd = -1;
+      for (let i = 0; i < buffer.buffered.length; ++i) {
+        const s = buffer.buffered.start(i), e = buffer.buffered.end(i);
+        if (s <= partStart + .08 && e >= Math.max(partStart + .05, partNeedEnd)) {
+          coveredEnd = Math.max(coveredEnd, e);
+        }
+      }
+      if (coveredEnd < 0) break;
+      bufferedEnd = Math.max(bufferedEnd, coveredEnd);
+      if (!wantedPlay || bufferedEnd - targetAt >= readAhead * baseRate || bufferedEnd >= file.duration - .045) {
+        waitingIndex = -1;
+        if (fetching) fetching.abort();
+        return;
+      }
+      index = Math.max(index + 1, Math.round(coveredEnd / seconds));
+    }
     if (index >= total) return;
     const ahead = boundaryNext < 0 && index > indexAt(targetAt);
     const bufferedLead = Math.max(0, bufferedEnd - targetAt);
@@ -6137,6 +6200,14 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
         throw appendErr;
       }
       waitingIndex = -1;
+      if (lastAppendedIndex === index && lastAppendedRev === seekRevision) {
+        samePartAppends += 1;
+        if (samePartAppends >= 2) retryAt = performance.now() + 500;
+      } else {
+        lastAppendedIndex = index;
+        lastAppendedRev = seekRevision;
+        samePartAppends = 0;
+      }
       buffer.addEventListener('updateend', () => {
         if (signal.aborted) return;
         updateBufferedTimeline();
@@ -6149,7 +6220,7 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
         if (index + 1 === total && buffer.buffered.length) {
           finalPartEnd = buffer.buffered.end(buffer.buffered.length - 1);
         }
-        fill();
+        fill().catch(() => {});
       }, {once:true});
     } catch (e) {
       // A reset while changing cameras is recoverable. Keep the same part's
@@ -8937,6 +9008,14 @@ function tick() {
   for (const v of videos) {
     if (v.dataset.startBuffer) tryPlay(v);
     if (!v.dataset.mse && typeof recoverNativeStall === 'function') recoverNativeStall(v, now, false);
+    if (v.dataset.mse && wantedPlay && !v.ended && !v.error && !v.seeking && !v.dataset.positioning &&
+        typeof bufferedPosition === 'function') {
+      const bridged = bufferedPosition(v, v.currentTime);
+      if (bridged > v.currentTime + 0.005) {
+        if (typeof setVideoTime === 'function') setVideoTime(v, bridged);
+        else v.currentTime = bridged;
+      }
+    }
     const previous = videoTimes.get(v), time = v.currentTime;
     videoTimes.set(v, time);
     if (wantedPlay && !v.paused && !v.ended && !v.error && !v.seeking && !v.dataset.positioning &&
@@ -10889,6 +10968,7 @@ async function vcSave(patch) {
       if (msg) { msg.textContent = '❌ ' + em; msg.style.color = 'var(--danger-text)'; msg.title = msg.textContent; }
       toast('❌ ' + em);
     } else {
+      if (typeof _partsSpecCache !== 'undefined') _partsSpecCache = null;
       const okTxt = '✅ ' + (j.msg || '设置已生效');
       if (msg) { msg.textContent = okTxt; msg.style.color = j.fallback_active ? 'var(--warn-text, var(--muted))' : 'var(--success-text)'; msg.title = okTxt; }
       toast(okTxt);
@@ -14102,8 +14182,8 @@ def res_cleanup():
                     continue
                 if not stat.S_ISREG(st.st_mode):
                     continue
-                if name.endswith(".tmp"):
-                    if now - st.st_mtime > 1800:
+                if name.endswith(".tmp") or name.startswith("sentry-3-"):
+                    if name.startswith("sentry-3-") or now - st.st_mtime > 1800:
                         try:
                             os.unlink(entry.path)
                         except OSError:
@@ -17433,17 +17513,25 @@ _part_queue_changed = threading.Condition()
 _part_waiters = []
 _part_ready_changed = threading.Condition()
 _active_stream = None
+_active_streams = []
+_part_running = 0
 _BIG_CORE_ROTATIONS = ((4, 5, 6, 7), (5, 6, 7, 4), (6, 7, 4, 5), (7, 4, 5, 6))
 _BIG_CORE_ROTATIONS_2 = ((4, 5, 6, 7), (6, 7, 4, 5), (4, 6, 5, 7), (5, 7, 4, 6))
 
 
-def _preview_batch_size(quality, ahead, warm, startup_boost, cache_only=False):
+def _preview_batch_size(quality, ahead, warm, startup_boost, cache_only=False, hw=False):
     if warm:
-        return 1
+        return 3 if hw else 1
     if cache_only:
-        return 6 if quality == '720p' else 4
-    if not ahead or startup_boost:
+        return 6 if (quality == '720p' or hw) else 4
+    if not ahead:
+        if hw:
+            return 3 if quality == '720p' else 2
         return 4
+    if startup_boost:
+        return 4
+    if hw and quality != '720p':
+        return 8
     return 6
 
 
@@ -17472,12 +17560,15 @@ def _valid_preview_part(path, transport):
 
 
 def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead, connected, warm=False,
-                          startup_boost=False, cache_only=False, codec=None):
+                          startup_boost=False, cache_only=False, codec=None, hw_hint=False):
     seconds = PREVIEW_PART_SECONDS
     end = max(1, math.ceil((duration - .08) / seconds))
     fast_hd = quality == '720p'
     cores = preview_cores()
-    batch_size = _preview_batch_size(quality, ahead, warm, startup_boost, cache_only=cache_only)
+    mode, pref_codec = video_codec_prefs()
+    out_codec = vpu_codec.normalize_video_codec(codec if codec is not None else pref_codec)
+    use_hw_batch = bool(hw_hint or (mode == "hw" and vpu_codec.probe_vpu_status(auto_load=False)["hw_available"]))
+    batch_size = _preview_batch_size(quality, ahead, warm, startup_boost, cache_only=cache_only, hw=use_hw_batch)
     count = min(batch_size, end - index)
     for step in range(1, count):
         if os.path.isfile("%s%d.%s" % (prefix, index + step, transport)):
@@ -17487,8 +17578,6 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
     width, height, bitrate = RES_SCALE[quality]
     threads = "3" if cores >= 3 else "2"
     use_ultrafast = fast_hd or cores <= 2
-    mode, pref_codec = video_codec_prefs()
-    out_codec = vpu_codec.normalize_video_codec(codec if codec is not None else pref_codec)
     try:
         inp = ffmpeg_input_for(fp)
     except OSError:
@@ -17563,16 +17652,24 @@ def _stream_covers(stream, prefix, transport, index, priority):
     return stream["yielded"] or index == stream["start"] or priority >= stream["priority"]
 
 
+def _hw_preview_slots(mode):
+    """Allow 2 concurrent HW VPU preview pipelines when hardware VPU is active and device is cool."""
+    if (mode == "hw" and _encode_preview_parts is _ORIGINAL_ENCODE_PREVIEW_PARTS
+            and preview_cores() >= 2 and vpu_codec.probe_vpu_status(auto_load=False)["hw_available"]):
+        return 2
+    return 1
+
+
 def preview_part(fp, quality, index, duration, transport, ahead, connected, warm=False, prime=False, cache_only=False,
                  lead_ds=999, codec=None):
     """Encode the requested time window in the same thermal and CPU slot as full previews."""
-    global _active_stream
+    global _active_stream, _part_running
     mode, pref_codec = video_codec_prefs()
     out_codec = vpu_codec.normalize_video_codec(codec if codec is not None else pref_codec)
     key = os.path.basename(_variant_path(fp, quality, codec=out_codec, mode=mode))
     if not key:
         return None
-    prefix = os.path.join(RES_DIR, "sentry-3-%s-" % key[:-4])
+    prefix = os.path.join(RES_DIR, "sentry-4-%s-" % key[:-4])
     target = "%s%d.%s" % (prefix, index, transport)
 
     def cached():
@@ -17626,8 +17723,52 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
         with _part_queue_changed:
             return bool(_part_waiters) and _part_waiters[0] == ticket
 
-    def still_needed():
-        return connected() and time.monotonic() < deadline and first_in_queue()
+    def ticket_eligible_locked(max_slots):
+        if _part_running >= max_slots or not ticket_active:
+            return False
+        with _part_ready_changed:
+            live = list(_active_streams)
+        # While _part_running == 0, only the #0 uncovered waiter acquires Q_SEM; once it sets
+        # _part_running = 1 and notifies, the #1 waiter wakes immediately to claim slot #2.
+        avail = 1 if _part_running == 0 else (max_slots - _part_running)
+        picked = 0
+        for q in _part_waiters:
+            if any(_stream_covers(s, q[2], q[3], q[4], q[0]) for s in live):
+                continue
+            if q == ticket:
+                return True
+            picked += 1
+            if picked >= avail:
+                return False
+        return False
+
+    def still_needed(hw_multi=False):
+        if not connected() or time.monotonic() >= deadline:
+            return False
+        if not hw_multi:
+            return first_in_queue()
+        # In 2-slot HW mode, an unyielded stream stays alive unless a strictly higher-priority
+        # uncovered request arrives (e.g., an urgent seek preempting read-ahead).
+        with _part_queue_changed:
+            with _part_ready_changed:
+                live = list(_active_streams)
+            for q in _part_waiters:
+                if q == ticket:
+                    break
+                if q[0] < priority and not any(_stream_covers(s, q[2], q[3], q[4], q[0]) for s in live):
+                    return False
+        return True
+
+    def release_slot():
+        global _part_running
+        release_sem = False
+        with _part_queue_changed:
+            _part_running = max(0, _part_running - 1)
+            if _part_running == 0:
+                release_sem = True
+            _part_queue_changed.notify_all()
+        if release_sem:
+            Q_SEM.release()
 
     USER_TRANS[0] += 1
     try:
@@ -17635,43 +17776,75 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
             data = cached()
             if data:
                 return data
-            # Piggyback on an active stream encoding our exact target part instead of preempting it.
+            # Piggyback on any active stream encoding our exact target part instead of preempting it.
             with _part_ready_changed:
-                stream = _active_stream
-                if not cache_only and _stream_covers(stream, prefix, transport, index, priority):
-                    if priority < stream["priority"]:
-                        stream["priority"] = priority
+                covering = next(
+                    (s for s in _active_streams if _stream_covers(s, prefix, transport, index, priority)),
+                    None,
+                )
+                if not cache_only and covering is not None:
+                    if priority < covering["priority"]:
+                        covering["priority"] = priority
                     _part_ready_changed.wait(0.05)
                     continue
+            max_slots = _hw_preview_slots(mode)
+            need_sem = False
+            claimed_slot = False
+            resource_ok = True
             with _part_queue_changed:
-                if not _part_waiters or _part_waiters[0] != ticket:
+                if not ticket_eligible_locked(max_slots):
                     _part_queue_changed.wait(.05)
                     continue
-            if not preview_cores() or not preview_memory_available():
+                if not preview_cores() or not preview_memory_available():
+                    resource_ok = False
+                elif 0 < _part_running < max_slots:
+                    # Preview group already holds Q_SEM; atomically claim second HW VPU slot.
+                    _part_running += 1
+                    claimed_slot = True
+                else:
+                    need_sem = True
+            if not resource_ok:
                 time.sleep(.15)
                 continue
-            if not Q_SEM.acquire(timeout=.05):
-                continue
-            if not first_in_queue():
-                Q_SEM.release()
+            if need_sem:
+                if not Q_SEM.acquire(timeout=.05):
+                    continue
+                drop_sem = False
+                with _part_queue_changed:
+                    max_slots = _hw_preview_slots(mode)
+                    if _part_running > 0 or not ticket_eligible_locked(max_slots):
+                        drop_sem = True
+                    else:
+                        _part_running += 1
+                        claimed_slot = True
+                        if max_slots > 1:
+                            _part_queue_changed.notify_all()
+                if drop_sem:
+                    Q_SEM.release()
+                    continue
+            if not claimed_slot:
                 continue
             data = cached()
             if data:
-                Q_SEM.release()
+                release_slot()
                 return data
+            hw_mode = max_slots > 1
             total_parts = max(1, math.ceil((duration - .08) / PREVIEW_PART_SECONDS))
             batch_end = min(total_parts, index + _preview_batch_size(
-                quality, ahead or prime or cache_only, warm, prime, cache_only=cache_only))
+                quality, ahead or cache_only, warm, prime, cache_only=cache_only, hw=hw_mode))
             stream = {
                 "prefix": prefix, "transport": transport, "start": index, "end": batch_end,
                 "priority": priority, "done": False, "cancelled": False, "yielded": False,
+                "hw": hw_mode,
             }
-            with _part_ready_changed:
-                _active_stream = stream
+            with _part_queue_changed:
+                with _part_ready_changed:
+                    _active_streams.append(stream)
+                    _active_stream = _active_streams[0]
 
             def stream_still_needed():
                 if not stream["yielded"]:
-                    if not still_needed():
+                    if not still_needed(hw_multi=stream["hw"]):
                         stream["cancelled"] = True
                         return False
                     return True
@@ -17679,15 +17852,28 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                     stream["cancelled"] = True
                     return False
                 with _part_queue_changed:
-                    if not _part_waiters:
+                    with _part_ready_changed:
+                        live = list(_active_streams)
+                    # Check if a newer seek for this exact camera jumped outside our current batch.
+                    if stream["hw"] and stream["priority"] == 0 and (stream["end"] - stream["start"]) <= 3:
+                        for q in _part_waiters:
+                            if q[0] == 0 and q[2] == prefix and q[3] == transport and not (stream["start"] <= q[4] < stream["end"]):
+                                stream["cancelled"] = True
+                                return False
                         return True
-                    head = _part_waiters[0]
+                    head = next(
+                        (q for q in _part_waiters
+                         if not any(s is not stream and _stream_covers(s, q[2], q[3], q[4], q[0]) for s in live)),
+                        None,
+                    )
+                if head is None:
+                    return True
                 if head[2] == prefix and head[3] == transport and index < head[4] < stream["end"]:
                     return True
                 # Preempt an already-delivering stream only for first-frame seeks (priority == 0)
                 # or strictly higher-priority requests (e.g., low-water prime preempting ordinary read-ahead).
-                # Same-or-lower priority peers let the current 4-6s streaming batch complete so four cameras
-                # amortize FFmpeg startup cost and build real buffer ahead of the playhead.
+                # Same-or-lower priority peers let the current streaming batch complete so four cameras
+                # amortize startup cost and build real buffer ahead of the playhead.
                 if head[0] >= 1 and head[0] >= stream["priority"]:
                     return True
                 stream["cancelled"] = True
@@ -17696,13 +17882,14 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
             USER_TRANS[0] += 1
 
             def run_stream():
-                global _active_stream
+                global _active_stream, _part_running
                 try:
                     encode_fn = _encode_preview_parts
                     if encode_fn is _ORIGINAL_ENCODE_PREVIEW_PARTS:
                         encode_fn(fp, quality, prefix, index, duration, transport,
-                                  ahead or prime or cache_only, stream_still_needed, warm,
-                                  startup_boost=prime, cache_only=cache_only, codec=out_codec)
+                                  ahead or cache_only, stream_still_needed, warm,
+                                  startup_boost=prime, cache_only=cache_only, codec=out_codec,
+                                  hw_hint=stream["hw"])
                     else:
                         encode_fn(fp, quality, prefix, index, duration, transport,
                                   ahead or prime or cache_only, stream_still_needed, warm,
@@ -17710,17 +17897,35 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 except Exception:
                     pass
                 finally:
+                    release_sem = False
+                    with _part_queue_changed:
+                        with _part_ready_changed:
+                            stream["done"] = True
+                            if stream in _active_streams:
+                                _active_streams.remove(stream)
+                            _active_stream = _active_streams[0] if _active_streams else None
+                            _part_ready_changed.notify_all()
+                        _part_running = max(0, _part_running - 1)
+                        if _part_running == 0:
+                            release_sem = True
+                        USER_TRANS[0] = max(0, USER_TRANS[0] - 1)
+                        _part_queue_changed.notify_all()
+                    if release_sem:
+                        Q_SEM.release()
+
+            try:
+                threading.Thread(target=run_stream, daemon=True).start()
+            except Exception:
+                with _part_queue_changed:
                     with _part_ready_changed:
                         stream["done"] = True
-                        if _active_stream is stream:
-                            _active_stream = None
+                        if stream in _active_streams:
+                            _active_streams.remove(stream)
+                        _active_stream = _active_streams[0] if _active_streams else None
                         _part_ready_changed.notify_all()
-                    Q_SEM.release()
                     USER_TRANS[0] = max(0, USER_TRANS[0] - 1)
-                    with _part_queue_changed:
-                        _part_queue_changed.notify_all()
-
-            threading.Thread(target=run_stream, daemon=True).start()
+                release_slot()
+                raise
             while time.monotonic() < deadline and connected():
                 if not cache_only:
                     data = cached()
@@ -17739,7 +17944,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
             if data:
                 schedule_res_cleanup()
                 return data
-            if stream["done"] and not stream["cancelled"] and preview_cores() and still_needed():
+            if stream["done"] and not stream["cancelled"] and preview_cores() and still_needed(hw_multi=stream["hw"]):
                 raise ValueError("preview encoding failed")
     finally:
         USER_TRANS[0] = max(0, USER_TRANS[0] - 1)

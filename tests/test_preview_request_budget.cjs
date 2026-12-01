@@ -132,5 +132,14 @@ async function sourceRequest(mode) {
   seam.tick();await seam.flush();seam.tick();
   assert.match(seam.requests[1].url,/part=37&ahead=0/,
     'truncated part-end boundary must request next required part instead of looping on part 36');
-  console.log('PASS: request budgets, seek promotion and fair four-camera recovery');
+
+  // Regression: a sub-second gap between Range 0 ([1, 4.541667]) and Range 1 ([5, 6]) must advance
+  // straight to part 6 instead of re-fetching already-buffered part 5 in an infinite 70 req/s loop.
+  const gap=await player();
+  gap.ranges.length=0;gap.ranges.push([1,4.541667],[5,6]);
+  gap.video.currentTime=4.5;gap.video.dataset.seekTarget='4.5';
+  gap.tick();await gap.flush();gap.tick();
+  assert.match(gap.requests[1].url,/part=6&ahead=1/,
+    'sub-second gap before an already-buffered next part must advance to part 6 instead of looping on part 5');
+  console.log('PASS: request budgets, seek promotion, gap loop guard and fair four-camera recovery');
 })().catch(error=>{console.error(error);process.exitCode=1;});
