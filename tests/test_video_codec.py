@@ -704,24 +704,112 @@ class VideoCodecApiTest(unittest.TestCase):
                 self.assertIn("&part=10&ahead=0", m3u8)
                 self.assertIn("&g=7", m3u8)
 
-                # Once shared init.mp4 is cached, index.m3u8 switches to global immutable init URL
-                # (no file=/at=/g=) and /init.mp4 serves it in <1ms without requiring file=.
-                self.assertTrue(self.viewer._save_shared_init("360p", "h265", "sw", init_seg))
+                # Pitfall 1 regression: SW mode MUST NEVER save/use global immutable shared init.mp4
+                # (because SW switches presets under thermal throttling, changing SPS/PPS).
+                self.assertFalse(self.viewer._save_shared_init("360p", "h265", "sw", init_seg))
+                self.assertIsNone(self.viewer._get_shared_init("360p", "h265", "sw"))
                 conn.request("GET", "/api/playback-preview/index.m3u8?" + urllib.parse.urlencode({
                     "file": url, "q": "360p", "codec": "h265", "at": "20.5", "watch": "w1", "g": "8"
                 }))
                 r = conn.getresponse()
-                m3u8_shared = r.read().decode("utf-8")
+                m3u8_sw = r.read().decode("utf-8")
                 self.assertEqual(r.status, 200)
-                self.assertIn('#EXT-X-MAP:URI="init.mp4?q=360p&codec=h265&m=sw&v=5-', m3u8_shared)
-                self.assertNotIn("&at=10\"", m3u8_shared)
+                self.assertIn("m=sw", m3u8_sw)
+                self.assertIn("&at=10\"", m3u8_sw)
+                self.assertNotIn("v=5-", m3u8_sw)
+                # Explicit m=sw global init URL without file= must NOT hit shared immutable cache.
                 conn.request("GET", "/api/playback-preview/init.mp4?q=360p&codec=h265&m=sw&v=5-2")
                 r = conn.getresponse()
-                got_init = r.read()
-                self.assertEqual(r.status, 200)
-                self.assertEqual(got_init, init_seg)
-                self.assertEqual(r.getheader("X-TSF-Init"), "shared")
-                self.assertIn("immutable", r.getheader("Cache-Control") or "")
+                r.read()
+                self.assertEqual(r.status, 503)
+                self.assertNotEqual(r.getheader("X-TSF-Init"), "shared")
+
+                # HW mode DOES use global shared immutable init.mp4 once populated.
+                self.assertTrue(self.viewer._save_shared_init("360p", "h265", "hw", init_seg))
+                hw_probe = {"hw_available": True, "dec_264": True, "dec_265": True, "enc_264": True, "enc_265": True}
+                with patch.object(self.viewer, "video_codec_prefs", return_value=("hw", "h265")), \
+                     patch.object(vpu_codec, "probe_vpu_status", return_value=hw_probe):
+                    conn.request("GET", "/api/playback-preview/index.m3u8?" + urllib.parse.urlencode({
+                        "file": url, "q": "360p", "codec": "h265", "at": "20.5", "watch": "w1", "g": "9"
+                    }))
+                    r = conn.getresponse()
+                    m3u8_hw = r.read().decode("utf-8")
+                    self.assertEqual(r.status, 200)
+                    self.assertIn('#EXT-X-MAP:URI="init.mp4?q=360p&codec=h265&m=hw&v=5-', m3u8_hw)
+                    self.assertIn("m=hw", m3u8_hw)
+                    self.assertNotIn("&at=10\"", m3u8_hw)
+                    conn.request("GET", "/api/playback-preview/init.mp4?q=360p&codec=h265&m=hw&v=5-2")
+                    r = conn.getresponse()
+                    got_init = r.read()
+                    self.assertEqual(r.status, 200)
+                    self.assertEqual(got_init, init_seg)
+                    self.assertEqual(r.getheader("X-TSF-Init"), "shared")
+                    self.assertIn("immutable", r.getheader("Cache-Control") or "")
+
+                # Pitfall 2 regression (HTTP): stale m=hw request when HW is unavailable returns 409 + X-TSF-Fallback: sw
+                # instead of silently feeding SW .m4s segments into a client holding HW init.mp4.
+                conn.request("GET", "/api/playback-preview/part.m4s?" + urllib.parse.urlencode({
+                    "file": url, "q": "360p", "codec": "h265", "m": "hw", "part": "10", "watch": "w1", "g": "9"
+                }))
+                r = conn.getresponse()
+                r.read()
+                self.assertEqual(r.status, 409)
+                self.assertEqual(r.getheader("X-TSF-Fallback"), "sw")
+                self.assertIn("no-store", r.getheader("Cache-Control") or "")
+
+                # Pitfall 2 regression (runtime HW failure): when HW pipeline fails on an m=hw m4s segment,
+                # backend must NOT mix SW bytes into the HW prefix; it returns 409 + X-TSF-Fallback: sw,
+                # and subsequent index.m3u8 (even without m=, e.g. native Safari) automatically emits m=sw.
+                self.viewer._clear_hw_preview_failed()
+                with patch.object(self.viewer, "video_codec_prefs", return_value=("hw", "h265")), \
+                     patch.object(vpu_codec, "probe_vpu_status", return_value=hw_probe), \
+                     patch.object(self.viewer, "preview_cores", return_value=3), \
+                     patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
+                     patch.object(self.viewer, "preview_memory_available", return_value=True), \
+                     patch.object(vpu_codec, "build_preview_parts_cmd", return_value=(["sh", "-c", "false"], True)) as mock_build, \
+                     patch.object(self.viewer, "run_variant", return_value=False) as mock_run:
+                    conn.request("GET", "/api/playback-preview/part.m4s?" + urllib.parse.urlencode({
+                        "file": url, "q": "360p", "codec": "h265", "m": "hw", "part": "10", "watch": "w1", "g": "10"
+                    }))
+                    r = conn.getresponse()
+                    r.read()
+                    self.assertEqual(r.status, 409)
+                    self.assertEqual(r.getheader("X-TSF-Fallback"), "sw")
+                    # Must NOT have invoked a second SW fallback build_preview_parts_cmd or run_variant!
+                    self.assertEqual(mock_build.call_count, 1)
+                    self.assertEqual(mock_run.call_count, 1)
+                    # HW cache prefix must contain ZERO poisoned part files.
+                    hw_key = os.path.basename(self.viewer._variant_path(str(clip), "360p", codec="h265", mode="hw"))[:-4]
+                    self.assertFalse(os.path.exists(os.path.join(self.viewer.RES_DIR, f"sentry-5-{hw_key}-10.m4s")))
+                    # Subsequent index.m3u8 for this failed clip auto-switches to m=sw (per-file init.mp4).
+                    conn.request("GET", "/api/playback-preview/index.m3u8?" + urllib.parse.urlencode({
+                        "file": url, "q": "360p", "codec": "h265", "at": "20.5", "watch": "w1", "g": "11"
+                    }))
+                    r = conn.getresponse()
+                    m3u8_fb = r.read().decode("utf-8")
+                    self.assertEqual(r.status, 200)
+                    self.assertIn("m=sw", m3u8_fb)
+                    self.assertIn("&at=10\"", m3u8_fb)
+                    self.assertNotIn("v=5-", m3u8_fb)
+                self.viewer._clear_hw_preview_failed()
+
+                # Pitfall 2 regression (upfront used_hw=False): if build_preview_parts_cmd cannot use HW for
+                # a clip in strict m=hw m4s mode, it must NOT execute SW into HW prefix and must return 409.
+                with patch.object(self.viewer, "video_codec_prefs", return_value=("hw", "h265")), \
+                     patch.object(vpu_codec, "probe_vpu_status", return_value=hw_probe), \
+                     patch.object(self.viewer, "preview_cores", return_value=3), \
+                     patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
+                     patch.object(self.viewer, "preview_memory_available", return_value=True), \
+                     patch.object(vpu_codec, "build_preview_parts_cmd", return_value=(["ffmpeg", "-i", "x"], False)), \
+                     patch.object(self.viewer, "run_variant", side_effect=AssertionError("SW must not run into HW prefix")):
+                    conn.request("GET", "/api/playback-preview/part.m4s?" + urllib.parse.urlencode({
+                        "file": url, "q": "360p", "codec": "h265", "m": "hw", "part": "11", "watch": "w1", "g": "12"
+                    }))
+                    r = conn.getresponse()
+                    r.read()
+                    self.assertEqual(r.status, 409)
+                    self.assertEqual(r.getheader("X-TSF-Fallback"), "sw")
+                self.viewer._clear_hw_preview_failed()
         finally:
             conn.close()
 
@@ -749,7 +837,7 @@ class VideoCodecApiTest(unittest.TestCase):
         # 5. Concurrent 4-camera (init.mp4 + part.m4s = 8 simultaneous requests) slot coalescing:
         #    MUST launch exactly 4 streams (1 per camera, never 2 for one camera) so camera #4 never starves!
         self.viewer._SHARED_INIT_MEM.clear()
-        sh_p = self.viewer._shared_init_path("360p", "h265", "sw")
+        sh_p = self.viewer._shared_init_path("360p", "h265", "hw")
         if sh_p and os.path.isfile(sh_p):
             os.unlink(sh_p)
         from concurrent.futures import ThreadPoolExecutor

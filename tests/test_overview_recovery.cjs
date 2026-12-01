@@ -618,6 +618,31 @@ function makeVideoStub(cam, opts = {}) {
   assert.ok(opened[2][1].includes('g=9'), 'cold per-file init.mp4 gets live g');
   created[0].handlers.hlsFragBuffered();
   assert.equal(timelineUpdates, 1);
+  // Pitfall 2 regression: non-fatal HTTP 409 / X-TSF-Fallback: sw immediately destroys HW hls
+  // and reloads a fresh SW hls instance at the current position (without waiting for 6 retries).
+  video.currentTime = 24.25;
+  created[0].handlers.hlsError('hlsError', {
+    fatal: false,
+    type: 'networkError',
+    response: {code: 409},
+    networkDetails: {status: 409, getResponseHeader: h => (h === 'X-TSF-Fallback' ? 'sw' : null)},
+  });
+  assert.equal(created[0].destroyed, true, '409 fallback immediately destroys HW hls instance');
+  assert.equal(created.length, 2, '409 fallback creates a fresh SW hls instance');
+  assert.equal(video._hls, created[1]);
+  assert.equal(created[1].attached, video);
+  assert.equal(created[1].cfg.startPosition, 24.25);
+  assert.ok(created[1].loadedUrl.includes('m=sw'), 'fallback playlist requests m=sw');
+  assert.ok(created[1].loadedUrl.includes('at=24.25'), 'fallback playlist resumes at current position');
+  assert.equal(video.dataset.startBuffer, '1', 'fallback re-arms startBuffer for sync interlock');
+  // A second 409 on the SW instance must NOT loop infinitely.
+  created[1].handlers.hlsError('hlsError', {
+    fatal: false,
+    type: 'networkError',
+    response: {code: 409},
+    networkDetails: {status: 409, getResponseHeader: () => 'sw'},
+  });
+  assert.equal(created.length, 2, 'one-shot SW fallback never loops infinitely');
   ac.abort();
-  assert.equal(created[0].destroyed, true, 'abort signal destroys hls instance');
+  assert.equal(created[1].destroyed, true, 'abort signal destroys active SW fallback hls instance');
 }

@@ -119,6 +119,21 @@
 - **F50 真机 360P 复测实测**：
   - 预热首段后，连续 6 次未缓存四路跳转及全部跨分钟自动续播的 `init.mp4` **100% 命中浏览器本地缓存**（`X-TSF-Init: shared`、`immutable`、固定 `Date`、0 连接阻塞）；
   - 跨分钟自动续播四路 `part=0` 同步返回耗时降至 **`+0s / +1s / +1s / +1s`**，段尾未缓存跳转 **`+1s / +1s / +1s / +1s`**，中段未缓存四路跳转同步收敛至 **`+1s..+2s`**（四路单波齐出，消除原第 3/4 路滞后 +1s 现象），全程 `0` 中止、`0` 重缓、`0` 暂停、`0` 控制台报错。
+### 1.10 共享 `init.mp4` 边界加固：仅限硬解 + 单段硬解失败 `409` 无感切换 `m=sw`
+- **问题分析**：
+  1. 软解（`m=sw`）在机身升温 `cores <= 2` 时会动态切换编码预设（`superfast` ↔ `ultrafast`/`ultrafast_zl`），改变 `SPS/PPS` 参数头；此前把 `m=sw` 也纳入 1 年 `immutable` 全局共享 `init.mp4` 缓存，存在温控切档后浏览器持旧头解新分片触发 `MEDIA_ERROR`/花屏隐患；
+  2. 硬解流（`m=hw`）浏览器已缓存 VPU `init.mp4`（实测 `853 B`），若某段在 `_encode_preview_parts()` 中硬解不可用或运行时失败后直接静默回退 `sw_cmd`（SW `init.mp4` 实测 `3292 B`），不仅会导致浏览器拿 HW 头解 SW `.m4s` 直接解码失败，还会把 SW 字节写进 HW 缓存前缀污染后续请求。
+- **改动清单**（[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_video_codec.py](../../tests/test_video_codec.py)、[tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs)）：
+  - **仅 `eff_mode == "hw"` 启用全局共享 `immutable` `init.mp4`**：`_shared_init_key()` 拒绝一切非 `"hw"` 模式；`_save_shared_init()` / `preview_part()` / `_playback_preview()` 的 `/init.mp4` 与 `/index.m3u8` 统一限定仅 HW 使用共享头，SW 始终走片段专属 `init.mp4`（`Cache-Control: private, max-age=3600`，无 `immutable` / 无 `X-TSF-Init: shared`）；`res_cleanup()` 仅保留 `sentry-5-init-hw-*` 并自动清理历史 `sentry-5-init-sw-*`；
+  - **严禁 HW/SW 混流与跨前缀污染 + `409` 自动隔离切换 `m=sw`**：`index.m3u8`（补充 `Cache-Control: no-store`）统一向 `init.mp4` / `part.m4s` 透传 `m=<playlist_mode>`，`preview_part()` / `preview_init()` / `_encode_preview_parts()` 按显式 `mode` 严格隔离缓存前缀与槽位调度；在 `m=hw` + `m4s` 下若 `build_preview_parts_cmd()` 无法硬转或硬转未产出分片（且非取消/非热停），绝不向 HW 缓存写 SW 数据，而是记录 `_HW_FAILED_CLIPS`（120s TTL，切设置时自动清空）并抛出 `PreviewHwFallbackError`，HTTP 返回 `409 Conflict` + `X-TSF-Fallback: sw` + `Cache-Control: no-store`；
+  - **前端 `hls.js` 即时切 `m=sw`**：`previewStream()` 拆出 `attachHls(forcedMode, resumeAt)`，在 `Events.ERROR` 中首次收到 `409` 或 `X-TSF-Fallback: sw`（无需等待 6 次网络重试）即立刻销毁 HW `hls` 实例并在当前播放位置重建独立 `m=sw` 实例（重新挂载独立 `MediaSource` 与 SW `init.mp4`，单次防循环保护）；原生 Safari HLS 重载 `index.m3u8` 时亦命中 `_HW_FAILED_CLIPS` 自动下发 `m=sw` 清单。
+- **本地回归与 F50 真机 360P 验收**：
+  - 本地测试：`py_compile` + 4 块内嵌 JS `node --check` 通过；`test_video_codec` + 核心回放单测 **32/32 通过**、`test_install_f50` **28/28 通过**、全部 13 项前端 `.cjs` 单测 **13/13 通过**（含 SW 禁共享头、HW 失败 `409 + X-TSF-Fallback: sw` 且零缓存污染、`index.m3u8` 自动切 `m=sw`、前端即时销毁 HW 实例重建 `m=sw` 实例与防死循环回归用例）；
+  - F50 真机浏览器（`10.10.1.240`，独立临时标签页，全程 `360P`，验收后还原 HW + H.265 并关闭标签页）：
+    - **HW + H.265**：`index.m3u8` 返回 `200` / `Cache-Control: no-store`，`init.mp4?q=360p&codec=h265&m=hw&v=5-2` 命中 `200`（`853 B`，`X-TSF-Init: shared`，`public, max-age=31536000, immutable`），`part.m4s` 均带 `m=hw`，四路双次跳转顺滑、0 报错；
+    - **切换 CPU 软解 + H.265**：设置页切换零布局偏移，`init.mp4` 走片段专属 URL（`file=...&m=sw&at=...`，`3292 B`，`Cache-Control: private, max-age=3600`，无 `immutable`、无 `X-TSF-Init`），`part.m4s` 均带 `m=sw`，F50 `res-cache` 磁盘确认**零 `sentry-5-init-sw-*` 文件**；
+    - **切回 HW + H.265**：`settings.json` 恢复为 `{"video_decode_mode": "hw", "video_codec": "h265"}`，四路 `360P` 播放清晰流畅、控制台 0 报错。
+
 - **F50 真机部署与接口/浏览器验收（`10.10.1.240`）**：
   - **方案 A+B+C（35 秒）四路消闪、EDF 均衡爬坡与 35 秒预缓冲实测（严格锁定 `360p`，`BAD_QUALITY_REQUESTS=[]`）**：
     - 三组冷小数秒跳转（行车记录 `08:00:00–08:23:46` 四路全览 `clip7 +13.85s`、`clip14 +11.80s`、同段冷跳 `clip14 +36.80s`，每组揭幕后以 `25ms` 周期持续监测 6 秒）：揭幕耗时 **`2065–2605 ms`**，`CURTAIN=True`、`MAX_HOLDS=4`、`PARTIAL_LEAK=False`，**全部 `postRevealFlashCount=0`（0 次闪缓冲）、`postRevealMinReady=4`**，6 秒后四路均稳步爬升至 `3.12–4.17s` 领先；
