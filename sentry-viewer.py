@@ -240,6 +240,41 @@ OTA_SOURCES = [s.strip().rstrip("/") for s in os.environ.get("TSF_OTA_SOURCES", 
 OTA_BACKUP = os.environ.get("TSF_OTA_BACKUP", "/opt/tesla-sentry/sentry-viewer.bak.py")
 OTA_STATE = os.environ.get("TSF_OTA_STATE", "/opt/tesla-sentry/ota-state.json")
 OTA_SRC_PREF = os.path.join(os.path.dirname(OTA_STATE) or ".", "ota-src.json")  # 记住上次最快的源
+OTA_HISTORY_LIMIT = 8  # 更新页默认展示的近期版本条数上限
+# 远端 version.json 尚无 history 字段（或离线检查失败）时的兜底近期历史
+_LOCAL_OTA_HISTORY = (
+    {
+        "version": "26.1.1",
+        "date": "2026-12-01",
+        "notes": ["细节调整"],
+    },
+    {
+        "version": "26.1.0",
+        "date": "2026-12-01",
+        "notes": [
+            "F50 硬件加速视频编解码（默认硬解 H.265），回看、四路全览与导出更流畅、发热更低",
+            "全新可视化滑块分配存储空间，支持 0.1 GB 精细调节并取消外置卡多余预留限制",
+            "车机 U 盘调整容量自动识别车机写入状态，空闲时自动切换不影响录像",
+            "支持 F50 256G 存储版机身存储、双存储分工，以及无卡访问和网页管理 TF 卡",
+            "在线升级同步维护硬件加速组件，并提升播放与导出稳定性",
+        ],
+    },
+    {
+        "version": "26.0.55",
+        "date": "2026-11-30",
+        "notes": ["优化开机 USB 启动流程，插车机一次出盘，减少反复断连重连"],
+    },
+    {
+        "version": "26.0.54",
+        "date": "2026-11-30",
+        "notes": ["消除开机阶段虚拟 U 盘重复挂载与多次重枚举问题"],
+    },
+    {
+        "version": "26.0.53",
+        "date": "2026-11-30",
+        "notes": ["统一标准存储与挂载路径，首次部署及覆盖安装自动整理归位"],
+    },
+)
 _OTA_CACHE = {"t": 0.0, "data": None}
 
 
@@ -437,9 +472,87 @@ def ota_latest(force=False):
     return j
 
 
+def _normalize_ota_notes(raw):
+    if isinstance(raw, list):
+        return [str(x).strip() for x in raw if str(x or "").strip()]
+    if isinstance(raw, str) and raw.strip():
+        return [raw.strip()]
+    return []
+
+
+def _build_ota_history(manifest, current_ver=None, limit=OTA_HISTORY_LIMIT):
+    """构建最近多个版本的更新记录（新版本在前），便于跨版本升级时一次看清累计变化。
+    远端 version.json 提供 history 时以远端为准；旧清单或离线时使用内置近期历史兜底。"""
+    cur_t = _vtuple(current_ver or APP_VERSION)
+    latest = str((manifest or {}).get("version") or "").strip()
+    latest_date = str((manifest or {}).get("date") or "").strip()
+    latest_notes = _normalize_ota_notes((manifest or {}).get("notes"))
+
+    by_ver = {}
+    raw_hist = (manifest or {}).get("history")
+    has_remote_hist = False
+    if isinstance(raw_hist, list):
+        for item in raw_hist:
+            if not isinstance(item, dict):
+                continue
+            ver = str(item.get("version") or "").strip()
+            if not ver or ver in by_ver:
+                continue
+            has_remote_hist = True
+            by_ver[ver] = {
+                "version": ver,
+                "date": str(item.get("date") or "").strip(),
+                "notes": _normalize_ota_notes(item.get("notes")),
+            }
+
+    if latest:
+        if latest not in by_ver:
+            by_ver[latest] = {
+                "version": latest,
+                "date": latest_date,
+                "notes": latest_notes,
+            }
+        else:
+            if not by_ver[latest]["date"] and latest_date:
+                by_ver[latest]["date"] = latest_date
+            if not by_ver[latest]["notes"] and latest_notes:
+                by_ver[latest]["notes"] = latest_notes
+
+    if not has_remote_hist:
+        latest_t = _vtuple(latest) if latest else None
+        for item in _LOCAL_OTA_HISTORY:
+            ver = item["version"]
+            if ver in by_ver:
+                continue
+            if latest_t is not None and _vtuple(ver) > latest_t:
+                continue
+            if latest_t is None and _vtuple(ver) > cur_t:
+                continue
+            by_ver[ver] = {
+                "version": ver,
+                "date": item["date"],
+                "notes": list(item["notes"]),
+            }
+
+    ordered = sorted(by_ver.values(), key=lambda x: _vtuple(x["version"]), reverse=True)
+    newer_cnt = sum(1 for x in ordered if _vtuple(x["version"]) > cur_t)
+    cap = min(max(limit, newer_cnt + 1), 12)
+    out = []
+    for item in ordered[:cap]:
+        vt = _vtuple(item["version"])
+        out.append({
+            "version": item["version"],
+            "date": item["date"],
+            "notes": item["notes"],
+            "is_new": vt > cur_t,
+            "is_current": vt == cur_t,
+        })
+    return out
+
+
 def ota_check(force=False):
     cur = APP_VERSION
-    out = {"ok": True, "current": cur, "latest": "", "date": "", "notes": [],
+    out = {"ok": True, "current": cur, "latest": "", "date": "", "notes": [], "history": [],
            "has_update": False, "source": "", "error": "",
            "rollback_ready": os.path.isfile(OTA_BACKUP),
            "auto": load_settings().get("auto_update", True),
@@ -448,9 +561,12 @@ def ota_check(force=False):
         j = ota_latest(force)
     except Exception as ex:
         out["error"] = str(ex)
+        out["history"] = _build_ota_history({}, cur)
         return out
     latest = str(j.get("version"))
-    out.update({"latest": latest, "date": j.get("date") or "", "notes": j.get("notes") or [],
+    notes = _normalize_ota_notes(j.get("notes"))
+    out.update({"latest": latest, "date": j.get("date") or "", "notes": notes,
+                "history": _build_ota_history(j, cur),
                 "has_update": _vtuple(latest) > _vtuple(cur),
                 "source": urllib.parse.urlsplit(j["_base"]).netloc})
     return out
@@ -1189,6 +1305,100 @@ BRAND_LOGO_B64 = (
     "RvfBM4FU9PcHaCw1EkKIJPEgjUI8A9SB/6VRjT8K/Dq69/0GKLJz7n5XYt8c1pdIzRL/H4+WmqFsTBLXAAAAAElFTkSuQmCC"
 )
 
+# 180x180 不透明纯白底 RGB PNG (iOS 主屏幕 Apple Touch Icon，避免透明四角被系统填黑)
+APPLE_TOUCH_ICON_B64 = (
+    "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"
+    "AAAASUVORK5CYII="
+)
+
 
 def load_settings():
     d = {
@@ -1296,6 +1506,164 @@ def brand_logo_bytes():
         return b"", "image/png"
 
 
+_APPLE_ICON_RE = re.compile(r"^/apple-touch-icon(?:-\d+x\d+)?(?:-precomposed)?\.png$")
+_APPLE_ICON_CACHE = {}  # (path, mtime_ns, size) -> (bytes, content_type)
+
+
+def _is_apple_touch_icon_path(path):
+    return bool(_APPLE_ICON_RE.match(path or ""))
+
+
+def _png_chunk(typ, payload):
+    return struct.pack(">I", len(payload)) + typ + payload + struct.pack(">I", zlib.crc32(typ + payload) & 0xFFFFFFFF)
+
+
+def _flatten_rgba_png_on_white(data):
+    """将非隔行 8-bit RGBA PNG 合成到纯白不透明底 (RGB color_type=2)，避免 iOS 主屏幕把透明四角涂黑。
+    其他格式或超大图像直接原样返回，绝不抛错。"""
+    try:
+        if not data or len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n":
+            return data
+        pos = 8
+        w = h = bit_depth = color_type = comp = filt = interlace = None
+        idat_parts = []
+        while pos + 8 <= len(data):
+            ln, typ = struct.unpack(">I4s", data[pos:pos + 8])
+            pos += 8
+            if pos + ln + 4 > len(data):
+                return data
+            payload = data[pos:pos + ln]
+            pos += ln + 4
+            if typ == b"IHDR" and ln == 13:
+                w, h, bit_depth, color_type, comp, filt, interlace = struct.unpack(">IIBBBBB", payload)
+            elif typ == b"IDAT":
+                idat_parts.append(payload)
+            elif typ == b"IEND":
+                break
+        if w is None or bit_depth != 8 or color_type != 6 or comp != 0 or filt != 0 or interlace != 0:
+            return data
+        if w <= 0 or h <= 0 or w * h > 1024 * 1024:
+            return data
+        raw = zlib.decompress(b"".join(idat_parts))
+        stride = w * 4
+        if len(raw) < h * (stride + 1):
+            return data
+        prev = bytearray(stride)
+        out = bytearray()
+        idx = 0
+        for _ in range(h):
+            ftype = raw[idx]
+            idx += 1
+            line = raw[idx:idx + stride]
+            idx += stride
+            row = bytearray(stride)
+            if ftype == 0:
+                row[:] = line
+            elif ftype == 1:
+                for i in range(stride):
+                    a = row[i - 4] if i >= 4 else 0
+                    row[i] = (line[i] + a) & 0xFF
+            elif ftype == 2:
+                for i in range(stride):
+                    row[i] = (line[i] + prev[i]) & 0xFF
+            elif ftype == 3:
+                for i in range(stride):
+                    a = row[i - 4] if i >= 4 else 0
+                    row[i] = (line[i] + ((a + prev[i]) >> 1)) & 0xFF
+            elif ftype == 4:
+                for i in range(stride):
+                    a = row[i - 4] if i >= 4 else 0
+                    b = prev[i]
+                    c = prev[i - 4] if i >= 4 else 0
+                    p = a + b - c
+                    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                    pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                    row[i] = (line[i] + pr) & 0xFF
+            else:
+                return data
+            prev = row
+            out.append(0)
+            for i in range(0, stride, 4):
+                a = row[i + 3]
+                if a == 255:
+                    out.extend(row[i:i + 3])
+                elif a == 0:
+                    out.extend((255, 255, 255))
+                else:
+                    inv = 255 - a
+                    out.append((row[i] * a + 255 * inv + 127) // 255)
+                    out.append((row[i + 1] * a + 255 * inv + 127) // 255)
+                    out.append((row[i + 2] * a + 255 * inv + 127) // 255)
+        ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+        return (b"\x89PNG\r\n\x1a\n"
+                + _png_chunk(b"IHDR", ihdr)
+                + _png_chunk(b"IDAT", zlib.compress(bytes(out), 6))
+                + _png_chunk(b"IEND", b""))
+    except Exception:
+        return data
+
+
+def apple_touch_icon_bytes():
+    """iOS Safari 主屏幕/分享图标：默认返回内置 180x180 纯白不透明底 PNG；
+    若有自定义品牌 Logo，透明 PNG 会自动铺纯白底后缓存返回。"""
+    lg = load_settings().get("brand_logo") or ""
+    if lg:
+        fp = os.path.join(BRAND_DIR, lg)
+        try:
+            st = os.stat(fp)
+            if stat.S_ISREG(st.st_mode):
+                key = (fp, st.st_mtime_ns, st.st_size)
+                cached = _APPLE_ICON_CACHE.get(key)
+                if cached is not None:
+                    return cached
+                with open(fp, "rb") as f:
+                    raw = f.read()
+                low = lg.lower()
+                ct = "image/png" if low.endswith(".png") else ("image/webp" if low.endswith(".webp") else "image/jpeg")
+                if ct == "image/png":
+                    raw = _flatten_rgba_png_on_white(raw)
+                _APPLE_ICON_CACHE.clear()
+                _APPLE_ICON_CACHE[key] = (raw, ct)
+                return raw, ct
+        except OSError:
+            pass
+    try:
+        return base64.b64decode(APPLE_TOUCH_ICON_B64), "image/png"
+    except (ValueError, TypeError):
+        return brand_logo_bytes()
+
+
+def _png_size_str(data, fallback="180x180"):
+    if data and len(data) >= 24 and data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+        w, h = struct.unpack(">II", data[16:24])
+        if w > 0 and h > 0:
+            return "%dx%d" % (w, h)
+    return fallback
+
+
+def web_manifest_bytes():
+    """Web App Manifest，兼容 iOS / Android 主屏幕快捷方式与系统分享卡片。"""
+    name = brand_name() or BRAND_NAME_DEFAULT
+    ver = brand_logo_ver()
+    q = ("?v=%d" % ver) if ver else ""
+    touch_data, touch_ct = apple_touch_icon_bytes()
+    logo_data, logo_ct = brand_logo_bytes()
+    doc = {
+        "name": name,
+        "short_name": name,
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#151d25",
+        "theme_color": "#151d25",
+        "icons": [
+            {"src": "/apple-touch-icon.png" + q, "sizes": _png_size_str(touch_data, "180x180"), "type": touch_ct, "purpose": "any"},
+            {"src": "/api/brand/logo.png" + q, "sizes": _png_size_str(logo_data, "512x512"), "type": logo_ct, "purpose": "any"},
+        ],
+    }
+    return json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
 def brand_name():
     """自定义标题名; 空串表示用默认名 (前端按语言取默认值)"""
     return load_settings().get("brand_name") or ""
@@ -1313,6 +1681,7 @@ def brand_logo_ver():
 
 
 def brand_clear_files():
+    _APPLE_ICON_CACHE.clear()
     try:
         for f in os.listdir(BRAND_DIR):
             try:
@@ -1489,8 +1858,11 @@ html.overlay-open { overflow-y:auto; scrollbar-gutter:stable; overscroll-behavio
 HTML = r"""<!DOCTYPE html>
 <html lang="zh"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" href="/favicon.ico">
-<title>SentryPod</title>
+<link rel="icon" href="/favicon.ico__ICON_Q__">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png__ICON_Q__">
+<meta name="apple-mobile-web-app-title" content="__L_BRAND__">
+<link rel="manifest" href="/manifest.json__ICON_Q__">
+<title>__L_BRAND__</title>
 """ + THEME_HEAD + r"""
 <script>
 const LANGS = __LANGS__;
@@ -1913,7 +2285,29 @@ select.ninput { cursor:pointer; }
 .updk { color:var(--muted); min-width:64px; flex:0 0 auto; }
 .updtag { font-size:11px; padding:1px 8px; border-radius:9px; background:var(--amberbg); color:var(--amber); border:1px solid var(--amberline); white-space:nowrap; }
 .updtag.new { background:rgba(232,68,63,.14); color:var(--accent-text); border-color:rgba(232,68,63,.32); }
-.updnotes { display:none; background:var(--panel2); border-radius:10px; padding:9px 12px; font-size:12.5px; line-height:1.85; color:var(--muted); margin:6px 0 2px; }
+.updnotes { display:flex; flex-direction:column; height:260px; overflow:hidden; background:var(--panel); border:1px solid var(--line); border-radius:12px; margin:2px 0 12px; }
+.updhist-hd { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:9px 14px; border-bottom:1px solid var(--line); background:var(--panel2); flex:0 0 auto; }
+.updhist-title { font-size:12.5px; font-weight:600; color:var(--text); }
+.updhist-meta { font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.updhist-meta.hasnew { color:var(--accent-text); font-weight:600; }
+.updhist-list { flex:1; min-height:0; overflow-y:auto; padding:6px 14px 10px; }
+.updhist-item { padding:9px 0 10px; border-bottom:1px solid var(--line2); }
+.updhist-item:last-child { border-bottom:none; padding-bottom:2px; }
+.updhist-item.is-new { padding-left:10px; margin-left:-2px; border-left:2px solid var(--accent); }
+.updhist-item.is-past { opacity:.76; }
+.updhist-row { display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin-bottom:4px; }
+.updhist-ver { font-size:13px; font-weight:600; color:var(--text); font-variant-numeric:tabular-nums; }
+.updhist-badge { font-size:10.5px; line-height:1.5; padding:0 7px; border-radius:999px; border:1px solid var(--line2); color:var(--muted); background:var(--panel2); white-space:nowrap; }
+.updhist-badge.new { background:var(--selected); color:var(--accent-text); border-color:var(--accent); font-weight:600; }
+.updhist-badge.cur { background:var(--amberbg); color:var(--amber); border-color:var(--amberline); font-weight:600; }
+.updhist-date { margin-left:auto; font-size:11.5px; color:var(--muted2); font-variant-numeric:tabular-nums; }
+.updhist-ul { margin:0; padding:0; list-style:none; font-size:12.5px; line-height:1.7; color:var(--muted); }
+.updhist-ul li { position:relative; padding-left:12px; overflow-wrap:anywhere; }
+.updhist-ul li::before { content:'·'; position:absolute; left:1px; color:var(--muted2); font-weight:700; }
+.updhist-empty { height:100%; display:flex; align-items:center; justify-content:center; font-size:12.5px; color:var(--muted2); }
+.updautohint { min-height:40px; }
+.updmsg { height:20px; line-height:20px; margin:0 0 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#upd-rb[hidden] { display:none; }
 /* 自动更新开关: 一行 + 右侧勾选框, 默认勾上 */
 .updauto { display:flex; align-items:center; gap:8px; margin:10px 0 2px; padding-top:10px;
   border-top:1px solid var(--line); font-size:13px; color:var(--text); cursor:pointer; }
@@ -4001,18 +4395,26 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
   <div id="tab-update" style="display:none">
     <div class="updrow"><span class="updk">当前版本</span><b id="upd-cur">—</b></div>
     <div class="updrow"><span class="updk">最新版本</span><b id="upd-new">—</b><span class="updtag" id="upd-tag">未检查</span></div>
-    <div class="updnotes" id="upd-notes"></div>
     <label class="updauto" title="检测到新版本时, 在没人看视频的空闲时刻自动升级 (只重启本服务, 约 5 秒)">
       <span>自动更新</span>
       <input type="checkbox" id="upd-auto" checked onchange="setAutoUpdate(this.checked)">
     </label>
-    <div class="hint" id="upd-autohint">—</div>
+    <div class="hint updautohint" id="upd-autohint">—</div>
     <div class="updbtns">
       <button class="mini" id="upd-check" onclick="otaCheck(true)">检查更新</button>
       <button class="mini primary" id="upd-go" onclick="otaApply()" disabled>立即升级</button>
+      <button class="mini" id="upd-rb" onclick="otaRollback()" hidden>↩ 回滚到上一版本</button>
     </div>
-    <div class="hint" id="upd-msg"></div>
-    <div class="updbtns"><button class="mini" id="upd-rb" onclick="otaRollback()" style="display:none">↩ 回滚到上一版本</button></div>
+    <div class="hint updmsg" id="upd-msg"></div>
+    <div class="updnotes" id="upd-notes" aria-live="polite">
+      <div class="updhist-hd">
+        <span class="updhist-title">最近更新记录</span>
+        <span class="updhist-meta" id="upd-hist-meta"></span>
+      </div>
+      <div class="updhist-list" id="upd-hist-list">
+        <div class="updhist-empty">正在读取最近更新记录…</div>
+      </div>
+    </div>
     <div class="hint">升级会从 GitHub 及多个镜像并发竞速拉取最新程序, 覆盖本机文件并自动重启服务 (约5秒); 配置、录像、登录信息不受影响。</div>
   </div>
   <div id="tab-lang" style="display:none">
@@ -10505,10 +10907,72 @@ async function adbToggle(on) {
 /* ---------- 系统更新 (OTA) ---------- */
 let otaInfo = null;
 function esc(s) { return String(s == null ? '' : s).replace(/[<>&]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[c])); }
+function cmpVer(a, b) {
+  const pa = String(a || '').split('.').map(x => parseInt(x, 10) || 0);
+  const pb = String(b || '').split('.').map(x => parseInt(x, 10) || 0);
+  const n = Math.max(pa.length, pb.length);
+  for (let i = 0; i < n; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+function renderOtaHistory(j) {
+  const listEl = document.getElementById('upd-hist-list');
+  const metaEl = document.getElementById('upd-hist-meta');
+  if (!listEl || !metaEl) return;
+  let items = Array.isArray(j && j.history) ? j.history.filter(x => x && x.version) : [];
+  if (!items.length && j && j.latest && Array.isArray(j.notes) && j.notes.length) {
+    items = [{
+      version: j.latest,
+      date: j.date || '',
+      notes: j.notes,
+      is_new: !!j.has_update,
+      is_current: !j.has_update && cmpVer(j.latest, j.current) === 0
+    }];
+  }
+  if (!items.length) {
+    metaEl.className = 'updhist-meta';
+    metaEl.textContent = '';
+    listEl.innerHTML = '<div class="updhist-empty">' + esc(j && j.error ? t('暂无更新记录（检查失败，可稍后重试）') : t('暂无更新记录')) + '</div>';
+    return;
+  }
+  const cur = j && j.current ? String(j.current) : '';
+  const newCount = items.filter(it => (typeof it.is_new === 'boolean') ? it.is_new : (cur ? cmpVer(it.version, cur) > 0 : false)).length;
+  metaEl.className = 'updhist-meta' + (newCount > 0 ? ' hasnew' : '');
+  if (j && j.error) {
+    metaEl.textContent = t('本地记录 · 近 ') + items.length + t(' 个版本');
+  } else if (newCount > 1) {
+    metaEl.textContent = t('含 ') + newCount + t(' 个待更新版本');
+  } else if (newCount === 1) {
+    metaEl.textContent = t('1 个新版本待更新');
+  } else {
+    metaEl.textContent = t('近 ') + items.length + t(' 个版本');
+  }
+  listEl.innerHTML = items.map((it, idx) => {
+    const isNew = (typeof it.is_new === 'boolean') ? it.is_new : (cur ? cmpVer(it.version, cur) > 0 : false);
+    const isCur = (typeof it.is_current === 'boolean') ? it.is_current : (cur ? cmpVer(it.version, cur) === 0 : false);
+    const isPast = !isNew && !isCur && !!cur && cmpVer(it.version, cur) < 0;
+    let badge = '';
+    if (isNew) {
+      badge = '<span class="updhist-badge new">' + esc(idx === 0 ? t('最新') : t('待更新')) + '</span>';
+    } else if (isCur) {
+      badge = '<span class="updhist-badge cur">' + esc(t('当前版本')) + '</span>';
+    }
+    const notes = Array.isArray(it.notes) ? it.notes.filter(x => String(x || '').trim()) : [];
+    const ul = notes.length
+      ? '<ul class="updhist-ul">' + notes.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>'
+      : '<ul class="updhist-ul"><li>' + esc(t('细节调整')) + '</li></ul>';
+    const cls = 'updhist-item' + (isNew ? ' is-new' : (isPast ? ' is-past' : ''));
+    return '<div class="' + cls + '">' +
+      '<div class="updhist-row"><span class="updhist-ver">v' + esc(it.version) + '</span>' + badge +
+      (it.date ? '<span class="updhist-date">' + esc(it.date) + '</span>' : '') + '</div>' +
+      ul + '</div>';
+  }).join('');
+}
 async function otaCheck(force) {
   const tag = document.getElementById('upd-tag'), msg = document.getElementById('upd-msg');
   tag.className = 'updtag'; tag.textContent = t('检查中…');
-  msg.textContent = t('正在连接 GitHub…');
+  msg.textContent = t('正在连接 GitHub…'); msg.title = msg.textContent;
   try {
     const j = await (await fetch('/api/ota/check' + (force ? '?force=1' : ''), { cache: 'no-store' })).json();
     otaInfo = j;
@@ -10516,21 +10980,19 @@ async function otaCheck(force) {
     document.getElementById('upd-new').textContent = j.latest ? 'v' + j.latest : '—';
     tag.className = 'updtag' + (j.has_update ? ' new' : '');
     tag.textContent = j.error ? t('检查失败') : (j.has_update ? t('有新版本') : t('已是最新'));
-    const n = document.getElementById('upd-notes');
-    if (j.notes && j.notes.length) {
-      n.innerHTML = j.notes.map(x => '· ' + esc(x)).join('<br>');
-      n.style.display = 'block';
-    } else { n.style.display = 'none'; n.innerHTML = ''; }
+    renderOtaHistory(j);
     document.getElementById('upd-go').disabled = !j.has_update;
-    document.getElementById('upd-rb').style.display = j.rollback_ready ? '' : 'none';
+    document.getElementById('upd-rb').hidden = !j.rollback_ready;
     renderAutoUpdate(j);
     msg.textContent = j.error
       ? t('连不上 GitHub') + ': ' + j.error + ' ' + t('(可稍后重试)')
       : (t('来源') + ': ' + (j.source || '-') + (j.date ? ' · ' + j.date : '') + (j.has_update ? '' : ' · ' + t('已是最新')));
+    msg.title = msg.textContent;
     document.getElementById('gear').classList.toggle('hasupd', !!j.has_update);
   } catch (e) {
     tag.className = 'updtag'; tag.textContent = t('检查失败');
-    msg.textContent = t('检查失败') + ': ' + e;
+    msg.textContent = t('检查失败') + ': ' + e; msg.title = msg.textContent;
+    if (!otaInfo) renderOtaHistory({ error: String(e), history: [] });
   }
 }
 /* 自动更新开关: 勾选即写入 settings.json (默认开启) */
@@ -10595,26 +11057,26 @@ async function otaApply() {
   if (!await uiConfirm({ title: t('升级系统'), message: '升级到 v' + otaInfo.latest + ' ?\n程序文件会被覆盖，服务自动重启约 5 秒，期间页面会短暂打不开。', okText: t('立即升级') })) return;
   const btn = document.getElementById('upd-go'), msg = document.getElementById('upd-msg');
   btn.disabled = true;
-  msg.textContent = t('正在下载并校验新版本…');
+  msg.textContent = t('正在下载并校验新版本…'); msg.title = msg.textContent;
   try {
     const j = await (await fetch('/api/ota/apply', { method: 'POST' })).json();
-    msg.textContent = j.msg;
+    msg.textContent = j.msg; msg.title = msg.textContent;
     if (!j.ok) { btn.disabled = false; return; }
     otaWaitBack();
   } catch (e) {
-    msg.textContent = t('升级失败') + ': ' + e;
+    msg.textContent = t('升级失败') + ': ' + e; msg.title = msg.textContent;
     btn.disabled = false;
   }
 }
 async function otaRollback() {
   if (!await uiConfirm({ title: t('回滚版本'), message: '回滚到升级前的版本？\n适合新版本出现问题时使用，服务会自动重启。', okText: t('确认回滚'), danger: true })) return;
   const msg = document.getElementById('upd-msg');
-  msg.textContent = '正在回滚…';
+  msg.textContent = '正在回滚…'; msg.title = msg.textContent;
   try {
     const j = await (await fetch('/api/ota/rollback', { method: 'POST' })).json();
-    msg.textContent = j.msg;
+    msg.textContent = j.msg; msg.title = msg.textContent;
     if (j.ok) otaWaitBack();
-  } catch (e) { msg.textContent = '回滚失败: ' + e; }
+  } catch (e) { msg.textContent = '回滚失败: ' + e; msg.title = msg.textContent; }
 }
 /* 打开首页后静默检查一次 (结果缓存 10 分钟), 有新版本时齿轮上亮红点 */
 setTimeout(() => {
@@ -18513,7 +18975,10 @@ def fail_check(ip, inc):
 
 LOGIN_HTML = """<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<link rel="icon" href="/favicon.ico">
+<link rel="icon" href="/favicon.ico__ICON_Q__">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png__ICON_Q__">
+<meta name="apple-mobile-web-app-title" content="__L_BRAND__">
+<link rel="manifest" href="/manifest.json__ICON_Q__">
 <title>__L_LOGIN__ · __L_BRAND__</title>
 """ + THEME_HEAD + """
 <style>
@@ -18556,10 +19021,13 @@ def text_representations(body):
     return {coding: (data, '"' + hashlib.sha256(data).hexdigest() + '"') for coding, data in variants.items()}
 
 
-@lru_cache(maxsize=4)
-def homepage_representations(style):
+@lru_cache(maxsize=8)
+def homepage_representations(style, bname=BRAND_NAME_DEFAULT, bver=0):
+    esc_brand = (bname or BRAND_NAME_DEFAULT).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+    icon_q = ("?v=%d" % bver) if bver else ""
     html = (HTML.replace("__DEVICE_STYLE__", style).replace("__CAT_NAMES__", json.dumps(CAT_NAMES, ensure_ascii=False))
-            .replace("__LANGS__", LANG_JS).replace("__APP_VER__", VIEWER_BUILD))
+            .replace("__LANGS__", LANG_JS).replace("__APP_VER__", VIEWER_BUILD)
+            .replace("__L_BRAND__", esc_brand).replace("__ICON_Q__", icon_q))
     return text_representations(html.encode("utf-8"))
 
 
@@ -18741,12 +19209,15 @@ class Handler(BaseHTTPRequestHandler):
         lang = lang_from_accept(self.headers.get("Accept-Language") or "", "zh")
         days = str(max(1, AUTH_TTL // 86400))
         foot = tr("仅限本人访问", lang) + " · " + tr("登录状态保留", lang) + " " + days + " " + tr("天", lang)
+        bver = brand_logo_ver()
+        icon_q = ("?v=%d" % bver) if bver else ""
         html = (LOGIN_HTML.replace("__DEVICE_STYLE__", load_settings()["ui_style"])
                 .replace("__USER__", AUTH_USER)
                 .replace("__NEXT__", nxt.replace('"', "&quot;"))
                 .replace("__MSG__", tr(msg, lang))
+                .replace("__ICON_Q__", icon_q)
                 .replace("__L_BRAND__", (brand_name() or BRAND_NAME_DEFAULT)
-                 .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+                 .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
                 .replace("__L_USER__", tr("用户名", lang))
                 .replace("__L_PASS__", tr("密码", lang))
                 .replace("__L_LOGIN__", tr("登录", lang))
@@ -18790,7 +19261,9 @@ class Handler(BaseHTTPRequestHandler):
         if not AUTH_ON:
             return True
         p = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
-        if p in ("/login", "/logout", "/api/brand/logo", "/api/brand/logo.png", "/api/brand/logo.jpg", "/api/brand/logo.webp", "/favicon.ico"):
+        if (p in ("/login", "/logout", "/api/brand/logo", "/api/brand/logo.png", "/api/brand/logo.jpg",
+                  "/api/brand/logo.webp", "/favicon.ico", "/manifest.json")
+                or _is_apple_touch_icon_path(p)):
             return True
         if self._authed():
             return True
@@ -18805,7 +19278,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _viewer_text(self, path):
         if path in ("/", "/index.html"):
-            variants = homepage_representations(load_settings()["ui_style"])
+            variants = homepage_representations(load_settings()["ui_style"], brand_name() or BRAND_NAME_DEFAULT, brand_logo_ver())
             ctype = "text/html; charset=utf-8"
             policy = "private, no-cache"
         elif path.startswith("/i18n/"):
@@ -19143,6 +19616,17 @@ class Handler(BaseHTTPRequestHandler):
             hdr_only(200, [("Content-Type", ct), ("Content-Length", str(len(data))),
                            ("Cache-Control", "public, max-age=86400")])
             return
+        if _is_apple_touch_icon_path(path):
+            data, ct = apple_touch_icon_bytes()
+            hdr_only(200, [("Content-Type", ct), ("Content-Length", str(len(data))),
+                           ("Cache-Control", "public, max-age=86400")])
+            return
+        if path == "/manifest.json":
+            data = web_manifest_bytes()
+            hdr_only(200, [("Content-Type", "application/manifest+json; charset=utf-8"),
+                           ("Content-Length", str(len(data))),
+                           ("Cache-Control", "public, max-age=3600")])
+            return
         if not self._gate():
             return
         if self._viewer_text(path):
@@ -19473,6 +19957,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             # 图标不大 (默认 10KB), 允许缓存省流量; 换图后前端会带 ?v= 破缓存
             self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            self.wfile.write(data)
+        elif _is_apple_touch_icon_path(path):
+            data, ct = apple_touch_icon_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ct)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            self.wfile.write(data)
+        elif path == "/manifest.json":
+            data = web_manifest_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "public, max-age=3600")
             self.end_headers()
             self.wfile.write(data)
         elif path == "/api/skins":

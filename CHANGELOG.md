@@ -8,8 +8,14 @@
 
 ## [未发布]
 
+### 新增
+- **更新页展示最近多次版本记录**：在网页「设置 → 更新」可一次查看最近多个版本的更新内容，并自动高亮尚未升级的跨版本改动，跳过多个版本也能一眼看清累计变化。
+
+### 修复
+- **修复 iOS Safari 添加到主屏幕及分享卡片图标异常**：补齐 Apple Touch Icon（纯白不透明底，避免圆角黑边）与 Web App Manifest 免登录支持，添加到桌面后正常显示 SentryPod 图标。
+
 ### 优化
-- **统一对外命名与打包产物为 SentryPod**：将一键安装包（`sentrypod-<版本>.run`）、OpenWrt 软件包（`sentrypod`）、离线打包目录、自动构建产物、安装文档以及登录页与安装向导提示文案统一为 `SentryPod`（老版本升级与设备内部路径完全兼容）。
+- **细节调整**：优化安装包、文档与页面展示细节。
 
 > 工程改动与真机验收：[VERIFY-unreleased.md](docs/verification/VERIFY-unreleased.md)
 

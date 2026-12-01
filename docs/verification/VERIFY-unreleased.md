@@ -1,35 +1,41 @@
 # 版本验收记录：未发布
 
 - **日期**：2026-12-01
-- **变更主题**：A 类 6 处对外命名与打包产物统一为 `sentrypod` / `SentryPod`
-- **交付模式**：日常内部迭代（部署至 F50 真机并完成浏览器验收，仅本地 `git commit`，未占正式版本号、未推送 GitHub、未构建 `dist/*.run`）
+- **变更主题**：对外命名统一、设置 → 更新页近期多版本更新记录展示、iOS Safari 主屏幕图标与 Web App Manifest 修复
+- **交付模式**：日常内部迭代（部署至 F50 真机并完成浏览器与免登录接口验收，仅本地 `git commit`，未占正式版本号、未推送 GitHub、未构建 `dist/*.run`）
 
 ## 1. 改动清单
 
-1. **`.run` 一键安装包**：
-   - [scripts/build-run-installer.py](../../scripts/build-run-installer.py)：默认输出文件名由 `dist/tesla-sentry-f50-{version}.run` 统一为 `dist/sentrypod-{version}.run`，同步更新脚本头部用法注释。
-2. **OpenWrt `.apk` 软件包**：
-   - [scripts/build-openwrt-apk.py](../../scripts/build-openwrt-apk.py)：包名统一为 `name:sentrypod`，增加 `replaces:tesla-sentry-f50` 以兼容旧包平滑升级；安装脚本日志前缀 `[tesla-sentry-f50]` 改为 `[sentrypod]`；默认输出文件名改为 `dist/sentrypod-{version}-r{release}.apk`。
-3. **离线安装包顶层目录**：
-   - [scripts/build-offline-package.py](../../scripts/build-offline-package.py)：tar 归档顶层目录由 `f50-device-source/` 统一为 `sentrypod/`。
-4. **GitHub Actions 自动打包**：
-   - [.github/workflows/release-packages.yml](../../.github/workflows/release-packages.yml)：Release 附带文件匹配改为 `dist/sentrypod-*.run`，Artifacts 名称改为 `sentrypod-run-installer` 与 `sentrypod-openwrt-apk`。
-5. **文档与规则**：
-   - [README.md](../../README.md)、[docs/INSTALL-F50.md](../../docs/INSTALL-F50.md)、[AGENTS.md](../../AGENTS.md)（及本机外层 `D:/AI/F50/AGENTS.md`）：安装包、离线包解压目录及卸载示例统一为 `sentrypod`（保留 `README.md` 底部 MIT 上游致谢）。
-6. **登录页副标题与安装向导文案**：
-   - [sentry-viewer.py](../../sentry-viewer.py)：登录页副标题由 `Tesla Sentry Drive` 改为 `SentryPod · Tesla Dashcam Hub`。
-   - [scripts/setup-wizard.py](../../scripts/setup-wizard.py)：HTTP `User-Agent` 改为 `sentrypod-wizard/1.0`，既有安装提示改为 `检测到已有 SentryPod 数据`。
-7. **测试与兼容边界**：
-   - [tests/test_ffmpeg_system.py](../../tests/test_ffmpeg_system.py)、[tests/test_setup_wizard.py](../../tests/test_setup_wizard.py)：同步更新 `sentrypod/`、`sentrypod-test.run`、`name == 'sentrypod'` 及 `replaces` 含 `tesla-sentry-f50` 断言。
-   - **保留不变（B 类内部兼容项）**：设备运行路径 `/opt/tesla-sentry`、`/etc/tesla-sentry.conf`、`/mnt/mmc/tesla-sentry`，init.d 服务名与 `TSF_*` 环境变量及内部脚本文件名均保持不变，确保已安装设备无损升级。
+### 1.1 A 类 6 处对外命名与打包产物统一（已提交于 `ffab80f`）
+- [scripts/build-run-installer.py](../../scripts/build-run-installer.py)、[scripts/build-openwrt-apk.py](../../scripts/build-openwrt-apk.py)（含 `replaces:tesla-sentry-f50`）、[scripts/build-offline-package.py](../../scripts/build-offline-package.py)、[.github/workflows/release-packages.yml](../../.github/workflows/release-packages.yml)、[README.md](../../README.md)、[docs/INSTALL-F50.md](../../docs/INSTALL-F50.md)、[AGENTS.md](../../AGENTS.md)、[sentry-viewer.py](../../sentry-viewer.py)（登录页副标题 `SentryPod · Tesla Dashcam Hub`）、[scripts/setup-wizard.py](../../scripts/setup-wizard.py)。
+- 保留设备内部路径、init.d 服务名与 `TSF_*` 环境变量不变，确保老版本无损升级。
+
+### 1.2 网页「设置 → 更新」展示最近多次版本记录
+- [version.json](../../version.json)：新增向后兼容的 `history` 数组（保留最近版本 `26.1.1`、`26.1.0`、`26.0.55`、`26.0.54`、`26.0.53`），老版本设备自动忽略该字段、零额外网络请求；同步在 [AGENTS.md](../../AGENTS.md) 约定后续发版维护 `history`。
+- [sentry-viewer.py](../../sentry-viewer.py)：
+  - 后端新增 `OTA_HISTORY_LIMIT`、`_LOCAL_OTA_HISTORY`、`_normalize_ota_notes()` 与 `_build_ota_history()`，在 `ota_check()` 中返回按版本号降序排列的 `history` 列表（含 `is_new` / `is_current` 标记）；远端提供 `history` 时以远端为准，旧清单或离线时使用内置近期历史兜底且不误报新版本。
+  - 前端 `#tab-update` 改为将操作区固定在顶部、下方放置定高 `260px` 内部滚动卡片 `#upd-notes`（`最近更新记录`），跨版本未更新项以左侧主题色竖条 + `最新` / `待更新` 徽标高亮，当前版本标注 `当前版本`，更早版本适度降噪；`#upd-autohint`（`min-height: 40px`）、`#upd-msg`（定高 `20px` 单行省略 + `title`）与同排 `#upd-rb[hidden]` 保证全程 0px 布局偏移。
+- [tests/test_ota_history.py](../../tests/test_ota_history.py)：新增 7 项单测（`version.json` 结构与降序校验、跨多版本高亮、缺失最新版本补齐、旧清单回落、离线错误兜底、Node 渲染验证、全量嵌入式 JS 语法检查）。
+
+### 1.3 iOS Safari 添加到主屏幕 / 分享卡片图标与 Web App Manifest 修复
+- [sentry-viewer.py](../../sentry-viewer.py)：
+  - 内嵌 180×180 纯白不透明底 RGB PNG（`APPLE_TOUCH_ICON_B64`，无透明通道），避免 iOS SpringBoard 将透明四角涂黑。
+  - 新增纯标准库 `_flatten_rgba_png_on_white()` 与 `apple_touch_icon_bytes()`：用户上传自定义透明 PNG 品牌图标时自动合成为纯白不透明底 RGB PNG 并按 `(path, mtime_ns, size)` 缓存；在 `brand_clear_files()` 中同步清理缓存。
+  - 新增 `web_manifest_bytes()`（`/manifest.json`，含真实 PNG 尺寸 `_png_size_str()`、`brand_name()` 与 `?v=<mtime>` 破缓存参数）。
+  - 主页 `HTML` 与登录页 `LOGIN_HTML` `<head>` 均补齐 `<link rel="apple-touch-icon" sizes="180x180" ...>`、`<meta name="apple-mobile-web-app-title" ...>` 与 `<link rel="manifest" ...>`。
+  - 在 `_gate()`、`do_HEAD()`、`do_GET()` 统一免登录放行 `/manifest.json` 及 `^/apple-touch-icon(?:-\d+x\d+)?(?:-precomposed)?\.png$` 全部常见变体。
+- [tests/test_apple_touch_icon.py](../../tests/test_apple_touch_icon.py)：新增 3 项 HTTP/单测，覆盖未登录态 `GET`/`HEAD` 全变体返回 `200 OK`、透明 PNG 自动铺白合成与精确像素断言、主页与登录页 `<head>` 标签检查及未授权接口隔离。
 
 ## 2. 本地测试与 F50 真机验收
 
-- **本地单测与语法检查**：
-  - `python -B -m unittest tests.test_setup_wizard tests.test_ffmpeg_system tests.test_video_codec tests.test_deploy_layer1`：**43/43 通过**。
-  - 全仓复扫确认 A 类旧命名已清零（仅保留上游致谢、APK `replaces` 兼容声明与 B 类内部路径）。
-- **F50 真机部署与浏览器验收（`10.10.1.240`）**：
-  - 已将新版 [sentry-viewer.py](../../sentry-viewer.py) 部署至 F50 `/opt/tesla-sentry/sentry-viewer.py` 并重启 `tesla-viewer`。
-  - 独立桌面标签页访问 `http://10.10.1.240:8080/login`（原生桌面视口，未改缩放与视口，验收完毕已关闭临时标签页）：
-    - 页面主标题为 `SentryPod`（`<title>` 为 `登录 · SentryPod`），副标题准确渲染为 `SentryPod · Tesla Dashcam Hub`（无 `Tesla Sentry Drive`）。
-    - 品牌图标 `/api/brand/logo`（`200 OK`）及登录表单渲染完整、无溢出，控制台 **0** 报错，网络请求 **0** 失败。
+- **本地测试**：
+  - `py_compile` 通过；
+  - `python -B -m unittest tests.test_ota_history tests.test_apple_touch_icon`：**10/10 通过**；
+  - `node tests/test_header_stability.cjs`、`node tests/test_storage_ui.cjs`：**全部通过**；
+  - 此前 A 类命名单测（`test_setup_wizard`、`test_ffmpeg_system`、`test_video_codec`、`test_deploy_layer1`）：**43/43 通过**。
+- **F50 真机部署与接口/浏览器验收（`10.10.1.240`）**：
+  - 免登录 `HEAD` + `GET` 访问 `/apple-touch-icon.png`、`/apple-touch-icon-precomposed.png`、`/apple-touch-icon-180x180.png`、`/apple-touch-icon-180x180-precomposed.png`、`/apple-touch-icon-152x152.png`、`/apple-touch-icon-120x120.png` 均返回 `200 OK`（实机自定义 `logo.png` 已自动铺白为 `512×512 depth=8 color_type=2` 不透明 RGB PNG，17,356 B）；`/manifest.json` 返回 `200 OK`（`application/manifest+json; charset=utf-8`）。
+  - 独立桌面标签页浏览器验收（原生桌面视口，未改视口与缩放，验收完毕已关闭临时标签页）：
+    - `http://10.10.1.240:8080/login`：主标题 `SentryPod`，副标题 `SentryPod · Tesla Dashcam Hub`，0 控制台报错；
+    - `http://10.10.1.240:8080/apple-touch-icon.png`：纯白不透明方底双胶囊图标清晰无黑角；
+    - `http://10.10.1.240:8080/` 与「设置 → 更新」：`/manifest.json?v=1795956875` `200 OK`，近期更新记录卡片固定 `260px` 展示 5 个版本且内部平滑滚动；Chrome Performance Trace 实测点击「检查更新」与切换「自动更新」全程 **`CLS: 0.00`**（0px 偏移）；控制台 **0 报错 / 0 警告**，网络请求 **78/78 成功**。
