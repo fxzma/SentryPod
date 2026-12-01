@@ -196,6 +196,12 @@
     - `DriveClips/2026-12-01_18-17-41`（原 `-2.66s` 极端 VFR 片段，从非关键帧 `part=7` 直接全硬解起转）：`part=7/25/35/45` 前后视误差均为 **`0.00s`**（`diff=0.00s`），可用内存 `583 MB`，最高温 `64.9°C`。
   - **F50 真实页面轻量冒烟（独立临时标签页，锁定 `360P` 四路 `全览`）**：首条事件四路顺畅出画并实时播放 10s、中段进度条跳转后四路顺畅续播无卡顿与布局跳动，SentryPod 控制台 **0 报错**，临时标签页已关闭。
 
+### 1.15 补齐老版本在线升级后 `static/hls.light.min.js` 启动自动自检补齐
+- **改动清单**（[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_ota_history.py](../../tests/test_ota_history.py)）：
+  - 新增 `_ota_hls_js_present()`、`_ota_ensure_hls_js()` 与开机后台守护线程 `_hls_boot_init`（开机及 +15s / +60s 最多尝试 3 次，已有文件则零网络请求直接退出）；
+  - 将 `hls_js_representations()` 缓存键改为 `(path, mtime_ns, size)`，避免启动早期文件尚未补齐时将缺失状态（`None`）永久缓存，同时在缺失返回 404 时附带 `Cache-Control: no-store`，补齐后无需重启即可立即生效。
+- **验证结果**：`test_ota_history.py`（8/8，新增 `test_ota_ensure_hls_js_self_heal_and_cache_invalidation`）与 `test_video_codec.py`（17/17）全绿；部署至 F50（`PID 21900`）验证 `/static/hls.light.min.js` 返回 `200 OK`（`388933 B`）且 `_ota_hls_js_present() == True`、重复调用零网络请求。
+
 - **F50 真机部署与接口/浏览器验收（`10.10.1.240`）**：
   - **方案 A+B+C（35 秒）四路消闪、EDF 均衡爬坡与 35 秒预缓冲实测（严格锁定 `360p`，`BAD_QUALITY_REQUESTS=[]`）**：
     - 三组冷小数秒跳转（行车记录 `08:00:00–08:23:46` 四路全览 `clip7 +13.85s`、`clip14 +11.80s`、同段冷跳 `clip14 +36.80s`，每组揭幕后以 `25ms` 周期持续监测 6 秒）：揭幕耗时 **`2065–2605 ms`**，`CURTAIN=True`、`MAX_HOLDS=4`、`PARTIAL_LEAK=False`，**全部 `postRevealFlashCount=0`（0 次闪缓冲）、`postRevealMinReady=4`**，6 秒后四路均稳步爬升至 `3.12–4.17s` 领先；

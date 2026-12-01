@@ -811,6 +811,11 @@ def _ota_sidecars(base):
             except OSError:
                 pass
             os.replace(tmp, dest)
+            if name == "static/hls.light.min.js":
+                try:
+                    hls_js_representations.cache_clear()
+                except Exception:
+                    pass
             updated.append(name)
         except Exception as ex:
             failed += 1
@@ -838,6 +843,65 @@ def _ota_sidecars(base):
         except OSError:
             pass
     return updated, failed
+
+
+def _ota_hls_js_present(check_script_dir=True):
+    """Return True if a valid static/hls.light.min.js (>=100 KB) already exists locally."""
+    tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
+    candidates = [os.path.join(tsf_dir, "static", "hls.light.min.js")]
+    if check_script_dir:
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "hls.light.min.js"))
+    for p in candidates:
+        try:
+            if os.path.isfile(p) and os.path.getsize(p) >= 100000:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _ota_ensure_hls_js(base=None, check_script_dir=True):
+    """Ensure static/hls.light.min.js exists locally so older OTA clients (<=26.1.1) auto-heal after upgrade."""
+    if _ota_hls_js_present(check_script_dir=check_script_dir):
+        return False
+    tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
+    if not os.path.isdir(tsf_dir):
+        return False
+    dest = os.path.join(tsf_dir, "static", "hls.light.min.js")
+    tmp = dest + ".ota-tmp"
+    try:
+        if base:
+            data = _http_get("%s/static/hls.light.min.js?ts=%d" % (base, int(time.time())),
+                             timeout=20, limit=512 << 10)
+            if len(data) < 100000 or b"Hls" not in data:
+                raise ValueError("内容校验未通过")
+        else:
+            data, _ = _race_get(
+                "/static/hls.light.min.js?ts=%d" % int(time.time()),
+                timeout=20, limit=512 << 10,
+                validate=lambda d: len(d) >= 100000 and b"Hls" in d,
+            )
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(tmp, "wb") as f:
+            f.write(data)
+        try:
+            os.chmod(tmp, 0o644)
+        except OSError:
+            pass
+        os.replace(tmp, dest)
+        try:
+            _hls_js_representations_cached.cache_clear()
+        except Exception:
+            pass
+        print("ota boot self-heal: synced static/hls.light.min.js (%d bytes)" % len(data))
+        return True
+    except Exception as ex:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        print("ota boot self-heal skip static/hls.light.min.js:", ex)
+        return False
 
 
 def _ota_restart():
@@ -20590,21 +20654,35 @@ HLS_JS_VERSION = "1.7.4"
 
 
 @lru_cache(maxsize=2)
+def _hls_js_representations_cached(path, mtime_ns, size):
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        if raw:
+            return text_representations(raw)
+    except OSError:
+        pass
+    return None
+
+
 def hls_js_representations():
     candidates = (
         os.path.join(os.environ.get("TSF_DIR", "/opt/tesla-sentry"), "static", "hls.light.min.js"),
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "hls.light.min.js"),
     )
     for p in candidates:
-        if os.path.isfile(p):
-            try:
-                with open(p, "rb") as f:
-                    raw = f.read()
-                if raw:
-                    return text_representations(raw)
-            except OSError:
-                pass
+        try:
+            st = os.stat(p)
+            if stat.S_ISREG(st.st_mode) and st.st_size > 0:
+                reps = _hls_js_representations_cached(p, st.st_mtime_ns, st.st_size)
+                if reps:
+                    return reps
+        except OSError:
+            pass
     return None
+
+
+hls_js_representations.cache_clear = _hls_js_representations_cached.cache_clear
 
 
 def text_encoding(header):
@@ -21041,7 +21119,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/static/hls.light.min.js":
             variants = hls_js_representations()
             if not variants:
-                self.send_error(404)
+                self._send(404, b"not found", "text/plain", cache="no-store")
                 return True
             ctype = "application/javascript; charset=utf-8"
             version = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("v")
@@ -22841,7 +22919,18 @@ if __name__ == "__main__":
         except Exception as ex:
             print("vpu boot init skip:", ex)
 
+    def _hls_boot_init():
+        try:
+            for delay in (0, 15, 60):
+                if delay:
+                    time.sleep(delay)
+                if _ota_hls_js_present() or _ota_ensure_hls_js():
+                    return
+        except Exception as ex:
+            print("hls boot init skip:", ex)
+
     threading.Thread(target=_vpu_boot_init, daemon=True).start()
+    threading.Thread(target=_hls_boot_init, daemon=True).start()
     threading.Thread(target=disk_guard, daemon=True).start()
     threading.Thread(target=health_logger, daemon=True).start()
     threading.Thread(target=notify_loop, daemon=True).start()

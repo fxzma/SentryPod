@@ -178,6 +178,26 @@ console.log('NODE_OTA_HISTORY_OK');
             proc = subprocess.run(["node", "--check"], input=cleaned, text=True, capture_output=True, check=False)
             self.assertEqual(proc.returncode, 0, f"JS block {idx} syntax error:\n{proc.stderr}")
 
+    def test_ota_ensure_hls_js_self_heal_and_cache_invalidation(self):
+        import tempfile
+        fake_js = b"// Hls.js test bundle\nwindow.Hls={isSupported:()=>true};\n" + (b"x" * 105000)
+        with tempfile.TemporaryDirectory() as td:
+            with patch.dict(os.environ, {"TSF_DIR": td}), \
+                 patch.object(self.viewer, "_race_get", return_value=(fake_js, "https://mirror")) as mock_race:
+                # 1. Missing locally -> downloads once and writes atomically
+                self.assertTrue(self.viewer._ota_ensure_hls_js(check_script_dir=False))
+                self.assertEqual(mock_race.call_count, 1)
+                dest = Path(td) / "static" / "hls.light.min.js"
+                self.assertTrue(dest.is_file())
+                self.assertEqual(dest.read_bytes(), fake_js)
+                # 2. Already present -> idempotent no-op with zero network calls
+                self.assertFalse(self.viewer._ota_ensure_hls_js(check_script_dir=False))
+                self.assertEqual(mock_race.call_count, 1)
+                # 3. hls_js_representations picks up the newly healed file immediately
+                reps = self.viewer.hls_js_representations()
+                self.assertIsNotNone(reps)
+                self.assertEqual(reps["identity"][0], fake_js)
+
 
 if __name__ == "__main__":
     unittest.main()
