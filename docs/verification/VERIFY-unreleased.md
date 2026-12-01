@@ -21,10 +21,10 @@
 - [sentry-viewer.py](../../sentry-viewer.py)：
   - 内嵌 180×180 纯白不透明底 RGB PNG（`APPLE_TOUCH_ICON_B64`，无透明通道），避免 iOS SpringBoard 将透明四角涂黑。
   - 新增纯标准库 `_flatten_rgba_png_on_white()` 与 `apple_touch_icon_bytes()`：用户上传自定义透明 PNG 品牌图标时自动合成为纯白不透明底 RGB PNG 并按 `(path, mtime_ns, size)` 缓存；在 `brand_clear_files()` 中同步清理缓存。
-  - 新增 `web_manifest_bytes()`（`/manifest.json`，含真实 PNG 尺寸 `_png_size_str()`、`brand_name()` 与 `?v=<mtime>` 破缓存参数）。
-  - 主页 `HTML` 与登录页 `LOGIN_HTML` `<head>` 均补齐 `<link rel="apple-touch-icon" sizes="180x180" ...>`、`<meta name="apple-mobile-web-app-title" ...>` 与 `<link rel="manifest" ...>`。
+  - 新增 `web_manifest_bytes()`（`/manifest.json`，采用 `"display": "browser"` 确保添加到主屏幕后以标准浏览器标签页打开、不进入无地址栏独立 WebClip 容器，避免 iOS WebApp 限制视频自动播放；同步含真实 PNG 尺寸 `_png_size_str()`、`brand_name()` 与 `?v=<mtime>` 破缓存参数）。
+  - 主页 `HTML` 与登录页 `LOGIN_HTML` `<head>` 均补齐 `<link rel="apple-touch-icon" sizes="180x180" ...>`、`<meta name="apple-mobile-web-app-title" ...>` 与 `<link rel="manifest" ...>`（严禁设置 `apple-mobile-web-app-capable`）。
   - 在 `_gate()`、`do_HEAD()`、`do_GET()` 统一免登录放行 `/manifest.json` 及 `^/apple-touch-icon(?:-\d+x\d+)?(?:-precomposed)?\.png$` 全部常见变体。
-- [tests/test_apple_touch_icon.py](../../tests/test_apple_touch_icon.py)：新增 3 项 HTTP/单测，覆盖未登录态 `GET`/`HEAD` 全变体返回 `200 OK`、透明 PNG 自动铺白合成与精确像素断言、主页与登录页 `<head>` 标签检查及未授权接口隔离。
+- [tests/test_apple_touch_icon.py](../../tests/test_apple_touch_icon.py)：新增 3 项 HTTP/单测，覆盖未登录态 `GET`/`HEAD` 全变体返回 `200 OK`、透明 PNG 自动铺白合成与精确像素断言、`display == "browser"`、主页与登录页 `<head>` 标签检查（且不含 `apple-mobile-web-app-capable`）及未授权接口隔离。
 
 ## 2. 本地测试与 F50 真机验收
 
@@ -38,4 +38,4 @@
   - 独立桌面标签页浏览器验收（原生桌面视口，未改视口与缩放，验收完毕已关闭临时标签页）：
     - `http://10.10.1.240:8080/login`：主标题 `SentryPod`，副标题 `SentryPod · Tesla Dashcam Hub`，0 控制台报错；
     - `http://10.10.1.240:8080/apple-touch-icon.png`：纯白不透明方底双胶囊图标清晰无黑角；
-    - `http://10.10.1.240:8080/` 与「设置 → 更新」：`/manifest.json?v=1795956875` `200 OK`，近期更新记录卡片固定 `260px` 展示 5 个版本且内部平滑滚动；Chrome Performance Trace 实测点击「检查更新」与切换「自动更新」全程 **`CLS: 0.00`**（0px 偏移）；控制台 **0 报错 / 0 警告**，网络请求 **78/78 成功**。
+    - `http://10.10.1.240:8080/` 与「设置 → 更新」：`/manifest.json?v=1795956875` `200 OK`（确认 `"display":"browser"`，不含 `"standalone"`），近期更新记录卡片固定 `260px` 展示 5 个版本且内部平滑滚动；Chrome Performance Trace 实测点击「检查更新」与切换「自动更新」全程 **`CLS: 0.00`**（0px 偏移）；控制台 **0 报错 / 0 警告**，网络请求全部成功。

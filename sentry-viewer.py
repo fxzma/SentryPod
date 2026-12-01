@@ -1642,7 +1642,9 @@ def _png_size_str(data, fallback="180x180"):
 
 
 def web_manifest_bytes():
-    """Web App Manifest，兼容 iOS / Android 主屏幕快捷方式与系统分享卡片。"""
+    """Web App Manifest，兼容 iOS / Android 主屏幕快捷方式与系统分享卡片。
+    使用 display=browser 保证添加到主屏幕后以标准浏览器标签页打开（保留地址栏与正常视频自动播放），
+    不进入无地址栏的独立 WebClip 容器。"""
     name = brand_name() or BRAND_NAME_DEFAULT
     ver = brand_logo_ver()
     q = ("?v=%d" % ver) if ver else ""
@@ -1653,7 +1655,7 @@ def web_manifest_bytes():
         "short_name": name,
         "start_url": "/",
         "scope": "/",
-        "display": "standalone",
+        "display": "browser",
         "background_color": "#151d25",
         "theme_color": "#151d25",
         "icons": [

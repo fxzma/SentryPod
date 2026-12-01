@@ -134,7 +134,7 @@ class AppleTouchIconAndManifestTest(unittest.TestCase):
         self.assertEqual(doc["name"], "SentryPod")
         self.assertEqual(doc["short_name"], "SentryPod")
         self.assertEqual(doc["start_url"], "/")
-        self.assertEqual(doc["display"], "standalone")
+        self.assertEqual(doc["display"], "browser")
         self.assertTrue(any(ic["src"].startswith("/apple-touch-icon.png") for ic in doc["icons"]))
 
         mhstatus, mhhdrs, mhbody = self._req("HEAD", "/manifest.json")
@@ -187,6 +187,7 @@ class AppleTouchIconAndManifestTest(unittest.TestCase):
         self.assertIn('<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">', lhtml)
         self.assertIn('<meta name="apple-mobile-web-app-title" content="SentryPod">', lhtml)
         self.assertIn('<link rel="manifest" href="/manifest.json">', lhtml)
+        self.assertNotIn('apple-mobile-web-app-capable', lhtml)
 
         # Homepage (authenticated via AUTH_ON=False for direct GET /)
         self.viewer.AUTH_ON = False
@@ -196,6 +197,7 @@ class AppleTouchIconAndManifestTest(unittest.TestCase):
         self.assertIn('<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">', hhtml)
         self.assertIn('<meta name="apple-mobile-web-app-title" content="SentryPod">', hhtml)
         self.assertIn('<link rel="manifest" href="/manifest.json">', hhtml)
+        self.assertNotIn('apple-mobile-web-app-capable', hhtml)
 
 
 if __name__ == "__main__":
