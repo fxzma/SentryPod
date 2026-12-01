@@ -5886,7 +5886,7 @@ const PREVIEW_START_SECONDS = 0.55;
 const PREVIEW_360_START_SECONDS = 0.55;
 const PREVIEW_480_START_SECONDS = 0.55;
 const PREVIEW_HD_START_SECONDS = 0.55;
-const PREVIEW_HD_RECOVERY_SECONDS = 2;
+const PREVIEW_HD_RECOVERY_SECONDS = 0.55;
 const PREVIEW_READ_AHEAD_SECONDS = 35;
 const PREVIEW_HD_READ_AHEAD_SECONDS = 24;
 let seekGen = 1;
@@ -18800,20 +18800,26 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                     return False
                 # HW multi-slot: sibling cameras from the same seek (head[0] == 0, same gen)
                 # must NEVER kill each other when 4 slots are available. Only preempt a yielded
-                # HW stream when slots are full and (a) this stream is lower-priority or from an
-                # older generation, OR (b) thermal/memory throttled slots below 4 and this camera
-                # has already buffered >=6s while a sibling still has 0 frames.
+                # HW stream when slots are full and:
+                # (a) this stream is lower-priority or from an older generation, OR
+                # (b) slots < 4 (720p 2-slot or thermal tier 2): yield after 4s to a 0-frame
+                #     cold-start sibling (head[0] == 0), and yield after 8s to a peer camera
+                #     waiting on pri=2 read-ahead (head[0] <= 2) so the other pair never starves.
                 max_for_head = _hw_preview_slots(eff_mode_now, quality, head[0])
-                hw_min = max(3, 6 // PREVIEW_PART_SECONDS)
+                hw_start_min = max(2, 4 // PREVIEW_PART_SECONDS)
+                hw_fair_min = max(4, 8 // PREVIEW_PART_SECONDS)
                 if head[0] == 0:
                     if running >= max_for_head and (
                         stream["priority"] > 0
                         or (head[7] and stream["gen"] and head[7] > stream["gen"])
-                        or (max_for_head < 4 and stream["published_count"] >= hw_min)
+                        or (max_for_head < 4 and stream["published_count"] >= hw_start_min)
                     ):
                         stream["cancelled"] = True
                         return False
                     return True
+                if running >= max_for_head and max_for_head < 4 and head[0] <= 2 and stream["published_count"] >= hw_fair_min:
+                    stream["cancelled"] = True
+                    return False
                 if head[0] >= stream["priority"] or running < max_for_head:
                     return True
                 stream["cancelled"] = True

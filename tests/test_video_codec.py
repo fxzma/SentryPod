@@ -1116,6 +1116,78 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertTrue(self.viewer.Q_SEM.acquire(timeout=2))
         self.viewer.Q_SEM.release()
 
+    def test_two_slot_hw_fair_round_robin_prevents_pri2_starvation(self):
+        """Bug 2 regression (720p 2-slot / thermal tier 2): a yielded pri=0 stream MUST yield
+        after 8s to a waiting peer camera on pri=2 read-ahead instead of encoding to clip end.
+        """
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _b(kind, payload):
+            return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+        seg24 = (
+            _b(b"styp", b"msdh\x00\x00\x00\x00msdh")
+            + _b(b"moof", _b(b"mfhd", b"\x00\x00\x00\x00" + struct.pack(">I", 1))
+                 + _b(b"traf", _b(b"tfdt", b"\x00\x00\x00\x00" + struct.pack(">I", 0))
+                      + _b(b"trun", b"\x00\x00\x00\x00" + struct.pack(">I", 24))))
+            + _b(b"mdat", b"\x00\x00\x00\x04\x65\x88\x84\x00")
+        )
+        ev = self.root / "rr720"
+        ev.mkdir()
+        cams = [ev / f"2026-12-01_12-00-00-{c}.mp4" for c in ("front", "back", "left_repeater", "right_repeater")]
+        for cf in cams:
+            cf.write_bytes(b"src")
+
+        published_by_cam = {}
+        pair_b_yielded = threading.Event()
+
+        def fake_rr_encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+            with self.viewer._part_ready_changed:
+                st = next((s for s in self.viewer._active_streams if s["prefix"] == prefix), None)
+            count = 0
+            for p in range(index, 60):
+                if p > index and not connected():
+                    if fp in (str(cams[2]), str(cams[3])):
+                        pair_b_yielded.set()
+                    break
+                tmp_p = Path(f"{prefix}{p}.{transport}.tmp")
+                tmp_p.write_bytes(seg24)
+                os.replace(tmp_p, f"{prefix}{p}.{transport}")
+                count += 1
+                if st is not None:
+                    st["published_count"] = count
+                with self.viewer._part_ready_changed:
+                    self.viewer._part_ready_changed.notify_all()
+                time.sleep(0.015)
+            published_by_cam[(fp, index)] = count
+
+        with patch.object(self.viewer, "preview_cores", return_value=3), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
+             patch.object(self.viewer, "_hw_preview_slots", return_value=2), \
+             patch.object(self.viewer, "_encode_preview_parts", side_effect=fake_rr_encode), \
+             ThreadPoolExecutor(max_workers=4) as pool:
+            # Pair A (cams 0, 1) grab both 720p slots (pri=0)
+            f0 = pool.submit(self.viewer.preview_part, str(cams[0]), "720p", 20, 60.0, "m4s", False, lambda: True, codec="h265", watch="w720", gen=1)
+            f1 = pool.submit(self.viewer.preview_part, str(cams[1]), "720p", 20, 60.0, "m4s", False, lambda: True, codec="h265", watch="w720", gen=1)
+            self.assertEqual(f0.result(timeout=3), seg24)
+            self.assertEqual(f1.result(timeout=3), seg24)
+            # Pair B (cams 2, 3) arrive at pri=0 -> Pair A yields at hw_start_min=4, Pair B owns both slots
+            f2 = pool.submit(self.viewer.preview_part, str(cams[2]), "720p", 20, 60.0, "m4s", False, lambda: True, codec="h265", watch="w720", gen=1)
+            f3 = pool.submit(self.viewer.preview_part, str(cams[3]), "720p", 20, 60.0, "m4s", False, lambda: True, codec="h265", watch="w720", gen=1)
+            self.assertEqual(f2.result(timeout=3), seg24)
+            self.assertEqual(f3.result(timeout=3), seg24)
+            # Pair A requests next uncached segment at pri=2 (ahead=True); Pair B MUST yield at hw_fair_min=8!
+            f0_next = pool.submit(self.viewer.preview_part, str(cams[0]), "720p", 35, 60.0, "m4s", True, lambda: True, codec="h265", watch="w720", gen=1)
+            f1_next = pool.submit(self.viewer.preview_part, str(cams[1]), "720p", 35, 60.0, "m4s", True, lambda: True, codec="h265", watch="w720", gen=1)
+            self.assertEqual(f0_next.result(timeout=4), seg24)
+            self.assertEqual(f1_next.result(timeout=4), seg24)
+            self.assertTrue(pair_b_yielded.wait(timeout=2), "2-slot HW Pair B must yield after 8s to pri=2 Pair A")
+            for cf in (cams[2], cams[3]):
+                self.assertLessEqual(published_by_cam.get((str(cf), 20), 99), 12,
+                                     "2-slot HW Pair B must yield around 8s instead of encoding all 40s to clip end")
+            self.viewer._record_watch_gen("w720", 2)
+
 
 if __name__ == "__main__":
     unittest.main()
