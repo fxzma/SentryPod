@@ -224,7 +224,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.1.1"
+APP_VERSION = "26.2.0"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "fxzma/SentryPod")
 _OTA_DEFAULT = ",".join([
@@ -243,6 +243,17 @@ OTA_SRC_PREF = os.path.join(os.path.dirname(OTA_STATE) or ".", "ota-src.json")  
 OTA_HISTORY_LIMIT = 8  # 更新页默认展示的近期版本条数上限
 # 远端 version.json 尚无 history 字段（或离线检查失败）时的兜底近期历史
 _LOCAL_OTA_HISTORY = (
+    {
+        "version": "26.2.0",
+        "date": "2026-12-02",
+        "notes": [
+            "全面升级在线回看与流式播放，单路/四路起播、拖动跳转与跨分钟衔接更流畅、不闪黑",
+            "修复四路硬解回看与导出画面不同步，解决傍晚/地库等场景下前后左右镜头错位",
+            "修复四画面 720P 跳转卡顿、原画等待慢及夜间录像偶发卡死问题",
+            "大幅提升主页刷新与录像列表加载速度，更新页支持查看最近多次版本记录",
+            "修复 iOS 添加到主屏幕图标显示异常",
+        ],
+    },
     {
         "version": "26.1.1",
         "date": "2026-12-01",
