@@ -16372,7 +16372,8 @@ def get_variant(fp, qv, slot=True, wanted=None, jobs=None):
             inp, tmp, w, h, kbps, mode, codec, FFMPEG_BIN, FFPROBE_BIN, fps=24,
         )
         try:
-            ok = run_variant(cmd, wanted, jobs, (fp, qv))
+            # Never SIGSTOP-park hardware VPU pipelines (pausing mid-session can hold VPU locks).
+            ok = run_variant(cmd, wanted, (None if used_hw else jobs), (fp, qv))
             if used_hw and not (ok and os.path.isfile(tmp) and os.path.getsize(tmp) > 0) and (wanted is None or wanted()):
                 try:
                     os.unlink(tmp)
@@ -16534,6 +16535,30 @@ def _preview_batch_size(quality, ahead, warm, startup_boost, cache_only=False):
     return 6
 
 
+def _valid_preview_bytes(data, transport):
+    if not data:
+        return False
+    # Reject empty header-only fMP4 segments (ftyp+moov with zero moof/mdat samples)
+    # so they can never poison the preview cache or trap MSE in a refetch loop.
+    if transport == "mp4" and len(data) >= 8 and data[4:8] == b"ftyp" and b"moof" not in data[:16384]:
+        return False
+    return True
+
+
+def _valid_preview_part(path, transport):
+    try:
+        sz = os.path.getsize(path)
+        if sz <= 0:
+            return False
+        if transport == "mp4":
+            with open(path, "rb") as f:
+                head = f.read(16384)
+            return _valid_preview_bytes(head, transport)
+        return True
+    except OSError:
+        return False
+
+
 def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead, connected, warm=False,
                           startup_boost=False, cache_only=False, codec=None):
     seconds = PREVIEW_PART_SECONDS
@@ -16573,7 +16598,7 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
             # FFmpeg closes a segment before opening its successor. Publish each closed
             # segment immediately so HTTP callers do not wait for the entire batch.
             if ((finished or os.path.exists(tmp % (part + 1)))
-                    and os.path.isfile(part_tmp) and os.path.getsize(part_tmp)):
+                    and os.path.isfile(part_tmp) and _valid_preview_part(part_tmp, transport)):
                 try:
                     os.replace(part_tmp, "%s%d.%s" % (prefix, part, transport))
                     published.add(part)
@@ -16643,18 +16668,23 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
             total = max(1, math.ceil((duration - .08) / PREVIEW_PART_SECONDS))
             missing = index
             while missing < total:
-                try:
-                    if not os.path.getsize("%s%d.%s" % (prefix, missing, transport)):
-                        break
-                except FileNotFoundError:
+                part_path = "%s%d.%s" % (prefix, missing, transport)
+                if not _valid_preview_part(part_path, transport):
                     break
                 missing += 1
             return missing if missing > index else None
         try:
             with open(target, "rb") as f:
-                return f.read()
+                raw = f.read()
         except FileNotFoundError:
             return None
+        if not _valid_preview_bytes(raw, transport):
+            try:
+                os.unlink(target)
+            except OSError:
+                pass
+            return None
+        return raw
     data = cached()
     if data:
         return data
@@ -17112,10 +17142,7 @@ def _stitch_worker(job_id, paths, out_path, total):
                     pass
             if time.time() > deadline:
                 timed_out = True
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
+                vpu_codec.kill_proc_tree(proc)
                 break
         err = proc.stderr.read().decode("utf-8", "ignore")
         code = proc.wait()

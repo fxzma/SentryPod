@@ -27,9 +27,9 @@ DEFAULT_DECODE_MODE = "hw"
 VIDEO_CODECS = ("h264", "h265")
 DEFAULT_VIDEO_CODEC = "h264"
 
-EXPECTED_KERNEL = os.environ.get("TSF_VPU_EXPECTED_KVER", "5.4.254-gb50db5b6224c")
-ANDROID_ROOT = os.environ.get("TSF_ANDROID_ROOT", "/opt/mu300/android")
-CHROOT_CANDIDATES = ("/opt/sentrypod-vpu", "/tmp/vpu-poc")
+EXPECTED_KERNEL = os.environ.get("VPU_EXPECTED_KVER") or os.environ.get("TSF_VPU_EXPECTED_KVER", "5.4.254-gb50db5b6224c")
+ANDROID_ROOT = os.environ.get("VPU_ANDROID_ROOT") or os.environ.get("TSF_ANDROID_ROOT", "/opt/mu300/android")
+CHROOT_CANDIDATES = ("/opt/vpu-runtime", "/opt/sentrypod-vpu")
 VPU_BINARIES = ("vpu_h264_dec", "vpu_h265_dec", "vpu_h264_enc", "vpu_h265_enc")
 VPU_LIBS = (
     "libmemion.so",
@@ -82,11 +82,45 @@ def preview_mime(quality, codec="h264", hw=False):
     return MIME_SW_H264_720 if quality == "720p" else MIME_SW_H264_SD
 
 
-def _is_char_dev(path):
+def _char_dev_rdev(path):
     try:
-        return stat.S_ISCHR(os.stat(path).st_mode)
+        st = os.stat(path)
+        if not stat.S_ISCHR(st.st_mode):
+            return None
+        rdev = getattr(st, "st_rdev", None)
+        if rdev is not None and hasattr(os, "major") and hasattr(os, "minor"):
+            return (os.major(rdev), os.minor(rdev))
+        return (0, 0)
     except OSError:
+        return None
+
+
+def _is_char_dev(path):
+    return _char_dev_rdev(path) is not None
+
+
+def _sysfs_misc_rdev(dev_name):
+    """Return kernel (major, minor) from /sys/class/misc/<name>/dev if readable."""
+    try:
+        with open("/sys/class/misc/%s/dev" % dev_name, "r", encoding="ascii") as f:
+            parts = f.read().strip().split(":")
+        if len(parts) == 2:
+            return (int(parts[0]), int(parts[1]))
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _dev_synced(host_path, chroot_path):
+    """Verify host and chroot char nodes match each other and kernel sysfs major:minor."""
+    hm = _char_dev_rdev(host_path)
+    if hm is None:
         return False
+    cm = _char_dev_rdev(chroot_path)
+    if cm is None or cm != hm:
+        return False
+    km = _sysfs_misc_rdev(os.path.basename(host_path))
+    return km is None or km == hm
 
 
 def _find_loader_script():
@@ -103,7 +137,7 @@ def _find_loader_script():
 
 def _pick_chroot_vpu_dir(android_root=None):
     aroot = android_root or ANDROID_ROOT
-    override = os.environ.get("TSF_VPU_CHROOT_REL", "").strip()
+    override = (os.environ.get("VPU_CHROOT_TARGET") or os.environ.get("TSF_VPU_CHROOT_REL") or "").strip()
     dirs = ([override] if override else []) + list(CHROOT_CANDIDATES)
     for rel in dirs:
         full = os.path.join(aroot, rel.lstrip("/"))
@@ -113,7 +147,7 @@ def _pick_chroot_vpu_dir(android_root=None):
 
 
 def ensure_vpu_ready(force=False, android_root=None):
-    """Ensure VPU kernel modules and chroot binaries are loaded (rate-limited)."""
+    """Ensure VPU kernel modules, synced chroot /dev nodes, and binaries are loaded (rate-limited)."""
     global _LAST_LOAD_ATTEMPT
     if os.name != "posix" or platform.system() != "Linux":
         return False
@@ -128,8 +162,14 @@ def ensure_vpu_ready(force=False, android_root=None):
         if not force and (now - _LAST_LOAD_ATTEMPT) < 30.0:
             return False
         _LAST_LOAD_ATTEMPT = now
+        env = dict(os.environ)
+        env["VPU_ANDROID_ROOT"] = android_root or ANDROID_ROOT
+        env["VPU_EXPECTED_KVER"] = EXPECTED_KERNEL
+        override = (os.environ.get("VPU_CHROOT_TARGET") or os.environ.get("TSF_VPU_CHROOT_REL") or "").strip()
+        if override:
+            env["VPU_CHROOT_TARGET"] = override
         try:
-            r = subprocess.run(["/bin/sh", loader], capture_output=True, timeout=15)
+            r = subprocess.run(["/bin/sh", loader], capture_output=True, timeout=15, env=env)
             return r.returncode == 0
         except (OSError, subprocess.SubprocessError):
             return False
@@ -148,16 +188,20 @@ def probe_vpu_status(auto_load=False, android_root=None):
         os.path.lexists(os.path.join(aroot, "system/bin/linker64"))
         or os.path.isfile(os.path.join(aroot, "apex/com.android.runtime/bin/linker64"))
     )
-    dev_vsp = _is_char_dev("/dev/sprd_vsp") and _is_char_dev(os.path.join(aroot, "dev/sprd_vsp"))
-    dev_enc0 = _is_char_dev("/dev/vpu_enc0") and _is_char_dev(os.path.join(aroot, "dev/vpu_enc0"))
-    dev_ion = _is_char_dev("/dev/ion") and _is_char_dev(os.path.join(aroot, "dev/ion"))
+    dev_vsp = _dev_synced("/dev/sprd_vsp", os.path.join(aroot, "dev/sprd_vsp"))
+    dev_enc0 = _dev_synced("/dev/vpu_enc0", os.path.join(aroot, "dev/vpu_enc0"))
+    dev_enc1 = (not _is_char_dev("/dev/vpu_enc1")) or _dev_synced("/dev/vpu_enc1", os.path.join(aroot, "dev/vpu_enc1"))
+    dev_ion = _dev_synced("/dev/ion", os.path.join(aroot, "dev/ion"))
 
     chroot_rel = _pick_chroot_vpu_dir(aroot)
     vpu_dir = os.path.join(aroot, chroot_rel.lstrip("/"))
     bins = {b: os.path.isfile(os.path.join(vpu_dir, b)) for b in VPU_BINARIES}
     libs = {lib: os.path.isfile(os.path.join(vpu_dir, lib)) for lib in VPU_LIBS}
 
-    hw_ok = bool(chroot_bin and linker_ok and dev_vsp and dev_enc0 and dev_ion and all(bins.values()) and all(libs.values()))
+    hw_ok = bool(
+        chroot_bin and linker_ok and dev_vsp and dev_enc0 and dev_enc1 and dev_ion
+        and all(bins.values()) and all(libs.values())
+    )
     reason = ""
     if not hw_ok:
         if os.name != "posix" or platform.system() != "Linux":
@@ -166,11 +210,11 @@ def probe_vpu_status(auto_load=False, android_root=None):
             reason = "未检测到 MU300 Android 运行环境 (/opt/mu300/android)"
         elif not chroot_bin:
             reason = "系统缺少 chroot 工具"
-        elif not (dev_vsp and dev_enc0 and dev_ion):
+        elif not (dev_vsp and dev_enc0 and dev_enc1 and dev_ion):
             if kver != EXPECTED_KERNEL:
                 reason = "当前内核 %s 与 VPU 驱动 (%s) 不匹配" % (kver, EXPECTED_KERNEL)
             else:
-                reason = "VPU 驱动模块未加载 (/dev/sprd_vsp 或 /dev/vpu_enc0 不可用)"
+                reason = "VPU 设备节点未就绪或 chroot 设备号不同步 (/dev/sprd_vsp, /dev/vpu_enc0)"
         elif not all(bins.values()):
             missing = [k for k, ok in bins.items() if not ok]
             reason = "缺少硬编解码运行程序: %s" % ", ".join(missing)
@@ -227,24 +271,52 @@ def get_codec_status(settings_dict, auto_load=False, android_root=None):
     }
 
 
-def kill_proc_tree(proc, sig=None):
-    """Send signal to a Popen process and its entire process group (safe on Windows & POSIX)."""
+def kill_proc_tree(proc, sig=None, grace=0.6):
+    """Send signal to a Popen process and its entire process group (safe on Windows & POSIX).
+
+    When sig is None on POSIX, sends SIGTERM first and waits up to `grace` seconds so
+    hardware VPU processes can finish their current ~3ms DMA frame and release IOVAs cleanly
+    before escalating to SIGKILL.
+    """
     if proc is None:
         return
     is_kill = (sig is None) or (sig == getattr(signal, "SIGKILL", None))
-    eff_sig = (getattr(signal, "SIGKILL", None) or signal.SIGTERM) if sig is None else sig
     pid = getattr(proc, "pid", None)
     if os.name == "posix" and hasattr(os, "killpg") and isinstance(pid, int) and pid > 0:
         try:
-            os.killpg(os.getpgid(pid), eff_sig)
-            return
+            pgid = os.getpgid(pid)
         except (OSError, ProcessLookupError, PermissionError):
-            pass
+            pgid = None
+        if pgid is not None:
+            if sig is None:
+                try:
+                    os.killpg(pgid, signal.SIGTERM)
+                except (OSError, ProcessLookupError, PermissionError):
+                    pass
+                deadline = time.monotonic() + max(0.0, float(grace or 0.0))
+                while time.monotonic() < deadline:
+                    try:
+                        if proc.poll() is not None:
+                            return
+                    except OSError:
+                        return
+                    time.sleep(0.015)
+                try:
+                    os.killpg(pgid, getattr(signal, "SIGKILL", signal.SIGTERM))
+                    return
+                except (OSError, ProcessLookupError, PermissionError):
+                    pass
+            else:
+                try:
+                    os.killpg(pgid, sig)
+                    return
+                except (OSError, ProcessLookupError, PermissionError):
+                    pass
     try:
         if is_kill:
             proc.kill()
         else:
-            proc.send_signal(eff_sig)
+            proc.send_signal(sig)
     except (OSError, ProcessLookupError):
         pass
 
@@ -592,21 +664,27 @@ def _vpu_enc_cmd(out_codec, width, height, fps, bps, gop, probe):
     chroot_bin = shlex.quote(probe["chroot_bin"])
     aroot = shlex.quote(probe["android_root"])
     bin_path = shlex.quote(probe["chroot_dir"].rstrip("/") + "/" + enc_bin)
-    return "%s %s %s %d %d %d %d %d" % (
+    # CLI signature: <width> <height> <fps> <bitrate_bps> [yuv_fmt=2(NV12)] [gop=fps]
+    return "%s %s %s %d %d %d %d 2 %d" % (
         chroot_bin, aroot, bin_path, int(width), int(height), int(fps), int(bps), int(gop)
     )
 
 
-def _annexb_demux_cmd(ffmpeg_bin, inp, src_codec, ss=None, dur=None):
+def _annexb_demux_cmd(ffmpeg_bin, inp, src_codec, ss=None, dur=None, low_latency=False):
     bsf = "hevc_mp4toannexb" if src_codec == "hevc" else "h264_mp4toannexb"
     fmt = "hevc" if src_codec == "hevc" else "h264"
     parts = [ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error"]
+    # NOTE: Never pass -fflags +nobuffer on input demuxers here: FFmpeg discards
+    # packets read during avformat_find_stream_info(), dropping leading frames!
     if ss is not None and ss > 0.005:
         parts += ["-ss", "%.3f" % ss]
     parts += ["-i", str(inp)]
     if dur is not None and dur > 0.05:
         parts += ["-t", "%.3f" % dur]
-    parts += ["-map", "0:v:0", "-an", "-c:v", "copy", "-bsf:v", bsf, "-f", fmt, "-"]
+    parts += ["-map", "0:v:0", "-an", "-c:v", "copy", "-bsf:v", bsf]
+    if low_latency:
+        parts += ["-flush_packets", "1"]
+    parts += ["-f", fmt, "-"]
     return " ".join(shlex.quote(x) for x in parts)
 
 
@@ -708,7 +786,7 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
             scale_wh = can_hw_half_scale(src_w, src_h, w, h)
             dec_w, dec_h = scale_wh if scale_wh else (src_w, src_h)
             demux_dur = length + trim_sec + 0.6
-            demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur)
+            demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur, low_latency=True)
             dec = _vpu_dec_cmd(si["codec"], src_w, src_h, scale_wh, pr)
 
             vf_parts = ["setpts=PTS-STARTPTS", "fps=24:start_time=0"]
@@ -725,15 +803,19 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
                 filt_parts += ["-ss", "%.3f" % trim_sec]
             filt_parts += [
                 "-i", "-", "-frames:v", str(n_frames), "-filter_threads", "1",
-                "-vf", ",".join(vf_parts), "-pix_fmt", "nv12", "-f", "rawvideo", "-",
+                "-vf", ",".join(vf_parts), "-pix_fmt", "nv12", "-flush_packets", "1", "-f", "rawvideo", "-",
             ]
             filt = " ".join(shlex.quote(x) for x in filt_parts)
             enc = _vpu_enc_cmd(c, w, h, 24, int(bitrate) * 1000, int(24 * seconds), pr)
 
             raw_fmt = "hevc" if c == "h265" else "h264"
+            # Cap raw-stream probe latency without -fflags +nobuffer (which discards
+            # all probed packets and produces 0-frame header-only fMP4s on short/tail parts).
             mux_parts = [
                 ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-probesize", "65536", "-analyzeduration", "50000",
                 "-r", "24", "-f", raw_fmt, "-i", "-", "-map", "0:v:0", "-c:v", "copy",
+                "-flush_packets", "1",
             ]
             if c == "h265" and transport != "ts":
                 mux_parts += ["-tag:v", "hvc1"]

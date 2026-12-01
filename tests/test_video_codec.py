@@ -100,9 +100,22 @@ class VpuCodecUnitTest(unittest.TestCase):
         script = cmd[-1]
         self.assertIn("unset LD_PRELOAD LD_LIBRARY_PATH", script)
         self.assertIn("vpu_h264_dec 1280 960 640 480", script)
-        self.assertIn("vpu_h265_enc 640 480 24 500000", script)
+        self.assertIn("vpu_h265_enc 640 480 24 500000 2 48", script)
         self.assertIn("-map 0:v:0", script)
         self.assertIn("-tag:v hvc1", script)
+
+        # 1a. HW segmented preview uses low-latency probe/flush flags and explicit yuv_fmt=2 + gop=24
+        hw_prev, used_hw_prev = vpu_codec.build_preview_parts_cmd(
+            "/clip.mp4", "/clip.mp4", "/tmp/p_%d.tmp", 0, 4, 4.0, 1, 640, 480, 500, "mp4",
+            "hw", "h264", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", src_info=si_264, probe=fake_probe_ok,
+        )
+        self.assertTrue(used_hw_prev)
+        self.assertIn("vpu_h264_enc 640 480 24 500000 2 24", hw_prev[-1])
+        self.assertIn("-probesize 65536", hw_prev[-1])
+        self.assertIn("-analyzeduration 50000", hw_prev[-1])
+        self.assertIn("-flush_packets 1", hw_prev[-1])
+        # Regression guard: -fflags +nobuffer discards probed packets and breaks tail/short fMP4s
+        self.assertNotIn("+nobuffer", hw_prev[-1])
 
         # 1b. SW H.265 segmented preview disables B-frames so pts_time starts at 0.000000 for MSE
         sw_prev, _ = vpu_codec.build_preview_parts_cmd(
@@ -169,6 +182,33 @@ class VpuCodecUnitTest(unittest.TestCase):
         for p in files:
             self.assertNotIn(p.suffix.lower(), forbidden_ext, f"Source file leaked into public repo: {p}")
             self.assertNotEqual(p.name.lower(), "makefile")
+        # All 4 compiled CLI binaries must be path-decoupled (no hardcoded business or temp paths)
+        for bname in vpu_codec.VPU_BINARIES:
+            raw = (vpu_dir / "bin" / bname).read_bytes()
+            self.assertEqual(raw[:4], b"\x7fELF", f"Not an ELF binary: {bname}")
+            self.assertNotIn(b"sentrypod", raw, f"Hardcoded sentrypod path in {bname}")
+            self.assertNotIn(b"vpu-poc", raw, f"Hardcoded vpu-poc path in {bname}")
+            self.assertIn(b"$ORIGIN", raw, f"Missing $ORIGIN RUNPATH in {bname}")
+
+    def test_vpu_loader_decoupled_and_dev_sync_checks_major_minor(self):
+        loader = (REPO / "scripts" / "vpu-load.sh").read_text(encoding="utf-8")
+        self.assertNotIn("TSF_", loader)
+        self.assertNotIn("sentrypod", loader)
+        self.assertIn("sync_chardev", loader)
+        self.assertIn("VPU_RUNTIME_DIR", loader)
+        self.assertIn("VPU_CHROOT_TARGET", loader)
+
+        # _dev_synced must detect major:minor drift between host, chroot, and kernel sysfs
+        with patch.object(vpu_codec, "_char_dev_rdev", side_effect=[(10, 112), (10, 112)]), \
+             patch.object(vpu_codec, "_sysfs_misc_rdev", return_value=(10, 112)):
+            self.assertTrue(vpu_codec._dev_synced("/dev/vpu_enc0", "/opt/mu300/android/dev/vpu_enc0"))
+        with patch.object(vpu_codec, "_char_dev_rdev", side_effect=[(10, 112), (10, 107)]), \
+             patch.object(vpu_codec, "_sysfs_misc_rdev", return_value=(10, 112)):
+            self.assertFalse(vpu_codec._dev_synced("/dev/vpu_enc0", "/opt/mu300/android/dev/vpu_enc0"))
+        # Also detect drift when /dev and chroot /dev are bind-mounted together but stale vs sysfs
+        with patch.object(vpu_codec, "_char_dev_rdev", side_effect=[(10, 99), (10, 99)]), \
+             patch.object(vpu_codec, "_sysfs_misc_rdev", return_value=(10, 112)):
+            self.assertFalse(vpu_codec._dev_synced("/dev/vpu_enc0", "/opt/mu300/android/dev/vpu_enc0"))
 
 
 class VideoCodecApiTest(unittest.TestCase):
@@ -281,6 +321,19 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertEqual(st2, 200)
         self.assertEqual(d_nohevc["codec"], "h264")
         self.assertIn("avc1.4D4029", d_nohevc["mime"])
+
+    def test_valid_preview_part_rejects_header_only_fmp4(self):
+        empty_fmp4 = b"\x00\x00\x00\x18ftypiso5\x00\x00\x02\x00iso5iso6mp41\x00\x00\x00\x20moov" + b"\x00" * 24
+        valid_fmp4 = empty_fmp4 + b"\x00\x00\x00\x18moof" + b"\x00" * 16 + b"\x00\x00\x00\x10mdat" + b"\x00" * 8
+        self.assertFalse(self.viewer._valid_preview_bytes(b"", "mp4"))
+        self.assertFalse(self.viewer._valid_preview_bytes(empty_fmp4, "mp4"))
+        self.assertTrue(self.viewer._valid_preview_bytes(valid_fmp4, "mp4"))
+        bad_path = self.root / "bad.mp4"
+        good_path = self.root / "good.mp4"
+        bad_path.write_bytes(empty_fmp4)
+        good_path.write_bytes(valid_fmp4)
+        self.assertFalse(self.viewer._valid_preview_part(str(bad_path), "mp4"))
+        self.assertTrue(self.viewer._valid_preview_part(str(good_path), "mp4"))
 
 
 if __name__ == "__main__":

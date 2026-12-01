@@ -1,15 +1,37 @@
 #!/bin/sh
-# Idempotent runtime loader for Unisoc T760 (F50) hardware VPU kernel modules
-# and Android Bionic chroot runtime artifacts.
+# Standalone, idempotent runtime loader for Unisoc T760 hardware VPU kernel
+# modules and Android Bionic chroot runtime artifacts.
+#
+# Configuration via environment variables (all optional):
+#   VPU_RUNTIME_DIR   Directory containing ko/, bin/, lib/ (auto-detected near script)
+#   VPU_ANDROID_ROOT  Android chroot rootfs path (default: /opt/mu300/android)
+#   VPU_CHROOT_TARGET Target directory inside chroot (default: /opt/vpu-runtime)
+#   VPU_EXPECTED_KVER Required kernel release string (default: 5.4.254-gb50db5b6224c)
+#
 # Exits 0 when hardware VPU is ready; exits non-zero safely on unsupported platforms.
 set -u
 
-TSF_DIR="${TSF_DIR:-/opt/tesla-sentry}"
-VPU_SRC="${TSF_VPU_DIR:-$TSF_DIR/vpu}"
-ANDROID_ROOT="${TSF_ANDROID_ROOT:-/opt/mu300/android}"
-CHROOT_VPU_REL="${TSF_VPU_CHROOT_REL:-/opt/sentrypod-vpu}"
-CHROOT_VPU="$ANDROID_ROOT$CHROOT_VPU_REL"
-EXPECTED_KVER="${TSF_VPU_EXPECTED_KVER:-5.4.254-gb50db5b6224c}"
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || echo ".")
+
+detect_runtime_dir() {
+    if [ -n "${VPU_RUNTIME_DIR:-}" ]; then
+        echo "$VPU_RUNTIME_DIR"
+        return 0
+    fi
+    for cand in "$SCRIPT_DIR/vpu" "$SCRIPT_DIR/vpu-runtime" "$SCRIPT_DIR/../vpu-runtime" "/opt/vpu-runtime"; do
+        if [ -d "$cand/ko" ] && [ -d "$cand/bin" ] && [ -d "$cand/lib" ]; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    echo "$SCRIPT_DIR/vpu"
+}
+
+VPU_SRC=$(detect_runtime_dir)
+ANDROID_ROOT="${VPU_ANDROID_ROOT:-/opt/mu300/android}"
+CHROOT_VPU_REL="${VPU_CHROOT_TARGET:-/opt/vpu-runtime}"
+CHROOT_VPU="$ANDROID_ROOT/${CHROOT_VPU_REL#/}"
+EXPECTED_KVER="${VPU_EXPECTED_KVER:-5.4.254-gb50db5b6224c}"
 
 KVER=$(uname -r 2>/dev/null || echo "")
 if [ "$KVER" != "$EXPECTED_KVER" ]; then
@@ -34,6 +56,50 @@ load_ko() {
     insmod "$mpath" || { echo "[vpu-load] insmod failed: $mpath" >&2; return 1; }
 }
 
+chardev_mm() {
+    # Return decimal "major:minor" for a character device node, or empty string.
+    ls -ln "$1" 2>/dev/null | awk '/^c/ { gsub(/,/, "", $5); print $5 ":" $6; exit }'
+}
+
+host_dev_mm() {
+    name="$1"
+    if [ -r "/sys/class/misc/$name/dev" ]; then
+        mm=$(tr -d ' \r\n' < "/sys/class/misc/$name/dev" 2>/dev/null)
+        case "$mm" in
+            [0-9]*:[0-9]*) echo "$mm"; return 0 ;;
+        esac
+    fi
+    chardev_mm "/dev/$name"
+}
+
+sync_node() {
+    dev_path="$1"
+    want_mm="$2"
+    cur_mm=$(chardev_mm "$dev_path")
+    if [ "$cur_mm" != "$want_mm" ]; then
+        maj="${want_mm%%:*}"
+        min="${want_mm#*:}"
+        mkdir -p "$(dirname "$dev_path")" 2>/dev/null || true
+        rm -f "$dev_path" 2>/dev/null || true
+        mknod "$dev_path" c "$maj" "$min" || {
+            echo "[vpu-load] mknod failed: $dev_path (c $maj $min)" >&2
+            return 1
+        }
+        chmod 0660 "$dev_path" 2>/dev/null || true
+    fi
+    [ "$(chardev_mm "$dev_path")" = "$want_mm" ]
+}
+
+sync_chardev() {
+    name="$1"
+    want_mm=$(host_dev_mm "$name")
+    [ -n "$want_mm" ] || return 1
+    # Sync both host /dev/<name> and chroot /dev/<name> to kernel major:minor
+    # (handles both separate chroot /dev and bind-mounted /dev cleanly).
+    sync_node "/dev/$name" "$want_mm" || return 1
+    sync_node "$ANDROID_ROOT/dev/$name" "$want_mm" || return 1
+}
+
 # 1. Load stock prerequisite modules from /lib/modules/<kver>
 STOCK_MODS="/lib/modules/$KVER"
 load_ko unisoc_iommu "$STOCK_MODS/unisoc-iommu.ko" || exit 1
@@ -44,19 +110,10 @@ load_ko sprd_ion "$VPU_SRC/ko/sprd-ion.ko" || exit 1
 load_ko sprd_vpu_pw_domain "$VPU_SRC/ko/sprd-vpu-pw-domain.ko" || exit 1
 load_ko vpu "$VPU_SRC/ko/vpu.ko" || exit 1
 
-# 3. Ensure VPU device nodes are visible inside Android chroot /dev
+# 3. Sync VPU character device nodes on host & Android chroot /dev (rebuilding on major:minor drift)
 for name in ion sprd_vsp vpu_enc0 vpu_enc1; do
-    host_dev="/dev/$name"
-    ch_dev="$ANDROID_ROOT/dev/$name"
-    [ -c "$host_dev" ] || continue
-    if [ ! -c "$ch_dev" ]; then
-        mm=$(ls -l "$host_dev" 2>/dev/null | awk '{gsub(/,/, "", $5); print $5, $6}')
-        maj=$(echo "$mm" | awk '{print $1}')
-        min=$(echo "$mm" | awk '{print $2}')
-        if [ -n "$maj" ] && [ -n "$min" ]; then
-            mknod "$ch_dev" c "$maj" "$min" 2>/dev/null || true
-            chmod 0660 "$ch_dev" 2>/dev/null || true
-        fi
+    if [ -r "/sys/class/misc/$name/dev" ] || [ -c "/dev/$name" ]; then
+        sync_chardev "$name" || exit 1
     fi
 done
 
@@ -75,10 +132,15 @@ if [ -d "$VPU_SRC/bin" ] && [ -d "$VPU_SRC/lib" ]; then
     chmod 0644 "$CHROOT_VPU"/*.so 2>/dev/null || true
 fi
 
-# 5. Final readiness check
-for dev in /dev/sprd_vsp /dev/vpu_enc0 /dev/ion; do
-    [ -c "$dev" ] || { echo "[vpu-load] missing device node: $dev" >&2; exit 1; }
-    [ -c "$ANDROID_ROOT$dev" ] || { echo "[vpu-load] missing chroot device node: $ANDROID_ROOT$dev" >&2; exit 1; }
+# 5. Final readiness check (char devices match host major:minor + binaries & libs present)
+for name in sprd_vsp vpu_enc0 ion; do
+    [ -c "/dev/$name" ] || { echo "[vpu-load] missing host device: /dev/$name" >&2; exit 1; }
+    h_mm=$(host_dev_mm "$name")
+    c_mm=$(chardev_mm "$ANDROID_ROOT/dev/$name")
+    if [ -z "$h_mm" ] || [ "$c_mm" != "$h_mm" ]; then
+        echo "[vpu-load] chroot device mismatch: $ANDROID_ROOT/dev/$name ($c_mm != $h_mm)" >&2
+        exit 1
+    fi
 done
 for bin in vpu_h264_dec vpu_h265_dec vpu_h264_enc vpu_h265_enc; do
     [ -x "$CHROOT_VPU/$bin" ] || { echo "[vpu-load] missing binary: $CHROOT_VPU/$bin" >&2; exit 1; }
