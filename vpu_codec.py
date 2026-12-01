@@ -871,11 +871,152 @@ def build_variant_cmd(inp, tmp_out, width, height, kbps, mode, codec, ffmpeg_bin
     return cmd, False
 
 
+def _iter_mp4_boxes(buf, start=0, end=None):
+    """Yield (kind_bytes, box_start, header_size, box_end) for ISO BMFF boxes in [start, end)."""
+    limit = len(buf) if end is None else min(len(buf), end)
+    pos = start
+    while pos + 8 <= limit:
+        size, kind = struct.unpack_from(">I4s", buf, pos)
+        hdr = 8
+        if size == 1:
+            if pos + 16 > limit:
+                break
+            size = struct.unpack_from(">Q", buf, pos + 8)[0]
+            hdr = 16
+        elif size == 0:
+            size = limit - pos
+        if size < hdr or pos + size > limit:
+            break
+        yield kind, pos, hdr, pos + size
+        pos += size
+
+
+def parse_fmp4_init_timescale(data):
+    """Extract track media timescale from an fMP4 init segment (ftyp + moov -> trak -> mdia -> mdhd)."""
+    if not data or len(data) < 32:
+        return 0
+    for kind, bstart, bhdr, bend in _iter_mp4_boxes(data):
+        if kind != b"moov":
+            continue
+        for k1, s1, h1, e1 in _iter_mp4_boxes(data, bstart + bhdr, bend):
+            if k1 != b"trak":
+                continue
+            for k2, s2, h2, e2 in _iter_mp4_boxes(data, s1 + h1, e1):
+                if k2 != b"mdia":
+                    continue
+                for k3, s3, h3, e3 in _iter_mp4_boxes(data, s2 + h2, e2):
+                    if k3 != b"mdhd":
+                        continue
+                    pay = s3 + h3
+                    if pay + 20 > e3:
+                        continue
+                    ver = data[pay]
+                    if ver == 0 and pay + 16 <= e3:
+                        return struct.unpack_from(">I", data, pay + 12)[0]
+                    if ver == 1 and pay + 24 <= e3:
+                        return struct.unpack_from(">I", data, pay + 20)[0]
+    return 0
+
+
+def is_valid_fmp4_init(data):
+    """Return True if data is a complete fMP4 init segment with ftyp, moov, and valid mdhd timescale."""
+    if not data or len(data) < 48 or data[4:8] != b"ftyp":
+        return False
+    return parse_fmp4_init_timescale(data) > 0
+
+
+def fmp4_segment_frame_count(data):
+    """Return total video sample count across all trun boxes in an fMP4 media segment (0 if invalid)."""
+    if not data or len(data) < 32:
+        return 0
+    total = 0
+    for kind, bstart, bhdr, bend in _iter_mp4_boxes(data):
+        if kind != b"moof":
+            continue
+        for k1, s1, h1, e1 in _iter_mp4_boxes(data, bstart + bhdr, bend):
+            if k1 != b"traf":
+                continue
+            for k2, s2, h2, e2 in _iter_mp4_boxes(data, s1 + h1, e1):
+                if k2 == b"trun":
+                    pay = s2 + h2
+                    if pay + 8 <= e2:
+                        total += struct.unpack_from(">I", data, pay + 4)[0]
+    return total
+
+
+def is_valid_fmp4_segment(data, min_frames=1):
+    """Return True if data is a valid fMP4 media segment with moof/tfdt, non-empty mdat, and >= min_frames."""
+    if not data or len(data) < 32:
+        return False
+    has_moof = False
+    has_tfdt = False
+    has_mdat = False
+    frames = 0
+    for kind, bstart, bhdr, bend in _iter_mp4_boxes(data):
+        if kind == b"moof":
+            has_moof = True
+            for k1, s1, h1, e1 in _iter_mp4_boxes(data, bstart + bhdr, bend):
+                if k1 == b"traf":
+                    for k2, s2, h2, e2 in _iter_mp4_boxes(data, s1 + h1, e1):
+                        if k2 == b"tfdt":
+                            has_tfdt = True
+                        elif k2 == b"trun":
+                            pay = s2 + h2
+                            if pay + 8 <= e2:
+                                frames += struct.unpack_from(">I", data, pay + 4)[0]
+        elif kind == b"mdat" and (bend - (bstart + bhdr)) > 0:
+            has_mdat = True
+    return has_moof and has_tfdt and has_mdat and frames >= max(1, int(min_frames))
+
+
+def rebase_fmp4_segment(data, timescale, target_sec, seq_num=None):
+    """In-place rebase tfdt, sidx earliest_presentation_time, and mfhd sequence_number of an .m4s segment.
+
+    FFmpeg's HLS fMP4 muxer always starts tfdt at 0 for each newly-spawned pipeline even when encoding
+    from a mid-clip seek offset. Rewriting tfdt/sidx in-place preserves all box sizes and trun offsets
+    while aligning the segment to its exact VOD playlist timeline position (target_sec).
+    """
+    if not data or not timescale or timescale <= 0:
+        return data
+    buf = bytearray(data)
+    target_ticks = max(0, int(round(float(target_sec) * int(timescale))))
+    for kind, bstart, bhdr, bend in _iter_mp4_boxes(buf):
+        if kind == b"sidx":
+            pay = bstart + bhdr
+            if pay + 20 <= bend:
+                ver = buf[pay]
+                sidx_ts = struct.unpack_from(">I", buf, pay + 8)[0]
+                if sidx_ts > 0:
+                    sidx_ticks = max(0, int(round(float(target_sec) * sidx_ts)))
+                    if ver == 0 and pay + 20 <= bend and sidx_ticks <= 0xFFFFFFFF:
+                        struct.pack_into(">I", buf, pay + 12, sidx_ticks)
+                    elif ver == 1 and pay + 28 <= bend:
+                        struct.pack_into(">Q", buf, pay + 12, sidx_ticks)
+        elif kind == b"moof":
+            for k1, s1, h1, e1 in _iter_mp4_boxes(buf, bstart + bhdr, bend):
+                if k1 == b"mfhd" and seq_num is not None:
+                    pay = s1 + h1
+                    if pay + 8 <= e1:
+                        struct.pack_into(">I", buf, pay + 4, max(1, int(seq_num)))
+                elif k1 == b"traf":
+                    for k2, s2, h2, e2 in _iter_mp4_boxes(buf, s1 + h1, e1):
+                        if k2 == b"tfdt":
+                            pay = s2 + h2
+                            if pay + 8 <= e2:
+                                ver = buf[pay]
+                                if ver == 0 and pay + 8 <= e2 and target_ticks <= 0xFFFFFFFF:
+                                    struct.pack_into(">I", buf, pay + 4, target_ticks)
+                                elif ver == 1 and pay + 12 <= e2:
+                                    struct.pack_into(">Q", buf, pay + 4, target_ticks)
+    return bytes(buf)
+
+
 def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds, width, height,
                             bitrate, transport, mode, codec, ffmpeg_bin, ffprobe_bin,
                             threads="2", use_ultrafast=False, quality="480p",
-                            open_media_fn=None, src_info=None, probe=None):
-    """Build command list for 1-second segmented live preview (MSE fMP4 or Safari HLS TS).
+                            open_media_fn=None, src_info=None, probe=None,
+                            init_path=None, playlist_path=None):
+    """Build command list for segmented live preview (fMP4 HLS .m4s, legacy fMP4 .mp4, or TS .ts).
 
     Returns (cmd_list, used_hw: bool).
     """
@@ -902,6 +1043,7 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
             vf_parts = ["setpts=PTS-STARTPTS", "fps=24:start_time=0"]
             if (dec_w, dec_h) != (w, h):
                 vf_parts.append("scale=%d:%d:flags=fast_bilinear" % (w, h))
+            vf_parts.append("setsar=1")
             vf_parts.append("tpad=stop_mode=clone:stop_duration=0.25")
 
             filt_parts = [
@@ -930,25 +1072,38 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
             ]
             if c == "h265" and transport != "ts":
                 mux_parts += ["-tag:v", "hvc1"]
-            mux_parts += [
-                "-f", "segment", "-segment_time_delta", "0.020833",
-                "-segment_start_number", str(index),
-            ]
-            if count > 1:
-                mux_parts += ["-segment_times", ",".join(str(i * seconds) for i in range(1, count))]
-            else:
-                mux_parts += ["-segment_time", "86400"]
-            if transport == "ts":
+            if transport == "m4s":
+                init_name = os.path.basename(str(init_path)) if init_path else "init.mp4"
+                out_m3u8 = str(playlist_path) if playlist_path else (str(tmp_pattern) + ".m3u8")
                 mux_parts += [
-                    "-initial_offset", str(index * seconds), "-segment_format", "mpegts",
-                    "-segment_format_options", "mpegts_copyts=1:mpegts_flags=+initial_discontinuity",
+                    "-f", "hls", "-hls_segment_type", "fmp4",
+                    "-hls_fmp4_init_filename", init_name,
+                    "-hls_time", str(seconds), "-hls_list_size", "0",
+                    "-start_number", str(index),
+                    "-hls_flags", "independent_segments+temp_file",
+                    "-hls_segment_filename", str(tmp_pattern),
+                    "-y", out_m3u8,
                 ]
             else:
                 mux_parts += [
-                    "-reset_timestamps", "1", "-segment_format", "mp4",
-                    "-segment_format_options", "movflags=+empty_moov+default_base_moof+frag_keyframe",
+                    "-f", "segment", "-segment_time_delta", "0.020833",
+                    "-segment_start_number", str(index),
                 ]
-            mux_parts += ["-y", str(tmp_pattern)]
+                if count > 1:
+                    mux_parts += ["-segment_times", ",".join(str(i * seconds) for i in range(1, count))]
+                else:
+                    mux_parts += ["-segment_time", "86400"]
+                if transport == "ts":
+                    mux_parts += [
+                        "-initial_offset", str(index * seconds), "-segment_format", "mpegts",
+                        "-segment_format_options", "mpegts_copyts=1:mpegts_flags=+initial_discontinuity",
+                    ]
+                else:
+                    mux_parts += [
+                        "-reset_timestamps", "1", "-segment_format", "mp4",
+                        "-segment_format_options", "movflags=+empty_moov+default_base_moof+frag_keyframe",
+                    ]
+                mux_parts += ["-y", str(tmp_pattern)]
             mux = " ".join(shlex.quote(x) for x in mux_parts)
             script = "unset LD_PRELOAD LD_LIBRARY_PATH; echo 300 > /proc/self/oom_score_adj 2>/dev/null; (%s | %s | %s | %s | %s)" % (
                 demux, dec, filt, enc, mux
@@ -957,7 +1112,7 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
 
     # Software path (H.264 or H.265)
     level = "3.1" if quality == "720p" else "3.0"
-    scale = "scale=%d:%d:flags=fast_bilinear" % (w, h)
+    scale = "scale=%d:%d:flags=fast_bilinear,setsar=1" % (w, h)
     preset = ("ultrafast_zl" if c == "h264" else "ultrafast") if use_ultrafast else "superfast"
     enc_args = sw_encode_args(
         c, preset=preset, kbps=bitrate, threads=threads,
@@ -971,24 +1126,40 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
         "-threads", str(threads), "-i", str(inp),
         "-frames:v", str(n_frames), "-map", "0:v:0", "-an", "-filter_threads", "1",
         "-vf", "setpts=PTS-STARTPTS,fps=24:start_time=0," + scale + ",tpad=stop_mode=clone:stop_duration=0.1",
+        "-r", "24",
         *enc_args,
-        "-f", "segment", "-segment_time_delta", "0.020833", "-segment_start_number", str(index),
     ]
-    if count > 1:
-        cmd += ["-segment_times", ",".join(str(i * seconds) for i in range(1, count))]
-    else:
-        cmd += ["-segment_time", "86400"]
-    if transport == "ts":
+    if transport == "m4s":
+        init_name = os.path.basename(str(init_path)) if init_path else "init.mp4"
+        out_m3u8 = str(playlist_path) if playlist_path else (str(tmp_pattern) + ".m3u8")
         cmd += [
-            "-initial_offset", str(index * seconds), "-segment_format", "mpegts",
-            "-segment_format_options", "mpegts_copyts=1:mpegts_flags=+initial_discontinuity",
+            "-f", "hls", "-hls_segment_type", "fmp4",
+            "-hls_fmp4_init_filename", init_name,
+            "-hls_time", str(seconds), "-hls_list_size", "0",
+            "-start_number", str(index),
+            "-hls_flags", "independent_segments+temp_file",
+            "-hls_segment_filename", str(tmp_pattern),
+            "-y", out_m3u8,
         ]
     else:
         cmd += [
-            "-reset_timestamps", "1", "-segment_format", "mp4",
-            "-segment_format_options", "movflags=+empty_moov+default_base_moof+frag_keyframe",
+            "-f", "segment", "-segment_time_delta", "0.020833", "-segment_start_number", str(index),
         ]
-    cmd += ["-y", str(tmp_pattern)]
+        if count > 1:
+            cmd += ["-segment_times", ",".join(str(i * seconds) for i in range(1, count))]
+        else:
+            cmd += ["-segment_time", "86400"]
+        if transport == "ts":
+            cmd += [
+                "-initial_offset", str(index * seconds), "-segment_format", "mpegts",
+                "-segment_format_options", "mpegts_copyts=1:mpegts_flags=+initial_discontinuity",
+            ]
+        else:
+            cmd += [
+                "-reset_timestamps", "1", "-segment_format", "mp4",
+                "-segment_format_options", "movflags=+empty_moov+default_base_moof+frag_keyframe",
+            ]
+        cmd += ["-y", str(tmp_pattern)]
     return cmd, False
 
 

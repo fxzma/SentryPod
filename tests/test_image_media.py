@@ -741,6 +741,42 @@ class ImageMediaTest(unittest.TestCase):
         self.assertEqual(metas["SentryClips"][ev]["video_count"], 0)
         self.assertEqual(idx.get_event_thumb("SentryClips", ev), thumb_png)
 
+    def test_refresh_single_flight_coalesces_concurrent_callers(self):
+        make_teslacam_image(self.img_path, layout="mbr")
+        idx = self.image_media.ImageIndex(lambda: str(self.img_path), ttl=0.01)
+        real_detect = self.image_media.exfat_volume.detect_volume
+        calls = []
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_detect(fd):
+            calls.append(threading.get_ident())
+            entered.set()
+            release.wait(2.0)
+            return real_detect(fd)
+
+        results = []
+        barrier = threading.Barrier(8)
+
+        def worker():
+            barrier.wait()
+            results.append(idx.refresh(force=False))
+
+        with patch.object(self.image_media.exfat_volume, "detect_volume", side_effect=slow_detect):
+            threads = [threading.Thread(target=worker) for _ in range(8)]
+            for t in threads:
+                t.start()
+            self.assertTrue(entered.wait(2.0))
+            # Give follower threads a moment to park on the single-flight condition.
+            threading.Event().wait(0.05)
+            release.set()
+            for t in threads:
+                t.join(5.0)
+        self.assertEqual(len(results), 8)
+        self.assertTrue(all(results))
+        self.assertEqual(len(calls), 1)
+        self.assertIsNotNone(idx.get_file("RecentClips", "2026-11-26_09-00-00", "2026-11-26_09-00-00-front.mp4"))
+
     def test_ota_sidecar_installs_missing_image_media(self):
         app = self.root / "app"
         app.mkdir()

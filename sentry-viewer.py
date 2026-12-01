@@ -622,10 +622,11 @@ OTA_SIDECARS = (
     ("scripts/tsf-storage.sh", "tsf-storage.sh", b"#!/bin/sh", 100),
     ("scripts/tsf-maintenance.sh", "tsf-maintenance.sh", b"#!/bin/sh", 200),
     ("tesla-live-sync.py", "tesla-live-sync.py", b"def do_sync", 2000),
+    ("static/hls.light.min.js", "static/hls.light.min.js", b"Hls", 100000),
 )
 OTA_SIDECAR_ALLOW_CREATE = frozenset((
     "exfat_volume.py", "image_media.py", "storage_resize.py", "vpu_codec.py", "vpu-load.sh",
-    "prepare-card.py", "mu300-usb-boot.py", "tesla-usb-start.sh",
+    "prepare-card.py", "mu300-usb-boot.py", "tesla-usb-start.sh", "static/hls.light.min.js",
 ))
 # F50 硬件 VPU 运行时二进制清单: (仓库相对路径, 设备 TSF_DIR 下相对路径, 最小字节数, 是否可执行)
 # 仅在 F50 5.4.254 + Android chroot 平台上自动同步 (~660 KB 全部已裁剪调试符号), 非目标平台静默跳过。
@@ -801,6 +802,7 @@ def _ota_sidecars(base):
                 with open(dest, "rb") as f:
                     if f.read() == data:
                         continue                  # 内容一致, 不重写也不重启
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
             tmp = dest + ".ota-tmp"
             with open(tmp, "wb") as f:
                 f.write(data)
@@ -3595,7 +3597,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
   document.addEventListener('visibilitychange', function () { if (!document.hidden) setTimeout(chk, 300); });
   window.addEventListener('load', function () { setTimeout(chk, 1200); });
 })();
-</script></head><body>
+</script><script src="/static/hls.light.min.js?v=__HLS_VER__"></script></head><body>
 <!-- 内联 SVG 图标: 单文件自包含, 不引外链/字体; 线宽与颜色跟 currentColor 走,
      4 套界面风格 + 深浅色自动适配 (emoji 会随系统渲染成彩色卡通, 跟 UI 不搭) -->
 <svg id="isprite" aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden"><defs>
@@ -5564,6 +5566,10 @@ function bufferedPosition(video, time) {
 function releaseVideo(v) {
   if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
   if (v._streamAbort) { v._streamAbort.abort(); v._streamAbort = null; }
+  if (v._hls) {
+    try { v._hls.destroy(); } catch (e) {}
+    v._hls = null;
+  }
   v._onStreamFail = null;
   v.pause();
   v.removeAttribute('src');
@@ -5882,6 +5888,7 @@ const PREVIEW_HD_START_SECONDS = 2;
 const PREVIEW_HD_RECOVERY_SECONDS = 2;
 const PREVIEW_READ_AHEAD_SECONDS = 35;
 const PREVIEW_HD_READ_AHEAD_SECONDS = 24;
+let seekGen = 1;
 let _partsSpecCache = null;
 function previewMime(quality, codec, mimeOverride) {
   if (mimeOverride) return mimeOverride;
@@ -5897,6 +5904,11 @@ function supportsPreviewMse(quality, codec, mimeOverride) {
   const Ctor = (typeof window !== 'undefined' && (window.MediaSource || window.ManagedMediaSource)) ||
     (typeof MediaSource !== 'undefined' ? MediaSource : (typeof ManagedMediaSource !== 'undefined' ? ManagedMediaSource : null));
   return !!(Ctor && typeof Ctor.isTypeSupported === 'function' && Ctor.isTypeSupported(previewMime(quality, codec, mimeOverride)));
+}
+function usesHlsJs(quality, codec, mimeOverride) {
+  const HlsCtor = typeof window !== 'undefined' ? window.Hls : (typeof Hls !== 'undefined' ? Hls : null);
+  return !!(HlsCtor && typeof HlsCtor.isSupported === 'function' && HlsCtor.isSupported() &&
+    supportsPreviewMse(quality, codec, mimeOverride));
 }
 function usesPreviewParts(file) {
   return curQ !== 'orig' && videoDuration(file) &&
@@ -5980,9 +5992,108 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
   video.dataset.parts = '1';
   const params = new URLSearchParams({file:file.url, q:quality, watch:watchId});
   if (codec) params.set('codec', codec);
+  const targetVal = Number(video.dataset.seekTarget);
+  const baseOffset = typeof clipOffset !== 'undefined' ? (clipOffset || 0) : 0;
+  const startPos = Number.isFinite(targetVal) && targetVal >= 0 ? targetVal : baseOffset;
+  if (typeof seekGen === 'number' && seekGen > 0) params.set('g', String(seekGen));
   const mime = previewMime(quality, codec, mimeOverride);
+  if (typeof usesHlsJs === 'function' && usesHlsJs(quality, codec, mimeOverride)) {
+    const HlsCtor = typeof window !== 'undefined' ? window.Hls : Hls;
+    video.dataset.hls = '1';
+    video.dataset.mse = '1';
+    video.dataset.startBuffer = '1';
+    video.dataset.previewLead = String(typeof previewLeadForQuality === 'function'
+      ? previewLeadForQuality(quality)
+      : (quality === '720p' ? PREVIEW_HD_START_SECONDS : PREVIEW_START_SECONDS));
+    const m3u8Params = new URLSearchParams(params);
+    m3u8Params.set('at', String(startPos));
+    const m3u8Url = '/api/playback-preview/index.m3u8?' + m3u8Params;
+    const sdReadAhead = typeof PREVIEW_READ_AHEAD_SECONDS === 'number' ? PREVIEW_READ_AHEAD_SECONDS : 35;
+    const readAhead = quality === '720p' ? PREVIEW_HD_READ_AHEAD_SECONDS : sdReadAhead;
+    const hls = new HlsCtor({
+      startPosition: startPos,
+      autoStartLoad: true,
+      maxBufferLength: readAhead,
+      maxMaxBufferLength: 60,
+      backBufferLength: 15,
+      maxBufferHole: 0.5,
+      nudgeOffset: 0.05,
+      nudgeMaxRetry: 8,
+      fragLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 25000,
+          maxLoadTimeMs: 30000,
+          timeoutRetry: {maxNumRetry: 3, retryDelayMs: 400, maxRetryDelayMs: 2000},
+          errorRetry: {maxNumRetry: 6, retryDelayMs: 500, maxRetryDelayMs: 3000, backoff: 'linear'},
+        },
+      },
+      manifestLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 15000,
+          maxLoadTimeMs: 20000,
+          timeoutRetry: {maxNumRetry: 3, retryDelayMs: 400, maxRetryDelayMs: 2000},
+          errorRetry: {maxNumRetry: 4, retryDelayMs: 400, maxRetryDelayMs: 2000},
+        },
+      },
+      xhrSetup(xhr, reqUrl) {
+        try {
+          const baseOrigin = (typeof location !== 'undefined' && location.origin) || 'http://127.0.0.1';
+          const u = new URL(reqUrl, baseOrigin);
+          if (u.pathname.endsWith('/part.m4s') || u.pathname.endsWith('/init.mp4')) {
+            if (typeof seekGen === 'number' && seekGen > 0) u.searchParams.set('g', String(seekGen));
+            if (u.pathname.endsWith('/part.m4s')) {
+              const pIdx = Number(u.searchParams.get('part'));
+              const curTarget = video.dataset.positioning
+                ? (Number(video.dataset.seekTarget) || 0)
+                : (video.seeking ? (Number(video.dataset.seekTarget) || video.currentTime) : video.currentTime);
+              const segStart = pIdx * seconds;
+              const dist = segStart - curTarget;
+              const isUrgent = Number.isFinite(pIdx) && dist <= seconds * 1.5 && dist >= -seconds;
+              u.searchParams.set('pri', isUrgent ? '0' : '2');
+              u.searchParams.set('ahead', isUrgent ? '0' : '1');
+            }
+            xhr.open('GET', u.pathname + u.search, true);
+          }
+        } catch (e) {}
+      },
+    });
+    let stopped = false, netRecover = 0, mediaRecover = 0;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      if (video._hls === hls) video._hls = null;
+      try { hls.destroy(); } catch (e) {}
+    };
+    signal.addEventListener('abort', stop, {once: true});
+    hls.on(HlsCtor.Events.FRAG_BUFFERED, () => {
+      if (stopped || signal.aborted) return;
+      updateBufferedTimeline();
+      if (wantedPlay && camSel === 'all' && typeof syncOverview === 'function') {
+        syncOverview(activeVideos());
+      } else if (wantedPlay && video.dataset.startBuffer && typeof tryPlay === 'function') {
+        tryPlay(video);
+      }
+    });
+    hls.on(HlsCtor.Events.ERROR, (_ev, data) => {
+      if (stopped || signal.aborted || !data || !data.fatal) return;
+      if (data.type === HlsCtor.ErrorTypes.NETWORK_ERROR && netRecover < 2) {
+        netRecover += 1;
+        try { hls.startLoad(); return; } catch (e) {}
+      }
+      if (data.type === HlsCtor.ErrorTypes.MEDIA_ERROR && mediaRecover < 2) {
+        mediaRecover += 1;
+        try { hls.recoverMediaError(); return; } catch (e) {}
+      }
+      stop();
+      failed();
+    });
+    video._hls = hls;
+    hls.loadSource(m3u8Url);
+    hls.attachMedia(video);
+    return '__hls__';
+  }
   if (!supportsPreviewMse(quality, codec, mimeOverride)) {
-    params.set('at', String(clipOffset));
+    params.set('at', String(startPos));
     return '/api/playback-preview/index.m3u8?' + params;
   }
   video.dataset.mse = '1';
@@ -6345,7 +6456,8 @@ async function prepareNext() {
   const files = next.vids.filter(v => camSel === 'all' || v.cam === camSel);
   if (!files.length) return;
   if (files.some(usesPreviewParts)) {
-    await prepareNextParts(next, files.filter(usesPreviewParts));
+    // Continuous on-demand HLS VPU pipelines already finish the active clip smoothly;
+    // avoid firing frontend cache_only HTTP prewarm requests that saturate Chrome's 6 connections.
     return;
   }
   const remaining = currentClip().length - clipOffset;
@@ -6510,13 +6622,14 @@ function holdOverview() {
 
 let overviewCurtainSince = 0;
 
-function captureHoldCanvas(cell, srcVideo) {
+function captureHoldCanvas(cell, srcVideo, scope = 'overview') {
   if (!cell || !srcVideo || !srcVideo.videoWidth || !srcVideo.videoHeight ||
       typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
   if (cell.querySelector && cell.querySelector('canvas.hold')) return null;
   try {
     const still = document.createElement('canvas');
     still.className = 'hold';
+    if (still.dataset) still.dataset.holdScope = scope;
     still.width = Math.min(640, srcVideo.videoWidth);
     still.height = Math.round(still.width * srcVideo.videoHeight / srcVideo.videoWidth);
     still.getContext('2d').drawImage(srcVideo, 0, 0, still.width, still.height);
@@ -6527,6 +6640,42 @@ function captureHoldCanvas(cell, srcVideo) {
   } catch (e) {
     return null;
   }
+}
+
+function armSingleHold(cell, srcVideo, targetVideo) {
+  const still = captureHoldCanvas(cell, srcVideo, 'single');
+  if (!still || !targetVideo) return still;
+  let cleared = false;
+  let timer = null;
+  const evs = ['loadeddata', 'canplay', 'seeked', 'playing'];
+  const clear = () => {
+    if (cleared) return;
+    cleared = true;
+    if (timer) { clearTimeout(timer); timer = null; }
+    evs.forEach(ev => targetVideo.removeEventListener(ev, scheduleReveal));
+    targetVideo.removeEventListener('error', clear);
+    still.remove();
+  };
+  function scheduleReveal() {
+    if (cleared) return;
+    if (targetVideo.seeking || targetVideo.dataset.positioning || targetVideo.readyState < 2) return;
+    if (typeof targetVideo.requestVideoFrameCallback === 'function' && !targetVideo.paused) {
+      let rvfcDone = false;
+      const done = () => { if (!rvfcDone) { rvfcDone = true; clear(); } };
+      try { targetVideo.requestVideoFrameCallback(done); } catch (e) { done(); }
+      setTimeout(done, 180);
+    } else if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => clear());
+    } else {
+      clear();
+    }
+  }
+  evs.forEach(ev => targetVideo.addEventListener(ev, scheduleReveal));
+  targetVideo.addEventListener('error', clear);
+  timer = setTimeout(() => {
+    if (targetVideo.readyState >= 2 && !targetVideo.seeking) clear();
+  }, 6000);
+  return still;
 }
 
 function armOverviewCurtain(grid) {
@@ -6542,7 +6691,9 @@ function revealOverviewCurtain() {
     grid.classList.remove('curtain');
   }
   if (grid && typeof grid.querySelectorAll === 'function') {
-    grid.querySelectorAll('canvas.hold').forEach(el => el.remove());
+    grid.querySelectorAll('canvas.hold').forEach(el => {
+      if (!el.dataset || el.dataset.holdScope !== 'single') el.remove();
+    });
   }
 }
 
@@ -6683,7 +6834,7 @@ function showAutoplayFallback() {
 
 function tryPlay(v, synchronized = false) {
   if (!wantedPlay || (camSel === 'all' && synchronized !== true) || v.ended || v.error || v.dataset.loadFailed ||
-      v.dataset.outside || !v.getAttribute('src')) return;
+      v.dataset.outside || (!v.getAttribute('src') && !v._hls)) return;
   if (v.dataset.startBuffer) {
     const leadReady = !v.seeking && !v.dataset.positioning && hasPreviewLead(v);
     if (!previewReadyToPlay(v)) {
@@ -6883,7 +7034,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
       // A pending camera may have been scrubbed backwards since it was mounted,
       // or a late live camera may arrive while healthy peers have advanced past the last tick.
       const pos = Math.min(playbackOffset(), Math.max(0, length - 0.001));
-      if (Math.abs(v.currentTime - pos) > 0.025) setVideoTime(v, pos);
+      if (Math.abs(v.currentTime - pos) > (v._hls ? 0.08 : 0.025)) setVideoTime(v, pos);
     }
     delete v.dataset.positioning;
     v.playbackRate = baseRate;
@@ -7043,7 +7194,8 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
         const openParts = usesPreviewParts(file) ? (seconds, quality, codec, mime) => previewStream(v, file, seconds, quality, signal, streamFailed, codec, mime) : null;
         const url = await readySource(file, curQ, signal, openParts);
         if (signal.aborted) return;
-        if (url) { v.src = url; setTimeout(armSourceStart, 0); }
+        if (url === '__hls__') { setTimeout(armSourceStart, 0); }
+        else if (url) { v.src = url; setTimeout(armSourceStart, 0); }
         else setTimeout(() => { if (!signal.aborted) resolve(); }, 1500);
       } catch (e) { if (!signal.aborted) streamFailed(); }
     };
@@ -7056,6 +7208,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   if (clipRequest) clipRequest.abort();
   clipRequest = new AbortController();
   const generation = ++renderId;
+  if (typeof seekGen === 'number') seekGen += 1;
   const previousIx = curClipIx;
   if (typeof liveMode !== 'undefined' && !liveMode && typeof resolvePlayableTarget === 'function') {
     const resolved = resolvePlayableTarget(ix, offset, 1);
@@ -7102,10 +7255,14 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
     const cell = mountCell(cam, file, prepared, offset, generation, seekStartup, reused);
     const incoming = cell.querySelector('video');
     if ((continuous || seekStartup) && !reused && last && last.videoWidth && incoming && incoming.readyState < 2) {
-      const still = typeof captureHoldCanvas === 'function' ? captureHoldCanvas(cell, last) : null;
-      if (still) {
-        if (camSel !== 'all') incoming.addEventListener('loadeddata', () => still.remove(), {once:true});
-        incoming.addEventListener('error', () => still.remove(), {once:true});
+      if (camSel !== 'all' && typeof armSingleHold === 'function') {
+        armSingleHold(cell, last, incoming);
+      } else {
+        const still = typeof captureHoldCanvas === 'function' ? captureHoldCanvas(cell, last, 'overview') : null;
+        if (still) {
+          if (camSel !== 'all') incoming.addEventListener('loadeddata', () => still.remove(), {once:true});
+          incoming.addEventListener('error', () => still.remove(), {once:true});
+        }
       }
     }
     return cell;
@@ -9026,6 +9183,7 @@ function seekWall(target, direction = 1) {
   const canReuse = ix === curClipIx && videos.length && available.length === videos.length &&
     videos.every(v => !v.error && !v.dataset.loadFailed && available.some(f => f.cam === v.dataset.cam));
   if (canReuse) {
+    if (typeof seekGen === 'number') seekGen += 1;
     clipOffset = offset; atEnd = false; lastTick = performance.now();
     resetPlaybackClock();
     dropPrefetch();
@@ -9034,9 +9192,14 @@ function seekWall(target, direction = 1) {
       : v.dataset.parts && !hasBufferedTime(v, offset));
     if (camSel === 'all' && needsParts && videos.length > 1) {
       videos.forEach(v => {
-        if (typeof captureHoldCanvas === 'function' && v.parentElement) captureHoldCanvas(v.parentElement, v);
+        if (typeof captureHoldCanvas === 'function' && v.parentElement) captureHoldCanvas(v.parentElement, v, 'overview');
       });
       if (typeof armOverviewCurtain === 'function') armOverviewCurtain(byId('vgrid'));
+    } else if (camSel !== 'all' && videos.length === 1 && typeof armSingleHold === 'function') {
+      const v0 = videos[0];
+      if (v0 && v0.parentElement && v0.videoWidth && (needsParts || Math.abs(offset - v0.currentTime) > 0.5)) {
+        armSingleHold(v0.parentElement, v0, v0);
+      }
     }
     if (wantedPlay && camSel === 'all' && needsParts) {
       overviewPosition = offset;
@@ -9054,8 +9217,12 @@ function seekWall(target, direction = 1) {
         status.classList.add('buffering');
         status.textContent = '缓冲中…';
       } else delete v.dataset.startBuffer;
-      const target = bufferedPosition(v, Math.min(offset, v.duration));
+      const durCap = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (videoDuration(v) || offset);
+      const target = bufferedPosition(v, Math.min(offset, durCap));
       setVideoTime(v, target);
+      if (v._hls && !hasPreviewLead(v, target)) {
+        try { v._hls.startLoad(target); } catch (e) {}
+      }
       status.hidden = !v.dataset.startBuffer;
       if (wantedPlay) tryPlay(v);
     });
@@ -14240,7 +14407,7 @@ def thumb_file(fp, ss_t=1.0, width=None, quality=7):
 # ---------- 在线清晰度: 按需转码 + eMMC 缓存 (设备端单任务串行, 防止重转码打崩内核) ----------
 # 源 1280x960 (4:3); 用固定目标码率: 公网 5G 上行只有 ~120KB/s, CRF 模式码率不可控会传不完
 # 8 核 T760 实测: -threads 8 + superfast 比 2 线程快一倍 (20s->10s/分钟片段), 内存峰值充足 (720p 后仍余 ~980MB)
-RES_SCALE = {"360p": (480, 360, 320), "480p": (640, 480, 500), "720p": (960, 720, 900)}  # 宽,高,kbps
+RES_SCALE = {"360p": (480, 352, 320), "480p": (640, 480, 500), "720p": (960, 720, 900)}  # 宽,高(16对齐),kbps
 # 编码参数版本号: 参与缓存 key。改码率/帧率等参数时 +1, 旧缓存自动失效重新生成。
 RES_ENC_VER = "2"   # v2: 统一 24fps, 码率 500->320/800->500/1500->900 (4G+frp 链路 4 路同播实测扛不住旧码率)
 RES_DIR = os.environ.get("TSF_CACHE", "/opt/mu300") + "/res-cache"
@@ -14273,14 +14440,15 @@ def res_cleanup():
                     continue
                 if not stat.S_ISREG(st.st_mode):
                     continue
-                if name.endswith(".tmp") or name.startswith("sentry-3-"):
-                    if name.startswith("sentry-3-") or now - st.st_mtime > 1800:
+                if (name.endswith(".tmp") or ".pub-" in name or name.endswith(".m3u8")
+                        or name.startswith("sentry-3-") or name.startswith("sentry-4-")):
+                    if name.startswith("sentry-3-") or name.startswith("sentry-4-") or now - st.st_mtime > 1800:
                         try:
                             os.unlink(entry.path)
                         except OSError:
                             pass
                     continue
-                if name.endswith(".mp4") or (name.startswith("sentry-") and name.endswith(".ts")):
+                if name.endswith(".mp4") or (name.startswith("sentry-") and name.endswith((".ts", ".m4s"))):
                     files.append((st.st_mtime, st.st_size, entry.path))
                     total += st.st_size
         if total <= RES_MAX:
@@ -17654,7 +17822,7 @@ def playback_variant_state(fp, qv, codec=None, mode=None):
     return "pending" if preview_cores() else "cooling"
 
 
-PREVIEW_PART_SECONDS = 1
+PREVIEW_PART_SECONDS = 2
 _part_cleanup_at = 0
 _part_queue_changed = threading.Condition()
 _part_waiters = []
@@ -17662,31 +17830,69 @@ _part_ready_changed = threading.Condition()
 _active_stream = None
 _active_streams = []
 _part_running = 0
+_watch_gens_lock = threading.Lock()
+_watch_gens = {}
 _BIG_CORE_ROTATIONS = ((4, 5, 6, 7), (5, 6, 7, 4), (6, 7, 4, 5), (7, 4, 5, 6))
 _BIG_CORE_ROTATIONS_2 = ((4, 5, 6, 7), (6, 7, 4, 5), (4, 6, 5, 7), (5, 7, 4, 6))
 
 
-def _preview_batch_size(quality, ahead, warm, startup_boost, cache_only=False, hw=False):
+def _record_watch_gen(watch, gen):
+    if not watch or not gen or gen <= 0:
+        return
+    changed = False
+    with _watch_gens_lock:
+        prev = _watch_gens.get(watch, 0)
+        if gen > prev:
+            _watch_gens[watch] = gen
+            changed = True
+            if len(_watch_gens) > 128:
+                for old_k in list(_watch_gens.keys())[:64]:
+                    if old_k != watch:
+                        _watch_gens.pop(old_k, None)
+    if changed:
+        with _part_queue_changed:
+            _part_queue_changed.notify_all()
+        with _part_ready_changed:
+            _part_ready_changed.notify_all()
+
+
+def _is_watch_gen_obsolete(watch, gen):
+    if not watch or not gen or gen <= 0:
+        return False
+    with _watch_gens_lock:
+        return gen < _watch_gens.get(watch, 0)
+
+
+def _preview_batch_size(quality, ahead, warm, startup_boost, cache_only=False, hw=False, remaining=None):
     if warm:
-        return 3 if hw else 1
+        return 3 if hw else 2
     if cache_only:
         return 6 if (quality == '720p' or hw) else 4
-    if not ahead:
-        # HW seek produces 3s in one pipeline: first 1-2s satisfy reveal immediately while the 3rd
-        # second finishes in background to eliminate post-reveal buffering flashes on camera #4.
-        return 3 if hw else 4
-    if hw and quality != '720p':
-        # HW 360p/480p already run parallel slots (up to 4 on low-water prime=1), so keep 8s
-        # batches instead of legacy 1-slot SW 4s stubs to avoid repeated ~1s pipeline startup tax.
-        return 8
-    if startup_boost:
-        return 4
-    return 6
+    if hw:
+        # Continuous HW VPU streaming: encode from requested seek segment all the way
+        # to clip end (or first already-cached segment) in one warm pipeline, eliminating
+        # repeated 5-process cold-start cliffs.
+        return max(1, int(remaining)) if remaining is not None else 30
+    # SW mode (single CPU slot): run continuously up to 12 segments (24s) when uncontested,
+    # and yield fairly after publishing >=2 segments (4s) if a peer camera needs the CPU slot.
+    return min(12, max(1, int(remaining))) if remaining is not None else 12
 
 
-def _valid_preview_bytes(data, transport):
+def _min_m4s_frames(part, total_parts, duration, seconds=PREVIEW_PART_SECONDS):
+    """Minimum expected frame count for an fMP4 HLS segment so SIGTERM-flushed partial segments are never cached."""
+    if part < total_parts - 1:
+        return max(1, int(seconds * 24) - 2)
+    tail = max(0.05, float(duration) - part * seconds)
+    return max(1, int(round(tail * 24)) - 2)
+
+
+def _valid_preview_bytes(data, transport, min_frames=1):
     if not data:
         return False
+    if transport == "init":
+        return vpu_codec.is_valid_fmp4_init(data)
+    if transport == "m4s":
+        return vpu_codec.is_valid_fmp4_segment(data, min_frames=min_frames)
     # Reject empty header-only fMP4 segments (ftyp+moov with zero moof/mdat samples)
     # so they can never poison the preview cache or trap MSE in a refetch loop.
     if transport == "mp4" and len(data) >= 8 and data[4:8] == b"ftyp" and b"moof" not in data[:16384]:
@@ -17694,22 +17900,22 @@ def _valid_preview_bytes(data, transport):
     return True
 
 
-def _valid_preview_part(path, transport):
+def _valid_preview_part(path, transport, min_frames=1):
     try:
         sz = os.path.getsize(path)
         if sz <= 0:
             return False
-        if transport == "mp4":
+        if transport in ("init", "m4s", "mp4"):
             with open(path, "rb") as f:
-                head = f.read(16384)
-            return _valid_preview_bytes(head, transport)
+                head = f.read(65536 if transport in ("init", "m4s") else 16384)
+            return _valid_preview_bytes(head, transport, min_frames=min_frames)
         return True
     except OSError:
         return False
 
 
 def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead, connected, warm=False,
-                          startup_boost=False, cache_only=False, codec=None, hw_hint=False):
+                          startup_boost=False, cache_only=False, codec=None, hw_hint=False, stream_meta=None):
     seconds = PREVIEW_PART_SECONDS
     end = max(1, math.ceil((duration - .08) / seconds))
     fast_hd = quality == '720p'
@@ -17717,12 +17923,19 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
     mode, pref_codec = video_codec_prefs()
     out_codec = vpu_codec.normalize_video_codec(codec if codec is not None else pref_codec)
     use_hw_batch = bool(hw_hint or (mode == "hw" and vpu_codec.probe_vpu_status(auto_load=False)["hw_available"]))
-    batch_size = _preview_batch_size(quality, ahead, warm, startup_boost, cache_only=cache_only, hw=use_hw_batch)
-    count = min(batch_size, end - index)
+    remaining = max(1, end - index)
+    batch_size = _preview_batch_size(
+        quality, ahead, warm, startup_boost, cache_only=cache_only, hw=use_hw_batch, remaining=remaining
+    )
+    count = min(batch_size, remaining)
     for step in range(1, count):
-        if os.path.isfile("%s%d.%s" % (prefix, index + step, transport)):
+        step_path = "%s%d.%s" % (prefix, index + step, transport)
+        step_min = _min_m4s_frames(index + step, end, duration, seconds) if transport == "m4s" else 1
+        if _valid_preview_part(step_path, transport, min_frames=step_min):
             count = step
             break
+    if stream_meta is not None:
+        stream_meta["end"] = index + count
     length = duration - index * seconds if index + count == end else count * seconds
     width, height, bitrate = RES_SCALE[quality]
     threads = "3" if cores >= 3 else "2"
@@ -17731,30 +17944,133 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
         inp = ffmpeg_input_for(fp)
     except OSError:
         return
-    tmp = prefix + "%d-%d-%%d.tmp" % (os.getpid(), threading.get_ident())
+    run_tag = "%d-%d" % (os.getpid(), threading.get_ident())
+    if transport == "m4s":
+        tmp = "%s%s-%%d.m4s" % (prefix, run_tag)
+        init_tmp = "%s%s-init.mp4" % (prefix, run_tag)
+        playlist_tmp = "%s%s.m3u8" % (prefix, run_tag)
+        init_final = prefix + "init.mp4"
+    else:
+        tmp = prefix + "%s-%%d.tmp" % run_tag
+        init_tmp = None
+        playlist_tmp = None
+        init_final = None
+
     cmd, used_hw = vpu_codec.build_preview_parts_cmd(
         fp, inp, tmp, index, count, length, seconds, width, height, bitrate, transport,
         mode, out_codec, FFMPEG_BIN, FFPROBE_BIN, threads=threads, use_ultrafast=use_ultrafast,
         quality=quality, open_media_fn=_open_media,
+        init_path=init_tmp, playlist_path=playlist_tmp,
     )
     published = set()
+    init_state = {"timescale": 0, "published": False}
+
+    def cleanup_temps():
+        extra = [init_tmp, playlist_tmp] if transport == "m4s" else []
+        for p in extra:
+            if not p:
+                continue
+            for cand in (p, p + ".tmp"):
+                try:
+                    os.unlink(cand)
+                except FileNotFoundError:
+                    pass
+        for part in range(index, index + count):
+            p = tmp % part
+            for cand in (p, p + ".tmp"):
+                try:
+                    os.unlink(cand)
+                except FileNotFoundError:
+                    pass
 
     def publish(finished=False):
         moved = False
-        for part in range(index, index + count):
-            if part in published:
-                continue
-            part_tmp = tmp % part
-            # FFmpeg closes a segment before opening its successor. Publish each closed
-            # segment immediately so HTTP callers do not wait for the entire batch.
-            if ((finished or os.path.exists(tmp % (part + 1)))
-                    and os.path.isfile(part_tmp) and _valid_preview_part(part_tmp, transport)):
+        if transport == "m4s":
+            if init_state["timescale"] <= 0 and init_tmp and os.path.isfile(init_tmp):
                 try:
-                    os.replace(part_tmp, "%s%d.%s" % (prefix, part, transport))
-                    published.add(part)
-                    moved = True
+                    with open(init_tmp, "rb") as f:
+                        ib = f.read()
                 except OSError:
-                    pass
+                    ib = b""
+                if vpu_codec.is_valid_fmp4_init(ib):
+                    init_state["timescale"] = vpu_codec.parse_fmp4_init_timescale(ib)
+                    if not init_state["published"]:
+                        need_write = not _valid_preview_part(init_final, "init")
+                        if need_write:
+                            pub_tmp = "%s.pub-%s" % (init_final, run_tag)
+                            try:
+                                with open(pub_tmp, "wb") as wf:
+                                    wf.write(ib)
+                                os.replace(pub_tmp, init_final)
+                                moved = True
+                            except OSError:
+                                try:
+                                    os.unlink(pub_tmp)
+                                except OSError:
+                                    pass
+                        init_state["published"] = True
+            if init_state["timescale"] > 0:
+                ts = init_state["timescale"]
+                for part in range(index, index + count):
+                    if part in published:
+                        continue
+                    part_tmp = tmp % part
+                    # With -hls_flags temp_file, part_tmp appears only after FFmpeg atomically
+                    # closes and renames .tmp -> .m4s.
+                    if not os.path.isfile(part_tmp):
+                        continue
+                    try:
+                        with open(part_tmp, "rb") as f:
+                            sb = f.read()
+                    except OSError:
+                        continue
+                    need_frames = _min_m4s_frames(part, end, duration, seconds)
+                    if not vpu_codec.is_valid_fmp4_segment(sb, min_frames=need_frames):
+                        # Reject SIGTERM-flushed partial segments so truncated holes never poison the cache.
+                        if not finished:
+                            continue
+                        try:
+                            os.unlink(part_tmp)
+                        except OSError:
+                            pass
+                        continue
+                    rebased = vpu_codec.rebase_fmp4_segment(sb, ts, part * seconds, seq_num=part + 1)
+                    final_path = "%s%d.m4s" % (prefix, part)
+                    pub_tmp = "%s.pub-%s" % (final_path, run_tag)
+                    try:
+                        with open(pub_tmp, "wb") as wf:
+                            wf.write(rebased)
+                        os.replace(pub_tmp, final_path)
+                        published.add(part)
+                        if stream_meta is not None:
+                            stream_meta["published_count"] = len(published)
+                        moved = True
+                        try:
+                            os.unlink(part_tmp)
+                        except OSError:
+                            pass
+                    except OSError:
+                        try:
+                            os.unlink(pub_tmp)
+                        except OSError:
+                            pass
+        else:
+            for part in range(index, index + count):
+                if part in published:
+                    continue
+                part_tmp = tmp % part
+                # FFmpeg closes a segment before opening its successor. Publish each closed
+                # segment immediately so HTTP callers do not wait for the entire batch.
+                if ((finished or os.path.exists(tmp % (part + 1)))
+                        and os.path.isfile(part_tmp) and _valid_preview_part(part_tmp, transport)):
+                    try:
+                        os.replace(part_tmp, "%s%d.%s" % (prefix, part, transport))
+                        published.add(part)
+                        if stream_meta is not None:
+                            stream_meta["published_count"] = len(published)
+                        moved = True
+                    except OSError:
+                        pass
         if moved:
             with _part_ready_changed:
                 _part_ready_changed.notify_all()
@@ -17771,32 +18087,28 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
                                hw_pipeline=used_hw)
         publish(complete)
         if used_hw and not complete and not published and connected():
-            for part in range(index, index + count):
-                try:
-                    os.unlink(tmp % part)
-                except FileNotFoundError:
-                    pass
+            cleanup_temps()
+            init_state["timescale"] = 0
             sw_cmd, _ = vpu_codec.build_preview_parts_cmd(
                 fp, inp, tmp, index, count, length, seconds, width, height, bitrate, transport,
                 "sw", out_codec, FFMPEG_BIN, FFPROBE_BIN, threads=threads, use_ultrafast=use_ultrafast,
                 quality=quality, open_media_fn=_open_media,
+                init_path=init_tmp, playlist_path=playlist_tmp,
             )
             complete = run_variant(sw_cmd, connected, preferred=preferred, hd_preview=fast_hd,
                                    startup_boost=fast_hd and startup_boost, on_poll=publish, poll_interval=0.04)
             publish(complete)
     finally:
-        for part in range(index, index + count):
-            try:
-                os.unlink(tmp % part)
-            except FileNotFoundError:
-                pass
+        cleanup_temps()
 
 
-def _stream_covers(stream, prefix, transport, index, priority):
+def _stream_covers(stream, prefix, transport, index, priority, want_init=False):
     if not stream or stream["done"]:
         return False
     if stream["prefix"] != prefix or stream["transport"] != transport:
         return False
+    if want_init:
+        return True
     if not (stream["start"] <= index < stream["end"]):
         return False
     return stream["yielded"] or index == stream["start"] or priority >= stream["priority"]
@@ -17816,18 +18128,19 @@ def _mem_available_kb():
 def _hw_preview_slots(mode, quality=None, priority=2):
     """Allow parallel HW VPU preview pipelines using decoupled HW thermal tiers.
 
-    - First-frame seek (priority == 0) & low-water rescue (priority == 1) on 360p/480p:
-      up to 4 concurrent HW pipelines when HW thermal tier == 3 (< 78°C) and MemAvailable >= 320 MB.
-    - Steady-state read-ahead / 720p / warm HW (78-84°C): up to 2 concurrent HW pipelines.
+    - 360p/480p continuous streams when HW thermal tier == 3 (< 78°C) and MemAvailable >= 320 MB:
+      up to 4 concurrent HW pipelines so all 4 cameras finish their clip continuously without
+      preempting each other.
+    - 720p or warm HW (78-84°C): up to 2 concurrent HW pipelines.
     - Hard HW thermal stop (>= 85°C): 0 slots.
-    - SW mode (or mocked unit tests): 1 slot under legacy SW thermal control.
+    - SW mode (or mocked unit tests): strictly 1 slot under legacy SW thermal control.
     """
     if (mode == "hw" and _encode_preview_parts is _ORIGINAL_ENCODE_PREVIEW_PARTS
             and vpu_codec.probe_vpu_status(auto_load=False)["hw_available"]):
         tier = hw_thermal_tier()
         if tier <= 0:
             return 0
-        if priority in (0, 1) and quality in ("360p", "480p") and tier >= 3 and _mem_available_kb() >= 320000:
+        if quality in ("360p", "480p") and tier >= 3 and _mem_available_kb() >= 320000:
             return 4
         if tier >= 2:
             return 2
@@ -17835,24 +18148,30 @@ def _hw_preview_slots(mode, quality=None, priority=2):
 
 
 def preview_part(fp, quality, index, duration, transport, ahead, connected, warm=False, prime=False, cache_only=False,
-                 lead_ds=999, codec=None):
+                 lead_ds=999, codec=None, watch="", gen=0, want_init=False):
     """Encode the requested time window in the same thermal and CPU slot as full previews."""
     global _active_stream, _part_running
+    _record_watch_gen(watch, gen)
     mode, pref_codec = video_codec_prefs()
     out_codec = vpu_codec.normalize_video_codec(codec if codec is not None else pref_codec)
     key = os.path.basename(_variant_path(fp, quality, codec=out_codec, mode=mode))
     if not key:
         return None
-    prefix = os.path.join(RES_DIR, "sentry-4-%s-" % key[:-4])
-    target = "%s%d.%s" % (prefix, index, transport)
+    prefix = os.path.join(RES_DIR, "sentry-5-%s-" % key[:-4])
+    init_target = prefix + "init.mp4"
+    target = init_target if want_init else ("%s%d.%s" % (prefix, index, transport))
+    check_transport = "init" if want_init else transport
+    total_parts_all = max(1, math.ceil((duration - .08) / PREVIEW_PART_SECONDS))
+    min_frames = _min_m4s_frames(index, total_parts_all, duration, PREVIEW_PART_SECONDS) if check_transport == "m4s" else 1
 
     def cached():
-        if cache_only:
-            total = max(1, math.ceil((duration - .08) / PREVIEW_PART_SECONDS))
+        if cache_only and not want_init:
+            total = total_parts_all
             missing = index
             while missing < total:
                 part_path = "%s%d.%s" % (prefix, missing, transport)
-                if not _valid_preview_part(part_path, transport):
+                part_min = _min_m4s_frames(missing, total, duration, PREVIEW_PART_SECONDS) if transport == "m4s" else 1
+                if not _valid_preview_part(part_path, transport, min_frames=part_min):
                     break
                 missing += 1
             return missing if missing > index else None
@@ -17861,27 +18180,25 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 raw = f.read()
         except OSError:
             return None
-        if not _valid_preview_bytes(raw, transport):
+        if not _valid_preview_bytes(raw, check_transport, min_frames=min_frames):
             try:
                 os.unlink(target)
             except OSError:
                 pass
             return None
         return raw
+
     data = cached()
     if data:
         return data
     now = time.monotonic()
     deadline = now + 24
-    priority = 3 if cache_only else (0 if not ahead else (1 if prime else 2))
+    priority = 3 if cache_only else (0 if (want_init or not ahead) else (1 if prime else 2))
     lead_sec = max(0, min(999, int(lead_ds))) / 10.0 if not cache_only else 999.0
-    # Absolute run-dry deadline (EDF): a waiting camera ages naturally as its buffer drains
-    # so newly-arrived peers can never starve it behind a frozen initial lead_ds value.
     lead_rank = now + lead_sec
-    ticket = (priority, object(), prefix, transport, index, lead_rank)
+    ticket = (priority, object(), prefix, transport, index, lead_rank, want_init, gen)
     ticket_active = True
     with _part_queue_changed:
-        # Visible frames outrank read-ahead; within the same priority, lowest remaining buffer goes first.
         place = next((i for i, queued in enumerate(_part_waiters)
                       if (queued[0], queued[5]) > (priority, lead_rank)), len(_part_waiters))
         _part_waiters.insert(place, ticket)
@@ -17906,13 +18223,20 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
             return False
         with _part_ready_changed:
             live = list(_active_streams)
-        # While _part_running == 0, only the #0 uncovered waiter acquires Q_SEM; once it sets
-        # _part_running = 1 and notifies, the #1 waiter wakes immediately to claim slot #2.
         avail = 1 if _part_running == 0 else (max_slots - _part_running)
         picked = 0
+        seen_keys = set()
         for q in _part_waiters:
-            if any(_stream_covers(s, q[2], q[3], q[4], q[0]) for s in live):
+            if any(_stream_covers(s, q[2], q[3], q[4], q[0], want_init=q[6]) for s in live):
                 continue
+            key_qt = (q[2], q[3])
+            if key_qt in seen_keys:
+                # Coalesce simultaneous init.mp4 + part.m4s requests for the same camera onto
+                # a single slot so one camera can never steal 2 slots and starve the 4th camera.
+                if q == ticket:
+                    return False
+                continue
+            seen_keys.add(key_qt)
             if q == ticket:
                 return True
             picked += 1
@@ -17921,12 +18245,10 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
         return False
 
     def still_needed(hw_multi=False):
-        if not connected() or time.monotonic() >= deadline:
+        if not connected() or time.monotonic() >= deadline or _is_watch_gen_obsolete(watch, gen):
             return False
         if not hw_multi:
             return first_in_queue()
-        # In 2-slot HW mode, an unyielded stream stays alive unless a strictly higher-priority
-        # uncovered request arrives (e.g., an urgent seek preempting read-ahead).
         with _part_queue_changed:
             with _part_ready_changed:
                 live = list(_active_streams)
@@ -17935,7 +18257,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
             for q in _part_waiters:
                 if q == ticket:
                     break
-                if q[0] < priority and not any(_stream_covers(s, q[2], q[3], q[4], q[0]) for s in live):
+                if q[0] < priority and not any(_stream_covers(s, q[2], q[3], q[4], q[0], want_init=q[6]) for s in live):
                     higher = q[0]
                     break
         if higher is not None:
@@ -17944,10 +18266,17 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
             return False
         return True
 
-    def release_slot():
-        global _part_running
+    def release_slot(stream_obj=None):
+        global _active_stream, _part_running
         release_sem = False
         with _part_queue_changed:
+            if stream_obj is not None:
+                with _part_ready_changed:
+                    stream_obj["done"] = True
+                    if stream_obj in _active_streams:
+                        _active_streams.remove(stream_obj)
+                    _active_stream = _active_streams[0] if _active_streams else None
+                    _part_ready_changed.notify_all()
             _part_running = max(0, _part_running - 1)
             if _part_running == 0:
                 release_sem = True
@@ -17957,14 +18286,13 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
 
     USER_TRANS[0] += 1
     try:
-        while time.monotonic() < deadline and connected():
+        while time.monotonic() < deadline and connected() and not _is_watch_gen_obsolete(watch, gen):
             data = cached()
             if data:
                 return data
-            # Piggyback on any active stream encoding our exact target part instead of preempting it.
             with _part_ready_changed:
                 covering = next(
-                    (s for s in _active_streams if _stream_covers(s, prefix, transport, index, priority)),
+                    (s for s in _active_streams if _stream_covers(s, prefix, transport, index, priority, want_init=want_init)),
                     None,
                 )
                 if not cache_only and covering is not None:
@@ -17975,23 +18303,49 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
             max_slots = _hw_preview_slots(mode, quality, priority)
             hw_budget = max_slots > 1 or (mode == "hw" and _encode_preview_parts is _ORIGINAL_ENCODE_PREVIEW_PARTS
                                           and vpu_codec.probe_vpu_status(auto_load=False)["hw_available"])
+            hw_mode = max_slots > 1
+            total_parts = total_parts_all
+            batch_end = min(total_parts, index + _preview_batch_size(
+                quality, ahead or cache_only, warm, prime, cache_only=cache_only, hw=hw_mode,
+                remaining=max(1, total_parts - index),
+            ))
+            stream = {
+                "prefix": prefix, "transport": transport, "start": index, "end": batch_end,
+                "priority": priority, "done": False, "cancelled": False, "yielded": False,
+                "hw": hw_mode, "watch": watch, "gen": gen, "published_count": 0,
+            }
             need_sem = False
             claimed_slot = False
             resource_ok = True
             with _part_queue_changed:
                 if max_slots <= 0:
                     resource_ok = False
-                elif not ticket_eligible_locked(max_slots):
-                    _part_queue_changed.wait(.05)
-                    continue
-                elif not (hw_thermal_tier() if hw_budget else preview_cores()) or not preview_memory_available():
-                    resource_ok = False
-                elif 0 < _part_running < max_slots:
-                    # Preview group already holds Q_SEM; atomically claim next HW VPU slot.
-                    _part_running += 1
-                    claimed_slot = True
                 else:
-                    need_sem = True
+                    with _part_ready_changed:
+                        already_covered = (not cache_only) and any(
+                            _stream_covers(s, prefix, transport, index, priority, want_init=want_init)
+                            for s in _active_streams
+                        )
+                    if already_covered:
+                        continue
+                    if not ticket_eligible_locked(max_slots):
+                        _part_queue_changed.wait(.05)
+                        continue
+                    if not (hw_thermal_tier() if hw_budget else preview_cores()) or not preview_memory_available():
+                        resource_ok = False
+                    elif 0 < _part_running < max_slots:
+                        # Atomically claim the HW slot AND publish stream into _active_streams
+                        # under the same lock so a concurrent init.mp4/part.m4s for this camera
+                        # immediately coalesces instead of spawning a duplicate pipeline.
+                        _part_running += 1
+                        with _part_ready_changed:
+                            _active_streams.append(stream)
+                            _active_stream = _active_streams[0]
+                            _part_ready_changed.notify_all()
+                        _part_queue_changed.notify_all()
+                        claimed_slot = True
+                    else:
+                        need_sem = True
             if not resource_ok:
                 time.sleep(.15)
                 continue
@@ -18001,10 +18355,25 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 drop_sem = False
                 with _part_queue_changed:
                     max_slots = _hw_preview_slots(mode, quality, priority)
-                    if _part_running > 0 or not ticket_eligible_locked(max_slots):
+                    hw_mode = max_slots > 1
+                    stream["hw"] = hw_mode
+                    stream["end"] = min(total_parts, index + _preview_batch_size(
+                        quality, ahead or cache_only, warm, prime, cache_only=cache_only, hw=hw_mode,
+                        remaining=max(1, total_parts - index),
+                    ))
+                    with _part_ready_changed:
+                        already_covered = (not cache_only) and any(
+                            _stream_covers(s, prefix, transport, index, priority, want_init=want_init)
+                            for s in _active_streams
+                        )
+                    if _part_running > 0 or already_covered or not ticket_eligible_locked(max_slots):
                         drop_sem = True
                     else:
                         _part_running += 1
+                        with _part_ready_changed:
+                            _active_streams.append(stream)
+                            _active_stream = _active_streams[0]
+                            _part_ready_changed.notify_all()
                         claimed_slot = True
                         if max_slots > 1:
                             _part_queue_changed.notify_all()
@@ -18015,23 +18384,13 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 continue
             data = cached()
             if data:
-                release_slot()
+                release_slot(stream)
                 return data
-            hw_mode = max_slots > 1
-            total_parts = max(1, math.ceil((duration - .08) / PREVIEW_PART_SECONDS))
-            batch_end = min(total_parts, index + _preview_batch_size(
-                quality, ahead or cache_only, warm, prime, cache_only=cache_only, hw=hw_mode))
-            stream = {
-                "prefix": prefix, "transport": transport, "start": index, "end": batch_end,
-                "priority": priority, "done": False, "cancelled": False, "yielded": False,
-                "hw": hw_mode,
-            }
-            with _part_queue_changed:
-                with _part_ready_changed:
-                    _active_streams.append(stream)
-                    _active_stream = _active_streams[0]
 
             def stream_still_needed():
+                if _is_watch_gen_obsolete(watch, gen):
+                    stream["cancelled"] = True
+                    return False
                 if not stream["yielded"]:
                     if not still_needed(hw_multi=stream["hw"]):
                         stream["cancelled"] = True
@@ -18044,29 +18403,43 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                     with _part_ready_changed:
                         live = list(_active_streams)
                     running = _part_running
-                    # Check if a newer seek for this exact camera jumped outside our current batch.
-                    if stream["hw"] and stream["priority"] == 0 and (stream["end"] - stream["start"]) <= 3:
-                        for q in _part_waiters:
-                            if q[0] == 0 and q[2] == prefix and q[3] == transport and not (stream["start"] <= q[4] < stream["end"]):
-                                stream["cancelled"] = True
-                                return False
-                        return True
+                    # If this exact camera jumped outside our continuous stream range, cancel immediately.
+                    for q in _part_waiters:
+                        if q[0] == 0 and not q[6] and q[2] == prefix and q[3] == transport and not (stream["start"] <= q[4] < stream["end"]):
+                            stream["cancelled"] = True
+                            return False
                     head = next(
                         (q for q in _part_waiters
-                         if not any(s is not stream and _stream_covers(s, q[2], q[3], q[4], q[0]) for s in live)),
+                         if not any(s is not stream and _stream_covers(s, q[2], q[3], q[4], q[0], want_init=q[6]) for s in live)),
                         None,
                     )
                 if head is None:
                     return True
-                if head[2] == prefix and head[3] == transport and index < head[4] < stream["end"]:
+                if head[2] == prefix and head[3] == transport and (head[6] or index <= head[4] < stream["end"]):
                     return True
-                # Preempt an already-delivering stream only for first-frame seeks (priority == 0)
-                # or strictly higher-priority requests (e.g., low-water prime preempting ordinary read-ahead)
-                # when no spare HW VPU slot is available for the arriving waiter.
-                if head[0] >= 1 and (
-                    head[0] >= stream["priority"]
-                    or (stream["hw"] and running < _hw_preview_slots(mode, quality, head[0]))
-                ):
+                if not stream["hw"]:
+                    # SW single-slot fairness: let this camera finish at least 2 segments (4s)
+                    # before yielding the CPU slot to a waiting peer camera.
+                    if stream["published_count"] < 2 and head[0] >= stream["priority"]:
+                        return True
+                    stream["cancelled"] = True
+                    return False
+                # HW multi-slot: sibling cameras from the same seek (head[0] == 0, same gen)
+                # must NEVER kill each other when 4 slots are available. Only preempt a yielded
+                # HW stream when slots are full and (a) this stream is lower-priority or from an
+                # older generation, OR (b) thermal/memory throttled slots below 4 and this camera
+                # has already buffered >=3 segments (6s) while a sibling still has 0 frames.
+                max_for_head = _hw_preview_slots(mode, quality, head[0])
+                if head[0] == 0:
+                    if running >= max_for_head and (
+                        stream["priority"] > 0
+                        or (head[7] and stream["gen"] and head[7] > stream["gen"])
+                        or (max_for_head < 4 and stream["published_count"] >= 3)
+                    ):
+                        stream["cancelled"] = True
+                        return False
+                    return True
+                if head[0] >= stream["priority"] or running < max_for_head:
                     return True
                 stream["cancelled"] = True
                 return False
@@ -18081,7 +18454,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                         encode_fn(fp, quality, prefix, index, duration, transport,
                                   ahead or cache_only, stream_still_needed, warm,
                                   startup_boost=prime, cache_only=cache_only, codec=out_codec,
-                                  hw_hint=stream["hw"])
+                                  hw_hint=stream["hw"], stream_meta=stream)
                     else:
                         encode_fn(fp, quality, prefix, index, duration, transport,
                                   ahead or prime or cache_only, stream_still_needed, warm,
@@ -18109,16 +18482,10 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 threading.Thread(target=run_stream, daemon=True).start()
             except Exception:
                 with _part_queue_changed:
-                    with _part_ready_changed:
-                        stream["done"] = True
-                        if stream in _active_streams:
-                            _active_streams.remove(stream)
-                        _active_stream = _active_streams[0] if _active_streams else None
-                        _part_ready_changed.notify_all()
                     USER_TRANS[0] = max(0, USER_TRANS[0] - 1)
-                release_slot()
+                release_slot(stream)
                 raise
-            while time.monotonic() < deadline and connected():
+            while time.monotonic() < deadline and connected() and not _is_watch_gen_obsolete(watch, gen):
                 if not cache_only:
                     data = cached()
                     if data:
@@ -18142,6 +18509,14 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
         USER_TRANS[0] = max(0, USER_TRANS[0] - 1)
         leave_queue()
     return None
+
+
+def preview_init(fp, quality, at_index, duration, connected, codec=None, watch="", gen=0):
+    """Return fMP4 HLS init.mp4 for this clip, coalescing with any active stream or starting at at_index."""
+    return preview_part(
+        fp, quality, at_index, duration, "m4s", ahead=False, connected=connected,
+        codec=codec, watch=watch, gen=gen, want_init=True,
+    )
 
 
 _ORIGINAL_ENCODE_PREVIEW_PARTS = _encode_preview_parts
@@ -19742,6 +20117,7 @@ def homepage_representations(style, bname=BRAND_NAME_DEFAULT, bver=0, bcustom=""
     brand_init = json.dumps({"custom": bcustom or "", "logo": blogo or "", "ver": int(bver or 0)}, ensure_ascii=False, separators=(",", ":"))
     html = (HTML.replace("__DEVICE_STYLE__", style).replace("__CAT_NAMES__", json.dumps(CAT_NAMES, ensure_ascii=False))
             .replace("__LANGS__", LANG_JS).replace("__APP_VER__", VIEWER_BUILD)
+            .replace("__HLS_VER__", HLS_JS_VERSION)
             .replace("__L_BRAND__", esc_brand).replace("__ICON_Q__", icon_q)
             .replace("__LOGO_Q__", logo_q).replace("__BRAND_INIT__", brand_init))
     return text_representations(html.encode("utf-8"))
@@ -19765,6 +20141,27 @@ def language_representations(code):
                        ("盒子归档", "归档区"), ("外观与背景", "网页背景")):
         dictionary[label] = selected.get(label) or selected.get(key) or english.get(key) or label
     return text_representations(json.dumps(dictionary, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+HLS_JS_VERSION = "1.7.4"
+
+
+@lru_cache(maxsize=2)
+def hls_js_representations():
+    candidates = (
+        os.path.join(os.environ.get("TSF_DIR", "/opt/tesla-sentry"), "static", "hls.light.min.js"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "hls.light.min.js"),
+    )
+    for p in candidates:
+        if os.path.isfile(p):
+            try:
+                with open(p, "rb") as f:
+                    raw = f.read()
+                if raw:
+                    return text_representations(raw)
+            except OSError:
+                pass
+    return None
 
 
 def text_encoding(header):
@@ -19817,44 +20214,87 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(422, b"invalid duration", "text/plain")
         seconds = PREVIEW_PART_SECONDS
         total = max(1, math.ceil((duration - .08) / seconds))
+        req_codec = query.get("codec", [""])[0].strip().lower()
+        part_codec = req_codec if req_codec in vpu_codec.VIDEO_CODECS else None
+        watch = playback_watch(query)
+        try:
+            gen = int(query.get("g", ["0"])[0] or 0)
+        except ValueError:
+            gen = 0
         if path.endswith("/index.m3u8"):
             try:
-                at = max(0, min(float(query.get("at", [0])[0]), duration))
+                at = max(0.0, min(float(query.get("at", [0])[0]), duration))
             except ValueError:
                 return self._send(400, b"invalid offset", "text/plain")
-            playlist = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:VOD",
-                        "#EXT-X-TARGETDURATION:%d" % seconds, "#EXT-X-MEDIA-SEQUENCE:0",
-                        "#EXT-X-START:TIME-OFFSET=%.4f,PRECISE=YES" % at]
+            at_part = min(total - 1, max(0, int(at / seconds)))
             fields = {"file": url, "q": quality}
-            req_codec = query.get("codec", [""])[0].strip().lower()
-            if req_codec in vpu_codec.VIDEO_CODECS:
-                fields["codec"] = req_codec
-            watch = playback_watch(query)
+            if part_codec:
+                fields["codec"] = part_codec
             if watch:
                 fields["watch"] = watch
+            if gen > 0:
+                fields["g"] = str(gen)
             params = urllib.parse.urlencode(fields)
+            playlist = [
+                "#EXTM3U",
+                "#EXT-X-VERSION:7",
+                "#EXT-X-PLAYLIST-TYPE:VOD",
+                "#EXT-X-TARGETDURATION:%d" % seconds,
+                "#EXT-X-MEDIA-SEQUENCE:0",
+                "#EXT-X-INDEPENDENT-SEGMENTS",
+                "#EXT-X-START:TIME-OFFSET=%.4f,PRECISE=YES" % at,
+                '#EXT-X-MAP:URI="init.mp4?%s&at=%d"' % (params, at_part),
+            ]
             for index in range(total):
                 length = duration - index * seconds if index + 1 == total else seconds
-                ahead = int(index != min(total - 1, int(at / seconds)))
-                playlist.extend(("#EXTINF:%.6f," % length, "part.ts?" + params + "&part=%d&ahead=%d" % (index, ahead)))
+                ahead = int(index != at_part)
+                playlist.extend((
+                    "#EXTINF:%.6f," % length,
+                    "part.m4s?" + params + "&part=%d&ahead=%d" % (index, ahead),
+                ))
             playlist.append("#EXT-X-ENDLIST")
             return self._send(200, ("\n".join(playlist) + "\n").encode(), "application/vnd.apple.mpegurl",
                               extra_headers={"X-TSF-Source": src_tag})
-        index = query.get("part", [""])[0]
-        if not re.fullmatch(r"[0-9]{1,4}", index) or int(index) >= total:
-            return self._send(400, b"invalid part", "text/plain")
+
         def connected():
             try:
                 readable = select.select([self.connection], [], [], 0)[0]
                 return not readable or bool(self.connection.recv(1, socket.MSG_PEEK))
             except OSError:
                 return False
-        transport = "ts" if path.endswith(".ts") else "mp4"
-        ahead = query.get("ahead") == ["1"]
-        prime = transport == "mp4" and query.get("prime") == ["1"]
+
+        if path.endswith("/init.mp4"):
+            try:
+                at_part = max(0, min(total - 1, int(query.get("at", ["0"])[0] or 0)))
+            except ValueError:
+                at_part = 0
+            try:
+                data = preview_init(fp, quality, at_part, duration, connected,
+                                    codec=part_codec, watch=watch, gen=gen)
+            except (OSError, ValueError):
+                return self._send(422, b"preview init failed", "text/plain")
+            if not connected():
+                return
+            if data is None:
+                return self._send(503, b"preview unavailable", "text/plain")
+            return self._send(200, data, "video/mp4", watch=watch, cache="private, max-age=3600",
+                              extra_headers={"X-TSF-Source": src_tag})
+
+        index = query.get("part", [""])[0]
+        if not re.fullmatch(r"[0-9]{1,4}", index) or int(index) >= total:
+            return self._send(400, b"invalid part", "text/plain")
+        transport = "m4s" if path.endswith(".m4s") else ("ts" if path.endswith(".ts") else "mp4")
+        pri_raw = query.get("pri", [""])[0]
+        if pri_raw == "0":
+            ahead = False
+            prime = False
+        elif pri_raw == "1":
+            ahead = True
+            prime = True
+        else:
+            ahead = query.get("ahead") == ["1"]
+            prime = transport in ("mp4", "m4s") and query.get("prime") == ["1"]
         cache_only = query.get("cache_only") == ["1"]
-        req_codec = query.get("codec", [""])[0].strip().lower()
-        part_codec = req_codec if req_codec in vpu_codec.VIDEO_CODECS else None
         try:
             lead_ds = int(query.get("lead", ["999"])[0])
         except ValueError:
@@ -19862,7 +20302,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = preview_part(fp, quality, int(index), duration, transport, ahead, connected,
                                 warm=ahead and not prime and query.get("warm") == ["1"], prime=prime,
-                                cache_only=cache_only, lead_ds=lead_ds, codec=part_codec)
+                                cache_only=cache_only, lead_ds=lead_ds, codec=part_codec,
+                                watch=watch, gen=gen)
         except (OSError, ValueError):
             return self._send(422, b"preview encoding failed", "text/plain")
         if not connected():
@@ -19878,7 +20319,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         self._send(200, data, "video/mp2t" if transport == "ts" else "video/mp4",
-                   watch=playback_watch(query), cache="private, max-age=600",
+                   watch=watch, cache="private, max-age=600",
                    extra_headers={"X-TSF-Source": src_tag})
 
     # ---- 认证 ----
@@ -19978,7 +20419,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
         p = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
         if (p in ("/login", "/logout", "/api/brand/logo", "/api/brand/logo.png", "/api/brand/logo.jpg",
-                  "/api/brand/logo.webp", "/favicon.ico", "/manifest.json")
+                  "/api/brand/logo.webp", "/favicon.ico", "/manifest.json", "/static/hls.light.min.js")
                 or _is_apple_touch_icon_path(p)):
             return True
         if self._authed():
@@ -20009,6 +20450,14 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "application/json; charset=utf-8"
             version = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("v")
             policy = "private, max-age=31536000, immutable" if version == [VIEWER_BUILD] else "private, no-cache"
+        elif path == "/static/hls.light.min.js":
+            variants = hls_js_representations()
+            if not variants:
+                self.send_error(404)
+                return True
+            ctype = "application/javascript; charset=utf-8"
+            version = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("v")
+            policy = "public, max-age=31536000, immutable" if version == [HLS_JS_VERSION] else "public, max-age=86400"
         else:
             return False
         # Chrome ignores ETags on HTTP/1.0 responses. Keep this connection short,
@@ -20598,7 +21047,7 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     TIMELINE_GAP_LOCK.release()
             self._json(events)
-        elif re.fullmatch(r"/api/(?:playback-preview|sentry-preview)/(?:part\.mp4|part\.ts|index\.m3u8)", path):
+        elif re.fullmatch(r"/api/(?:playback-preview|sentry-preview)/(?:init\.mp4|part\.m4s|part\.mp4|part\.ts|index\.m3u8)", path):
             try:
                 self._playback_preview(path)
             except ConnectionError:
@@ -20623,7 +21072,7 @@ class Handler(BaseHTTPRequestHandler):
             state = playback_variant_state(fp, quality, codec=prev_codec, mode=("hw" if eff_hw else "sw"))
             if state in ("pending", "cooling") and query.get("parts") == ["1"]:
                 self._json({
-                    "state": "parts", "seconds": PREVIEW_PART_SECONDS,
+                    "state": "parts", "seconds": PREVIEW_PART_SECONDS, "format": "hls-fmp4",
                     "codec": prev_codec, "mime": prev_mime, "engine": ("hw" if eff_hw else "sw"),
                 })
             else:

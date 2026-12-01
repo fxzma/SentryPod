@@ -21,6 +21,7 @@ INCLUDE_FILES = (
     'storage_allocation.py',
     'storage_resize.py',
     'vpu_codec.py',
+    'static/hls.light.min.js',
     'openwrt/tesla-sentry.conf.example',
     'openwrt/init.d/tsf-mount',
     'openwrt/init.d/tesla-gadget',

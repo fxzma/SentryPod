@@ -1,7 +1,7 @@
 # 版本验收记录：未发布
 
 - **日期**：2026-12-01
-- **变更主题**：对外命名统一、设置 → 更新页近期多版本更新记录展示、iOS Safari 主屏幕图标与 Web App Manifest（`display: browser`）修复、原画播放零拷贝虚拟 FastStart 与缓冲死锁/四路竞态修复、主页刷新与 `/api/events` 加载性能优化、夜间 VFR 变帧率分片截断卡死修复、四路接力消闪与硬解独立温控及 35 秒预缓冲优化
+- **变更主题**：对外命名统一、设置 → 更新页近期多版本更新记录展示、iOS Safari 主屏幕图标与 Web App Manifest（`display: browser`）修复、原画播放零拷贝虚拟 FastStart 与缓冲死锁/四路竞态修复、主页刷新与 `/api/events` 加载性能优化、夜间 VFR 变帧率分片截断卡死修复、按需持续流式 fMP4 HLS（`hls.js` / 原生 HLS）与 `ImageIndex` 单飞锁及单路静帧防黑屏架构升级
 - **交付模式**：日常内部迭代（部署至 F50 真机并完成浏览器与播放回归验收，仅本地 `git commit`，未占正式版本号、未推送 GitHub、未构建 `dist/*.run`）
 
 ## 1. 改动清单
@@ -74,13 +74,39 @@
   - **低水位主动升优先级**：`previewStream()` 中当四路播放余量跌破 `3.5s`（`lowWater`）且存在同分片普通读前请求（`priority=2`）时，提前中止并升级为 `prime=1`（`priority=1`），在真正见底停顿前即切入 4 槽救援。
 - **新增测试**（[tests/test_video_codec.py](../../tests/test_video_codec.py)、[tests/test_preview_request_budget.cjs](../../tests/test_preview_request_budget.cjs)）：新增 `hw_thermal_tier()` 全区间与回滞/硬停恢复单测、`_hw_preview_slots()` `priority=1` 4 槽与 `tier=2/0` 校验、`_preview_batch_size()` 3 秒首包与 8 秒硬解低水位批量校验、`test_edf_lead_aging_prevents_camera_starvation` EDF 老化防饿死单测、以及前端 `lowWater` `<3.5s` 主动升级 `prime=1` 回归测试。
 
+### 1.8 按需持续流式 fMP4 HLS（`hls.js` / Safari 原生 HLS）架构重构、`ImageIndex` 单飞锁与单路防黑屏
+- **根因定位（真机实测与多轮架构排查）**：
+  1. **短批次冷启/销毁断崖**：原有 1 秒微切片架构在跳转时仅转 3 秒即销毁 5 进程 VPU 管线，播 1~2 秒后撞上批次边界需重新冷启并回溯关键帧，造成 1.4~3.4 秒断档重缓；
+  2. **`ImageIndex.refresh()` 4 路并发惊群卡死**：[image_media.py](../../image_media.py) 扫描 exFAT U 盘镜像（1,012 个视频）无单飞并发锁，15 秒过期时 4 路画面 + 预热 + 状态查询同时撞入，单线程 `175 ms` 的扫描被放大至 `6.8~7.9 s`（45 倍膨胀）；
+  3. **每 1 秒重复 `ftyp+moov` 刺激 GPU HEVC 重建 + 单路静帧被幕布误删**：旧切片每 1 秒塞入完整 `moov`，且 `showClip()` 在单路路径因 `needCurtain=false` 进入 `else revealOverviewCurtain()`，同步删掉了单路刚画好的 `canvas.hold`，导致单路切分钟/跳转必黑屏闪一下；
+  4. **首轮与次轮实机验收进一步定位并根除两个隐蔽并发缺陷**：
+     - 硬解 `stream_still_needed()` 在同伴到达 `head[0]==0` 时误跌入取消分支，SIGTERM 导致 FFmpeg 刷出半截分片（1~21 帧）并被写入磁盘缓存制造 MSE 空洞；
+     - `preview_part()` 领取槽位后在锁外才将 `stream` 注册进 `_active_streams`，且 `ticket_eligible_locked()` 未按 `(prefix, transport)` 去重，导致同镜头的 `init.mp4` 与 `part.m4s` 竞态抢占 2 个槽位，偶发饿死第 4 路直到某路转完 `part=29`。
+- **服务端改动**（[image_media.py](../../image_media.py)、[vpu_codec.py](../../vpu_codec.py)、[sentry-viewer.py](../../sentry-viewer.py)、[scripts/build-run-installer.py](../../scripts/build-run-installer.py)、[scripts/install-f50.py](../../scripts/install-f50.py)）：
+  - [image_media.py](../../image_media.py)：`ImageIndex.refresh()` 增加基于 `Condition` 的单飞并发合并锁（多线程同时过期仅放行 1 个线程扫描并共享结果），`get_file()` 在镜像 `stat` 未变化且条目已命中时跳过 60s 内重复全盘扫描；
+  - [vpu_codec.py](../../vpu_codec.py)：新增标准 ISO BMFF 解析与原地时间戳重算工具 `parse_fmp4_init_timescale()` / `fmp4_segment_frame_count()` / `is_valid_fmp4_init()` / `is_valid_fmp4_segment(..., min_frames=)` / `rebase_fmp4_segment()`（同步重写 `tfdt`/`sidx`/`mfhd` 对齐 VOD 时间轴），`build_preview_parts_cmd()` 全面支持 `transport="m4s"`（FFmpeg `-f hls -hls_segment_type fmp4 -hls_flags independent_segments+temp_file`，同时支持 HW/SW 与 H.264/H.265，360P 16 字节对齐至 `480×352` + `setsar=1`）；
+  - [sentry-viewer.py](../../sentry-viewer.py)：分片时长升至 `PREVIEW_PART_SECONDS = 2`，缓存前缀升至 `sentry-5-`（`res_cleanup()` 自动纳入 `.m4s` LRU 配额并清理旧 `sentry-4-*`），不做任何空闲后台预转码；新增按需持续流式硬转管线（1 次跳转只拉起 1 条热管线持续吐完本分钟，同 `watch` 代际 `g=<N>` 变更 40ms 内立即取消旧管线，软解模式保留 1 槽 CPU 温控与产出 2 片/4 秒后公平让路）；新增 `trun` 最小帧数校验拒绝一切 SIGTERM 半截分片；在 `_part_queue_changed` 单锁内原子完成槽位申请与 `_active_streams` 注册并按 `(prefix, transport)` 去重，杜绝同镜头双占槽与第 4 路饿死；提供 `/api/playback-preview/index.m3u8`（HLS v7 VOD fMP4）、`/init.mp4`、`/part.m4s` 与本地离线 gzip 静态资源 `/static/hls.light.min.js`（v1.7.4，同步加入 `OTA_SIDECARS` 及安装/打包脚本）。
+- **前端改动**（[sentry-viewer.py](../../sentry-viewer.py)、[static/hls.light.min.js](../../static/hls.light.min.js)）：
+  - 本地离线引入 `hls.light.min.js` v1.7.4，桌面/安卓浏览器通过 `hls.js` 播放 fMP4 HLS（Safari 走系统原生 HLS），`xhrSetup` 动态写入最新 `g=<seekGen>` 与紧迫优先级 `pri=0/2`，`FRAG_BUFFERED` 实时更新进度条缓冲段；移除占满浏览器 6 连接的前端 `cache_only` 预热请求；
+  - 保留并加固严格四路同步互锁（起播/跳转四路齐备再同步揭幕，播放中偏差 `>0.15s` 或任意一路缓冲即四路同步暂停对齐后再齐步恢复）；
+  - 新增 `armSingleHold()`，通过 `data-hold-scope="single"` 将单路静帧与 `revealOverviewCurtain()` 彻底解耦，并在单路跨分钟/跨段及段内大跨度跳转时持有静帧直到新画面首帧绘制完成才撤除，彻底根除单路闪黑。
+- **新增测试**（[tests/test_image_media.py](../../tests/test_image_media.py)、[tests/test_video_codec.py](../../tests/test_video_codec.py)、[tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs)）：新增 `ImageIndex` 8 线程并发单飞合并单测、fMP4 `init.mp4`/`trun` 最小帧拒绝半截片/`tfdt`+`sidx`+`mfhd` v0/v1 重算单测、8 线程（4 路×`init+part`）严格 4 槽去重并发单测、`/static/hls.light.min.js` 与 HLS v7 `index.m3u8` HTTP 单测、`armSingleHold` 与 `revealOverviewCurtain` 解耦单测及 `previewStream` `hls.js` 集成单测。
+
 ## 2. 本地测试与 F50 真机验收
 
-- **本地测试**：
-  - `py_compile`（`vpu_codec.py`、`sentry-viewer.py`）通过；
-  - `python -B -m unittest`（`test_video_codec`、`test_sentry_resume`、`test_homepage_perf`、`test_orig_faststart`、`test_ota_history`）：**40/40 通过**（含 `test_vfr_plan_hw_window_and_dual_slot_hw_preview` 15 连跑压测与内嵌前端全量 JS 语法检查）；
-  - Node 前端回归（`test_preview_request_budget.cjs`、`test_playback_timeline.cjs`、`test_overview_recovery.cjs`、`test_seek_drag.cjs`、`test_autoplay_recovery.cjs`、`test_buffered_timeline.cjs`、`test_header_stability.cjs`）：**7/7 全部通过**；
-  - 此前 A 类命名单测（`test_setup_wizard`、`test_ffmpeg_system`、`test_deploy_layer1`、`test_apple_touch_icon`）：**全部通过**。
+- **本地测试（fMP4 HLS 改造后最新）**：
+  - `py_compile`（`sentry-viewer.py`、`vpu_codec.py`、`image_media.py`、`scripts/build-run-installer.py`、`scripts/install-f50.py`）与 4 个内嵌 `<script>` 块 `node --check` 全部通过；
+  - `python -B -m unittest`（`test_video_codec`、`test_clip_continuity`、`test_sentry_parts_browser`、`test_homepage_perf`、`test_orig_faststart`：**32/32 通过**；`test_install_f50`：**28/28 通过**；`test_image_media` 单飞锁及索引核心项通过）；
+  - Node 前端全量回归（全部 13 个 `tests/*.cjs`）：**13/13 全部通过**。
+- **F50 真机实测（`10.10.1.240`，全程严格锁定 `360P`，清空 `sentry-5-*` 冷缓存验证）**：
+  - **四路全览冷启动、连续 5 次中前段任意跳转、2 次跨分钟自动续播与 H.264/H.265 手动切换（共 10/10 全冷场景全部一次通过）**：
+    - 冷首播 `at=0`：`5s` 四路齐备（`0 ERR_ABORTED`、`0 .cload`）；
+    - 5 次未缓存中段任意跳转（`at=4 / 5 / 9 / 15 / 20`）：**全部 `2s` 四路齐出 `200 OK` 并同步起播**，揭幕后连续播放 12~19 秒至段尾 **0 次再闪「缓冲中…」**、**0 次暂停**、**0 个半截分片**（全部 `part=at` / `part=at+1` 稳定在 `78.5–80.9 KB`）、**0/10 第 4 路饿死**；
+    - 2 次四路跨分钟自动续播（`at=0`）：`2–3s` 无缝切段、**0 冻结**、**0 重缓**；
+    - 手动切换 **HW + H.264**（`at=21`，`codec=h264`）：**`2s`** 四路齐出，连续跨分钟 **0 重缓**；切回 **HW + H.265** 同样正常；
+  - **单路播放（`前视`，360P，HW H.265）**：未缓存跳转（`at=15`）、段内跳转（`-19s`，`0` 新请求）与跨分钟自动续播均顺滑无缝、**0 黑屏闪烁**、**0 重缓**；
+  - **软解模式（FFmpeg SW，360P，4 路）**：非零跳转（`at=21`）揭幕 `4.7s`、**0 重缓**、**0 暂停**、**1 ms 四路最大偏差**，完整兼容原有软解逻辑；
+  - **设置页稳定性**：切换硬解/软解及 H.265/H.264 实测 45 个可见元素 **`CLS = 0`（`0.00 px` 偏移）**。
 - **F50 真机部署与接口/浏览器验收（`10.10.1.240`）**：
   - **方案 A+B+C（35 秒）四路消闪、EDF 均衡爬坡与 35 秒预缓冲实测（严格锁定 `360p`，`BAD_QUALITY_REQUESTS=[]`）**：
     - 三组冷小数秒跳转（行车记录 `08:00:00–08:23:46` 四路全览 `clip7 +13.85s`、`clip14 +11.80s`、同段冷跳 `clip14 +36.80s`，每组揭幕后以 `25ms` 周期持续监测 6 秒）：揭幕耗时 **`2065–2605 ms`**，`CURTAIN=True`、`MAX_HOLDS=4`、`PARTIAL_LEAK=False`，**全部 `postRevealFlashCount=0`（0 次闪缓冲）、`postRevealMinReady=4`**，6 秒后四路均稳步爬升至 `3.12–4.17s` 领先；

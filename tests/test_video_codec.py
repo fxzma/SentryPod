@@ -12,6 +12,7 @@ import threading
 import types
 import unittest
 from unittest.mock import patch
+import urllib.parse
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -500,12 +501,13 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertIn("-r 24.000", cmd[-1])
         self.assertNotIn("-r 30.000", cmd[-1])
 
-        # Verify HW batch sizing: seek (ahead=False, prime=True) uses 3s so first 1-2s reveal immediately
-        # while the 3rd second finishes in background; steady-state ahead scales to 8s and warm uses 3s.
-        self.assertEqual(self.viewer._preview_batch_size("360p", False, False, True, hw=True), 3)
-        self.assertEqual(self.viewer._preview_batch_size("720p", False, False, True, hw=True), 3)
-        self.assertEqual(self.viewer._preview_batch_size("360p", True, False, False, hw=True), 8)
+        # Verify HW continuous streaming batch sizing & SW bounded batch sizing.
+        self.assertEqual(self.viewer._preview_batch_size("360p", False, False, True, hw=True), 30)
+        self.assertEqual(self.viewer._preview_batch_size("360p", False, False, True, hw=True, remaining=17), 17)
+        self.assertEqual(self.viewer._preview_batch_size("720p", False, False, True, hw=True, remaining=20), 20)
         self.assertEqual(self.viewer._preview_batch_size("360p", True, True, False, hw=True), 3)
+        self.assertEqual(self.viewer._preview_batch_size("360p", False, False, False, hw=False, remaining=30), 12)
+        self.assertEqual(self.viewer._preview_batch_size("360p", False, False, False, hw=False, remaining=5), 5)
 
         # Verify decoupled HW thermal tiers (<78C -> 3, 78-84C -> 2, >=85C -> 0, 3s <78C recovery, missing -> 0)
         sensor = self.root / "hw_temp"
@@ -533,17 +535,17 @@ class VideoCodecApiTest(unittest.TestCase):
             now[0] += 5
             self.assertEqual(self.viewer.hw_thermal_tier(), 0, "unreadable sensor retains hard stop")
 
-        # Verify _hw_preview_slots policy: 4 slots for cool 360p/480p seek & low-water rescue (priority 0 & 1),
-        # 2 slots for steady-state/720p/warm/low-mem, 0 at >=85C, 1 for SW.
+        # Verify _hw_preview_slots policy: 4 slots for cool 360p/480p continuous streams (all priorities),
+        # 2 slots for 720p/warm/low-mem, 0 at >=85C, 1 for SW.
         with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value={"hw_available": True}), \
              patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
              patch.object(self.viewer, "_mem_available_kb", return_value=600000):
             self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 0), 4)
             self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 1), 4)
+            self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 2), 4)
             self.assertEqual(self.viewer._hw_preview_slots("hw", "480p", 0), 4)
             self.assertEqual(self.viewer._hw_preview_slots("hw", "480p", 1), 4)
             self.assertEqual(self.viewer._hw_preview_slots("hw", "720p", 0), 2)
-            self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 2), 2)
             self.assertEqual(self.viewer._hw_preview_slots("sw", "360p", 0), 1)
         with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value={"hw_available": True}), \
              patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
@@ -577,7 +579,9 @@ class VideoCodecApiTest(unittest.TestCase):
                 concurrent_peak[0] = max(concurrent_peak[0], cur_active[0])
             try:
                 all_in.wait()
-                Path(f"{prefix}{index}.{transport}").write_bytes(b"ok-part")
+                tmp_p = Path(f"{prefix}{index}.{transport}.tmp")
+                tmp_p.write_bytes(b"ok-part")
+                os.replace(tmp_p, f"{prefix}{index}.{transport}")
                 with self.viewer._part_ready_changed:
                     self.viewer._part_ready_changed.notify_all()
             finally:
@@ -595,6 +599,172 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertEqual(concurrent_peak[0], 4, "all four cameras must run concurrently in 4-slot HW seek burst")
         # Wait briefly for daemon stream cleanup and verify Q_SEM is free
         self.assertTrue(self.viewer.Q_SEM.acquire(timeout=2), "Q_SEM must be released after parallel HW streams exit")
+        self.viewer.Q_SEM.release()
+
+    def test_fmp4_hls_rebase_builders_and_http_endpoints(self):
+        import struct
+
+        def box(kind, payload):
+            return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+        # 1. Init segment timescale parsing & validation (v0 mdhd with timescale=12288)
+        mdhd_v0 = box(b"mdhd", b"\x00\x00\x00\x00" + struct.pack(">IIII", 0, 0, 12288, 0) + b"\x00\x00\x00\x00")
+        init_seg = box(b"ftyp", b"iso5\x00\x00\x00\x01iso5dash") + box(b"moov", box(b"trak", box(b"mdia", mdhd_v0)))
+        self.assertTrue(vpu_codec.is_valid_fmp4_init(init_seg))
+        self.assertEqual(vpu_codec.parse_fmp4_init_timescale(init_seg), 12288)
+        self.assertFalse(vpu_codec.is_valid_fmp4_init(b"not-an-mp4"))
+
+        # 2. Segment validation (including trun min_frames guard) & tfdt/sidx/mfhd rebasing (v0 & v1)
+        for ver in (0, 1):
+            sidx_pay = (
+                bytes((ver, 0, 0, 0)) + struct.pack(">II", 1, 12288)
+                + (struct.pack(">II", 0, 0) if ver == 0 else struct.pack(">QQ", 0, 0))
+            )
+            mfhd_pay = b"\x00\x00\x00\x00" + struct.pack(">I", 1)
+            tfdt_pay = bytes((ver, 0, 0, 0)) + (struct.pack(">I", 0) if ver == 0 else struct.pack(">Q", 0))
+            trun_48 = b"\x00\x00\x00\x00" + struct.pack(">I", 48)
+            trun_21 = b"\x00\x00\x00\x00" + struct.pack(">I", 21)
+            seg = (
+                box(b"styp", b"msdh\x00\x00\x00\x00msdh")
+                + box(b"sidx", sidx_pay)
+                + box(b"moof", box(b"mfhd", mfhd_pay) + box(b"traf", box(b"tfdt", tfdt_pay) + box(b"trun", trun_48)))
+                + box(b"mdat", b"\x00\x00\x00\x04\x65\x88\x84\x00")
+            )
+            seg_trunc = (
+                box(b"styp", b"msdh\x00\x00\x00\x00msdh")
+                + box(b"sidx", sidx_pay)
+                + box(b"moof", box(b"mfhd", mfhd_pay) + box(b"traf", box(b"tfdt", tfdt_pay) + box(b"trun", trun_21)))
+                + box(b"mdat", b"\x00\x00\x00\x04\x65\x88\x84\x00")
+            )
+            self.assertEqual(vpu_codec.fmp4_segment_frame_count(seg), 48)
+            self.assertTrue(vpu_codec.is_valid_fmp4_segment(seg, min_frames=46))
+            self.assertFalse(vpu_codec.is_valid_fmp4_segment(seg_trunc, min_frames=46),
+                             "SIGTERM-truncated 21-frame non-final segment must be rejected")
+            self.assertTrue(vpu_codec.is_valid_fmp4_segment(seg_trunc, min_frames=20),
+                            "short tail segment passes when within tail expected frame budget")
+            rebased = vpu_codec.rebase_fmp4_segment(seg, 12288, target_sec=20.0, seq_num=11)
+            self.assertEqual(len(rebased), len(seg))
+            # Check rebased tfdt == 20 * 12288 == 245760, sidx ept == 245760, mfhd seq == 11
+            idx_t = rebased.find(b"tfdt")
+            got_tfdt = struct.unpack_from(">I" if ver == 0 else ">Q", rebased, idx_t + 8)[0]
+            self.assertEqual(got_tfdt, 20 * 12288)
+            idx_s = rebased.find(b"sidx")
+            got_ept = struct.unpack_from(">I" if ver == 0 else ">Q", rebased, idx_s + 16)[0]
+            self.assertEqual(got_ept, 20 * 12288)
+            idx_m = rebased.find(b"mfhd")
+            self.assertEqual(struct.unpack_from(">I", rebased, idx_m + 8)[0], 11)
+
+        # 3. 16-aligned 360p dimensions & m4s HLS command builder (HW & SW, H.265 & H.264)
+        self.assertEqual(self.viewer.RES_SCALE["360p"][:2], (480, 352))
+        for q, (w, h, _kbps) in self.viewer.RES_SCALE.items():
+            self.assertEqual(w % 16, 0, f"{q} width must be 16-aligned")
+            self.assertEqual(h % 16, 0, f"{q} height must be 16-aligned")
+        sw_cmd, used_hw = vpu_codec.build_preview_parts_cmd(
+            "/tmp/a.mp4", "/tmp/a.mp4", "/tmp/p-%d.m4s", 10, 12, 24.0, 2, 480, 352, 320, "m4s",
+            "sw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
+            init_path="/tmp/p-init.mp4", playlist_path="/tmp/p.m3u8",
+        )
+        self.assertFalse(used_hw)
+        joined = " ".join(sw_cmd)
+        self.assertIn("-hls_segment_type fmp4", joined)
+        self.assertIn("-hls_fmp4_init_filename p-init.mp4", joined)
+        self.assertIn("-start_number 10", joined)
+        self.assertIn("setsar=1", joined)
+        self.assertIn("hvc1", joined)
+
+        # 4. HTTP routes: /static/hls.light.min.js + HLS v7 fMP4 index.m3u8 + init.mp4 + part.m4s
+        conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            conn.request("GET", "/static/hls.light.min.js?v=" + self.viewer.HLS_JS_VERSION,
+                         headers={"Accept-Encoding": "gzip"})
+            r = conn.getresponse()
+            body = r.read()
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.getheader("Content-Encoding"), "gzip")
+            self.assertIn("immutable", r.getheader("Cache-Control") or "")
+            self.assertGreater(len(body), 50000)
+
+            ev = self.archive / "RecentClips" / "2026-12-01_12-00-00"
+            ev.mkdir(parents=True)
+            clip = ev / "2026-12-01_12-00-00-front.mp4"
+            clip.write_bytes(b"fake")
+            url = "/media/RecentClips/2026-12-01_12-00-00/2026-12-01_12-00-00-front.mp4"
+            with patch.object(self.viewer, "media_duration", return_value=60.0):
+                conn.request("GET", "/api/playback-preview/index.m3u8?" + urllib.parse.urlencode({
+                    "file": url, "q": "360p", "codec": "h265", "at": "20.5", "watch": "w1", "g": "7"
+                }))
+                r = conn.getresponse()
+                m3u8 = r.read().decode("utf-8")
+                self.assertEqual(r.status, 200)
+                self.assertIn("#EXT-X-VERSION:7", m3u8)
+                self.assertIn("#EXT-X-INDEPENDENT-SEGMENTS", m3u8)
+                self.assertIn('#EXT-X-MAP:URI="init.mp4?', m3u8)
+                self.assertIn("&at=10\"", m3u8)
+                self.assertIn("part.m4s?", m3u8)
+                self.assertIn("&part=10&ahead=0", m3u8)
+                self.assertIn("&g=7", m3u8)
+        finally:
+            conn.close()
+
+        # 5. Concurrent 4-camera (init.mp4 + part.m4s = 8 simultaneous requests) slot coalescing:
+        #    MUST launch exactly 4 streams (1 per camera, never 2 for one camera) so camera #4 never starves!
+        from concurrent.futures import ThreadPoolExecutor
+        ev4 = self.root / "coalesce4"
+        ev4.mkdir()
+        cam_files = [ev4 / f"2026-12-01_12-00-00-{c}.mp4" for c in ("front", "back", "left_repeater", "right_repeater")]
+        for cf in cam_files:
+            cf.write_bytes(b"src")
+        mdhd_v0 = box(b"mdhd", b"\x00\x00\x00\x00" + struct.pack(">IIII", 0, 0, 12288, 0) + b"\x00\x00\x00\x00")
+        valid_init = box(b"ftyp", b"iso5\x00\x00\x00\x01iso5dash") + box(b"moov", box(b"trak", box(b"mdia", mdhd_v0)))
+        valid_seg = (
+            box(b"styp", b"msdh\x00\x00\x00\x00msdh")
+            + box(b"moof", box(b"mfhd", b"\x00\x00\x00\x00" + struct.pack(">I", 1))
+                  + box(b"traf", box(b"tfdt", b"\x00\x00\x00\x00" + struct.pack(">I", 0))
+                        + box(b"trun", b"\x00\x00\x00\x00" + struct.pack(">I", 48))))
+            + box(b"mdat", b"\x00\x00\x00\x04\x65\x88\x84\x00")
+        )
+        all4_in = threading.Barrier(4, timeout=4)
+        enc_calls = []
+        enc_lock = threading.Lock()
+
+        def fake_m4s_encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+            with enc_lock:
+                enc_calls.append(prefix)
+            all4_in.wait()
+            t_init = Path(prefix + "init.mp4.tmp")
+            t_init.write_bytes(valid_init)
+            os.replace(t_init, prefix + "init.mp4")
+            t_seg = Path(f"{prefix}{index}.{transport}.tmp")
+            t_seg.write_bytes(valid_seg)
+            os.replace(t_seg, f"{prefix}{index}.{transport}")
+            with self.viewer._part_ready_changed:
+                self.viewer._part_ready_changed.notify_all()
+
+        start_barrier = threading.Barrier(8, timeout=4)
+
+        def req_init(cf):
+            start_barrier.wait()
+            return self.viewer.preview_init(str(cf), "360p", 10, 60.0, lambda: True, codec="h265", watch="w4", gen=1)
+
+        def req_seg(cf):
+            start_barrier.wait()
+            return self.viewer.preview_part(str(cf), "360p", 10, 60.0, "m4s", False, lambda: True, codec="h265", watch="w4", gen=1)
+
+        with patch.object(self.viewer, "preview_cores", return_value=3), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
+             patch.object(self.viewer, "_hw_preview_slots", return_value=4), \
+             patch.object(self.viewer, "_encode_preview_parts", side_effect=fake_m4s_encode), \
+             ThreadPoolExecutor(max_workers=8) as pool:
+            futs = []
+            for cf in cam_files:
+                futs.append(pool.submit(req_init, cf))
+                futs.append(pool.submit(req_seg, cf))
+            results = [f.result(timeout=5) for f in futs]
+        self.assertEqual(len(enc_calls), 4, f"must spawn exactly 1 stream per camera, got {len(enc_calls)}")
+        self.assertEqual(len(set(enc_calls)), 4, "all 4 unique cameras must run in parallel without starving cam #4")
+        self.assertEqual(results[0], valid_init)
+        self.assertEqual(results[1], valid_seg)
+        self.assertTrue(self.viewer.Q_SEM.acquire(timeout=2))
         self.viewer.Q_SEM.release()
 
 

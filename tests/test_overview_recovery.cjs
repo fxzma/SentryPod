@@ -486,3 +486,131 @@ function makeVideoStub(cam, opts = {}) {
   assert.equal(classes.has('curtain'), false, 'paused seek lifts curtain once all healthy cameras finish seeking');
   assert.equal(holds[0].removed, true);
 }
+
+// 9. Test single-cam armSingleHold is completely decoupled from revealOverviewCurtain
+//    (fixing the regression where single-cam cross-minute/seek flashed black).
+{
+  const holds = [];
+  const grid = {
+    classList: {add() {}, remove() {}, contains: () => false},
+    querySelectorAll: sel => sel === 'canvas.hold' ? holds.filter(h => !h.removed) : [],
+  };
+  const listeners = {};
+  const video = {
+    videoWidth: 480,
+    videoHeight: 352,
+    readyState: 1,
+    seeking: false,
+    paused: false,
+    dataset: {},
+    after(el) { holds.push(el); },
+    addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+    removeEventListener(ev, fn) { listeners[ev] = (listeners[ev] || []).filter(f => f !== fn); },
+  };
+  const cell = {
+    querySelector: sel => sel === 'video' ? video : (sel === 'canvas.hold' ? holds.find(h => !h.removed) || null : null),
+    append(el) { holds.push(el); },
+  };
+  const ctx = vm.createContext({
+    overviewCurtainSince: 0,
+    byId: id => id === 'vgrid' ? grid : null,
+    document: {
+      createElement: tag => ({
+        tag,
+        className: '',
+        dataset: {},
+        removed: false,
+        getContext: () => ({drawImage() {}}),
+        remove() { this.removed = true; },
+      }),
+    },
+    requestAnimationFrame: cb => cb(),
+    setTimeout,
+    clearTimeout,
+    console,
+  });
+  vm.runInContext([fn('captureHoldCanvas'), fn('armSingleHold'), fn('revealOverviewCurtain')].join('\n'), ctx);
+  ctx._cell = cell;
+  ctx._v = video;
+  vm.runInContext('armSingleHold(_cell, _v, _v)', ctx);
+  assert.equal(holds.length, 1);
+  assert.equal(holds[0].dataset.holdScope, 'single');
+  // Calling revealOverviewCurtain() MUST NOT remove a single-cam hold canvas!
+  vm.runInContext('revealOverviewCurtain()', ctx);
+  assert.equal(holds[0].removed, false, 'revealOverviewCurtain must preserve single-cam hold canvas');
+  // Once loadeddata fires with readyState >= 2, armSingleHold removes it cleanly.
+  video.readyState = 3;
+  for (const h of [...(listeners.loadeddata || [])]) h();
+  assert.equal(holds[0].removed, true, 'single-cam hold canvas removes after first decoded frame');
+}
+
+// 10. Test previewStream hls.js integration: loadSource, attachMedia, xhrSetup live seekGen/priority, and destroy.
+{
+  const created = [];
+  class FakeHls {
+    static isSupported() { return true; }
+    static Events = {FRAG_BUFFERED: 'hlsFragBuffered', ERROR: 'hlsError'};
+    static ErrorTypes = {NETWORK_ERROR: 'networkError', MEDIA_ERROR: 'mediaError'};
+    constructor(cfg) {
+      this.cfg = cfg;
+      this.handlers = {};
+      this.destroyed = false;
+      this.loadedUrl = null;
+      this.attached = null;
+      created.push(this);
+    }
+    on(ev, cb) { this.handlers[ev] = cb; }
+    loadSource(url) { this.loadedUrl = url; }
+    attachMedia(v) { this.attached = v; }
+    destroy() { this.destroyed = true; }
+  }
+  const ac = new AbortController();
+  const video = {dataset: {seekTarget: '20.5'}, currentTime: 20.5, seeking: false};
+  let timelineUpdates = 0;
+  const ctx = vm.createContext({
+    Hls: FakeHls,
+    window: {Hls: FakeHls, MediaSource: {isTypeSupported: () => true}},
+    location: {origin: 'http://10.10.1.240:8080'},
+    URL,
+    URLSearchParams,
+    watchId: 'w99',
+    seekGen: 5,
+    clipOffset: 20.5,
+    wantedPlay: false,
+    camSel: 'front',
+    PREVIEW_START_SECONDS: 1.5,
+    PREVIEW_360_START_SECONDS: 0.95,
+    PREVIEW_480_START_SECONDS: 1.2,
+    PREVIEW_HD_START_SECONDS: 2,
+    PREVIEW_READ_AHEAD_SECONDS: 35,
+    PREVIEW_HD_READ_AHEAD_SECONDS: 24,
+    updateBufferedTimeline() { timelineUpdates += 1; },
+    activeVideos: () => [video],
+    console,
+  });
+  vm.runInContext([
+    fn('previewMime'), fn('supportsPreviewMse'), fn('usesHlsJs'), fn('previewLeadForQuality'), fn('previewStream'),
+  ].join('\n'), ctx);
+  ctx._v = video;
+  ctx._sig = ac.signal;
+  const ret = vm.runInContext("previewStream(_v, {url:'/media/RecentClips/e/f.mp4', duration:60}, 2, '360p', _sig, () => {}, 'h265')", ctx);
+  assert.equal(ret, '__hls__');
+  assert.equal(created.length, 1);
+  assert.equal(created[0].attached, video);
+  assert.equal(created[0].cfg.startPosition, 20.5);
+  assert.ok(created[0].loadedUrl.includes('/api/playback-preview/index.m3u8?'));
+  assert.ok(created[0].loadedUrl.includes('codec=h265'));
+  assert.ok(created[0].loadedUrl.includes('g=5'));
+  // Test xhrSetup stamps live seekGen and pri=0 for target segment vs pri=2 for far-ahead segment.
+  ctx.seekGen = 9;
+  const opened = [];
+  const fakeXhr = {open(m, u) { opened.push([m, u]); }};
+  created[0].cfg.xhrSetup(fakeXhr, 'http://10.10.1.240:8080/api/playback-preview/part.m4s?file=x&part=10&g=5');
+  assert.ok(opened[0][1].includes('g=9') && opened[0][1].includes('pri=0'), 'target segment gets live g and pri=0');
+  created[0].cfg.xhrSetup(fakeXhr, 'http://10.10.1.240:8080/api/playback-preview/part.m4s?file=x&part=20&g=5');
+  assert.ok(opened[1][1].includes('g=9') && opened[1][1].includes('pri=2'), 'far-ahead segment gets live g and pri=2');
+  created[0].handlers.hlsFragBuffered();
+  assert.equal(timelineUpdates, 1);
+  ac.abort();
+  assert.equal(created[0].destroyed, true, 'abort signal destroys hls instance');
+}

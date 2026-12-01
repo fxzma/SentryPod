@@ -432,6 +432,10 @@ class ImageIndex:
         self._mounted_fn = mounted_fn or (lambda: False)
         self.ttl = ttl
         self._lock = threading.RLock()
+        self._refresh_cond = threading.Condition(self._lock)
+        self._refreshing = False
+        self._refresh_gen = 0
+        self._last_refresh_ok = False
         self._checked_at = 0.0
         self._img_sig = None
         self._vol_id = ""
@@ -475,16 +479,32 @@ class ImageIndex:
             return False
         sig = (img_path, st.st_ino, st.st_size, st.st_mtime_ns)
         now = time.monotonic()
-        with self._lock:
+        with self._refresh_cond:
             if not force:
                 if self._vol_id and now - self._checked_at < self.ttl:
                     return True
                 if sig == self._img_sig and self._vol_id and now - self._checked_at < 15.0:
                     return True
+            # Single-flight coalescing: only one thread scans teslacam.img at a time;
+            # concurrent callers wait on the leader and share the freshly-built index.
+            while self._refreshing:
+                gen = self._refresh_gen
+                self._refresh_cond.wait(timeout=30.0)
+                if self._refresh_gen != gen:
+                    if not force or self._checked_at >= now:
+                        return self._last_refresh_ok
+            now2 = time.monotonic()
+            if not force:
+                if self._vol_id and now2 - self._checked_at < self.ttl:
+                    return True
+                if sig == self._img_sig and self._vol_id and now2 - self._checked_at < 15.0:
+                    return True
+            self._refreshing = True
             ready_cache = dict(self._ready_cache)
             meta_cache = dict(self._meta_cache)
 
         fd = -1
+        ok = False
         try:
             fd = os.open(img_path, os.O_RDONLY | O_BINARY)
             fst = os.fstat(fd)
@@ -590,31 +610,37 @@ class ImageIndex:
                                     "videos": vids, "meta": meta,
                                     "meta_entry": meta_entry, "thumb_entry": thumb_entry,
                                 }
+            with self._refresh_cond:
+                if self._busy_fn() or self._mounted_fn():
+                    self._clear_locked()
+                    ok = False
+                else:
+                    self._cats = new_cats
+                    self._vol_id = vol_id
+                    self._img_ino = fst.st_ino
+                    self._img_sig = (img_path, fst.st_ino, fst.st_size, fst.st_mtime_ns)
+                    self._checked_at = time.monotonic()
+                    self._ready_cache.update(ready_cache)
+                    self._meta_cache.update(meta_cache)
+                    self._trim_caches_locked()
+                    ok = True
         except (OSError, ValueError):
-            with self._lock:
+            with self._refresh_cond:
                 self._clear_locked()
                 self._checked_at = time.monotonic()
-            return False
+                ok = False
         finally:
             if fd >= 0:
                 try:
                     os.close(fd)
                 except OSError:
                     pass
-
-        with self._lock:
-            if self._busy_fn() or self._mounted_fn():
-                self._clear_locked()
-                return False
-            self._cats = new_cats
-            self._vol_id = vol_id
-            self._img_ino = fst.st_ino
-            self._img_sig = (img_path, fst.st_ino, fst.st_size, fst.st_mtime_ns)
-            self._checked_at = time.monotonic()
-            self._ready_cache.update(ready_cache)
-            self._meta_cache.update(meta_cache)
-            self._trim_caches_locked()
-        return True
+            with self._refresh_cond:
+                self._refreshing = False
+                self._refresh_gen += 1
+                self._last_refresh_ok = ok
+                self._refresh_cond.notify_all()
+        return ok
 
     def list_category(self, cat, event=None, force=False):
         if cat not in CATS:
@@ -800,6 +826,20 @@ class ImageIndex:
     def get_file(self, cat, event, filename):
         if cat not in CATS:
             return None
+        if not (self._busy_fn() or self._mounted_fn()):
+            img_path = self._img_path_fn()
+            if img_path:
+                try:
+                    st = os.stat(img_path)
+                    sig = (img_path, st.st_ino, st.st_size, st.st_mtime_ns)
+                    with self._lock:
+                        if self._vol_id and sig == self._img_sig and time.monotonic() - self._checked_at < 60.0:
+                            ev = (self._cats.get(cat) or {}).get(event)
+                            found = ev["videos"].get(filename) if ev else None
+                            if found is not None:
+                                return found
+                except OSError:
+                    pass
         self.refresh(force=False)
         with self._lock:
             ev = (self._cats.get(cat) or {}).get(event)
