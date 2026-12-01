@@ -579,8 +579,8 @@ function makeVideoStub(cam, opts = {}) {
     wantedPlay: false,
     camSel: 'front',
     PREVIEW_START_SECONDS: 1.5,
-    PREVIEW_360_START_SECONDS: 0.95,
-    PREVIEW_480_START_SECONDS: 1.2,
+    PREVIEW_360_START_SECONDS: 0.55,
+    PREVIEW_480_START_SECONDS: 0.75,
     PREVIEW_HD_START_SECONDS: 2,
     PREVIEW_READ_AHEAD_SECONDS: 35,
     PREVIEW_HD_READ_AHEAD_SECONDS: 24,
@@ -610,7 +610,7 @@ function makeVideoStub(cam, opts = {}) {
   created[0].cfg.xhrSetup(fakeXhr, 'http://10.10.1.240:8080/api/playback-preview/part.m4s?file=x&part=20&g=5');
   assert.ok(opened[1][1].includes('g=9') && opened[1][1].includes('pri=2'), 'far-ahead segment gets live g and pri=2');
   // Shared immutable init.mp4 (no file= param) MUST NOT be rewritten so Chrome HTTP cache hits at 0ms.
-  created[0].cfg.xhrSetup(fakeXhr, 'http://10.10.1.240:8080/api/playback-preview/init.mp4?q=360p&codec=h265&m=hw&v=5-2');
+  created[0].cfg.xhrSetup(fakeXhr, 'http://10.10.1.240:8080/api/playback-preview/init.mp4?q=360p&codec=h265&m=hw&v=6-2');
   assert.equal(opened.length, 2, 'shared immutable init.mp4 URL must stay untouched for browser cache hit');
   // Cold per-file init.mp4 (with file= param) gets live seekGen.
   created[0].cfg.xhrSetup(fakeXhr, 'http://10.10.1.240:8080/api/playback-preview/init.mp4?file=x&q=360p&at=10&g=5');
@@ -645,4 +645,35 @@ function makeVideoStub(cam, opts = {}) {
   assert.equal(created.length, 2, 'one-shot SW fallback never loops infinitely');
   ac.abort();
   assert.equal(created[1].destroyed, true, 'abort signal destroys active SW fallback hls instance');
+}
+
+// 11. Guardrail 2: readySource() skips /api/playback-source for SentryClips at 360p via _partsSpecCache,
+//     but NEVER bypasses prewarm_loop's 480p whole-file variant cache on SentryClips/SavedClips.
+{
+  const fetches = [];
+  const opened = [];
+  const ctx = vm.createContext({
+    AbortController, URLSearchParams, performance: {now: () => 5000},
+    watchId: 'w_guard',
+    _partsSpecCache: {quality: '360p', hevc: true, seconds: 1, codec: 'h265', mime: 'video/mp4; codecs="hvc1.1.6.L120.B0"', at: 4500},
+    supportsHevcMse: () => true,
+    setTimeout, clearTimeout,
+    fetch: async url => {
+      fetches.push(url);
+      return {status: 200, ok: true, json: async () => ({state: 'ready'})};
+    },
+    console,
+  });
+  vm.runInContext(fn('readySource'), ctx);
+  ctx._open = (s, q, c) => { opened.push([s, q, c]); return '__hls__'; };
+  ctx._sig = new AbortController().signal;
+  (async () => {
+    const r360 = await vm.runInContext("readySource({url:'/media/SentryClips/ev/a.mp4'}, '360p', _sig, _open)", ctx);
+    assert.equal(r360, '__hls__');
+    assert.equal(fetches.length, 0, 'SentryClips 360p must skip /api/playback-source via _partsSpecCache');
+    ctx._partsSpecCache = {quality: '480p', hevc: true, seconds: 1, codec: 'h265', mime: 'video/mp4; codecs="hvc1.1.6.L120.B0"', at: 4500};
+    const r480 = await vm.runInContext("readySource({url:'/media/SentryClips/ev/a.mp4'}, '480p', _sig, _open)", ctx);
+    assert.equal(fetches.length, 1, 'SentryClips 480p must still probe /api/playback-source to use prewarmed 480p variant');
+    assert.ok(r480.includes('q=480p&exact=1'));
+  })();
 }

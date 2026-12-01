@@ -501,12 +501,12 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertIn("-r 24.000", cmd[-1])
         self.assertNotIn("-r 30.000", cmd[-1])
 
-        # Verify HW continuous streaming batch sizing & SW bounded batch sizing.
-        self.assertEqual(self.viewer._preview_batch_size("360p", False, False, True, hw=True), 30)
+        # Verify HW continuous streaming batch sizing & SW bounded batch sizing (1s segments).
+        self.assertEqual(self.viewer._preview_batch_size("360p", False, False, True, hw=True), 60)
         self.assertEqual(self.viewer._preview_batch_size("360p", False, False, True, hw=True, remaining=17), 17)
         self.assertEqual(self.viewer._preview_batch_size("720p", False, False, True, hw=True, remaining=20), 20)
-        self.assertEqual(self.viewer._preview_batch_size("360p", True, True, False, hw=True), 3)
-        self.assertEqual(self.viewer._preview_batch_size("360p", False, False, False, hw=False, remaining=30), 12)
+        self.assertEqual(self.viewer._preview_batch_size("360p", True, True, False, hw=True), 4)
+        self.assertEqual(self.viewer._preview_batch_size("360p", False, False, False, hw=False, remaining=30), 24)
         self.assertEqual(self.viewer._preview_batch_size("360p", False, False, False, hw=False, remaining=5), 5)
 
         # Verify decoupled HW thermal tiers (<78C -> 3, 78-84C -> 2, >=85C -> 0, 3s <78C recovery, missing -> 0)
@@ -699,9 +699,9 @@ class VideoCodecApiTest(unittest.TestCase):
                 self.assertIn("#EXT-X-VERSION:7", m3u8)
                 self.assertIn("#EXT-X-INDEPENDENT-SEGMENTS", m3u8)
                 self.assertIn('#EXT-X-MAP:URI="init.mp4?', m3u8)
-                self.assertIn("&at=10\"", m3u8)
+                self.assertIn("&at=20\"", m3u8)
                 self.assertIn("part.m4s?", m3u8)
-                self.assertIn("&part=10&ahead=0", m3u8)
+                self.assertIn("&part=20&ahead=0", m3u8)
                 self.assertIn("&g=7", m3u8)
 
                 # Pitfall 1 regression: SW mode MUST NEVER save/use global immutable shared init.mp4
@@ -715,10 +715,10 @@ class VideoCodecApiTest(unittest.TestCase):
                 m3u8_sw = r.read().decode("utf-8")
                 self.assertEqual(r.status, 200)
                 self.assertIn("m=sw", m3u8_sw)
-                self.assertIn("&at=10\"", m3u8_sw)
-                self.assertNotIn("v=5-", m3u8_sw)
+                self.assertIn("&at=20\"", m3u8_sw)
+                self.assertNotIn("v=6-", m3u8_sw)
                 # Explicit m=sw global init URL without file= must NOT hit shared immutable cache.
-                conn.request("GET", "/api/playback-preview/init.mp4?q=360p&codec=h265&m=sw&v=5-2")
+                conn.request("GET", "/api/playback-preview/init.mp4?q=360p&codec=h265&m=sw&v=6-2")
                 r = conn.getresponse()
                 r.read()
                 self.assertEqual(r.status, 503)
@@ -735,10 +735,10 @@ class VideoCodecApiTest(unittest.TestCase):
                     r = conn.getresponse()
                     m3u8_hw = r.read().decode("utf-8")
                     self.assertEqual(r.status, 200)
-                    self.assertIn('#EXT-X-MAP:URI="init.mp4?q=360p&codec=h265&m=hw&v=5-', m3u8_hw)
+                    self.assertIn('#EXT-X-MAP:URI="init.mp4?q=360p&codec=h265&m=hw&v=6-', m3u8_hw)
                     self.assertIn("m=hw", m3u8_hw)
-                    self.assertNotIn("&at=10\"", m3u8_hw)
-                    conn.request("GET", "/api/playback-preview/init.mp4?q=360p&codec=h265&m=hw&v=5-2")
+                    self.assertNotIn("&at=20\"", m3u8_hw)
+                    conn.request("GET", "/api/playback-preview/init.mp4?q=360p&codec=h265&m=hw&v=6-2")
                     r = conn.getresponse()
                     got_init = r.read()
                     self.assertEqual(r.status, 200)
@@ -749,7 +749,7 @@ class VideoCodecApiTest(unittest.TestCase):
                 # Pitfall 2 regression (HTTP): stale m=hw request when HW is unavailable returns 409 + X-TSF-Fallback: sw
                 # instead of silently feeding SW .m4s segments into a client holding HW init.mp4.
                 conn.request("GET", "/api/playback-preview/part.m4s?" + urllib.parse.urlencode({
-                    "file": url, "q": "360p", "codec": "h265", "m": "hw", "part": "10", "watch": "w1", "g": "9"
+                    "file": url, "q": "360p", "codec": "h265", "m": "hw", "part": "20", "watch": "w1", "g": "9"
                 }))
                 r = conn.getresponse()
                 r.read()
@@ -769,7 +769,7 @@ class VideoCodecApiTest(unittest.TestCase):
                      patch.object(vpu_codec, "build_preview_parts_cmd", return_value=(["sh", "-c", "false"], True)) as mock_build, \
                      patch.object(self.viewer, "run_variant", return_value=False) as mock_run:
                     conn.request("GET", "/api/playback-preview/part.m4s?" + urllib.parse.urlencode({
-                        "file": url, "q": "360p", "codec": "h265", "m": "hw", "part": "10", "watch": "w1", "g": "10"
+                        "file": url, "q": "360p", "codec": "h265", "m": "hw", "part": "20", "watch": "w1", "g": "10"
                     }))
                     r = conn.getresponse()
                     r.read()
@@ -780,7 +780,7 @@ class VideoCodecApiTest(unittest.TestCase):
                     self.assertEqual(mock_run.call_count, 1)
                     # HW cache prefix must contain ZERO poisoned part files.
                     hw_key = os.path.basename(self.viewer._variant_path(str(clip), "360p", codec="h265", mode="hw"))[:-4]
-                    self.assertFalse(os.path.exists(os.path.join(self.viewer.RES_DIR, f"sentry-5-{hw_key}-10.m4s")))
+                    self.assertFalse(os.path.exists(os.path.join(self.viewer.RES_DIR, f"sentry-6-{hw_key}-20.m4s")))
                     # Subsequent index.m3u8 for this failed clip auto-switches to m=sw (per-file init.mp4).
                     conn.request("GET", "/api/playback-preview/index.m3u8?" + urllib.parse.urlencode({
                         "file": url, "q": "360p", "codec": "h265", "at": "20.5", "watch": "w1", "g": "11"
@@ -789,8 +789,8 @@ class VideoCodecApiTest(unittest.TestCase):
                     m3u8_fb = r.read().decode("utf-8")
                     self.assertEqual(r.status, 200)
                     self.assertIn("m=sw", m3u8_fb)
-                    self.assertIn("&at=10\"", m3u8_fb)
-                    self.assertNotIn("v=5-", m3u8_fb)
+                    self.assertIn("&at=20\"", m3u8_fb)
+                    self.assertNotIn("v=6-", m3u8_fb)
                 self.viewer._clear_hw_preview_failed()
 
                 # Pitfall 2 regression (upfront used_hw=False): if build_preview_parts_cmd cannot use HW for
@@ -803,13 +803,37 @@ class VideoCodecApiTest(unittest.TestCase):
                      patch.object(vpu_codec, "build_preview_parts_cmd", return_value=(["ffmpeg", "-i", "x"], False)), \
                      patch.object(self.viewer, "run_variant", side_effect=AssertionError("SW must not run into HW prefix")):
                     conn.request("GET", "/api/playback-preview/part.m4s?" + urllib.parse.urlencode({
-                        "file": url, "q": "360p", "codec": "h265", "m": "hw", "part": "11", "watch": "w1", "g": "12"
+                        "file": url, "q": "360p", "codec": "h265", "m": "hw", "part": "21", "watch": "w1", "g": "12"
                     }))
                     r = conn.getresponse()
                     r.read()
                     self.assertEqual(r.status, 409)
                     self.assertEqual(r.getheader("X-TSF-Fallback"), "sw")
                 self.viewer._clear_hw_preview_failed()
+
+                # Guardrail 4: /api/playback-preview/warm-next returns cached_sec JSON using cool
+                # cache_only=True low-priority warming (zero hidden video decoders on mobile).
+                hw_key = os.path.basename(self.viewer._variant_path(str(clip), "360p", codec="h265", mode="hw"))[:-4]
+                seg24 = (
+                    _box(b"styp", b"msdh\x00\x00\x00\x00msdh")
+                    + _box(b"moof", _box(b"mfhd", b"\x00\x00\x00\x00" + struct.pack(">I", 1))
+                           + _box(b"traf", _box(b"tfdt", b"\x00\x00\x00\x00" + struct.pack(">I", 0))
+                                  + _box(b"trun", b"\x00\x00\x00\x00" + struct.pack(">I", 24))))
+                    + _box(b"mdat", b"\x00\x00\x00\x04\x65\x88\x84\x00")
+                )
+                for p_i in range(4):
+                    Path(os.path.join(self.viewer.RES_DIR, f"sentry-6-{hw_key}-{p_i}.m4s")).write_bytes(seg24)
+                with patch.object(self.viewer, "video_codec_prefs", return_value=("hw", "h265")), \
+                     patch.object(vpu_codec, "probe_vpu_status", return_value=hw_probe):
+                    conn.request("GET", "/api/playback-preview/warm-next?" + urllib.parse.urlencode({
+                        "file": url, "q": "360p", "codec": "h265", "sec": "4", "watch": "w1", "g": "12"
+                    }))
+                    r = conn.getresponse()
+                    warm_res = json.loads(r.read().decode("utf-8"))
+                    self.assertEqual(r.status, 200)
+                    self.assertTrue(warm_res["ok"])
+                    self.assertEqual(warm_res["cached_sec"], 4.0)
+                    self.assertEqual(warm_res["target_sec"], 4)
         finally:
             conn.close()
 
@@ -898,6 +922,75 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertEqual(results[1], valid_seg)
         self.assertTrue(self.viewer.Q_SEM.acquire(timeout=2))
         self.viewer.Q_SEM.release()
+
+    def test_hybrid_cold_start_burst_thermal_gate_and_orphan_prestart(self):
+        # 1. can_hybrid_sw_dec: allows H.264 local files and subfile: URIs, rejects HEVC and HTTP.
+        h264_si = {"codec": "h264", "width": 1280, "height": 960, "fps": 36.0}
+        hevc_si = {"codec": "hevc", "width": 1448, "height": 938, "fps": 36.0}
+        self.assertTrue(vpu_codec.can_hybrid_sw_dec(h264_si, "/mnt/mmc/a.mp4"))
+        self.assertTrue(vpu_codec.can_hybrid_sw_dec(h264_si, "subfile,,start,0,end,100,,:/mnt/mmc/teslacam.img"))
+        self.assertFalse(vpu_codec.can_hybrid_sw_dec(hevc_si, "/mnt/mmc/a.mp4"))
+        self.assertFalse(vpu_codec.can_hybrid_sw_dec(h264_si, "http://127.0.0.1:8080/internal/img?f=a.mp4"))
+
+        # 2. build_preview_parts_cmd(hybrid_sw_dec=True) builds 3-stage pipeline without vpu_dec for H.264,
+        #    and falls back cleanly to 5-stage full-HW for HTTP inputs.
+        fake_probe = {
+            "hw_available": True, "hw_reason": "", "kernel": vpu_codec.EXPECTED_KERNEL,
+            "expected_kernel": vpu_codec.EXPECTED_KERNEL, "chroot_bin": "/usr/sbin/chroot",
+            "android_root": "/opt/mu300/android", "chroot_dir": "/opt/vpu-runtime",
+            "loader_present": True, "devices": {"vsp": True, "enc0": True, "ion": True},
+            "binaries": {"h264_dec": True, "h265_dec": True, "h264_enc": True, "h265_enc": True},
+            "libs_ok": True,
+        }
+        cmd_hyb, hw1 = vpu_codec.build_preview_parts_cmd(
+            "/mnt/mmc/a.mp4", "/mnt/mmc/a.mp4", "/tmp/p_%d.m4s", 20, 4, 4.0, 1, 480, 352, 320, "m4s",
+            "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", quality="360p",
+            src_info=h264_si, probe=fake_probe, init_path="/tmp/init.mp4", playlist_path="/tmp/p.m3u8",
+            hybrid_sw_dec=True,
+        )
+        self.assertTrue(hw1)
+        self.assertEqual(cmd_hyb[:2], ["sh", "-c"])
+        self.assertNotIn("vpu_h264_dec", cmd_hyb[2])
+        self.assertIn("vpu_h265_enc", cmd_hyb[2])
+        self.assertIn("-ss 20.000", cmd_hyb[2])
+        self.assertIn("-frames:v 96", cmd_hyb[2])
+
+        # 3. Guardrail 1: hybrid_burst_allowed() enforces strict <65°C gate with <62°C hysteresis.
+        readings = iter([58.0, 64.9, 65.0, 63.5, 62.0, 61.9])
+        self.viewer._hybrid_burst_hold = False
+        self.viewer._hybrid_burst_last = 0
+        with patch.object(self.viewer, "_read_thermal_max", side_effect=lambda: next(readings)):
+            for want in (True, True, False, False, False, True):
+                self.viewer._hybrid_burst_last = 0
+                self.assertEqual(self.viewer.hybrid_burst_allowed(), want)
+
+        # 4. Guardrail 3: unclaimed index.m3u8 prestart stream auto-cancels after prestart_claim_sec.
+        import time
+        fp_pre = self.root / "prestart_orphan.mp4"
+        fp_pre.write_bytes(b"src")
+        cancelled_ev = threading.Event()
+
+        def slow_encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+            t_end = time.monotonic() + 2.0
+            while time.monotonic() < t_end:
+                if not connected():
+                    cancelled_ev.set()
+                    return
+                time.sleep(0.01)
+
+        with patch.object(self.viewer, "preview_cores", return_value=3), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
+             patch.object(self.viewer, "_hw_preview_slots", return_value=4), \
+             patch.object(self.viewer, "_encode_preview_parts", side_effect=slow_encode):
+            t0 = time.monotonic()
+            res = self.viewer.preview_part(
+                str(fp_pre), "360p", 5, 60.0, "m4s", False, lambda: True,
+                codec="h265", watch="w_pre", gen=1, prestart_claim_sec=0.15,
+            )
+            dt = time.monotonic() - t0
+        self.assertIsNone(res)
+        self.assertTrue(cancelled_ev.wait(timeout=1.0), "unclaimed prestart must auto-cancel")
+        self.assertLess(dt, 1.0, "unclaimed prestart must exit promptly after claim deadline")
 
 
 if __name__ == "__main__":

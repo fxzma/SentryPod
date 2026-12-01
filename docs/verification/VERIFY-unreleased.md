@@ -134,6 +134,23 @@
     - **切换 CPU 软解 + H.265**：设置页切换零布局偏移，`init.mp4` 走片段专属 URL（`file=...&m=sw&at=...`，`3292 B`，`Cache-Control: private, max-age=3600`，无 `immutable`、无 `X-TSF-Init`），`part.m4s` 均带 `m=sw`，F50 `res-cache` 磁盘确认**零 `sentry-5-init-sw-*` 文件**；
     - **切回 HW + H.265**：`settings.json` 恢复为 `{"video_decode_mode": "hw", "video_codec": "h265"}`，四路 `360P` 播放清晰流畅、控制台 0 报错。
 
+### 1.11 四路冷启动 4 秒混合脉冲加速（A76 软解 + VPU 硬编 → 稳态无感切纯硬解）、1 秒持续流与服务端跨分钟无感预热
+- **根因定位（F50 分阶段毫秒剖析）**：
+  1. 实测 4 路并发 2 秒分片耗时 `1590–1811 ms`，其中单核串行 `vpu_dec` 硬件解码独占 **`1548 ms`（97%）**，而 `vpu_enc` 硬编四路仅占 **`41.5 ms`**；改由 4 颗 A76 大核并行软解 + VPU 硬编（3 进程 `ffmpeg | vpu_enc | mux` 取代 5 进程）产出的 `init.mp4` 与纯硬解 **100% 字节完全一致（`853 B`）**，且四路 1 秒首片耗时降至 `~0.40–0.55 s`；
+  2. 2 秒分片叠加 `0.95s/1.2s` 起播门槛导致点击后半段（约 50% 点击）被迫等齐第 2 片（4 秒×4 路、`~2.9 s`），比旧软解 1 秒分片（`1.03 s`）更慢；
+  3. 原先关闭了 HLS 模式的下一分钟预加载，导致 1 分钟片尾缓存条停死不动、必须等到播至边界才重新冷启。
+- **改动清单**（[vpu_codec.py](../../vpu_codec.py)、[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_video_codec.py](../../tests/test_video_codec.py)、[tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs)、[tests/test_buffered_timeline.cjs](../../tests/test_buffered_timeline.cjs)）：
+  - **受控 4 秒混合冷启动脉冲 + 严控温升护栏**：[vpu_codec.py](../../vpu_codec.py) 新增 `can_hybrid_sw_dec()` 与 3 进程混合硬编管线（仅限 H.264 源 + 本地归档/U 盘连续 `subfile:` 直读，排除罕见碎片 HTTP `/internal/img` 与 H.265 源）；[sentry-viewer.py](../../sentry-viewer.py) 新增 `hybrid_burst_allowed()`（**严格 `< 65°C` 准入、`< 62°C` 回滞恢复**，确保 `+19°C` 瞬时结温尖峰绝不碰 `78°C` 硬解降槽红线）；仅在 `pri=0`（`ahead=False`）冷启动且 `360P/480P` 时启用 4 秒脉冲，`stream["end"]` 精确截为 `index + 4`，第 5 秒 `pri=2` 到达时自动无感接棒至纯 VPU 硬解巡航（共用同一 `853 B` `init.mp4`）；`run_variant(..., hw_pipeline=True)` 放开 8 核 EAS 调度（避免 12 进程挤在 4 核上，第 4 路首片再快 `267 ms`）。
+  - **持续流 1 秒分片 + 砍掉跨分钟串行 RTT**：`PREVIEW_PART_SECONDS = 1`，缓存前缀升至 `sentry-6-`（`res_cleanup()` 自动清理旧 `sentry-5-*` 并保留 `sentry-6-init-hw-*`，共享头 URL 升级至 `v=6-2`）；`index.m3u8` 命中 HW 模式时调用 `_kick_preview_prestart()` 非阻塞后台抢跑预启 `at_part`（内置 **2.0 秒无人认领自动中止** + 外层等待超时，杜绝孤儿进程，且将 MP4 探测移入后台线程不拖慢清单返回）；前端 `_partsSpecCache` 放行 `SentryClips`/`SavedClips` 非 `480p` 档位（保留 `prewarm_loop()` 的 `480p` 整片缓存不被架空）；`PREVIEW_360_START_SECONDS` / `PREVIEW_480_START_SECONDS` 收紧至 `0.55s` / `0.75s`。
+  - **服务端低优先级跨分钟预热（零 8 解码器隐患）**：新增 `/api/playback-preview/warm-next`（单条轻量 HTTP 请求、按 `priority=3` 纯硬解/软解静默预转下一分钟前 4s/10s 至磁盘缓存，绝不触发混合脉冲且跳转即中止）；前端 `prepareNext()` 仅在当前 1 分钟全部缓完且距片尾 `≤ 15s` 时调用 `/warm-next`，不挂载任何隐藏 `<video>`/`hls.js`（移动端始终 `≤ 4` 路解码器），并由 `bufferedTimelineRanges()` 合并 `prefetch.warmedSec` 使灰色缓存条平滑跨过 1 分钟边界。
+- **本地回归与 F50 实机验收（遵循「脚本直测优先 + ≤2 分钟轻量冒烟」）**：
+  - **本地单测**：`py_compile` + 4 块内嵌 JS `node --check` 通过；Python 核心回放单测 **33/33** 通过（含混合 3 进程管线、`<65°C/<62°C` 回滞门限、2 秒孤儿抢跑自动取消、`/warm-next` 响应）；全部前端 `.cjs` 单测 **13/13** 通过（含 `SentryClips` `360p` 放行 / `480p` 保留整片探测及 `warmedSec` 跨分钟缓存条合并）。
+  - **F50 真机脚本直测（真实 U 盘直读 `RecentClips` 4 路 + 真实 VPU）**：
+    - `index.m3u8` 抢跑 + 4 秒混合脉冲（`part=20..23`）：四路 `part=20` 全齐 `~0.6–1.0s`（全 24 帧），4 秒脉冲峰值结温 `65.7°C`（远低于 `78°C`）；
+    - 第 5 秒无感接棒纯硬解（`part=24..25`）：`hyb=False` 自动接管，结温 2 秒内回落至 **`50.1°C`**，`tier=3` 零降槽、共享 `init.mp4` 命中 `X-TSF-Init: shared`（`853 B`）；
+    - `/warm-next`（4 路 `sec=4` 纯硬解）：耗时 **`2.30 s`**、`49.0°C`，切段后 4 路 `part=0` 命中缓存 **`9.4–20.7 ms`**；`res_cleanup()` 清理旧 `sentry-5-*` 并保留 `sentry-6-init-hw-*`。
+  - **F50 真实页面轻量冒烟（独立临时标签页，`360P` 四路 `全览`，`SentryClips`）**：四路清晰出画无黑块、同分钟/跨分钟跳转顺畅无卡「缓冲中…」，跨 1 分钟边界实测连续播放 43 秒严格 1:1 推进零停顿、灰色缓存条持续领先、稳态 CPU `11.6% / 48.3°C`，SentryPod 控制台 **0 报错**，临时标签页已关闭。
+
 - **F50 真机部署与接口/浏览器验收（`10.10.1.240`）**：
   - **方案 A+B+C（35 秒）四路消闪、EDF 均衡爬坡与 35 秒预缓冲实测（严格锁定 `360p`，`BAD_QUALITY_REQUESTS=[]`）**：
     - 三组冷小数秒跳转（行车记录 `08:00:00–08:23:46` 四路全览 `clip7 +13.85s`、`clip14 +11.80s`、同段冷跳 `clip14 +36.80s`，每组揭幕后以 `25ms` 周期持续监测 6 秒）：揭幕耗时 **`2065–2605 ms`**，`CURTAIN=True`、`MAX_HOLDS=4`、`PARTIAL_LEAK=False`，**全部 `postRevealFlashCount=0`（0 次闪缓冲）、`postRevealMinReady=4`**，6 秒后四路均稳步爬升至 `3.12–4.17s` 领先；

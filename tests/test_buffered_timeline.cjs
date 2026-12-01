@@ -111,4 +111,15 @@ ctx.prefetch = serverPrewarm;
 assert.deepEqual(Array.from(vm.runInContext('bufferedTimelineRanges(clips,0,"front",activeVideos())',ctx)), [],
   'server prewarm metadata does not create browser-buffered ranges');
 
+// Server-side warm-next merges warmed seconds of next 1-minute clip seamlessly onto the timeline bar.
+grid.videos = [media('front', [[0, 60]])];
+ctx.clips = [
+  {start: 0, length: 60, vids: [{cam: 'front', duration: 60}]},
+  {start: 60, length: 60, vids: [{cam: 'front', duration: 60}]},
+];
+ctx.curQ = '360p';
+ctx.prefetch = {quality: '360p', nextIx: 1, warmedSec: 10, done: true};
+assert.deepEqual(Array.from(vm.runInContext('bufferedTimelineRanges(clips,0,"front",activeVideos())', ctx), r => Array.from(r)), [[0, 70]],
+  'warm-next warmedSec extends cached bar continuously past 1-minute clip boundary');
+
 console.log('PASS: four-view intersection, holes, failures, clip offsets, media lifecycle, and server-only prewarm');

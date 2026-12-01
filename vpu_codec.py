@@ -1055,11 +1055,25 @@ def rebase_fmp4_segment(data, timescale, target_sec, seq_num=None):
     return bytes(buf)
 
 
+def can_hybrid_sw_dec(src_info, inp):
+    """Return True when cold-start hybrid burst (A76 NEON H.264 decode + VPU HW encode) is eligible.
+
+    Restricted to H.264 sources read from local files or direct subfile: URIs (excludes rare
+    fragmented /internal/img HTTP streams and heavier HEVC sources).
+    """
+    if not src_info or src_info.get("codec") != "h264":
+        return False
+    s_inp = str(inp or "")
+    if not s_inp or s_inp.startswith(("http://", "https://")):
+        return False
+    return True
+
+
 def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds, width, height,
                             bitrate, transport, mode, codec, ffmpeg_bin, ffprobe_bin,
                             threads="2", use_ultrafast=False, quality="480p",
                             open_media_fn=None, src_info=None, probe=None,
-                            init_path=None, playlist_path=None):
+                            init_path=None, playlist_path=None, hybrid_sw_dec=False):
     """Build command list for segmented live preview (fMP4 HLS .m4s, legacy fMP4 .mp4, or TS .ts).
 
     Returns (cmd_list, used_hw: bool).
@@ -1073,35 +1087,13 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
     if m == "hw":
         pr = probe if probe is not None else probe_vpu_status(auto_load=True)
         si = src_info if src_info is not None else probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
-        win = plan_hw_window(
-            fp, start_sec, length, fallback_fps=(si["fps"] if si else 36.0), open_media_fn=open_media_fn
-        ) if (pr["hw_available"] and _can_hw_decode_stream(si)) else None
-        if pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h) and win is not None:
-            _kf_sec, seek_arg, trim_sec, local_fps, demux_dur = win
-            src_w, src_h = si["width"], si["height"]
-            scale_wh = can_hw_half_scale(src_w, src_h, w, h)
-            dec_w, dec_h = scale_wh if scale_wh else (src_w, src_h)
-            demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur, low_latency=True)
-            dec = _vpu_dec_cmd(si["codec"], src_w, src_h, scale_wh, pr)
-
-            vf_parts = ["setpts=PTS-STARTPTS", "fps=24:start_time=0"]
-            if (dec_w, dec_h) != (w, h):
-                vf_parts.append("scale=%d:%d:flags=fast_bilinear" % (w, h))
-            vf_parts.append("setsar=1")
-            vf_parts.append("tpad=stop_mode=clone:stop_duration=0.25")
-
-            filt_parts = [
-                ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
-                "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
-                "-r", "%.3f" % local_fps,
-            ]
-            if trim_sec > 0.005:
-                filt_parts += ["-ss", "%.3f" % trim_sec]
-            filt_parts += [
-                "-i", "-", "-frames:v", str(n_frames), "-filter_threads", "1",
-                "-vf", ",".join(vf_parts), "-pix_fmt", "nv12", "-flush_packets", "1", "-f", "rawvideo", "-",
-            ]
-            filt = " ".join(shlex.quote(x) for x in filt_parts)
+        use_hybrid = bool(hybrid_sw_dec and pr["hw_available"] and _can_hw_encode_size(w, h) and can_hybrid_sw_dec(si, inp))
+        win = None
+        if not use_hybrid and pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
+            win = plan_hw_window(
+                fp, start_sec, length, fallback_fps=(si["fps"] if si else 36.0), open_media_fn=open_media_fn
+            )
+        if use_hybrid or (pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h) and win is not None):
             enc = _vpu_enc_cmd(c, w, h, 24, int(bitrate) * 1000, int(24 * seconds), pr)
 
             raw_fmt = "hevc" if c == "h265" else "h264"
@@ -1149,6 +1141,53 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
                     ]
                 mux_parts += ["-y", str(tmp_pattern)]
             mux = " ".join(shlex.quote(x) for x in mux_parts)
+
+            if use_hybrid:
+                # Cold-start hybrid burst: 4x A76 NEON H.264 software decode + VPU HW encode.
+                # Produces bit-for-bit identical init.mp4 (853B) to full-HW so mid-clip handoff
+                # back to cool full-HW cruise is 100% seamless with zero MSE/codec reset.
+                try:
+                    dec_threads = "2" if int(str(threads)) >= 2 else "1"
+                except (TypeError, ValueError):
+                    dec_threads = "2"
+                vf_hyb = "setpts=PTS-STARTPTS,fps=24:start_time=0,scale=%d:%d:flags=fast_bilinear,setsar=1,tpad=stop_mode=clone:stop_duration=0.25" % (w, h)
+                ff_dec_parts = [
+                    ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-ss", "%.3f" % start_sec, "-threads", dec_threads, "-i", str(inp),
+                    "-frames:v", str(n_frames), "-map", "0:v:0", "-an", "-filter_threads", "1",
+                    "-vf", vf_hyb, "-pix_fmt", "nv12", "-flush_packets", "1", "-f", "rawvideo", "-",
+                ]
+                ff_dec = " ".join(shlex.quote(x) for x in ff_dec_parts)
+                script = "unset LD_PRELOAD LD_LIBRARY_PATH; echo 300 > /proc/self/oom_score_adj 2>/dev/null; (%s | %s | %s)" % (
+                    ff_dec, enc, mux
+                )
+                return ["sh", "-c", script], True
+
+            _kf_sec, seek_arg, trim_sec, local_fps, demux_dur = win
+            src_w, src_h = si["width"], si["height"]
+            scale_wh = can_hw_half_scale(src_w, src_h, w, h)
+            dec_w, dec_h = scale_wh if scale_wh else (src_w, src_h)
+            demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur, low_latency=True)
+            dec = _vpu_dec_cmd(si["codec"], src_w, src_h, scale_wh, pr)
+
+            vf_parts = ["setpts=PTS-STARTPTS", "fps=24:start_time=0"]
+            if (dec_w, dec_h) != (w, h):
+                vf_parts.append("scale=%d:%d:flags=fast_bilinear" % (w, h))
+            vf_parts.append("setsar=1")
+            vf_parts.append("tpad=stop_mode=clone:stop_duration=0.25")
+
+            filt_parts = [
+                ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
+                "-r", "%.3f" % local_fps,
+            ]
+            if trim_sec > 0.005:
+                filt_parts += ["-ss", "%.3f" % trim_sec]
+            filt_parts += [
+                "-i", "-", "-frames:v", str(n_frames), "-filter_threads", "1",
+                "-vf", ",".join(vf_parts), "-pix_fmt", "nv12", "-flush_packets", "1", "-f", "rawvideo", "-",
+            ]
+            filt = " ".join(shlex.quote(x) for x in filt_parts)
             script = "unset LD_PRELOAD LD_LIBRARY_PATH; echo 300 > /proc/self/oom_score_adj 2>/dev/null; (%s | %s | %s | %s | %s)" % (
                 demux, dec, filt, enc, mux
             )
