@@ -92,7 +92,7 @@ def build(source, runtime, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(output, 'x:gz', compresslevel=6) as archive:
         def add(name, data, mode):
-            info = tarfile.TarInfo('f50-device-source/' + name)
+            info = tarfile.TarInfo('sentrypod/' + name)
             info.size, info.mode, info.mtime = len(data), mode, 0
             archive.addfile(info, io.BytesIO(data))
         for entry in git('ls-tree', '-r', '-z', 'HEAD').split(b'\0'):

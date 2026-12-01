@@ -181,11 +181,11 @@ class SystemMediaTest(unittest.TestCase):
         with tarfile.open(output) as archive:
             names = archive.getnames()
             for name in ('ffmpeg', 'ffprobe'):
-                self.assertIn('f50-device-source/media/' + name, names)
-                self.assertNotIn('f50-device-source/runtime/bin/' + name, names)
-            bundled = json.load(archive.extractfile('f50-device-source/media/manifest.json'))
+                self.assertIn('sentrypod/media/' + name, names)
+                self.assertNotIn('sentrypod/runtime/bin/' + name, names)
+            bundled = json.load(archive.extractfile('sentrypod/media/manifest.json'))
             self.assertEqual(set(bundled['files']), {'ffmpeg', 'ffprobe'})
-            runtime_manifest = json.load(archive.extractfile('f50-device-source/runtime/manifest.json'))
+            runtime_manifest = json.load(archive.extractfile('sentrypod/runtime/manifest.json'))
             self.assertNotIn('bin/ffmpeg', runtime_manifest['files'])
 
     def test_default_check_does_not_install_packages(self):

@@ -27,10 +27,10 @@ cat /proc/mounts
 
 ## 2. 方式一：单文件 `.run` 安装器 / Web 图形安装向导（推荐）
 
-最接近手机/路由器装插件的零门槛方式：下载单个自解压文件 `tesla-sentry-f50-<版本>.run`（约 520 KB，也可通过 `python3 -B scripts/build-run-installer.py` 本地构建），上传到 F50 的 `/tmp/` 目录后直接运行：
+最接近手机/路由器装插件的零门槛方式：下载单个自解压文件 `sentrypod-<版本>.run`（也可通过 `python3 -B scripts/build-run-installer.py` 本地构建），上传到 F50 的 `/tmp/` 目录后直接运行：
 
 ```sh
-sh /tmp/tesla-sentry-f50-<版本>.run
+sh /tmp/sentrypod-<版本>.run
 ```
 
 > 若已在设备上拉取仓库，直接执行 `sh bootstrap-f50.sh --wizard` 效果完全一致。
@@ -70,7 +70,7 @@ sh bootstrap-f50.sh --apply --start --format-card mmcblk1 --confirm-wipe mmcblk1
 对已安装设备升级程序与脚本，保留 `auth.conf`、`notify.json`、`storage.json`、`settings.json`、`/etc/tesla-sentry.conf`、`teslacam.img` 与全部历史录像，且不中断当前车机 USB 导出：
 
 ```sh
-sh /tmp/tesla-sentry-f50-<版本>.run --upgrade --start
+sh /tmp/sentrypod-<版本>.run --upgrade --start
 # 或在仓库目录内执行：
 sh bootstrap-f50.sh --upgrade --start
 ```
@@ -105,18 +105,18 @@ sh bootstrap-f50.sh --upgrade --start
 
 ```sh
 # 在 F50 SSH 中安装（或通过 LuCI「系统 -> 软件包」上传安装）
-apk add --allow-untrusted /tmp/tesla-sentry-f50-<版本>-r1.apk
+apk add --allow-untrusted /tmp/sentrypod-<版本>-r1.apk
 ```
 
 - **全新设备**：安装后自动启用 `tesla-setup` 启动 Web 安装向导，点击 LuCI 菜单 **服务 → SentryPod** 或打开 `http://<F50-IP>:8088/` 即可一步步完成初始化；完成后 `tesla-setup` 自动禁用退出。
 - **已安装设备**：`post-install` 检测到 `/etc/tesla-sentry.conf` 或 `installation.json` 后自动走安全原地升级，不触碰数据盘和录像。
-- **卸载保护**：`apk del tesla-sentry-f50` 仅停止向导服务并移除安装器文件，不会删除 `/mnt/mmc` 上的录像与配置。
+- **卸载保护**：`apk del sentrypod` 仅停止向导服务并移除安装器文件，不会删除 `/mnt/mmc` 上的录像与配置。
 
 ---
 
 ## 3. 方式二：离线完整包部署
 
-对于无外网或希望完全固定依赖版本的环境，可使用 `scripts/build-offline-package.py` 构建的离线完整包 `f50-offline-<版本>.tar.gz`。
+对于无外网或希望完全固定依赖版本的环境，可使用 `scripts/build-offline-package.py` 构建的离线完整包 `sentrypod-offline-<版本>.tar.gz`。
 
 离线完整包内含当前版本源码、`runtime/`（Python 3.13 独立运行时、标准库、BusyBox、`blkid`、`flock`、中文字体与公共 CA 根证书）以及 `media/`（经验证的 ARM64 静态 FFmpeg / FFprobe 7.x），安装全程不联网、不调用 `apk`/`opkg`/`pip`。
 
@@ -124,9 +124,9 @@ apk add --allow-untrusted /tmp/tesla-sentry-f50-<版本>-r1.apk
 
 ```sh
 cd /mnt/mmc
-sha256sum -c f50-offline-<版本>.tar.gz.sha256
-tar -xzf f50-offline-<版本>.tar.gz
-cd f50-device-source
+sha256sum -c sentrypod-offline-<版本>.tar.gz.sha256
+tar -xzf sentrypod-offline-<版本>.tar.gz
+cd sentrypod
 
 sh install.sh --check
 sh install.sh --apply --start

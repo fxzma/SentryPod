@@ -26,11 +26,11 @@ set -u
 INSTALLER_DIR="/usr/share/tesla-sentry-installer"
 
 if [ -f /opt/tesla-sentry/installation.json ]; then
-    echo "[tesla-sentry-f50] 检测到已有 SentryPod 安装，执行安全原地升级（保留录像、凭据与用户配置）..."
+    echo "[sentrypod] 检测到已有 SentryPod 安装，执行安全原地升级（保留录像、凭据与用户配置）..."
     if /usr/bin/python3 -B "$INSTALLER_DIR/scripts/install-f50.py" --upgrade --start; then
         [ -x /etc/init.d/tesla-setup ] && /etc/init.d/tesla-setup disable >/dev/null 2>&1 || true
     else
-        echo "[tesla-sentry-f50] 自动原地升级未完成，请手动执行：sh $INSTALLER_DIR/bootstrap-f50.sh --upgrade --start" >&2
+        echo "[sentrypod] 自动原地升级未完成，请手动执行：sh $INSTALLER_DIR/bootstrap-f50.sh --upgrade --start" >&2
     fi
 elif [ -f /etc/tesla-sentry.conf ] || [ -f /opt/tesla-sentry/sentry-viewer.py ]; then
     if [ -x /etc/init.d/tesla-setup ]; then
@@ -64,7 +64,7 @@ if [ -x /etc/init.d/tesla-setup ]; then
     /etc/init.d/tesla-setup stop >/dev/null 2>&1 || true
     /etc/init.d/tesla-setup disable >/dev/null 2>&1 || true
 fi
-echo "[tesla-sentry-f50] 已停止首次安装向导服务；/mnt/mmc 录像与用户配置已保留。"
+echo "[sentrypod] 已停止首次安装向导服务；/mnt/mmc 录像与用户配置已保留。"
 exit 0
 '''
 
@@ -135,7 +135,8 @@ def build_apk(source, output, arch='aarch64_generic', release='1', sign_key='', 
         (stage_dir / 'post-install').write_bytes(POST_INSTALL_SCRIPT.encode('utf-8'))
         (stage_dir / 'pre-deinstall').write_bytes(PRE_DEINSTALL_SCRIPT.encode('utf-8'))
         (stage_dir / 'metadata.json').write_text(json.dumps({
-            'name': 'tesla-sentry-f50',
+            'name': 'sentrypod',
+            'replaces': ['tesla-sentry-f50'],
             'version': f'{version}-r{release}',
             'arch': arch,
             'license': 'MIT',
@@ -162,10 +163,11 @@ def build_apk(source, output, arch='aarch64_generic', release='1', sign_key='', 
 
         cmd = [
             apk_bin, 'mkpkg',
-            '--info', 'name:tesla-sentry-f50',
+            '--info', 'name:sentrypod',
+            '--info', 'replaces:tesla-sentry-f50',
             '--info', f'version:{version}-r{release}',
             '--info', f'arch:{arch}',
-            '--info', 'description:TeslaCam virtual USB drive, zero-mount archive sync, Web player and alerts for F50',
+            '--info', 'description:SentryPod TeslaCam virtual USB drive, VPU hardware codec, Web player and alerts for F50',
             '--info', 'url:https://github.com/fxzma/SentryPod',
             '--info', 'license:MIT',
             '--info', 'depends:' + ' '.join(OPENWRT_DEPENDS),
@@ -202,7 +204,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     source = Path(args.source).resolve()
     version = _load_run_builder().detect_version(source)
-    out = Path(args.output) if args.output else source / f'dist/tesla-sentry-f50-{version}-r{args.release}.apk'
+    out = Path(args.output) if args.output else source / f'dist/sentrypod-{version}-r{args.release}.apk'
     res = build_apk(source, out, arch=args.arch, release=args.release, sign_key=args.sign_key, stage_only=args.stage_only)
     print(json.dumps(res, ensure_ascii=False))
     return 0

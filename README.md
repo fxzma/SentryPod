@@ -53,16 +53,16 @@
 
 ### 方式一：单文件安装包 + 浏览器图形向导（推荐）
 
-从 [Releases](https://github.com/fxzma/SentryPod/releases) 获取（或本地构建）单文件安装包 `tesla-sentry-f50-<版本>.run`，上传至 F50（如 `/tmp/`）后执行：
+从 [Releases](https://github.com/fxzma/SentryPod/releases) 获取（或本地构建）单文件安装包 `sentrypod-<版本>.run`，上传至 F50（如 `/tmp/`）后执行：
 
 ```sh
-sh /tmp/tesla-sentry-f50-<版本>.run
+sh /tmp/sentrypod-<版本>.run
 ```
 
 运行后会自动启动 **Web 首次安装向导**（端口 `8088`）并在终端显示访问地址与 6 位配对码。用手机或电脑打开 `http://<设备IP>:8088`，按页面提示即可完成机型识别、存储选择与容量分配、管理员密码设置与服务启动。
 
 > - 全新未分区的 TF 卡直接插上即可，向导会引导安全格式化与初始化；
-> - 已有旧版设备执行 `sh /tmp/tesla-sentry-f50-<版本>.run --upgrade --start` 可无损原地升级，保留全部配置与历史录像；
+> - 已有旧版设备执行 `sh /tmp/sentrypod-<版本>.run --upgrade --start` 可无损原地升级，保留全部配置与历史录像；
 > - 如需纯命令行向导，可加 `--cli` 参数。
 
 ### 方式二：OpenWrt 原生 `.apk` 软件包（含 LuCI 入口）
@@ -70,7 +70,7 @@ sh /tmp/tesla-sentry-f50-<版本>.run
 适合习惯使用 OpenWrt 软件包或 LuCI 界面的用户，上传 `.apk` 后在 LuCI「系统 → 软件包」安装，或执行：
 
 ```sh
-apk add --allow-untrusted /tmp/tesla-sentry-f50-<版本>-r1.apk
+apk add --allow-untrusted /tmp/sentrypod-<版本>-r1.apk
 ```
 
 全新安装后会自动启动向导，可在 LuCI **服务 → SentryPod** 或 `http://<设备IP>:8088` 完成配置；已有设备安装即自动原地升级。

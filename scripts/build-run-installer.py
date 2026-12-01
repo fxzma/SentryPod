@@ -109,11 +109,11 @@ def collect_payload_tar_gz(source, allow_dirty=False):
 HEADER_TEMPLATE = '''#!/bin/sh
 # SentryPod 单文件自解压安装器 (v__VERSION__, __COMMIT__)
 # 用法：
-#   sh tesla-sentry-f50-__VERSION__.run                    # 默认启动 Web 图形安装向导（端口 8088）
-#   sh tesla-sentry-f50-__VERSION__.run --cli              # SSH 终端交互向导
-#   sh tesla-sentry-f50-__VERSION__.run --upgrade --start  # 已有设备安全原地升级
-#   sh tesla-sentry-f50-__VERSION__.run --check            # 只读环境预检
-#   sh tesla-sentry-f50-__VERSION__.run --extract-only <dir>
+#   sh sentrypod-__VERSION__.run                    # 默认启动 Web 图形安装向导（端口 8088）
+#   sh sentrypod-__VERSION__.run --cli              # SSH 终端交互向导
+#   sh sentrypod-__VERSION__.run --upgrade --start  # 已有设备安全原地升级
+#   sh sentrypod-__VERSION__.run --check            # 只读环境预检
+#   sh sentrypod-__VERSION__.run --extract-only <dir>
 set -eu
 
 PAYLOAD_LINE=__PAYLOAD_LINE__
@@ -236,7 +236,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     source = Path(args.source).resolve()
     version = detect_version(source)
-    out = Path(args.output) if args.output else source / f'dist/tesla-sentry-f50-{version}.run'
+    out = Path(args.output) if args.output else source / f'dist/sentrypod-{version}.run'
     res = build_run(source, out, allow_dirty=args.allow_dirty)
     print(json.dumps(res, ensure_ascii=False))
     return 0

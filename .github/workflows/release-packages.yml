@@ -19,13 +19,13 @@ jobs:
           mkdir -p dist
           python3 -B scripts/build-run-installer.py
           ls -lh dist/
-          sh dist/tesla-sentry-f50-*.run --help
-          sh dist/tesla-sentry-f50-*.run --extract-only /tmp/tsf-run-verify
+          sh dist/sentrypod-*.run --help
+          sh dist/sentrypod-*.run --extract-only /tmp/tsf-run-verify
           test -f /tmp/tsf-run-verify/bootstrap-f50.sh
           test -f /tmp/tsf-run-verify/scripts/setup-wizard.py
       - uses: actions/upload-artifact@v4
         with:
-          name: tesla-sentry-f50-run-installer
+          name: sentrypod-run-installer
           path: dist/*.run*
 
   build-openwrt-apk:
@@ -43,5 +43,5 @@ jobs:
           ls -lh dist/
       - uses: actions/upload-artifact@v4
         with:
-          name: tesla-sentry-f50-openwrt-apk
+          name: sentrypod-openwrt-apk
           path: dist/*.apk*

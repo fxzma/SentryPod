@@ -18539,7 +18539,7 @@ html[data-style="pixel"] :is(.card,input,button){border-radius:0}
 </style></head><body>
 <form class="card" method="post" action="/login">
   <div class="logo"><img class="dot" src="/api/brand/logo" alt="">
-    <div><h1>__L_BRAND__</h1><p class="sub">Tesla Sentry Drive</p></div></div>
+    <div><h1>__L_BRAND__</h1><p class="sub">SentryPod · Tesla Dashcam Hub</p></div></div>
   <label>__L_USER__</label>
   <input name="u" autocomplete="username" autocapitalize="none" autocorrect="off" value="__USER__">
   <label>__L_PASS__</label>

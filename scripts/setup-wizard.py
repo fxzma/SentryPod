@@ -698,7 +698,7 @@ class WizardState:
         tmp = target.with_name('NotoSansSC.ttf.part')
         try:
             self._log('正在下载导出水印中文字体（非致命，慢网失败可稍后下载）...')
-            req = urllib.request.Request(url, headers={'User-Agent': 'tesla-sentry-wizard/1.0'})
+            req = urllib.request.Request(url, headers={'User-Agent': 'sentrypod-wizard/1.0'})
             with urllib.request.urlopen(req, timeout=60) as resp, tmp.open('wb') as out:
                 while True:
                     chunk = resp.read(262144)
@@ -1662,7 +1662,7 @@ async function loadCards(){
           ? '<span class="badge info">已有 ext4 分区</span>'
           : '<span class="badge warn">需格式化为 ext4</span>';
         const otherMnts = Array.isArray(c.other_mountpoints) ? c.other_mountpoints.filter(Boolean) : [];
-        const extra = (c.has_tesla_sentry ? ' · 检测到已有 tesla-sentry 目录' : '')
+        const extra = (c.has_tesla_sentry ? ' · 检测到已有 SentryPod 数据' : '')
           + (otherMnts.length ? ' · 当前挂载于非标准路径 ' + esc(otherMnts.join('、')) : '');
         let actions = '';
         if(c.status === 'mounted_ready'){

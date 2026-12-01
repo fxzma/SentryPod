@@ -548,7 +548,7 @@ class PackagingBuildersTest(unittest.TestCase):
     def test_build_run_installer_creates_valid_self_extracting_archive(self):
         mod = load_mod('scripts/build-run-installer.py', 'build_run_test')
         td = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        out = td / 'tesla-sentry-f50-test.run'
+        out = td / 'sentrypod-test.run'
         res = mod.build_run(REPO, out, allow_dirty=True)
         self.assertRegex(res['version'], r'^\d+\.\d+\.\d+$')
         self.assertNotEqual(res['version'], '0.0.0')
@@ -589,7 +589,8 @@ class PackagingBuildersTest(unittest.TestCase):
         self.assertIn('luci-app-tesla-sentry', acl)
         self.assertTrue((rootfs / 'www/luci-static/resources/view/tesla-sentry/status.js').is_file())
         meta = json.loads((stage / 'metadata.json').read_text(encoding='utf-8'))
-        self.assertEqual(meta['name'], 'tesla-sentry-f50')
+        self.assertEqual(meta['name'], 'sentrypod')
+        self.assertIn('tesla-sentry-f50', meta.get('replaces', []))
         self.assertIn('e2fsprogs', meta['depends'])
         self.assertIn('python3', meta['depends'])
         for script_path in (rootfs / 'etc/init.d/tesla-setup', stage / 'post-install', stage / 'pre-deinstall'):

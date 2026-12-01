@@ -6,6 +6,15 @@
 
 ---
 
+## [未发布]
+
+### 优化
+- **统一对外命名与打包产物为 SentryPod**：将一键安装包（`sentrypod-<版本>.run`）、OpenWrt 软件包（`sentrypod`）、离线打包目录、自动构建产物、安装文档以及登录页与安装向导提示文案统一为 `SentryPod`（老版本升级与设备内部路径完全兼容）。
+
+> 工程改动与真机验收：[VERIFY-unreleased.md](docs/verification/VERIFY-unreleased.md)
+
+---
+
 ## [26.1.1] - 2026-12-01
 
 ### 优化
