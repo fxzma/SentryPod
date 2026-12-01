@@ -5882,10 +5882,10 @@ function setCam(cam) {
 }
 
 const hlsPreview = document.createElement('video').canPlayType('application/vnd.apple.mpegurl');
-const PREVIEW_START_SECONDS = 1.5;
+const PREVIEW_START_SECONDS = 0.55;
 const PREVIEW_360_START_SECONDS = 0.55;
-const PREVIEW_480_START_SECONDS = 0.75;
-const PREVIEW_HD_START_SECONDS = 2;
+const PREVIEW_480_START_SECONDS = 0.55;
+const PREVIEW_HD_START_SECONDS = 0.55;
 const PREVIEW_HD_RECOVERY_SECONDS = 2;
 const PREVIEW_READ_AHEAD_SECONDS = 35;
 const PREVIEW_HD_READ_AHEAD_SECONDS = 24;
