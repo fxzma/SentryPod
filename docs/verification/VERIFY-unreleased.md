@@ -1,7 +1,7 @@
 # 版本验收记录：未发布
 
 - **日期**：2026-12-01
-- **变更主题**：对外命名统一、设置 → 更新页近期多版本更新记录展示、iOS Safari 主屏幕图标与 Web App Manifest（`display: browser`）修复、原画播放零拷贝虚拟 FastStart 与缓冲死锁/四路竞态修复
+- **变更主题**：对外命名统一、设置 → 更新页近期多版本更新记录展示、iOS Safari 主屏幕图标与 Web App Manifest（`display: browser`）修复、原画播放零拷贝虚拟 FastStart 与缓冲死锁/四路竞态修复、主页刷新与 `/api/events` 加载性能优化
 - **交付模式**：日常内部迭代（部署至 F50 真机并完成浏览器与播放回归验收，仅本地 `git commit`，未占正式版本号、未推送 GitHub、未构建 `dist/*.run`）
 
 ## 1. 改动清单
@@ -31,14 +31,32 @@
   - `clearPlayWatch(v, invalidate=false)` 支持递增 `_playGen` 使旧 `play()` Promise 失效，`holdOverview()` 与 `pauseAll()` 暂停时主动撤销播放监测，且 `handleBlocked()` 忽略全览同步暂停态，根除四路重缓冲误弹「▶ 轻触播放」；`previewStream()` 的 `setInterval` / `fill()` 捕获 `AbortError`。
 - **新增测试**（[tests/test_orig_faststart.py](../../tests/test_orig_faststart.py)）：新增 4 项单测，覆盖虚拟 FastStart 重排 `moov` 与 `stco`/`co64` 跨边界随机读取、已 FastStart/fMP4 安全直通、HTTP `/media/` 206 Range + `X-TSF-FastStart: 1` 校验、Node 端 `recoverNativeStall`/`syncOverview` 与 `holdOverview` 竞态防误弹校验。
 
+### 1.5 主页刷新与 `/api/events` 加载性能优化
+- **根因定位（真机实测）**：
+  1. `/api/events` 返回未压缩纯文本 JSON（当前设备 52 哨兵 + 61 近期 + 9 行程 + 2 保存共 **431.7 KB**，无 `Content-Encoding`、无 `ETag`/`304`），经远程 WireGuard 链路（~`0.38 MB/s`）单次传输需 `1165–1803 ms`；
+  2. 首屏 DOMContentLoaded 阶段并发发出 9–10 个请求（含品牌 Logo、`/api/settings`、`/api/font`、`/api/notify` 等），超出浏览器单域名 6 连接上限，把关键的 `/api/events` 挤到第 7 槽排队（额外增加约 `400 ms`）；
+  3. `#blogo`/`#brand-prev` 初始 `src` 未内联品牌版本号 `?v=...`，导致首屏重复请求 `/api/brand/logo`、随后 `refreshBrand()` 拉取 `/api/settings` 又触发并中止 `/api/brand/logo?v=d` 再重拉带 `?v=` 的图标（单次刷新触发 3 次 24 KB Logo 请求）。
+- **服务端改动**（[sentry-viewer.py](../../sentry-viewer.py)）：
+  - 新增 `_JSON_CACHE_LOCK` 与 `_JSON_ETAG_CACHE`，升级 `Handler._json(obj, code=200, etag_cache=False)`：采用紧凑 JSON（`separators=(",",":")`），`>= 1024 B` 且客户端支持 gzip 时自动以 `compresslevel=4` 压缩（一并加速 `/api/timeline` 等大 JSON 接口）；
+  - `/api/events` 启用 `etag_cache=True`：以 `HTTP/1.1` + `Connection: close` + `Cache-Control: private, no-cache` + 分编码强 `ETag`（`"ev-gz-..."` / `"ev-id-..."`）+ `Vary: Accept-Encoding` 响应，按原始字节 SHA-256 缓存预压缩结果，列表未变化时直接返回 `304 Not Modified`（线上传输仅 `219 B`）；
+  - `homepage_representations()` 与 `_viewer_text()` 将当前品牌名、版本号 `__LOGO_Q__` 及初始 `BRAND` JSON 直接内联进首页 HTML。
+- **前端改动**（[sentry-viewer.py](../../sentry-viewer.py)）：
+  - 首屏移除同步 `refreshBrand()` 调用（打开「设置 → 品牌」时仍按需拉取），`#blogo`/`#brand-prev` 直接携带 `?v=<ver>` 命中强缓存；
+  - 调整首屏请求优先级：在 `initialDictionary.then(...)` 中最先发出 `load()`（`/api/events` 占第 1 槽），紧随并发轻量的 `refreshLive()` / `refreshSystemStatus()` / `injectSkin()`，将仅用于导出面板的 `loadFontInfo()` 与 `loadFeishuReady()` 延后 `1500 ms` 预热（提前打开导出弹窗时仍按需即时拉取）。
+- **新增测试**（[tests/test_homepage_perf.py](../../tests/test_homepage_perf.py)）：新增 2 项单测，覆盖 `/api/events` identity/gzip 压缩比、HTTP/1.1 `ETag` / `304 Not Modified` 与新增录像自动失效，以及首页 HTML 内联品牌与 `?v=` 校验。
+
 ## 2. 本地测试与 F50 真机验收
 
 - **本地测试**：
   - `py_compile` 通过；
-  - `python -B -m unittest tests.test_orig_faststart tests.test_ota_history tests.test_apple_touch_icon`：**14/14 通过**；
+  - `python -B -m unittest tests.test_homepage_perf tests.test_orig_faststart tests.test_ota_history tests.test_apple_touch_icon`：**16/16 通过**（含内嵌前端 JS 语法检查）；
   - `node tests/test_overview_recovery.cjs`、`node tests/test_autoplay_recovery.cjs`、`node tests/test_playback_timeline.cjs`、`node tests/test_buffered_timeline.cjs`、`node tests/test_header_stability.cjs`、`node tests/test_storage_ui.cjs`：**全部通过**；
   - 此前 A 类命名单测（`test_setup_wizard`、`test_ffmpeg_system`、`test_video_codec`、`test_deploy_layer1`）：**43/43 通过**。
 - **F50 真机部署与接口/浏览器验收（`10.10.1.240`）**：
+  - **主页刷新性能对比实测（真机 Chrome CDP 验证）**：
+    - 常规刷新（热缓存）：`CARDS` 从 **`1444 ms` 降至 `301–321 ms`**（提速 **4.5×–4.8×**），首屏缩略图 `IMGS` 从 **`1450 ms` 降至 `307–327 ms`**；`/`（`253 B`）与 `/api/events`（`219 B`）均命中 `304 Not Modified`，`/api/brand/logo?v=...` 命中缓存 `0 B / 0 ms`，首屏零中止请求、零重复 Logo 请求、零 `/api/settings` / `/api/font` / `/api/notify` 抢占连接；
+    - 清空缓存冷加载（无本地缓存）：`/api/events` 传输体积从 **`431.7 KB` 降至 `34.3 KB`（gzip 压缩 12.5×）**、耗时从 `1165–1803 ms` 降至 `275 ms`，`CARDS` 从 **`2045 ms` 降至 `800 ms`**、`IMGS` 从 **`2056 ms` 降至 `1016 ms`**；
+    - 品牌展示与「设置 → 品牌」验收：顶部 `#blogo` / `#bname` 与设置页 `#brand-prev` / `#brand-prevname` / `#brand-name` 均正常渲染 `SentryPod` 及对应版本号 Logo，全过程控制台与网络 **0 报错**。
   - 虚拟 FastStart 实机校验：U 盘直读（`2026-12-01_12-53-31-front.mp4`）与归档（`2026-11-25_07-21-36-front.mp4`）`Range: bytes=0-65535` 均返回 `X-TSF-FastStart: 1` 且顶层 Box 顺序为 `ftyp -> free -> moov -> mdat`，`ffprobe`（2158 帧）与 `ffmpeg` 首尾解码 `rc=0`。
   - 独立桌面标签页浏览器播放实测与回归（事件 `2026-12-01_12-54-37`，原生桌面视口，验收后已关闭临时标签页）：
     - 单路原画：无任何 EOF `moov` 探针请求，`右前翼` 连续播 35s 至文件尾、`前视` 连续 1:1 顺畅播放 27s，0 次 `缓冲中…`；

@@ -3628,7 +3628,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
 <symbol id="i-brand" viewBox="0 0 24 24"><path d="M12 3.6l2.35 4.05 4.55.7-3.3 3.2.8 4.55L12 13.95 7.6 16.1l.8-4.55-3.3-3.2 4.55-.7z"/></symbol>
 <symbol id="i-video" viewBox="0 0 24 24"><rect x="3.2" y="5.6" width="13.2" height="12.8" rx="2"/><path d="m16.4 10 4.4-2.6v9.2L16.4 14"/></symbol>
 </defs></svg>
-<header class="app-header"><h1><img class="blogo" id="blogo" src="/api/brand/logo" alt=""><span id="bname">SentryPod</span></h1><span class="sub" id="stat"></span>
+<header class="app-header"><h1><img class="blogo" id="blogo" src="/api/brand/logo__LOGO_Q__" alt=""><span id="bname">__L_BRAND__</span></h1><span class="sub" id="stat"></span>
 <div class="system-status" aria-label="系统状态">
   <div class="system-readings">
     <span>温度 <strong id="sys-temp"><span><span>—</span><span class="reading-fraction"></span></span><span>°C</span></strong></span>
@@ -4036,8 +4036,8 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
   <div id="tab-brand" style="display:none">
     <div class="hint">标题栏左侧的图标与名称 · 改完立即生效, 访客刷新页面后看到新的; 名称留空即用默认「SentryPod」</div>
     <div class="brandbox">
-      <img class="blogo" id="brand-prev" src="/api/brand/logo" alt="">
-      <div class="brandmeta"><b id="brand-prevname">SentryPod</b><span>当前效果</span></div>
+      <img class="blogo" id="brand-prev" src="/api/brand/logo__LOGO_Q__" alt="">
+      <div class="brandmeta"><b id="brand-prevname">__L_BRAND__</b><span>当前效果</span></div>
     </div>
     <div class="brandrow">
       <input class="ninput" id="brand-name" maxlength="24" placeholder="SentryPod" autocomplete="off" autocapitalize="none" onkeydown="if(event.key==='Enter')saveBrandName()">
@@ -5003,8 +5003,6 @@ async function refreshLive() {
     }
   } catch (e) {}
 }
-refreshLive();
-setInterval(refreshLive, 10000);
 
 let watchId = '', trafficSample = null, systemTimer, systemRequest;
 async function refreshSystemStatus() {
@@ -5053,7 +5051,6 @@ document.addEventListener('visibilitychange', () => {
     }
   }
 });
-refreshSystemStatus();
 
 /* 缩略图: 服务端抽帧的静态图, 原生懒加载; 不再用 <video> 预览 (会把设备和解码器一起拖死) */
 function reasonOf(ev) {
@@ -11248,8 +11245,8 @@ document.getElementById('skin-file').onchange = async function () {
   if (j && j.ok) { refreshSkins(); if (j.activated) { injectSkin(); } }
 };
 
-/* 品牌: 标题栏的图标与名称 (服务端存 settings.json, 所有访客共用一套) */
-const BRAND = { custom: '', logo: '', ver: 0 };
+/* 品牌: 标题栏的图标与名称 (服务端存 settings.json, 所有访客共用一套; 首屏直接由 HTML 内联避免二次请求) */
+const BRAND = __BRAND_INIT__ || { custom: '', logo: '', ver: 0 };
 const BRAND_DEFAULT_NAME = 'SentryPod';
 function brandName() { return BRAND.custom || BRAND_DEFAULT_NAME; }
 function brandLogoURL() { return '/api/brand/logo?v=' + (BRAND.ver || 'd'); }
@@ -11704,7 +11701,6 @@ document.getElementById('anyfile-file').onchange = async function () {
   if (j && j.ok) refreshFiles();
 };
 
-injectSkin();
 initialDictionary.then(pack => {
   if (!languageRequest) {
     LANG = pack ? initialLanguage : 'zh';
@@ -11714,12 +11710,18 @@ initialDictionary.then(pack => {
   updateThemeButton();
   document.documentElement.classList.remove('language-pending');
   if (!pack && !languageRequest) toast('语言包加载失败，请重试');
-  refreshBrand();
+  // 优先发起 /api/events 占首槽，再并行拉取轻量的同步状态、系统状态与皮肤，避免超过 6 连接上限排队
   load();
+  refreshLive();
+  refreshSystemStatus();
+  injectSkin();
 });
-// 字体与飞书私聊状态预热: 播放器未打开时连接池空闲, 可立即拿到缓存值
-loadFontInfo().then(paintFont);
-loadFeishuReady();
+setInterval(refreshLive, 10000);
+// 字体与飞书私聊状态延后预热，不抢占首屏事件列表与缩略图连接槽（打开导出面板时会按需立即拉取）
+setTimeout(() => {
+  loadFontInfo().then(paintFont);
+  loadFeishuReady();
+}, 1500);
 </script></body></html>"""
 
 
@@ -19331,13 +19333,20 @@ def text_representations(body):
     return {coding: (data, '"' + hashlib.sha256(data).hexdigest() + '"') for coding, data in variants.items()}
 
 
+_JSON_CACHE_LOCK = threading.Lock()
+_JSON_ETAG_CACHE = {}
+
+
 @lru_cache(maxsize=8)
-def homepage_representations(style, bname=BRAND_NAME_DEFAULT, bver=0):
+def homepage_representations(style, bname=BRAND_NAME_DEFAULT, bver=0, bcustom="", blogo=""):
     esc_brand = (bname or BRAND_NAME_DEFAULT).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
     icon_q = ("?v=%d" % bver) if bver else ""
+    logo_q = "?v=%s" % (bver if bver else "d")
+    brand_init = json.dumps({"custom": bcustom or "", "logo": blogo or "", "ver": int(bver or 0)}, ensure_ascii=False, separators=(",", ":"))
     html = (HTML.replace("__DEVICE_STYLE__", style).replace("__CAT_NAMES__", json.dumps(CAT_NAMES, ensure_ascii=False))
             .replace("__LANGS__", LANG_JS).replace("__APP_VER__", VIEWER_BUILD)
-            .replace("__L_BRAND__", esc_brand).replace("__ICON_Q__", icon_q))
+            .replace("__L_BRAND__", esc_brand).replace("__ICON_Q__", icon_q)
+            .replace("__LOGO_Q__", logo_q).replace("__BRAND_INIT__", brand_init))
     return text_representations(html.encode("utf-8"))
 
 
@@ -19588,7 +19597,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _viewer_text(self, path):
         if path in ("/", "/index.html"):
-            variants = homepage_representations(load_settings()["ui_style"], brand_name() or BRAND_NAME_DEFAULT, brand_logo_ver())
+            st = load_settings()
+            bcustom = st.get("brand_name") or ""
+            blogo = st.get("brand_logo") or ""
+            variants = homepage_representations(st["ui_style"], bcustom or BRAND_NAME_DEFAULT, brand_logo_ver(), bcustom, blogo)
             ctype = "text/html; charset=utf-8"
             policy = "private, no-cache"
         elif path.startswith("/i18n/"):
@@ -19657,8 +19669,47 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.wfile.write(body)
 
-    def _json(self, obj, code=200):
-        self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json")
+    def _json(self, obj, code=200, etag_cache=False):
+        raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        enc = text_encoding(",".join(self.headers.get_all("Accept-Encoding", [])))
+        use_gz = (enc == "gzip") and len(raw) >= 1024
+        if etag_cache and code == 200:
+            raw_sha = hashlib.sha256(raw).hexdigest()
+            with _JSON_CACHE_LOCK:
+                hit = _JSON_ETAG_CACHE.get("events")
+                if hit and hit[0] == raw_sha:
+                    gz_body, etag_id, etag_gz = hit[1], hit[2], hit[3]
+                else:
+                    gz_body = gzip.compress(raw, compresslevel=4, mtime=0) if len(raw) >= 1024 else None
+                    etag_id = '"ev-id-' + raw_sha[:24] + '"'
+                    etag_gz = ('"ev-gz-' + hashlib.sha256(gz_body).hexdigest()[:24] + '"') if gz_body is not None else etag_id
+                    _JSON_ETAG_CACHE["events"] = (raw_sha, gz_body, etag_id, etag_gz)
+            body = gz_body if (use_gz and gz_body is not None) else raw
+            etag = etag_gz if (use_gz and gz_body is not None) else etag_id
+            # Chrome ignores ETag on HTTP/1.0 responses; use HTTP/1.1 with Connection: close.
+            self.protocol_version = "HTTP/1.1"
+            validators = ",".join(self.headers.get_all("If-None-Match", [])).split(",")
+            unchanged = any(tag.strip() in ("*", etag, "W/" + etag) for tag in validators)
+            self.send_response(304 if unchanged else 200)
+            self.send_header("Connection", "close")
+            self.send_header("Cache-Control", "private, no-cache")
+            self.send_header("ETag", etag)
+            self.send_header("Vary", "Accept-Encoding")
+            if not unchanged:
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                if use_gz and gz_body is not None:
+                    self.send_header("Content-Encoding", "gzip")
+            self.end_headers()
+            if not unchanged and self.command != "HEAD":
+                self.wfile.write(body)
+            return
+        if use_gz:
+            gz = gzip.compress(raw, compresslevel=4, mtime=0)
+            self._send(code, gz, "application/json; charset=utf-8",
+                       extra_headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+        else:
+            self._send(code, raw, "application/json; charset=utf-8")
 
     def _read_json(self, limit=MAX_JSON):
         """读 JSON 请求体: 超过上限返回 "TOOBIG", 解析失败返回 None, 空体返回 {}。
@@ -20184,7 +20235,7 @@ class Handler(BaseHTTPRequestHandler):
                     "engine": ("hw" if eff_hw else "sw"),
                 })
         elif path == "/api/events":
-            self._json(list_events(trips=True))
+            self._json(list_events(trips=True), etag_cache=True)
         elif path == "/api/live/ready":
             self._serve_live_ready()
         elif path == "/api/live/status":

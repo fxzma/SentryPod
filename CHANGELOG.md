@@ -16,6 +16,7 @@
 - **修复 iOS Safari 添加到主屏幕及分享卡片图标异常**：补齐 Apple Touch Icon（纯白不透明底，避免圆角黑边）与 Web App Manifest 免登录支持，添加到桌面后正常显示 SentryPod 图标并保持在浏览器标签页打开。
 
 ### 优化
+- **大幅提升主页刷新与录像列表加载速度**：为录像列表接口启用 gzip 压缩与 ETag 缓存协商，并优化首屏请求优先级、消除品牌图标重复请求，主页刷新速度显著加快。
 - **细节调整**：优化安装包、文档与页面展示细节。
 
 > 工程改动与真机验收：[VERIFY-unreleased.md](docs/verification/VERIFY-unreleased.md)
