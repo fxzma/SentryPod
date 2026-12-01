@@ -1188,6 +1188,124 @@ class VideoCodecApiTest(unittest.TestCase):
                                      "2-slot HW Pair B must yield around 8s instead of encoding all 40s to clip end")
             self.viewer._record_watch_gen("w720", 2)
 
+    def test_hw_pipe_frame_trim_and_vfr_piecewise_setpts(self):
+        # Build a realistic 60s Tesla dusk VFR MP4: 0..12s at 24fps (288 frames, delta=1500),
+        # 12..60s at 36fps (1728 frames, delta=1000) @ timescale=36000 -> total 2016 frames, 60.0s.
+        timescale = 36000
+        mdhd = _box(b"mdhd", struct.pack(">4sIIIIHH", b"\x00\x00\x00\x00", 0, 0, timescale, 60 * timescale, 0, 0))
+        stsd = _box(
+            b"stsd",
+            b"\x00\x00\x00\x00\x00\x00\x00\x01"
+            + _box(b"avc1", b"\x00" * 24 + struct.pack(">HH", 1280, 960) + b"\x00" * 50 + _box(b"avcC", b"\x01\x4d\x40\x29\xff")),
+        )
+        stts = _box(b"stts", struct.pack(">4sIIIII", b"\x00\x00\x00\x00", 2, 288, 1500, 1728, 1000))
+        kf_indices = list(range(1, 289, 18)) + list(range(289, 2017, 18))
+        stss = _box(b"stss", struct.pack(">4sI", b"\x00\x00\x00\x00", len(kf_indices)) + struct.pack(">%dI" % len(kf_indices), *kf_indices))
+        moov = _box(b"moov", _box(b"trak", _box(b"mdia", mdhd + _box(b"minf", _box(b"stbl", stsd + stts + stss)))))
+        vfr_mp4 = self.root / "tesla_dusk_vfr.mp4"
+        vfr_mp4.write_bytes(_box(b"ftyp", b"isom\x00\x00\x02\x00isom") + moov)
+
+        # Also build a constant 36fps MP4 (60s, 1280x960) to verify CFR fast-path stays minimal (no settb/max).
+        cfr_stts = _box(b"stts", struct.pack(">4sIII", b"\x00\x00\x00\x00", 1, 2160, 1000))
+        cfr_kfs = list(range(1, 2161, 18))
+        cfr_stss = _box(b"stss", struct.pack(">4sI", b"\x00\x00\x00\x00", len(cfr_kfs)) + struct.pack(">%dI" % len(cfr_kfs), *cfr_kfs))
+        cfr_moov = _box(b"moov", _box(b"trak", _box(b"mdia", mdhd + _box(b"minf", _box(b"stbl", stsd + cfr_stts + cfr_stss)))))
+        cfr_mp4 = self.root / "tesla_day_cfr.mp4"
+        cfr_mp4.write_bytes(_box(b"ftyp", b"isom\x00\x00\x02\x00isom") + cfr_moov)
+
+        fake_probe = {
+            "hw_available": True, "hw_reason": "", "kernel": vpu_codec.EXPECTED_KERNEL,
+            "expected_kernel": vpu_codec.EXPECTED_KERNEL, "chroot_bin": "/usr/sbin/chroot",
+            "android_root": "/opt/mu300/android", "chroot_dir": "/opt/vpu-runtime",
+            "loader_present": True, "devices": {"vsp": True, "enc0": True, "ion": True},
+            "binaries": {"h264_dec": True, "h265_dec": True, "h264_enc": True, "h265_enc": True},
+            "libs_ok": True,
+        }
+        si_vfr = {"codec": "h264", "width": 1280, "height": 960, "fps": 33.6}
+        si_cfr = {"codec": "h264", "width": 1280, "height": 960, "fps": 36.0}
+
+        # 1. Long 56s VFR preview window [4s..60s]: kf=3.75s -> trim_frames=6, VFR drift > 2s -> piecewise setpts
+        plan = vpu_codec._plan_hw_window_detail(str(vfr_mp4), 4.0, 56.0, fallback_fps=33.6)
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["trim_frames"], 6)
+        self.assertGreater(plan["max_vfr_err"], 2.0)
+        self.assertIsNotNone(plan["setpts_expr"])
+        self.assertIn("max(0\\,N-", plan["setpts_expr"])
+
+        # Mathematically evaluate the generated setpts expression against true MP4 stts starts[first_idx + N]
+        import re as _re
+        timing = vpu_codec._get_mp4_timing(str(vfr_mp4))
+        starts = timing["starts"]
+        t0 = starts[plan["first_idx"]]
+        py_expr = plan["setpts_expr"].replace("\\,", ",").replace("/TB", "")
+        max_fit_err = 0.0
+        for n in range(plan["end_idx"] - plan["first_idx"]):
+            pred = eval(py_expr, {"__builtins__": {}}, {"N": n, "max": max})
+            actual = starts[plan["first_idx"] + n] - t0
+            max_fit_err = max(max_fit_err, abs(pred - actual))
+        self.assertLess(max_fit_err, 0.025, f"Piecewise VFR setpts residual too large: {max_fit_err:.4f}s")
+
+        # 2. Preview HW command MUST use filter trim=start_frame=6 + settb=1/90000 + setpts=(...)/TB,
+        #    NEVER input -ss before rawvideo pipe (-i -).
+        cmd_vfr, used_hw = vpu_codec.build_preview_parts_cmd(
+            str(vfr_mp4), str(vfr_mp4), "/tmp/p_%d.m4s", 4, 56, 56.0, 1, 640, 480, 500, "m4s",
+            "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", src_info=si_vfr, probe=fake_probe,
+        )
+        self.assertTrue(used_hw)
+        sc = cmd_vfr[-1]
+        self.assertIn("trim=start_frame=6,settb=1/90000,setpts=(", sc)
+        # Ensure rawvideo filter stage has NO -ss before -i - (demux stage still has -ss seek_arg before mp4)
+        filt_stage = sc.split(" | ")[2]
+        self.assertNotIn(" -ss ", filt_stage)
+
+        # 3. CFR clip at non-keyframe start (7.25s, kf=7.0s -> 9 frames) uses trim=start_frame=9 + PTS-STARTPTS, no settb
+        cmd_cfr, used_hw_cfr = vpu_codec.build_preview_parts_cmd(
+            str(cfr_mp4), str(cfr_mp4), "/tmp/c_%d.m4s", 7, 53, 53.0, 1, 640, 480, 500, "m4s",
+            "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", src_info=si_cfr, probe=fake_probe,
+        )
+        self.assertTrue(used_hw_cfr)
+        self.assertNotIn("settb=1/90000", cmd_cfr[-1])
+        self.assertIn("setpts=PTS-STARTPTS", cmd_cfr[-1])
+
+        # 4. Full-clip variant, push clip, single-cam export, and 4-cam multicam export all use pipe-safe trim + VFR setpts
+        vcmd, vhw = vpu_codec.build_variant_cmd(
+            str(vfr_mp4), "/tmp/v.mp4", 640, 480, 500, "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
+            src_info=si_vfr, probe=fake_probe, fp=str(vfr_mp4),
+        )
+        self.assertTrue(vhw)
+        self.assertIn("settb=1/90000,setpts=(", vcmd[-1])
+
+        pcmd, phw = vpu_codec.build_push_video_cmd(
+            str(vfr_mp4), str(vfr_mp4), "/tmp/push.mp4", 4.0, 20.0, 640, 480, 500, "", "",
+            "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", probe=fake_probe,
+        )
+        self.assertTrue(phw)
+        self.assertIn("trim=start_frame=6,settb=1/90000,setpts=(", pcmd[-1])
+        self.assertNotIn(" -ss ", pcmd[-1].split(" | ")[2])
+
+        ecmd = vpu_codec.build_export_single_hw_cmd(
+            str(vfr_mp4), str(vfr_mp4), "/tmp/exp.mp4", 4.0, 20.0, 640, 480, 24, "", "",
+            "h265", "480p", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", probe=fake_probe,
+        )
+        self.assertIsNotNone(ecmd)
+        self.assertIn("trim=start_frame=6,settb=1/90000,setpts=(", ecmd[-1])
+        self.assertNotIn(" -ss ", ecmd[-1].split(" | ")[2])
+
+        mcmd = vpu_codec.build_export_multicam_hw_cmd(
+            [(str(vfr_mp4), str(vfr_mp4), 4.0, 20.0), (str(cfr_mp4), str(cfr_mp4), 4.25, 20.0)],
+            "/tmp/t", "/tmp/m.mp4", [(640, 480), (640, 480)], [(0, 0), (640, 0)], 1280, 480, 24, "", "",
+            "h265", "480p", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", probe=fake_probe,
+        )
+        self.assertIsNotNone(mcmd)
+        ms = mcmd[-1]
+        self.assertIn("[0:v]trim=start_frame=6,settb=1/90000,setpts=(", ms)
+        self.assertIn("[1:v]trim=start_frame=9,setpts=PTS-STARTPTS,trim=duration=20.000", ms)
+        # FIFO rawvideo inputs must not carry -ss or -t before -i fifo
+        stack_line = [ln for ln in ms.splitlines() if "-filter_complex" in ln][0]
+        pre_fc = stack_line.split("-filter_complex")[0]
+        self.assertNotIn(" -ss ", pre_fc)
+        self.assertNotIn(" -t ", pre_fc)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -686,21 +686,114 @@ def find_keyframe_before(fp, start_sec, open_media_fn=None):
     return kf_sec, seek_arg, trim_sec
 
 
-def plan_hw_window(fp, start_sec, length, fallback_fps=36.0, open_media_fn=None):
-    """Plan exact VFR-safe HW decode/filter window from MP4 stts + stss tables.
+def _fit_vfr_piecewise_knots(y, eps=0.02, max_segs=10):
+    """Fit a piecewise-linear polyline to monotonic frame timestamps y[0..n-1] within eps seconds."""
+    n = len(y)
+    if n <= 2:
+        return [(0, y[0]), (n - 1, y[-1])] if n == 2 else [(0, 0.0)]
+    knots = [0, n - 1]
+    while len(knots) - 1 < max_segs:
+        worst_err = 0.0
+        worst_idx = -1
+        worst_pos = -1
+        for seg_i in range(len(knots) - 1):
+            a, b = knots[seg_i], knots[seg_i + 1]
+            if b - a <= 1:
+                continue
+            ya, yb = y[a], y[b]
+            slope = (yb - ya) / float(b - a)
+            for k in range(a + 1, b):
+                err = abs(y[k] - (ya + slope * (k - a)))
+                if err > worst_err:
+                    worst_err = err
+                    worst_idx = k
+                    worst_pos = seg_i + 1
+        if worst_err <= eps or worst_idx < 0:
+            break
+        knots.insert(worst_pos, worst_idx)
+    return [(k, y[k]) for k in knots]
 
-    Tesla nighttime clips frequently vary between 24 fps and 36 fps inside the same 1-minute MP4.
-    Using whole-file avg_frame_rate on raw decoded NV12 frames compresses 24 fps sections by 1.4x
-    and truncates the final segment of each preview batch (causing MSE gaps and refetch loops).
-    Returns (kf_sec, seek_arg, trim_sec_filt, local_fps, demux_dur) or None if unseekable.
+
+def _build_vfr_setpts_expr(starts, first_idx, end_idx, local_fps, tol=0.04, fit_eps=0.02, max_segs=10):
+    """Build a continuous piecewise-linear FFmpeg setpts expression when VFR drift exceeds tol seconds.
+
+    Returns (expr_or_None, max_linear_err_sec). Uses a flat hinge formulation:
+        (s0*N + (s1-s0)*max(0\\,N-n1) + ...)/TB
+    which is strictly monotonic, continuous across every knot, shell/filtergraph-safe, and restores
+    exact MP4 stts frame timestamps onto raw NV12 pipes without breaking continuous HW streaming.
     """
+    if not starts or first_idx < 0 or first_idx >= len(starts):
+        return None, 0.0
+    end_clamped = min(len(starts), max(first_idx + 1, int(end_idx)))
+    span_n = end_clamped - first_idx
+    if span_n < 3:
+        return None, 0.0
+    t0 = starts[first_idx]
+    y = [max(0.0, starts[first_idx + i] - t0) for i in range(span_n)]
+    inv_fps = 1.0 / max(1.0, float(local_fps))
+    max_lin_err = max(abs(y[i] - i * inv_fps) for i in range(span_n))
+    if max_lin_err <= tol:
+        return None, max_lin_err
+    knots = _fit_vfr_piecewise_knots(y, eps=fit_eps, max_segs=max_segs)
+    if len(knots) < 2:
+        return None, max_lin_err
+    slopes = []
+    for i in range(len(knots) - 1):
+        dn = knots[i + 1][0] - knots[i][0]
+        dt = knots[i + 1][1] - knots[i][1]
+        if dn <= 0:
+            continue
+        slope = max(1.0 / 120.0, min(1.0 / 2.0, dt / float(dn)))
+        slopes.append((knots[i][0], round(slope, 6)))
+    if not slopes:
+        return None, max_lin_err
+    terms = ["%.6f*N" % slopes[0][1]]
+    for i in range(1, len(slopes)):
+        ds = round(slopes[i][1] - slopes[i - 1][1], 6)
+        if abs(ds) < 1e-6:
+            continue
+        terms.append("%+.6f*max(0\\,N-%d)" % (ds, slopes[i][0]))
+    if len(terms) == 1 and abs(slopes[0][1] - inv_fps) * span_n <= tol:
+        return None, max_lin_err
+    return "(%s)/TB" % "".join(terms), max_lin_err
+
+
+def _hw_raw_filter_prefix(plan, always_reset_pts=False):
+    """Build exact pipe-safe frame-trim + VFR timestamp restoration prefix for rawvideo NV12 pipes.
+
+    Input-side `-ss` before `-i -` on a rawvideo pipe/FIFO fails with ESPIPE whenever the trim
+    exceeds FFmpeg's 32 KB AVIO read buffer (e.g. a single 640x480 NV12 frame is 460 KB), silently
+    falling back to frame 0 (the preceding keyframe). Filter-side `trim=start_frame=K` is exact.
+    """
+    parts = []
+    trim_frames = int((plan or {}).get("trim_frames") or 0)
+    setpts_expr = (plan or {}).get("setpts_expr")
+    if trim_frames > 0:
+        parts.append("trim=start_frame=%d" % trim_frames)
+    if setpts_expr:
+        parts.append("settb=1/90000")
+        parts.append("setpts=%s" % setpts_expr)
+    elif trim_frames > 0 or always_reset_pts:
+        parts.append("setpts=PTS-STARTPTS")
+    return parts
+
+
+def _plan_hw_window_detail(fp, start_sec, length, fallback_fps=36.0, open_media_fn=None, tail_pad=0.20):
+    """Return full HW seek/trim/VFR timing dict from MP4 stts + stss tables, or None if unseekable."""
     start_sec = max(0.0, float(start_sec or 0.0))
-    length = max(0.05, float(length or 1.0))
+    has_len = length is not None and float(length) > 0.0
+    req_len = max(0.05, float(length)) if has_len else None
     fb_fps = max(5.0, min(120.0, float(fallback_fps or 36.0)))
     timing = _get_mp4_timing(fp, open_media_fn=open_media_fn)
     if not timing or not timing.get("kfs") or not timing.get("starts"):
         if start_sec <= 0.005:
-            return 0.0, 0.0, 0.0, fb_fps, length + 0.35
+            return {
+                "kf_idx": 0, "kf_sec": 0.0, "seek_arg": 0.0,
+                "first_idx": 0, "end_idx": 0, "trim_frames": 0, "trim_sec": 0.0,
+                "local_fps": fb_fps,
+                "demux_dur": (req_len + 0.35) if req_len is not None else None,
+                "setpts_expr": None, "max_vfr_err": 0.0,
+            }
         return None
     kfs = timing["kfs"]
     starts = timing["starts"]
@@ -724,8 +817,12 @@ def plan_hw_window(fp, start_sec, length, fallback_fps=36.0, open_media_fn=None)
         first_idx = kf_idx
     else:
         first_idx = max(kf_idx, bisect.bisect_left(starts, start_sec - 0.002, kf_idx))
-    end_sec = start_sec + length
-    end_idx = bisect.bisect_left(starts, end_sec - 0.002, first_idx)
+    if req_len is not None:
+        end_sec = start_sec + req_len
+        end_idx = bisect.bisect_left(starts, end_sec - 0.002, first_idx)
+    else:
+        end_sec = total_dur
+        end_idx = len(starts)
     trim_frames = max(0, first_idx - kf_idx)
     win_frames = max(1, end_idx - first_idx)
     actual_start = starts[first_idx] if first_idx < len(starts) else start_sec
@@ -733,10 +830,31 @@ def plan_hw_window(fp, start_sec, length, fallback_fps=36.0, open_media_fn=None)
     actual_span = max(0.04, actual_end - actual_start)
     local_fps = max(5.0, min(120.0, win_frames / actual_span))
     trim_sec_filt = trim_frames / local_fps
-    # +0.20s (~5-7 packets) past end_sec ensures VPU decoder flushes every frame in [first_idx, end_idx)
-    # without decoding 0.6s of excess frames on short seek batches.
-    demux_dur = max(0.25, (end_sec - kf_sec) + 0.20)
-    return kf_sec, seek_arg, trim_sec_filt, local_fps, demux_dur
+    setpts_expr, max_vfr_err = _build_vfr_setpts_expr(starts, first_idx, end_idx, local_fps)
+    demux_dur = max(0.25, (end_sec - kf_sec) + float(tail_pad)) if req_len is not None else None
+    return {
+        "kf_idx": kf_idx, "kf_sec": kf_sec, "seek_arg": seek_arg,
+        "first_idx": first_idx, "end_idx": end_idx, "trim_frames": trim_frames,
+        "trim_sec": trim_sec_filt, "local_fps": local_fps, "demux_dur": demux_dur,
+        "setpts_expr": setpts_expr, "max_vfr_err": max_vfr_err,
+    }
+
+
+def plan_hw_window(fp, start_sec, length, fallback_fps=36.0, open_media_fn=None):
+    """Plan exact VFR-safe HW decode/filter window from MP4 stts + stss tables.
+
+    Tesla nighttime clips frequently vary between 24 fps and 36 fps inside the same 1-minute MP4.
+    Using whole-file avg_frame_rate on raw decoded NV12 frames compresses 24 fps sections by 1.4x
+    and truncates the final segment of each preview batch (causing MSE gaps and refetch loops).
+    Returns (kf_sec, seek_arg, trim_sec_filt, local_fps, demux_dur) or None if unseekable.
+    """
+    plan = _plan_hw_window_detail(
+        fp, start_sec, max(0.05, float(length or 1.0)),
+        fallback_fps=fallback_fps, open_media_fn=open_media_fn, tail_pad=0.20,
+    )
+    if plan is None:
+        return None
+    return plan["kf_sec"], plan["seek_arg"], plan["trim_sec"], plan["local_fps"], plan["demux_dur"]
 
 
 def sw_encode_args(codec, preset="superfast", crf=None, kbps=None, threads=None, extra_x264=None,
@@ -858,7 +976,7 @@ def _can_hw_decode_stream(src_info):
 
 
 def build_variant_cmd(inp, tmp_out, width, height, kbps, mode, codec, ffmpeg_bin, ffprobe_bin,
-                      fps=24, src_info=None, probe=None):
+                      fps=24, src_info=None, probe=None, fp=None, open_media_fn=None):
     """Build command list for full-clip quality variant transcoding (360p/480p/720p).
 
     Returns (cmd_list, used_hw: bool).
@@ -868,21 +986,27 @@ def build_variant_cmd(inp, tmp_out, width, height, kbps, mode, codec, ffmpeg_bin
     w, h = int(width), int(height)
     if m == "hw":
         pr = probe if probe is not None else probe_vpu_status(auto_load=True)
-        si = src_info if src_info is not None else probe_video_stream(inp, ffprobe_bin)
+        si = src_info if src_info is not None else probe_video_stream(
+            inp, ffprobe_bin, fp=(fp if fp is not None else inp), open_media_fn=open_media_fn
+        )
         if pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
             src_w, src_h, src_fps = si["width"], si["height"], si["fps"]
             scale_wh = can_hw_half_scale(src_w, src_h, w, h)
             dec_w, dec_h = scale_wh if scale_wh else (src_w, src_h)
             demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"])
             dec = _vpu_dec_cmd(si["codec"], src_w, src_h, scale_wh, pr)
-            vf_parts = []
+            plan = _plan_hw_window_detail(
+                fp if fp is not None else inp, 0.0, None, fallback_fps=src_fps, open_media_fn=open_media_fn
+            )
+            vf_parts = _hw_raw_filter_prefix(plan, always_reset_pts=False)
             if (dec_w, dec_h) != (w, h):
                 vf_parts.append("scale=%d:%d:flags=fast_bilinear" % (w, h))
             vf_parts.append("fps=%d" % int(fps))
+            filt_fps = (plan["local_fps"] if plan else src_fps)
             filt = " ".join(shlex.quote(x) for x in [
                 ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
                 "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
-                "-r", "%.3f" % src_fps, "-i", "-",
+                "-r", "%.3f" % filt_fps, "-i", "-",
                 "-filter_threads", "1", "-vf", ",".join(vf_parts),
                 "-pix_fmt", "nv12", "-f", "rawvideo", "-",
             ])
@@ -1088,12 +1212,12 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
         pr = probe if probe is not None else probe_vpu_status(auto_load=True)
         si = src_info if src_info is not None else probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
         use_hybrid = bool(hybrid_sw_dec and pr["hw_available"] and _can_hw_encode_size(w, h) and can_hybrid_sw_dec(si, inp))
-        win = None
+        plan = None
         if not use_hybrid and pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
-            win = plan_hw_window(
-                fp, start_sec, length, fallback_fps=(si["fps"] if si else 36.0), open_media_fn=open_media_fn
+            plan = _plan_hw_window_detail(
+                fp, start_sec, length, fallback_fps=(si["fps"] if si else 36.0), open_media_fn=open_media_fn, tail_pad=0.20
             )
-        if use_hybrid or (pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h) and win is not None):
+        if use_hybrid or (pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h) and plan is not None):
             enc = _vpu_enc_cmd(c, w, h, 24, int(bitrate) * 1000, int(24 * seconds), pr)
 
             raw_fmt = "hevc" if c == "h265" else "h264"
@@ -1163,14 +1287,17 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
                 )
                 return ["sh", "-c", script], True
 
-            _kf_sec, seek_arg, trim_sec, local_fps, demux_dur = win
+            seek_arg = plan["seek_arg"]
+            local_fps = plan["local_fps"]
+            demux_dur = plan["demux_dur"]
             src_w, src_h = si["width"], si["height"]
             scale_wh = can_hw_half_scale(src_w, src_h, w, h)
             dec_w, dec_h = scale_wh if scale_wh else (src_w, src_h)
             demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur, low_latency=True)
             dec = _vpu_dec_cmd(si["codec"], src_w, src_h, scale_wh, pr)
 
-            vf_parts = ["setpts=PTS-STARTPTS", "fps=24:start_time=0"]
+            vf_parts = _hw_raw_filter_prefix(plan, always_reset_pts=True)
+            vf_parts.append("fps=24:start_time=0")
             if (dec_w, dec_h) != (w, h):
                 vf_parts.append("scale=%d:%d:flags=fast_bilinear" % (w, h))
             vf_parts.append("setsar=1")
@@ -1180,10 +1307,6 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
                 ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
                 "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
                 "-r", "%.3f" % local_fps,
-            ]
-            if trim_sec > 0.005:
-                filt_parts += ["-ss", "%.3f" % trim_sec]
-            filt_parts += [
                 "-i", "-", "-frames:v", str(n_frames), "-filter_threads", "1",
                 "-vf", ",".join(vf_parts), "-pix_fmt", "nv12", "-flush_packets", "1", "-f", "rawvideo", "-",
             ]
@@ -1258,20 +1381,21 @@ def build_push_video_cmd(fp, inp, tmp_out, ss, dur, target_w, target_h, kbps, as
     if m == "hw":
         pr = probe if probe is not None else probe_vpu_status(auto_load=True)
         si = probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
-        kf_info = find_keyframe_before(fp, ss, open_media_fn=open_media_fn) if (pr["hw_available"] and _can_hw_decode_stream(si)) else None
-        if pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(ow, oh) and (kf_info is not None or ss <= 0.005):
-            if kf_info is not None:
-                _kf_sec, seek_arg, trim_sec = kf_info
-            else:
-                seek_arg, trim_sec = 0.0, 0.0
+        plan = _plan_hw_window_detail(
+            fp, ss, dur, fallback_fps=(si["fps"] if si else 36.0), open_media_fn=open_media_fn, tail_pad=1.0
+        ) if (pr["hw_available"] and _can_hw_decode_stream(si)) else None
+        if pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(ow, oh) and plan is not None:
+            seek_arg = plan["seek_arg"]
+            local_fps = plan["local_fps"]
+            demux_dur = plan["demux_dur"] if plan["demux_dur"] is not None else (float(dur) + 1.0)
             src_w, src_h, src_fps = si["width"], si["height"], si["fps"]
             out_fps = max(15, min(30, int(round(src_fps))))
             scale_wh = can_hw_half_scale(src_w, src_h, ow, oh)
             dec_w, dec_h = scale_wh if scale_wh else (src_w, src_h)
-            demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=(dur + trim_sec + 1.0))
+            demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur)
             dec = _vpu_dec_cmd(si["codec"], src_w, src_h, scale_wh, pr)
 
-            vf_parts = []
+            vf_parts = _hw_raw_filter_prefix(plan, always_reset_pts=False)
             if (dec_w, dec_h) != (ow, oh):
                 vf_parts.append("scale=%d:%d" % (ow, oh))
             vf_parts.append("fps=%d" % out_fps)
@@ -1283,11 +1407,7 @@ def build_push_video_cmd(fp, inp, tmp_out, ss, dur, target_w, target_h, kbps, as
             filt_parts = [
                 ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
                 "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
-                "-r", "%.3f" % src_fps,
-            ]
-            if trim_sec > 0.005:
-                filt_parts += ["-ss", "%.3f" % trim_sec]
-            filt_parts += [
+                "-r", "%.3f" % local_fps,
                 "-i", "-", "-t", "%.3f" % float(dur), "-filter_threads", "1",
                 "-vf", ",".join(vf_parts), "-pix_fmt", "nv12", "-f", "rawvideo", "-",
             ]
@@ -1337,18 +1457,22 @@ def build_export_single_hw_cmd(fp, inp, out_path, ss, seg_dur, ow, oh, fps, ass_
     if not _can_hw_decode_stream(si):
         return None
     ss = max(0.0, float(ss or 0.0))
-    kf_info = find_keyframe_before(fp, ss, open_media_fn=open_media_fn) if ss > 0.02 else (0.0, 0.0, 0.0)
-    if kf_info is None:
+    req_dur = float(seg_dur) if (seg_dur and float(seg_dur) > 0.05) else None
+    plan = _plan_hw_window_detail(
+        fp, ss, req_dur, fallback_fps=si["fps"], open_media_fn=open_media_fn, tail_pad=1.0
+    )
+    if plan is None:
         return None
-    _kf_sec, seek_arg, trim_sec = kf_info
-    src_w, src_h, src_fps = si["width"], si["height"], si["fps"]
+    seek_arg = plan["seek_arg"]
+    local_fps = plan["local_fps"]
+    src_w, src_h = si["width"], si["height"]
     scale_wh = can_hw_half_scale(src_w, src_h, ow, oh)
     dec_w, dec_h = scale_wh if scale_wh else (src_w, src_h)
-    demux_dur = (float(seg_dur) + trim_sec + 1.0) if (seg_dur and seg_dur > 0.05) else None
+    demux_dur = plan["demux_dur"] if req_dur is not None else None
     demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur)
     dec = _vpu_dec_cmd(si["codec"], src_w, src_h, scale_wh, pr)
 
-    vf_parts = []
+    vf_parts = _hw_raw_filter_prefix(plan, always_reset_pts=False)
     if (dec_w, dec_h) != (ow, oh):
         vf_parts.append("scale=%d:%d" % (ow, oh))
     vf_parts.append("setsar=1")
@@ -1361,13 +1485,11 @@ def build_export_single_hw_cmd(fp, inp, out_path, ss, seg_dur, ow, oh, fps, ass_
     filt_parts = [
         ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
         "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
-        "-r", "%.3f" % src_fps,
+        "-r", "%.3f" % local_fps,
+        "-i", "-",
     ]
-    if trim_sec > 0.005:
-        filt_parts += ["-ss", "%.3f" % trim_sec]
-    filt_parts += ["-i", "-"]
-    if seg_dur and seg_dur > 0.05:
-        filt_parts += ["-t", "%.3f" % float(seg_dur)]
+    if req_dur is not None:
+        filt_parts += ["-t", "%.3f" % req_dur]
     filt_parts += ["-filter_threads", "1", "-vf", ",".join(vf_parts), "-pix_fmt", "nv12", "-f", "rawvideo", "-"]
     filt = " ".join(shlex.quote(x) for x in filt_parts)
 
@@ -1408,17 +1530,20 @@ def build_export_multicam_hw_cmd(cam_items, tmpdir, out_path, cells, positions, 
 
     probed = []
     for i, (fp, inp, ss, seg_dur) in enumerate(cam_items):
-        si = probe_video_stream(inp, ffprobe_bin)
+        si = probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
         if not _can_hw_decode_stream(si):
             return None
         ss_v = max(0.0, float(ss or 0.0))
-        kf_info = find_keyframe_before(fp, ss_v, open_media_fn=open_media_fn) if ss_v > 0.02 else (0.0, 0.0, 0.0)
-        if kf_info is None:
+        req_dur = float(seg_dur) if (seg_dur and float(seg_dur) > 0.05) else None
+        plan = _plan_hw_window_detail(
+            fp, ss_v, req_dur, fallback_fps=si["fps"], open_media_fn=open_media_fn, tail_pad=1.0
+        )
+        if plan is None:
             return None
         cw, ch = cells[i]
         scale_wh = can_hw_half_scale(si["width"], si["height"], cw, ch)
         dec_w, dec_h = scale_wh if scale_wh else (si["width"], si["height"])
-        probed.append((si, kf_info, scale_wh, dec_w, dec_h, cw, ch, inp, seg_dur))
+        probed.append((si, plan, scale_wh, dec_w, dec_h, cw, ch, inp, req_dur))
 
     # Build POSIX shell script that creates FIFOs, runs N parallel HW decoders, and pipes xstack -> HW enc -> mux
     lines = [
@@ -1430,11 +1555,12 @@ def build_export_multicam_hw_cmd(cam_items, tmpdir, out_path, cells, positions, 
     ]
     ff_inputs = []
     fc_parts = []
-    for i, (si, kf_info, scale_wh, dec_w, dec_h, cw, ch, inp, seg_dur) in enumerate(probed):
+    for i, (si, plan, scale_wh, dec_w, dec_h, cw, ch, inp, req_dur) in enumerate(probed):
         fifo = os.path.join(tmpdir, "hwc%d.fifo" % i)
         lines.append("rm -f %s && mkfifo %s" % (shlex.quote(fifo), shlex.quote(fifo)))
-        _kf_sec, seek_arg, trim_sec = kf_info
-        demux_dur = (float(seg_dur) + trim_sec + 1.0) if (seg_dur and seg_dur > 0.05) else None
+        seek_arg = plan["seek_arg"]
+        local_fps = plan["local_fps"]
+        demux_dur = plan["demux_dur"] if req_dur is not None else None
         demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur)
         dec = _vpu_dec_cmd(si["codec"], si["width"], si["height"], scale_wh, pr)
         lines.append("(%s | %s > %s) &" % (demux, dec, shlex.quote(fifo)))
@@ -1442,15 +1568,12 @@ def build_export_multicam_hw_cmd(cam_items, tmpdir, out_path, cells, positions, 
 
         ff_inputs += [
             "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
-            "-r", "%.3f" % si["fps"],
+            "-r", "%.3f" % local_fps, "-i", fifo,
         ]
-        if trim_sec > 0.005:
-            ff_inputs += ["-ss", "%.3f" % trim_sec]
-        if seg_dur and seg_dur > 0.05:
-            ff_inputs += ["-t", "%.3f" % float(seg_dur)]
-        ff_inputs += ["-i", fifo]
 
-        chain = []
+        chain = _hw_raw_filter_prefix(plan, always_reset_pts=(req_dur is not None))
+        if req_dur is not None:
+            chain.append("trim=duration=%.3f" % req_dur)
         if (dec_w, dec_h) != (cw, ch):
             chain.append("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d" % (cw, ch, cw, ch))
         chain.append("setsar=1")

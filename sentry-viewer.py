@@ -9389,7 +9389,7 @@ function tick() {
           setVideoTime(v, target);
         }
       }
-      v.playbackRate = baseRate * (Math.abs(diff) > 0.06 && Math.abs(diff) <= 0.45 ? Math.max(0.85, Math.min(1.15, 1 - diff * 0.45)) : 1);
+      v.playbackRate = baseRate * (Math.abs(diff) > 0.04 && Math.abs(diff) <= 0.45 ? Math.max(0.85, Math.min(1.15, 1 - diff * 0.75)) : 1);
     }
   } else if (wantedPlay) {
     const ended = videos.filter(v => v.ended);
@@ -14502,8 +14502,8 @@ def thumb_file(fp, ss_t=1.0, width=None, quality=7):
 # 源 1280x960 (4:3); 用固定目标码率: 公网 5G 上行只有 ~120KB/s, CRF 模式码率不可控会传不完
 # 8 核 T760 实测: -threads 8 + superfast 比 2 线程快一倍 (20s->10s/分钟片段), 内存峰值充足 (720p 后仍余 ~980MB)
 RES_SCALE = {"360p": (480, 352, 320), "480p": (640, 480, 500), "720p": (960, 720, 900)}  # 宽,高(16对齐),kbps
-# 编码参数版本号: 参与缓存 key。改码率/帧率等参数时 +1, 旧缓存自动失效重新生成。
-RES_ENC_VER = "2"   # v2: 统一 24fps, 码率 500->320/800->500/1500->900 (4G+frp 链路 4 路同播实测扛不住旧码率)
+# 编码参数版本号: 参与缓存 key。改码率/帧率/同步管道等参数时 +1, 旧缓存自动失效重新生成。
+RES_ENC_VER = "3"   # v3: 全硬解 VFR 分段 setpts + 滤镜精确帧裁剪，消除 4 路变帧率与关键帧不同步
 RES_DIR = os.environ.get("TSF_CACHE", "/opt/mu300") + "/res-cache"
 if not (_path_under(RES_DIR, CARD_MNT) or _path_under(RES_DIR, _card_fs_path(CARD_MNT))) or _storage_mount_ready():
     try:
@@ -17811,6 +17811,7 @@ def get_variant(fp, qv, slot=True, wanted=None, jobs=None):
         # 子进程把 oom_score_adj 调回正数 (父进程是 -300 会被继承), OOM 时优先杀转码而不是主服务
         cmd, used_hw = vpu_codec.build_variant_cmd(
             inp, tmp, w, h, kbps, mode, codec, FFMPEG_BIN, FFPROBE_BIN, fps=24,
+            fp=fp, open_media_fn=_open_media,
         )
         try:
             # Never SIGSTOP-park hardware VPU pipelines (pausing mid-session can hold VPU locks).

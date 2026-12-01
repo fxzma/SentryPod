@@ -180,6 +180,22 @@
   - **F50 本机 4 路 `720P` 连续 16 秒（`part=20..35`）硬件实测**：四路齐出 `2.18s`，Pair A/B 按 `4s → 8s → 8s` 平稳轮转，四路交集缓冲余量相对 `1×` 实时播放从 **`+0.77s → +1.72s → +2.86s → +4.71s → +6.73s`** 持续增长，最大分片间隔 `1.81s`，**0 卡顿、0 饿死**；可用内存保持 `394 MB`、机身温度 `56.5 → 61.9°C`。
   - **F50 真实页面轻量冒烟（独立临时标签页，`360P` 四路 `全览`）**：点击触发点后四路清晰出画并顺畅播放，SentryPod 控制台 **0 报错**，临时标签页已关闭。
 
+### 1.14 修复四路硬解 VFR 变帧率漂移与裸流管道关键帧回退导致的画面不同步
+- **根因定位（F50 实机缓存逐帧像素比对 + 原片 SEI 车速曲线核验）**：
+  - 对用户反馈的不同步片段 `DriveClips/2026-11-30_18-11-11`（480P 硬解缓存）逐帧比对发现第 `10s` 实际落在 `front=12.3s (+2.3s)`、`left/right=11.1s (+1.1s)`、`back=9.7s (-0.3s)`，叠加后视原片切分偏移约 `0.3s` 合计形成 `~2.9s` 的梯次错位：
+  1. **长管线单一平均帧率导致 VFR 漂移（`2.5~3.5s`）**：特斯拉傍晚/出入地库时前视与左右前翼会在 `24fps ↔ 36fps` 间切换，而后视低光下限为 `33.4fps`；持续硬解 56 秒裸 NV12 管线原先只传一个平均 `-r local_fps`，导致 24fps 区间被 `1.42×` 快进，前视/左右翼与后视拉开最高 `2.6~3.56s` 错位（扫描 60 段行车记录中 7 段受影响）；
+  2. **裸流管道输入级 `-ss` 静默失效（`-0.15 ~ -0.75s`）**：`build_preview_parts_cmd` / `build_push_video_cmd` / `build_export_single_hw_cmd` / `build_export_multicam_hw_cmd` 原先在 `rawvideo` 管道/FIFO `-i -` 前写 `-ss trim_sec`；单帧 `640×480` NV12 达 `460 KB`，远超 FFmpeg 管道 `32 KB` `AVIOContext` 缓冲区，输入 seek 报 `ESPIPE` 后静默回退到第 0 帧（上一个关键帧），造成固定 `-0.15~0.75s` 偏移。
+- **改动清单**（[vpu_codec.py](../../vpu_codec.py)、[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_video_codec.py](../../tests/test_video_codec.py)）：
+  - **滤镜级精确帧裁剪**：新增 `_plan_hw_window_detail()` 与 `_hw_raw_filter_prefix()`，全部 5 条硬解管线（`build_preview_parts_cmd`、`build_variant_cmd`、`build_push_video_cmd`、`build_export_single_hw_cmd`、`build_export_multicam_hw_cmd`）统一移除 `rawvideo` 管道/FIFO 前失效的 `-ss`/`-t`，改用滤镜精确 `trim=start_frame=K`（四路导出同步改用滤镜 `trim=duration=...`）；
+  - **VFR 连续分段线性 `setpts` 时间轴还原**：新增 `_fit_vfr_piecewise_knots()` 与 `_build_vfr_setpts_expr()`，当窗口线性帧率误差 `> 0.04s` 时由 MP4 `stts` 真实帧时间戳自动拟合 ≤10 段连续单调分段线性表达式 `settb=1/90000,setpts=(s0*N+Δs_i*max(0\,N-n_i))/TB`（拟合残差 `< 0.02s`，恒定帧率片段保持零开销 `setpts=PTS-STARTPTS`），保持 60 秒连续硬解不断流且零额外开销；
+  - **缓存失效升级与前端平滑收敛**：`RES_ENC_VER` 升级为 `"3"` 自动绕过所有历史错位切片/整片缓存；`get_variant()` 透传 `fp`/`open_media_fn` 让整片预热同步支持 VFR；前端 `tick()` 轻微加快四路 `playbackRate` 微调收敛（阈值 `0.06s → 0.04s`，增益 `0.45 → 0.75`，不触碰 `syncOverview` `0.15s` 防卡顿门槛）。
+- **本地回归与 F50 实机验收**：
+  - **本地单测**：`py_compile` + 4 块内嵌 JS `node --check` 通过；Python 核心回放单测 **36/36** 通过（新增 `test_hw_pipe_frame_trim_and_vfr_piecewise_setpts` 数学校验 60s `24→36fps` 表达式残差 `< 0.025s` 及 5 条管线无裸流 `-ss`）；前端 `.cjs` 单测 **13/13** 通过。
+  - **F50 真机 4 路 `480P` 逐帧像素实测（已部署 `/opt/tesla-sentry/{vpu_codec,sentry-viewer}.py`，`PID 14616`，`RES_ENC_VER=3`，`init.mp4=853B`）**：
+    - `DriveClips/2026-11-30_18-11-11`（4 路 480P 全程 `part=0..58`）：冷启首片 `0.38–0.68s`，`part=0/3/4/10/15/20/30/40/50/58` 四路与原片逐帧误差全部压至 **`±0.00s ~ ±0.05s`**（原 `part=10s` `front +2.30s / left,right +1.10s / back -0.30s` 已彻底清零）；
+    - `DriveClips/2026-12-01_18-17-41`（原 `-2.66s` 极端 VFR 片段，从非关键帧 `part=7` 直接全硬解起转）：`part=7/25/35/45` 前后视误差均为 **`0.00s`**（`diff=0.00s`），可用内存 `583 MB`，最高温 `64.9°C`。
+  - **F50 真实页面轻量冒烟（独立临时标签页，锁定 `360P` 四路 `全览`）**：首条事件四路顺畅出画并实时播放 10s、中段进度条跳转后四路顺畅续播无卡顿与布局跳动，SentryPod 控制台 **0 报错**，临时标签页已关闭。
+
 - **F50 真机部署与接口/浏览器验收（`10.10.1.240`）**：
   - **方案 A+B+C（35 秒）四路消闪、EDF 均衡爬坡与 35 秒预缓冲实测（严格锁定 `360p`，`BAD_QUALITY_REQUESTS=[]`）**：
     - 三组冷小数秒跳转（行车记录 `08:00:00–08:23:46` 四路全览 `clip7 +13.85s`、`clip14 +11.80s`、同段冷跳 `clip14 +36.80s`，每组揭幕后以 `25ms` 周期持续监测 6 秒）：揭幕耗时 **`2065–2605 ms`**，`CURTAIN=True`、`MAX_HOLDS=4`、`PARTIAL_LEAK=False`，**全部 `postRevealFlashCount=0`（0 次闪缓冲）、`postRevealMinReady=4`**，6 秒后四路均稳步爬升至 `3.12–4.17s` 领先；
