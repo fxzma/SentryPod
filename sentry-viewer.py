@@ -2676,11 +2676,13 @@ body.watching { overflow:hidden; }
 .player .vgrid.one .vcell { cursor:default; }
 .player .clabel { z-index:2; left:10px; top:10px; right:auto; bottom:auto; letter-spacing:.05em; }
 /* Keep the last frame visible during brief decoder and network waits. */
+.player .cload { z-index:2; }
 .player .cload.buffering { inset:auto 8px 8px auto; border-radius:4px; padding:3px 7px;
   animation:show-buffering 0s .65s backwards; }
 @keyframes show-buffering { from { visibility:hidden; } to { visibility:visible; } }
 .player .cload button { pointer-events:auto; padding:6px; }
-.player .vcell canvas.hold { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none; }
+.player .vgrid.curtain .vcell video { opacity:0; }
+.player .vcell canvas.hold { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none; z-index:1; }
 .player .cambar { order:1; justify-content:flex-start; flex-wrap:nowrap; overflow-x:auto; padding:2px 0; }
 .player .cambar button { white-space:nowrap; border-radius:6px; padding:7px 13px; min-height:38px; }
 .player .cambar button.on { background:var(--text); color:var(--bg); border-color:var(--text); }
@@ -6504,11 +6506,71 @@ function holdOverview() {
   });
 }
 
+let overviewCurtainSince = 0;
+
+function captureHoldCanvas(cell, srcVideo) {
+  if (!cell || !srcVideo || !srcVideo.videoWidth || !srcVideo.videoHeight ||
+      typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+  if (cell.querySelector && cell.querySelector('canvas.hold')) return null;
+  try {
+    const still = document.createElement('canvas');
+    still.className = 'hold';
+    still.width = Math.min(640, srcVideo.videoWidth);
+    still.height = Math.round(still.width * srcVideo.videoHeight / srcVideo.videoWidth);
+    still.getContext('2d').drawImage(srcVideo, 0, 0, still.width, still.height);
+    const v = cell.querySelector ? cell.querySelector('video') : null;
+    if (v && typeof v.after === 'function') v.after(still);
+    else if (typeof cell.append === 'function') cell.append(still);
+    return still;
+  } catch (e) {
+    return null;
+  }
+}
+
+function armOverviewCurtain(grid) {
+  if (!grid || !grid.classList || typeof grid.classList.add !== 'function') return;
+  overviewCurtainSince = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  grid.classList.add('curtain');
+}
+
+function revealOverviewCurtain() {
+  overviewCurtainSince = 0;
+  const grid = typeof byId === 'function' ? byId('vgrid') : null;
+  if (grid && grid.classList && typeof grid.classList.remove === 'function') {
+    grid.classList.remove('curtain');
+  }
+  if (grid && typeof grid.querySelectorAll === 'function') {
+    grid.querySelectorAll('canvas.hold').forEach(el => el.remove());
+  }
+}
+
+function maybeRevealOverview(videos = null) {
+  const grid = typeof byId === 'function' ? byId('vgrid') : null;
+  if (!grid || !grid.classList || !grid.classList.contains || !grid.classList.contains('curtain')) return;
+  if (camSel !== 'all') { revealOverviewCurtain(); return; }
+  const list = videos || (typeof activeVideos === 'function' ? activeVideos() : []);
+  const healthy = list.filter(v => !v.ended && !v.dataset.outside && !v.error && !v.dataset.loadFailed);
+  if (!healthy.length) { revealOverviewCurtain(); return; }
+  const allDecoded = healthy.every(v => !v.seeking && !v.dataset.positioning && v.readyState >= 2);
+  if (allDecoded && (!wantedPlay || overviewPosition === null)) {
+    revealOverviewCurtain();
+    return;
+  }
+  // Hard safety guard: never keep the curtain up indefinitely if one camera stalls on a slow link.
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (overviewCurtainSince && now - overviewCurtainSince > 6000 && healthy.some(v => v.readyState >= 2)) {
+    revealOverviewCurtain();
+  }
+}
+
 function syncOverview(videos) {
   // Keep healthy buffering cameras synchronized together, while excluding terminal failures
   // so one failed camera never permanently freezes the remaining three views.
   const playing = videos.filter(v => !v.ended && !v.dataset.outside && !v.error && !v.dataset.loadFailed);
-  if (!playing.length) return true;
+  if (!playing.length) {
+    if (typeof revealOverviewCurtain === 'function') revealOverviewCurtain();
+    return true;
+  }
   // When the browser hides the tab it suspends muted video decoding (readyState drops to 2)
   // and throttles timers. Avoid thrashing holdOverview() while hidden so MSE read-ahead keeps
   // running cleanly; visibilitychange will re-sync immediately on return to foreground.
@@ -6529,7 +6591,10 @@ function syncOverview(videos) {
     (v.dataset.mse ? (v.readyState < 2 || (v.readyState < 3 && !hasPreviewLead(v)))
       : !nativeReady(v));
   if (playing.some(needsHold) || Math.max(...times) - Math.min(...times) > .15) holdOverview();
-  if (overviewPosition === null) return true;
+  if (overviewPosition === null) {
+    if (typeof maybeRevealOverview === 'function') maybeRevealOverview(videos);
+    return true;
+  }
   for (const v of playing) {
     const target = bufferedPosition(v, overviewPosition);
     if (v.readyState >= 1 && !v.dataset.positioning && !v.seeking &&
@@ -6542,8 +6607,12 @@ function syncOverview(videos) {
     }
   }
   if (playing.some(v => v.seeking || v.dataset.positioning ||
-      v.readyState < 2 || (v.dataset.mse ? !hasPreviewLead(v) : !nativeReady(v)))) return false;
+      v.readyState < 2 || (v.dataset.mse ? !hasPreviewLead(v) : !nativeReady(v)))) {
+    if (typeof maybeRevealOverview === 'function') maybeRevealOverview(videos);
+    return false;
+  }
   overviewPosition = null;
+  if (typeof revealOverviewCurtain === 'function') revealOverviewCurtain();
   resetPlaybackClock();
   playing.forEach(v => {
     if (!v.dataset.mse && v.readyState === 2 && (!v._nativeNudgeAt || now - v._nativeNudgeAt >= 1500)) {
@@ -6600,6 +6669,7 @@ function clearPlayWatch(v, invalidate = false) {
 
 function showAutoplayFallback() {
   if (!wantedPlay) return;
+  if (typeof revealOverviewCurtain === 'function') revealOverviewCurtain();
   pauseAll(true);
   activeVideos().forEach(v => {
     const status = v.parentElement?.querySelector?.('.cload');
@@ -6840,7 +6910,9 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     });
     v.addEventListener('seeked', () => {
       delete v.dataset.appSeek;
-      if (generation !== renderId || !v.webkitDisplayingFullscreen || camSel === 'all') return;
+      if (generation !== renderId) return;
+      if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
+      if (!v.webkitDisplayingFullscreen || camSel === 'all') return;
       clipOffset = Math.max(0, v.currentTime);
       atEnd = false;
       lastTick = performance.now();
@@ -6878,6 +6950,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     if (generation !== renderId) return;
     if (v._loadWatch) { clearTimeout(v._loadWatch); v._loadWatch = null; }
     if (!v.dataset.outside && (!v.dataset.startBuffer || !wantedPlay)) status.hidden = true;
+    if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
     if (!v.dataset.mse && wantedPlay && camSel !== 'all' && v.paused && !v.ended &&
         !v.dataset.positioning && !v.dataset.playPending) {
       tryPlay(v);
@@ -6888,6 +6961,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
     delete v.dataset.wxRetried;
     if (!v.dataset.outside && (!v.dataset.startBuffer || !wantedPlay)) status.hidden = true;
+    if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
   };
   v.onwaiting = () => {
     // A queued waiting event can arrive after decoding recovered or the clip changed.
@@ -6908,6 +6982,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   const failed = () => {
     if (generation !== renderId) return;
     v.dataset.loadFailed = '1';
+    cell.querySelector?.('canvas.hold')?.remove();
     updateBufferedTimeline();
     status.classList.remove('buffering');
     status.hidden = false;
@@ -6920,6 +6995,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
       original.onclick = e => { e.stopPropagation(); setQuality('orig'); };
       status.append(original);
     }
+    if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
   };
   v.onerror = failed;
   v._onStreamFail = failed;
@@ -7023,14 +7099,12 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
     }
     const cell = mountCell(cam, file, prepared, offset, generation, seekStartup, reused);
     const incoming = cell.querySelector('video');
-    if (continuous && !reused && last && last.videoWidth && incoming && incoming.readyState < 2) {
-      const still = document.createElement('canvas');
-      still.className = 'hold'; still.width = Math.min(640, last.videoWidth);
-      still.height = Math.round(still.width * last.videoHeight / last.videoWidth);
-      still.getContext('2d').drawImage(last, 0, 0, still.width, still.height);
-      incoming.after(still);
-      incoming.addEventListener('loadeddata', () => still.remove(), {once:true});
-      incoming.addEventListener('error', () => still.remove(), {once:true});
+    if ((continuous || seekStartup) && !reused && last && last.videoWidth && incoming && incoming.readyState < 2) {
+      const still = typeof captureHoldCanvas === 'function' ? captureHoldCanvas(cell, last) : null;
+      if (still) {
+        if (camSel !== 'all') incoming.addEventListener('loadeddata', () => still.remove(), {once:true});
+        incoming.addEventListener('error', () => still.remove(), {once:true});
+      }
     }
     return cell;
   });
@@ -7043,6 +7117,14 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   grid.replaceChildren(...cells);
   grid.classList.remove('loading');
   grid.classList.toggle('one', cells.length === 1);
+  const incomingVideos = cells.map(c => c.querySelector?.('video')).filter(Boolean);
+  const needCurtain = camSel === 'all' && incomingVideos.length > 1 &&
+    incomingVideos.some(v => !v.error && !v.dataset.loadFailed && !v.dataset.outside && (v.readyState < 2 || v.dataset.positioning));
+  if (needCurtain) {
+    if (typeof armOverviewCurtain === 'function') armOverviewCurtain(grid);
+  } else if (typeof revealOverviewCurtain === 'function') {
+    revealOverviewCurtain();
+  }
   layoutPlayer();
   cameraBar();
   renderInfo();
@@ -8948,6 +9030,12 @@ function seekWall(target, direction = 1) {
     videos.forEach(v => { v.dataset.previewLead = String(previewLeadForQuality()); });
     const needsParts = videos.some(v => v.dataset.mse ? !hasPreviewLead(v, offset)
       : v.dataset.parts && !hasBufferedTime(v, offset));
+    if (camSel === 'all' && needsParts && videos.length > 1) {
+      videos.forEach(v => {
+        if (typeof captureHoldCanvas === 'function' && v.parentElement) captureHoldCanvas(v.parentElement, v);
+      });
+      if (typeof armOverviewCurtain === 'function') armOverviewCurtain(byId('vgrid'));
+    }
     if (wantedPlay && camSel === 'all' && needsParts) {
       overviewPosition = offset;
       videos.forEach(v => v.pause());
@@ -9004,6 +9092,7 @@ function tick() {
     updateControls(); updateHud(clipOffset);
     return;
   }
+  if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview(videos);
   const advancing = [];
   for (const v of videos) {
     if (v.dataset.startBuffer) tryPlay(v);
@@ -17652,11 +17741,31 @@ def _stream_covers(stream, prefix, transport, index, priority):
     return stream["yielded"] or index == stream["start"] or priority >= stream["priority"]
 
 
-def _hw_preview_slots(mode):
-    """Allow 2 concurrent HW VPU preview pipelines when hardware VPU is active and device is cool."""
+def _mem_available_kb():
+    try:
+        with open("/proc/meminfo") as info:
+            for line in info:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return 1024 * 1024
+
+
+def _hw_preview_slots(mode, quality=None, priority=2):
+    """Allow parallel HW VPU preview pipelines when hardware VPU is active and device is cool.
+
+    - First-frame seek burst (priority == 0) on 360p/480p: up to 4 concurrent HW pipelines
+      when cool (cores >= 3) and MemAvailable >= 320 MB so all 4 overview cameras arrive together.
+    - Steady-state read-ahead / 720p / warm device: up to 2 concurrent HW pipelines (cores >= 2).
+    """
     if (mode == "hw" and _encode_preview_parts is _ORIGINAL_ENCODE_PREVIEW_PARTS
-            and preview_cores() >= 2 and vpu_codec.probe_vpu_status(auto_load=False)["hw_available"]):
-        return 2
+            and vpu_codec.probe_vpu_status(auto_load=False)["hw_available"]):
+        cores = preview_cores()
+        if priority == 0 and quality in ("360p", "480p") and cores >= 3 and _mem_available_kb() >= 320000:
+            return 4
+        if cores >= 2:
+            return 2
     return 1
 
 
@@ -17787,7 +17896,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                         covering["priority"] = priority
                     _part_ready_changed.wait(0.05)
                     continue
-            max_slots = _hw_preview_slots(mode)
+            max_slots = _hw_preview_slots(mode, quality, priority)
             need_sem = False
             claimed_slot = False
             resource_ok = True
@@ -17798,7 +17907,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 if not preview_cores() or not preview_memory_available():
                     resource_ok = False
                 elif 0 < _part_running < max_slots:
-                    # Preview group already holds Q_SEM; atomically claim second HW VPU slot.
+                    # Preview group already holds Q_SEM; atomically claim next HW VPU slot.
                     _part_running += 1
                     claimed_slot = True
                 else:
@@ -17811,7 +17920,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                     continue
                 drop_sem = False
                 with _part_queue_changed:
-                    max_slots = _hw_preview_slots(mode)
+                    max_slots = _hw_preview_slots(mode, quality, priority)
                     if _part_running > 0 or not ticket_eligible_locked(max_slots):
                         drop_sem = True
                     else:

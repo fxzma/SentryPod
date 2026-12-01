@@ -52,11 +52,12 @@
   3. **任意跳转与四路起播慢的四大瓶颈**：`Q_SEM=1` 导致硬解四路严格串行；`preview_part()` 传入 `ahead or prime` 误将跳转首请求（`ahead=0, prime=1`）判为读前批次并每产完 1 秒即被同行相机抢占杀进程，造成四路各自二次冷启动 `ffmpeg+VPU`；`demux_dur` 固定多解 `+0.60s` 冗余帧；`PREVIEW_START_SECONDS=1.5` 导致约半数非整秒点击必须等齐 3 个分片，且跨分钟跳转每次额外发送 4 路 `/api/playback-source` RTT。
 - **服务端改动**（[vpu_codec.py](../../vpu_codec.py)、[sentry-viewer.py](../../sentry-viewer.py)）：
   - [vpu_codec.py](../../vpu_codec.py)：新增 `_read_mp4_timing()` / `_get_mp4_timing()` / `plan_hw_window()`，直接基于 MP4 `stts` + `stss` 精确计算当前窗口的局部帧率 `local_fps`、精确帧数裁剪 `trim_frames` 与紧凑 `demux_dur`（冗余从 `+0.60s` 降至 `+0.20s`），并将 `tpad` 上限扩至 `0.25s`（由 `-frames:v` 精确截断），彻底消除 VFR 分片截断；
-  - [sentry-viewer.py](../../sentry-viewer.py)：预览分片缓存前缀升至 `sentry-4-` 并在 `res_cleanup()` 自动清理旧版 `sentry-3-*`；硬解且散热正常（`preview_cores() >= 2`）时启用双槽并行（`_hw_preview_slots == 2`，与 `Q_SEM` 原子协同，软件模式与全部旧单测保持单槽）；修复 `ahead or cache_only` 批次判定，硬解跳转使用紧凑 2 秒批次（`720p` 3 秒）且免遭同伴误杀、预热 `warm=1` 升至 3 秒合批、稳态读前 `360p/480p` 升至 8 秒合批。
+  - [sentry-viewer.py](../../sentry-viewer.py)：预览分片缓存前缀升至 `sentry-4-` 并在 `res_cleanup()` 自动清理旧版 `sentry-3-*`；硬解按温控与内存自适应并行（低温且 `MemAvailable >= 320 MB` 时 `360p/480p` 跳转首包 `priority==0` 开放 4 槽并行，稳态/720p/温热回落 2 槽，软解与单测保持单槽，全程与 `Q_SEM` 原子协同）；修复 `ahead or cache_only` 批次判定，硬解跳转使用紧凑 2 秒批次（`720p` 3 秒）且免遭同伴误杀、预热 `warm=1` 升至 3 秒合批、稳态读前 `360p/480p` 升至 8 秒合批。
 - **前端改动**（[sentry-viewer.py](../../sentry-viewer.py)）：
   - `previewStream()` / `fill()` 遍历并跨过已缓冲的亚秒缝隙（`<= 0.65s`），增加已覆盖分片二次防重拉循环与同分片连续追加退避，根除 70 req/s 死循环；`bufferedPosition()` / `hasBufferedTime()` 与 `tick()` 在播放到达前段末尾时平滑跨越 `<= 0.65s` 微缝（仍严格拒绝跨越 `>= 1s` 真缺失分片）；
-  - `360p` 起播缓冲阈值降至 `0.95s`（`480p` `1.2s`，`720p` 保持 `2.0s`），确保任意非整秒点击最多 2 个分片即可起播；`readySource()` 为 `DriveClips`/`RecentClips` 复用 60s 内已协商的 `parts` 规格（设置页修改编解码时即时清空），消除跨分钟跳转的 4 路 `/api/playback-source` 额外 RTT。
-- **新增测试**（[tests/test_video_codec.py](../../tests/test_video_codec.py)、[tests/test_preview_request_budget.cjs](../../tests/test_preview_request_budget.cjs)、[tests/test_playback_timeline.cjs](../../tests/test_playback_timeline.cjs)）：补充 VFR `24fps→36fps` 窗口规划、硬解双槽并行与 `Q_SEM` 释放、硬解紧凑批次大小、MSE 亚秒空洞防死循环重拉与微缝衔接/真缺失拒绝等回归用例。
+  - `360p` 起播缓冲阈值降至 `0.95s`（`480p` `1.2s`，`720p` 保持 `2.0s`），确保任意非整秒点击最多 2 个分片即可起播；`readySource()` 为 `DriveClips`/`RecentClips` 复用 60s 内已协商的 `parts` 规格（设置页修改编解码时即时清空），消除跨分钟跳转的 4 路 `/api/playback-source` 额外 RTT；
+  - 新增 `captureHoldCanvas()` / `armOverviewCurtain()` / `revealOverviewCurtain()` / `maybeRevealOverview()` 及 `.vgrid.curtain .vcell video { opacity:0; }`：全览跨段与同段跳转时先用 `canvas.hold` 保留上一帧消除黑屏闪烁，隐藏底层逐路到达的新 `<video>`，待所有健康视角就绪（播放态随 `syncOverview()` 同步释放，暂停态四路解码完成即刻释放，含单路失败排除与 6s 安全兜底）后一帧内同步揭幕并清除全部覆层。
+- **新增测试**（[tests/test_video_codec.py](../../tests/test_video_codec.py)、[tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs)、[tests/test_preview_request_budget.cjs](../../tests/test_preview_request_budget.cjs)、[tests/test_playback_timeline.cjs](../../tests/test_playback_timeline.cjs)）：补充 VFR `24fps→36fps` 窗口规划、硬解 4 槽跳转并行与温控/内存降级及 `Q_SEM` 释放、硬解紧凑批次大小、四路同步揭幕（含单路失败排除与暂停跳转）、MSE 亚秒空洞防死循环重拉与微缝衔接/真缺失拒绝等回归用例。
 
 ## 2. 本地测试与 F50 真机验收
 
@@ -68,9 +69,9 @@
 - **F50 真机部署与接口/浏览器验收（`10.10.1.240`）**：
   - **360P VFR 卡死修复与任意跳转实测（严格锁定 `360p`，零高码率流量）**：
     - 原卡死夜间 VFR 片段（`2026-11-30_18-11-11` 四路全览 `360p`）：所有批次 `idx=0/1/5/10` 产出分片严格为 `1.000000s`（24 帧），四路从 `0s` 连续顺畅播过 `4.5s` 至 `10.34s+`，四路缓冲均为单段连续无空洞（`[[0,16..20]]`），零死循环、零报错；
-    - 四路全览 `360p` 未缓存冷跳转：`+723.4s` 从 `2369 ms` 降至 **`1881 ms`**，`+423.6s` / `+1041.7s` 非整秒冷跳从 `2907–3108 ms` 降至 **`1910–2003 ms`**（所有 `part+1` 在 `126–378 ms` 内搭便车命中、零二次冷启动），同片冷跳 **`1779 ms`**，命中缓存热跳从 `597 ms` 降至 **`205 ms`**（提速 **2.9×**）；
+    - 四路全览 `360p` 未缓存冷跳转（4 槽跳转并行 + 旧帧保留 + 同步揭幕）：跨段冷跳 `1974–1993 ms`（`CURTAIN=True`、`MAX_HOLDS=4`、`PARTIAL_LEAK=False`、`LIFT_AT==DONE_AT`，四路首帧差从 `1031 ms` 缩至 `607–684 ms` 且零黑屏闪烁、零逐个出画），同段冷跳降至 **`1514 ms`**，暂停态冷跳 **`1428 ms`** 同步齐出，命中缓存热跳从 `597 ms` 降至 **`205 ms`**（提速 **2.9×**）；
     - 单路前视 `360p` 未缓存冷跳转（`+512.6s`）：从 `1117 ms` 降至 **`767 ms`**（首帧 `607 ms`，提速 **31%**）；
-    - 全程控制台 **0 报错**，F50 `dmesg` VPU/ION **0 报错**。
+    - 全程控制台 **0 报错**，F50 `dmesg` VPU/ION **0 报错**，连续 4 轮四路冷跳后可用内存仍余 `758 MB`。
   - **主页刷新性能对比实测（真机 Chrome CDP 验证）**：
     - 常规刷新（热缓存）：`CARDS` 从 **`1444 ms` 降至 `301–321 ms`**（提速 **4.5×–4.8×**），首屏缩略图 `IMGS` 从 **`1450 ms` 降至 `307–327 ms`**；`/`（`253 B`）与 `/api/events`（`219 B`）均命中 `304 Not Modified`，`/api/brand/logo?v=...` 命中缓存 `0 B / 0 ms`，首屏零中止请求、零重复 Logo 请求、零 `/api/settings` / `/api/font` / `/api/notify` 抢占连接；
     - 清空缓存冷加载（无本地缓存）：`/api/events` 传输体积从 **`431.7 KB` 降至 `34.3 KB`（gzip 压缩 12.5×）**、耗时从 `1165–1803 ms` 降至 `275 ms`，`CARDS` 从 **`2045 ms` 降至 `800 ms`**、`IMGS` 从 **`2056 ms` 降至 `1016 ms`**；

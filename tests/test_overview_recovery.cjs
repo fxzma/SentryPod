@@ -423,3 +423,66 @@ function makeVideoStub(cam, opts = {}) {
     assert(created.every(v => v.loaded && v.src.includes('?watch=test')));
   }, 15);
 }
+
+// 8. Test synchronized 4-camera curtain reveal: holds all views until all healthy cameras decode,
+//    then reveals & removes hold canvases in one synchronous step (including failure exclusion & paused seek).
+{
+  const classes = new Set();
+  let holds = [{removed: false, remove() { this.removed = true; }}, {removed: false, remove() { this.removed = true; }}];
+  const grid = {
+    classList: {
+      add: c => classes.add(c),
+      remove: c => classes.delete(c),
+      contains: c => classes.has(c),
+    },
+    querySelectorAll: sel => sel === 'canvas.hold' ? holds.filter(h => !h.removed) : [],
+  };
+  let now = 1000;
+  const ctx = vm.createContext({
+    camSel: 'all',
+    wantedPlay: true,
+    overviewPosition: 10,
+    overviewCurtainSince: 0,
+    performance: {now: () => now},
+    byId: id => id === 'vgrid' ? grid : null,
+    activeVideos: () => ctx._videos,
+    resetPlaybackClock() {},
+    bufferedPosition: (_v, t) => t,
+    hasPreviewLead: v => !v._needsLead,
+    tryPlay(v) { v.paused = false; },
+    console,
+  });
+  vm.runInContext([fn('armOverviewCurtain'), fn('revealOverviewCurtain'), fn('maybeRevealOverview'), fn('holdOverview'), fn('syncOverview')].join('\n'), ctx);
+  ctx._videos = [
+    makeVideoStub('front', {mse: true, readyState: 4, paused: true}),
+    makeVideoStub('back', {mse: true, readyState: 4, paused: true}),
+    makeVideoStub('left_repeater', {mse: true, readyState: 1, paused: true, _needsLead: true}),
+    makeVideoStub('right_repeater', {mse: true, readyState: 1, paused: true, _needsLead: true}),
+  ];
+  ctx._videos[2]._needsLead = true;
+  ctx._videos[3]._needsLead = true;
+  vm.runInContext('armOverviewCurtain(byId("vgrid"))', ctx);
+  assert.equal(classes.has('curtain'), true);
+  // Only 2 of 4 cameras ready -> curtain & hold canvases MUST stay up.
+  assert.equal(vm.runInContext('syncOverview(_videos)', ctx), false);
+  assert.equal(classes.has('curtain'), true, 'curtain must wait until all 4 healthy cameras are ready');
+  assert.equal(holds.every(h => !h.removed), true);
+  // 3rd ready, 4th fails terminally -> remaining 3 healthy cameras reveal & play immediately!
+  ctx._videos[2].readyState = 4; ctx._videos[2]._needsLead = false;
+  ctx._videos[3].dataset.loadFailed = '1';
+  assert.equal(vm.runInContext('syncOverview(_videos)', ctx), true);
+  assert.equal(classes.has('curtain'), false, 'curtain must lift immediately once all healthy cameras are ready');
+  assert.equal(holds.every(h => h.removed), true, 'all hold canvases must be removed synchronously on reveal');
+
+  // Paused seek: lifts as soon as all healthy cameras decode (readyState >= 2 && !seeking).
+  ctx.wantedPlay = false;
+  holds = [{removed: false, remove() { this.removed = true; }}];
+  ctx._videos[0].seeking = true;
+  vm.runInContext('armOverviewCurtain(byId("vgrid"))', ctx);
+  vm.runInContext('maybeRevealOverview(_videos)', ctx);
+  assert.equal(classes.has('curtain'), true, 'paused seek waits while a camera is still seeking');
+  ctx._videos[0].seeking = false;
+  vm.runInContext('maybeRevealOverview(_videos)', ctx);
+  assert.equal(classes.has('curtain'), false, 'paused seek lifts curtain once all healthy cameras finish seeking');
+  assert.equal(holds[0].removed, true);
+}

@@ -507,16 +507,34 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertEqual(self.viewer._preview_batch_size("360p", True, False, False, hw=True), 8)
         self.assertEqual(self.viewer._preview_batch_size("360p", True, True, False, hw=True), 3)
 
-        # Dual-slot HW preview scheduler: two cameras run concurrently when _hw_preview_slots == 2
-        # and Q_SEM is cleanly released when both complete.
+        # Verify _hw_preview_slots policy: 4 slots for cool 360p/480p seek burst, 2 for steady-state/720p/warm, 1 for SW
+        with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value={"hw_available": True}), \
+             patch.object(self.viewer, "preview_cores", return_value=3), \
+             patch.object(self.viewer, "_mem_available_kb", return_value=600000):
+            self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 0), 4)
+            self.assertEqual(self.viewer._hw_preview_slots("hw", "480p", 0), 4)
+            self.assertEqual(self.viewer._hw_preview_slots("hw", "720p", 0), 2)
+            self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 1), 2)
+            self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 2), 2)
+            self.assertEqual(self.viewer._hw_preview_slots("sw", "360p", 0), 1)
+        with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value={"hw_available": True}), \
+             patch.object(self.viewer, "preview_cores", return_value=3), \
+             patch.object(self.viewer, "_mem_available_kb", return_value=220000):
+            self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 0), 2)
+        with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value={"hw_available": True}), \
+             patch.object(self.viewer, "preview_cores", return_value=2), \
+             patch.object(self.viewer, "_mem_available_kb", return_value=600000):
+            self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 0), 2)
+
+        # Dual/quad-slot HW preview scheduler: four cameras run concurrently when _hw_preview_slots == 4
+        # and Q_SEM is cleanly released when all complete.
         from concurrent.futures import ThreadPoolExecutor
         ev_dir = self.root / "par_test"
         ev_dir.mkdir()
-        cam_a = ev_dir / "2026-12-01_06-00-00-front.mp4"
-        cam_b = ev_dir / "2026-12-01_06-00-00-back.mp4"
-        cam_a.write_bytes(b"a")
-        cam_b.write_bytes(b"b")
-        both_in = threading.Barrier(2, timeout=3)
+        cams = [ev_dir / f"2026-12-01_06-00-00-{c}.mp4" for c in ("front", "back", "left_repeater", "right_repeater")]
+        for cp in cams:
+            cp.write_bytes(b"src")
+        all_in = threading.Barrier(4, timeout=4)
         concurrent_peak = [0]
         cur_active = [0]
         lock = threading.Lock()
@@ -526,7 +544,7 @@ class VideoCodecApiTest(unittest.TestCase):
                 cur_active[0] += 1
                 concurrent_peak[0] = max(concurrent_peak[0], cur_active[0])
             try:
-                both_in.wait()
+                all_in.wait()
                 Path(f"{prefix}{index}.{transport}").write_bytes(b"ok-part")
                 with self.viewer._part_ready_changed:
                     self.viewer._part_ready_changed.notify_all()
@@ -535,14 +553,13 @@ class VideoCodecApiTest(unittest.TestCase):
                     cur_active[0] -= 1
 
         with patch.object(self.viewer, "preview_cores", return_value=3), \
-             patch.object(self.viewer, "_hw_preview_slots", return_value=2), \
+             patch.object(self.viewer, "_hw_preview_slots", return_value=4), \
              patch.object(self.viewer, "_encode_preview_parts", side_effect=par_encode), \
-             ThreadPoolExecutor(max_workers=2) as pool:
-            fa = pool.submit(self.viewer.preview_part, str(cam_a), "360p", 0, 10, "mp4", False, lambda: True)
-            fb = pool.submit(self.viewer.preview_part, str(cam_b), "360p", 0, 10, "mp4", False, lambda: True)
-            self.assertEqual(fa.result(timeout=4), b"ok-part")
-            self.assertEqual(fb.result(timeout=4), b"ok-part")
-        self.assertEqual(concurrent_peak[0], 2, "two cameras must run concurrently in 2-slot HW mode")
+             ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [pool.submit(self.viewer.preview_part, str(cp), "360p", 0, 10, "mp4", False, lambda: True) for cp in cams]
+            for f in futs:
+                self.assertEqual(f.result(timeout=5), b"ok-part")
+        self.assertEqual(concurrent_peak[0], 4, "all four cameras must run concurrently in 4-slot HW seek burst")
         # Wait briefly for daemon stream cleanup and verify Q_SEM is free
         self.assertTrue(self.viewer.Q_SEM.acquire(timeout=2), "Q_SEM must be released after parallel HW streams exit")
         self.viewer.Q_SEM.release()
