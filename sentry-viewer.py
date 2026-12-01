@@ -15365,7 +15365,7 @@ def _make_push_video(fp, off, quality="480p", dur=30):
             env["FONTCONFIG_FILE"] = fc
     try:
         with Q_SEM:        # 与点播转码共用并发闸门: 设备上 ffmpeg 总数恒定, 叠加会触发内核 lockup 重启
-            r = subprocess.run(cmd, capture_output=True, timeout=300, env=env)
+            r = vpu_codec.run_cmd_tree(cmd, timeout=300, env=env)
             if used_hw and (r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0):
                 try:
                     os.unlink(tmp)
@@ -15375,7 +15375,7 @@ def _make_push_video(fp, off, quality="480p", dur=30):
                     fp, fp, tmp, ss, dur, ow, h, kbps, ass, _font_dir(),
                     "sw", codec, FFMPEG_BIN, FFPROBE_BIN, open_media_fn=_open_media,
                 )
-                r = subprocess.run(sw_cmd, capture_output=True, timeout=300, env=env)
+                r = vpu_codec.run_cmd_tree(sw_cmd, timeout=300, env=env)
     except subprocess.TimeoutExpired:
         try:
             os.unlink(tmp)
@@ -15426,7 +15426,7 @@ def _transcode_push_upload(src, quality="480p"):
                "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", "-y", tmp]
     try:
         with Q_SEM:        # 与点播转码共用并发闸门, 防止多路 ffmpeg 叠加触发内核 lockup 重启
-            r = subprocess.run(cmd, capture_output=True, timeout=900)
+            r = vpu_codec.run_cmd_tree(cmd, timeout=900)
             if used_hw and (r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0):
                 try:
                     os.unlink(tmp)
@@ -15438,7 +15438,7 @@ def _transcode_push_upload(src, quality="480p"):
                           "-i", src, "-vf", "scale=-2:%d" % h,
                           *enc_args,
                           "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", "-y", tmp]
-                r = subprocess.run(sw_cmd, capture_output=True, timeout=900)
+                r = vpu_codec.run_cmd_tree(sw_cmd, timeout=900)
     except subprocess.TimeoutExpired:
         try:
             os.unlink(tmp)
@@ -17120,7 +17120,10 @@ def _stitch_worker(job_id, paths, out_path, total):
             "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
             "-progress", "pipe:1", "-nostats", out_path]
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        pkw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if os.name == "posix":
+            pkw["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **pkw)
         # 万一仍然吃爆内存, 让内核优先杀 ffmpeg, 保住 init/viewer 不被 OOM 带走
         try:
             with open("/proc/%d/oom_score_adj" % proc.pid, "w") as f:

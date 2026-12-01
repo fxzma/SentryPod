@@ -111,7 +111,7 @@ class VpuCodecUnitTest(unittest.TestCase):
         )
         self.assertTrue(used_hw_prev)
         self.assertIn("vpu_h264_enc 640 480 24 500000 2 24", hw_prev[-1])
-        self.assertIn("-probesize 65536", hw_prev[-1])
+        self.assertIn("-probesize 262144", hw_prev[-1])
         self.assertIn("-analyzeduration 50000", hw_prev[-1])
         self.assertIn("-flush_packets 1", hw_prev[-1])
         # Regression guard: -fflags +nobuffer discards probed packets and breaks tail/short fMP4s
@@ -182,12 +182,19 @@ class VpuCodecUnitTest(unittest.TestCase):
         for p in files:
             self.assertNotIn(p.suffix.lower(), forbidden_ext, f"Source file leaked into public repo: {p}")
             self.assertNotEqual(p.name.lower(), "makefile")
-        # All 4 compiled CLI binaries must be path-decoupled (no hardcoded business or temp paths)
+        # Kernel modules must have DWARF debug info stripped before committing to public repo
+        ko_raw = (vpu_dir / "ko" / "vpu.ko").read_bytes()
+        self.assertEqual(ko_raw[:4], b"\x7fELF", "Not an ELF module: vpu.ko")
+        for dbg in (b".debug_info", b".debug_line", b".debug_str"):
+            self.assertNotIn(dbg, ko_raw, f"Unstripped DWARF section {dbg!r} in vpu.ko")
+        # All 4 compiled CLI binaries must be path-decoupled and stripped (no .symtab / DWARF)
         for bname in vpu_codec.VPU_BINARIES:
             raw = (vpu_dir / "bin" / bname).read_bytes()
             self.assertEqual(raw[:4], b"\x7fELF", f"Not an ELF binary: {bname}")
             self.assertNotIn(b"sentrypod", raw, f"Hardcoded sentrypod path in {bname}")
             self.assertNotIn(b"vpu-poc", raw, f"Hardcoded vpu-poc path in {bname}")
+            self.assertNotIn(b".symtab", raw, f"Unstripped .symtab in {bname}")
+            self.assertNotIn(b".debug_info", raw, f"Unstripped .debug_info in {bname}")
             self.assertIn(b"$ORIGIN", raw, f"Missing $ORIGIN RUNPATH in {bname}")
 
     def test_vpu_loader_decoupled_and_dev_sync_checks_major_minor(self):
@@ -197,6 +204,7 @@ class VpuCodecUnitTest(unittest.TestCase):
         self.assertIn("sync_chardev", loader)
         self.assertIn("VPU_RUNTIME_DIR", loader)
         self.assertIn("VPU_CHROOT_TARGET", loader)
+        self.assertIn("VPU_DEV_MODE", loader)
 
         # _dev_synced must detect major:minor drift between host, chroot, and kernel sysfs
         with patch.object(vpu_codec, "_char_dev_rdev", side_effect=[(10, 112), (10, 112)]), \
@@ -209,6 +217,61 @@ class VpuCodecUnitTest(unittest.TestCase):
         with patch.object(vpu_codec, "_char_dev_rdev", side_effect=[(10, 99), (10, 99)]), \
              patch.object(vpu_codec, "_sysfs_misc_rdev", return_value=(10, 112)):
             self.assertFalse(vpu_codec._dev_synced("/dev/vpu_enc0", "/opt/mu300/android/dev/vpu_enc0"))
+
+    def test_kill_proc_tree_anti_suicide_and_run_cmd_tree_timeout(self):
+        # Must NEVER call os.killpg when child shares caller's process group (anti-suicide guard)
+        killpg_calls = []
+        proc_calls = []
+
+        class FakeProc:
+            def __init__(self, pid):
+                self.pid = pid
+                self._exited = False
+            def terminate(self):
+                proc_calls.append("terminate")
+                self._exited = True
+            def kill(self):
+                proc_calls.append("kill")
+                self._exited = True
+            def poll(self):
+                return 0 if self._exited else None
+
+        fake_os = types.SimpleNamespace(
+            name="posix",
+            killpg=lambda pgid, sig: killpg_calls.append((pgid, sig)),
+            getpgid=lambda pid: 4242 if pid == 100 else 9999,
+            getpgrp=lambda: 4242,
+        )
+        with patch.object(vpu_codec, "os", fake_os):
+            vpu_codec.kill_proc_tree(FakeProc(100), grace=0.05)
+            self.assertEqual(killpg_calls, [])
+            self.assertEqual(proc_calls, ["terminate"])
+
+            proc_calls.clear()
+            vpu_codec.kill_proc_tree(FakeProc(200), grace=0.05)
+            # FakeProc(200) stays alive on SIGTERM -> escalates to SIGKILL, both targeting pgid 9999
+            self.assertEqual([pg for pg, _ in killpg_calls], [9999, 9999])
+
+        # run_cmd_tree must invoke kill_proc_tree on TimeoutExpired
+        killed = []
+        class TimeoutProc:
+            pid = 321
+            returncode = -9
+            def __init__(self):
+                self._n = 0
+            def communicate(self, timeout=None):
+                self._n += 1
+                if self._n == 1:
+                    raise vpu_codec.subprocess.TimeoutExpired(["x"], timeout)
+                return b"", b"timed out"
+            def kill(self):
+                pass
+
+        with patch.object(vpu_codec.subprocess, "Popen", return_value=TimeoutProc()), \
+             patch.object(vpu_codec, "kill_proc_tree", side_effect=lambda p: killed.append(p.pid)):
+            with self.assertRaises(vpu_codec.subprocess.TimeoutExpired):
+                vpu_codec.run_cmd_tree(["echo", "hi"], timeout=0.01)
+        self.assertEqual(killed, [321])
 
 
 class VideoCodecApiTest(unittest.TestCase):

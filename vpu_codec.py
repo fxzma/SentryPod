@@ -276,7 +276,7 @@ def kill_proc_tree(proc, sig=None, grace=0.6):
 
     When sig is None on POSIX, sends SIGTERM first and waits up to `grace` seconds so
     hardware VPU processes can finish their current ~3ms DMA frame and release IOVAs cleanly
-    before escalating to SIGKILL.
+    before escalating to SIGKILL. Never signals the caller's own process group.
     """
     if proc is None:
         return
@@ -287,7 +287,11 @@ def kill_proc_tree(proc, sig=None, grace=0.6):
             pgid = os.getpgid(pid)
         except (OSError, ProcessLookupError, PermissionError):
             pgid = None
-        if pgid is not None:
+        try:
+            own_pgid = os.getpgrp() if hasattr(os, "getpgrp") else None
+        except OSError:
+            own_pgid = None
+        if pgid is not None and pgid != own_pgid:
             if sig is None:
                 try:
                     os.killpg(pgid, signal.SIGTERM)
@@ -313,12 +317,44 @@ def kill_proc_tree(proc, sig=None, grace=0.6):
                 except (OSError, ProcessLookupError, PermissionError):
                     pass
     try:
-        if is_kill:
+        if sig is None and os.name == "posix":
+            proc.terminate()
+            deadline = time.monotonic() + max(0.0, float(grace or 0.0))
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    return
+                time.sleep(0.015)
+            proc.kill()
+        elif is_kill:
             proc.kill()
         else:
             proc.send_signal(sig)
     except (OSError, ProcessLookupError):
         pass
+
+
+def run_cmd_tree(cmd, timeout=300, env=None):
+    """Run a command in its own POSIX session and tear down the full process tree on timeout."""
+    pkw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if env is not None:
+        pkw["env"] = env
+    if os.name == "posix":
+        pkw["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **pkw)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_proc_tree(proc)
+        try:
+            out, err = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            out, err = proc.communicate()
+        raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err)
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def can_hw_half_scale(src_w, src_h, dst_w, dst_h):
@@ -811,9 +847,10 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
             raw_fmt = "hevc" if c == "h265" else "h264"
             # Cap raw-stream probe latency without -fflags +nobuffer (which discards
             # all probed packets and produces 0-frame header-only fMP4s on short/tail parts).
+            # 256 KB safely covers high-detail 720p IDR frames (>64 KB) without adding TTFF.
             mux_parts = [
                 ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
-                "-probesize", "65536", "-analyzeduration", "50000",
+                "-probesize", "262144", "-analyzeduration", "50000",
                 "-r", "24", "-f", raw_fmt, "-i", "-", "-map", "0:v:0", "-c:v", "copy",
                 "-flush_packets", "1",
             ]

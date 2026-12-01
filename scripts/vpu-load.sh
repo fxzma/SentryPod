@@ -7,6 +7,7 @@
 #   VPU_ANDROID_ROOT  Android chroot rootfs path (default: /opt/mu300/android)
 #   VPU_CHROOT_TARGET Target directory inside chroot (default: /opt/vpu-runtime)
 #   VPU_EXPECTED_KVER Required kernel release string (default: 5.4.254-gb50db5b6224c)
+#   VPU_DEV_MODE      Octal mode for synced VPU char devices (default: 0660)
 #
 # Exits 0 when hardware VPU is ready; exits non-zero safely on unsupported platforms.
 set -u
@@ -32,6 +33,11 @@ ANDROID_ROOT="${VPU_ANDROID_ROOT:-/opt/mu300/android}"
 CHROOT_VPU_REL="${VPU_CHROOT_TARGET:-/opt/vpu-runtime}"
 CHROOT_VPU="$ANDROID_ROOT/${CHROOT_VPU_REL#/}"
 EXPECTED_KVER="${VPU_EXPECTED_KVER:-5.4.254-gb50db5b6224c}"
+DEV_MODE="${VPU_DEV_MODE:-0660}"
+case "$DEV_MODE" in
+    0[0-7][0-7][0-7]|[0-7][0-7][0-7]) ;;
+    *) DEV_MODE="0660" ;;
+esac
 
 KVER=$(uname -r 2>/dev/null || echo "")
 if [ "$KVER" != "$EXPECTED_KVER" ]; then
@@ -85,8 +91,8 @@ sync_node() {
             echo "[vpu-load] mknod failed: $dev_path (c $maj $min)" >&2
             return 1
         }
-        chmod 0660 "$dev_path" 2>/dev/null || true
     fi
+    chmod "$DEV_MODE" "$dev_path" 2>/dev/null || true
     [ "$(chardev_mm "$dev_path")" = "$want_mm" ]
 }
 
