@@ -25,7 +25,7 @@ import time
 DECODE_MODES = ("hw", "sw")
 DEFAULT_DECODE_MODE = "hw"
 VIDEO_CODECS = ("h264", "h265")
-DEFAULT_VIDEO_CODEC = "h264"
+DEFAULT_VIDEO_CODEC = "h265"
 
 EXPECTED_KERNEL = os.environ.get("VPU_EXPECTED_KVER") or os.environ.get("TSF_VPU_EXPECTED_KVER", "5.4.254-gb50db5b6224c")
 ANDROID_ROOT = os.environ.get("VPU_ANDROID_ROOT") or os.environ.get("TSF_ANDROID_ROOT", "/opt/mu300/android")

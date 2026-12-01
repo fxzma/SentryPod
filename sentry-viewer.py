@@ -3802,13 +3802,13 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
       <div class="vc-row">
         <div class="vc-row-head">
           <strong>视频编码格式</strong>
-          <span class="vc-badge" id="vc-codec-badge">H.264</span>
+          <span class="vc-badge" id="vc-codec-badge">H.265</span>
         </div>
         <div class="exp-seg" id="vc-codec-seg" role="group" aria-label="视频编码格式">
-          <button type="button" id="vc-codec-h264" onclick="vcSave({codec:'h264'})">H.264 (AVC)</button>
           <button type="button" id="vc-codec-h265" onclick="vcSave({codec:'h265'})">H.265 (HEVC)</button>
+          <button type="button" id="vc-codec-h264" onclick="vcSave({codec:'h264'})">H.264 (AVC)</button>
         </div>
-        <div class="vc-desc" id="vc-codec-desc">H.264 全平台、浏览器与微信兼容性最佳；H.265 同画质更省体积且 VPU 吞吐更高（不支持 HEVC 的浏览器预览自动回落 H.264）。</div>
+        <div class="vc-desc" id="vc-codec-desc">默认 H.265 同画质更省体积且 VPU 首片与吞吐更快（不支持 HEVC 的浏览器预览自动回落 H.264）；H.264 全平台、浏览器与微信导出兼容性最佳。</div>
       </div>
     </div>
     <div class="vc-status" id="vc-status">
@@ -10166,7 +10166,7 @@ function vcRender(j) {
   if (!hwBtn || !swBtn || !h264Btn || !h265Btn) return;
 
   const mode = (j && j.mode === 'sw') ? 'sw' : 'hw';
-  const codec = (j && j.codec === 'h265') ? 'h265' : 'h264';
+  const codec = (j && j.codec === 'h264') ? 'h264' : 'h265';
   const eff = (j && j.effective_mode === 'hw') ? 'hw' : 'sw';
   const hwAvail = !!(j && j.hw_available);
 

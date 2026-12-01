@@ -45,7 +45,7 @@ class VpuCodecUnitTest(unittest.TestCase):
         self.assertEqual(vpu_codec.normalize_video_codec("HEVC"), "h265")
         self.assertEqual(vpu_codec.normalize_video_codec("h.265"), "h265")
         self.assertEqual(vpu_codec.normalize_video_codec("h264"), "h264")
-        self.assertEqual(vpu_codec.normalize_video_codec("unknown"), "h264")
+        self.assertEqual(vpu_codec.normalize_video_codec("unknown"), "h265")
 
         self.assertIn("hvc1.", vpu_codec.preview_mime("480p", "h265", hw=True))
         self.assertIn("avc1.4D4029", vpu_codec.preview_mime("480p", "h264", hw=True))
@@ -263,21 +263,21 @@ class VideoCodecApiTest(unittest.TestCase):
              patch.object(self.viewer.vpu_codec, "ensure_vpu_ready", return_value=True):
             st, d0 = self.req("GET", "/api/video-codec")
             self.assertEqual(st, 200)
-            self.assertEqual((d0["mode"], d0["codec"], d0["effective_mode"]), ("hw", "h264", "hw"))
+            self.assertEqual((d0["mode"], d0["codec"], d0["effective_mode"]), ("hw", "h265", "hw"))
 
-            st, d1 = self.req("POST", "/api/video-codec", {"mode": "sw", "codec": "h265"})
+            st, d1 = self.req("POST", "/api/video-codec", {"mode": "sw", "codec": "h264"})
             self.assertEqual(st, 200)
             self.assertTrue(d1["ok"])
-            self.assertEqual((d1["mode"], d1["codec"], d1["effective_mode"]), ("sw", "h265", "sw"))
+            self.assertEqual((d1["mode"], d1["codec"], d1["effective_mode"]), ("sw", "h264", "sw"))
 
             # Persisted into settings.json and reflected by /api/settings
             st_s, s_data = self.req("GET", "/api/settings")
             self.assertEqual(st_s, 200)
             self.assertEqual(s_data["video_decode_mode"], "sw")
-            self.assertEqual(s_data["video_codec"], "h265")
+            self.assertEqual(s_data["video_codec"], "h264")
 
             # Switch back to hw + h265
-            st2, d2 = self.req("POST", "/api/video-codec", {"mode": "hw"})
+            st2, d2 = self.req("POST", "/api/video-codec", {"mode": "hw", "codec": "h265"})
             self.assertEqual(st2, 200)
             self.assertEqual((d2["mode"], d2["codec"], d2["effective_mode"]), ("hw", "h265", "hw"))
 
