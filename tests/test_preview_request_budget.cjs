@@ -141,5 +141,21 @@ async function sourceRequest(mode) {
   gap.tick();await gap.flush();gap.tick();
   assert.match(gap.requests[1].url,/part=6&ahead=1/,
     'sub-second gap before an already-buffered next part must advance to part 6 instead of looping on part 5');
-  console.log('PASS: request budgets, seek promotion, gap loop guard and fair four-camera recovery');
+
+  // Regression: in four-view playback, a pending ordinary read-ahead (priority 2) must promote
+  // immediately to prime=1 once remaining buffer drains below 3.5s, well before hitting 0s stall.
+  const lw=await player();
+  lw.ctx.camSel='all';
+  lw.ranges.length=0;lw.ranges.push([10,18]);
+  lw.video.currentTime=12.2;
+  lw.tick();await lw.flush();lw.tick();
+  const baseReq=lw.requests[lw.requests.length-1];
+  assert.match(baseReq.url,/part=18&ahead=1/);
+  assert.doesNotMatch(baseReq.url,/prime=1/,'5.8s lead starts as ordinary priority-2 read-ahead');
+  lw.video.currentTime=15.0; // lead drops to 3.0s (< 3.5s low-water threshold)
+  lw.tick();await lw.flush();lw.tick();
+  assert.equal(baseReq.aborted,true,'draining below 3.5s must promote pending ordinary read-ahead');
+  assert.match(lw.requests[lw.requests.length-1].url,/part=18&ahead=1.*&prime=1/,
+    'promoted low-water request must carry prime=1 before buffer runs dry');
+  console.log('PASS: request budgets, seek promotion, low-water promotion, gap loop guard and fair four-camera recovery');
 })().catch(error=>{console.error(error);process.exitCode=1;});

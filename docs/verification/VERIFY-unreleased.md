@@ -1,7 +1,7 @@
 # 版本验收记录：未发布
 
 - **日期**：2026-12-01
-- **变更主题**：对外命名统一、设置 → 更新页近期多版本更新记录展示、iOS Safari 主屏幕图标与 Web App Manifest（`display: browser`）修复、原画播放零拷贝虚拟 FastStart 与缓冲死锁/四路竞态修复、主页刷新与 `/api/events` 加载性能优化、夜间 VFR 变帧率分片截断卡死修复与 360P 硬解双槽并行跳转提速
+- **变更主题**：对外命名统一、设置 → 更新页近期多版本更新记录展示、iOS Safari 主屏幕图标与 Web App Manifest（`display: browser`）修复、原画播放零拷贝虚拟 FastStart 与缓冲死锁/四路竞态修复、主页刷新与 `/api/events` 加载性能优化、夜间 VFR 变帧率分片截断卡死修复、四路接力消闪与硬解独立温控及 35 秒预缓冲优化
 - **交付模式**：日常内部迭代（部署至 F50 真机并完成浏览器与播放回归验收，仅本地 `git commit`，未占正式版本号、未推送 GitHub、未构建 `dist/*.run`）
 
 ## 1. 改动清单
@@ -59,14 +59,34 @@
   - 新增 `captureHoldCanvas()` / `armOverviewCurtain()` / `revealOverviewCurtain()` / `maybeRevealOverview()` 及 `.vgrid.curtain .vcell video { opacity:0; }`：全览跨段与同段跳转时先用 `canvas.hold` 保留上一帧消除黑屏闪烁，隐藏底层逐路到达的新 `<video>`，待所有健康视角就绪（播放态随 `syncOverview()` 同步释放，暂停态四路解码完成即刻释放，含单路失败排除与 6s 安全兜底）后一帧内同步揭幕并清除全部覆层。
 - **新增测试**（[tests/test_video_codec.py](../../tests/test_video_codec.py)、[tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs)、[tests/test_preview_request_budget.cjs](../../tests/test_preview_request_budget.cjs)、[tests/test_playback_timeline.cjs](../../tests/test_playback_timeline.cjs)）：补充 VFR `24fps→36fps` 窗口规划、硬解 4 槽跳转并行与温控/内存降级及 `Q_SEM` 释放、硬解紧凑批次大小、四路同步揭幕（含单路失败排除与暂停跳转）、MSE 亚秒空洞防死循环重拉与微缝衔接/真缺失拒绝等回归用例。
 
+### 1.7 四路接力消闪（方案 A）、硬解独立温控（方案 B）与 35 秒预缓冲（方案 C）
+- **根因定位（真机实测与逐分片瀑布追踪）**：
+  1. **揭幕后单路再闪一次「缓冲中…」**：小数秒跳转（如 `.80s/.85s`）时，原 2 秒首包在揭幕时仅余约 `1.17s` 缓冲；随后低水位续接（`priority == 1, prime=1`）回落到 2 槽且仍沿用旧软解 4 秒短批次，第 3/4 路等待排队叠加每 4 秒重拉一次 `~1.0s` 硬解管线启动开销，易在揭幕后 1 秒左右短暂见底；
+  2. **长播偶发单路饿死**：后端队列原本按入队时的静态 `lead_ds` 排序，先排队的高余量相机在缓冲持续消耗后仍挂着陈旧高数值被后到相机不断插队，且前端仅在 `recovering`（已见底触发 `startBuffer`）时才升级在途普通读前请求，导致某路从 `8s` 一直被饿死到 `0.02s` 才升级；
+  3. **硬解受旧软解 CPU 温控误限频**：原 `preview_cores()` 按 CPU 满载软解设计（`70°C` 降频、`78°C` 硬停），硬解 VPU 场景 CPU 仅占 ~20–30%，温热车厢环境下过早退回 2 槽或停播；
+  4. **单段预缓冲偏短**：原 `360p/480p` 浏览器读前上限为 `20s`，四路同伴让路阈值仅 `2s` 易触发无谓中断重拉。
+- **服务端改动**（[sentry-viewer.py](../../sentry-viewer.py)）：
+  - **独立硬解温控 `hw_thermal_tier()`**：拆出公共测温 `_read_thermal_max()`，保留 `preview_cores()` 供软解及旧单测不变；硬解 VPU 使用独立档位（`< 78°C` 满速 tier 3 放行 4 槽突击、`78–84°C` 温和回落 tier 2 限 2 槽且 `< 75°C` 回滞恢复、`>= 85°C` 或传感器不可读硬停 tier 0 需连续 3 秒 `< 78°C` 恢复），`run_variant(..., hw_pipeline=True)` 放开 4 颗 A76 大核（`4,5,6,7`）避免双核争抢；
+  - **4 槽低水位补载 + 3 秒首包 + 8 秒硬解低水位批量**：`_hw_preview_slots()` 将 `priority in (0, 1)` 的 `360p/480p` 在 `tier >= 3` 且 `MemAvailable >= 320 MB` 时均开放至 4 槽；`_preview_batch_size()` 将硬解跳转首包（`not ahead`）由 `2s` 扩至 `3s`（前 1–2 秒仍立即触发同步揭幕，第 3 秒在后台无缝完成），且 `hw and quality != '720p'` 在 `startup_boost` 下同样保持 `8s` 批量（取代旧 1 槽软解 4 秒短批次，消除起播前 10 秒反复重建管线开销）；
+  - **EDF 绝对耗尽时间排队 + 跨平台安全读缓存**：`preview_part()` 将队列键由静态 `lead_ds` 改为 `now + lead_sec`（Earliest-Deadline-First），等待中的相机优先级随缓冲消耗自然老化、杜绝饿死；`stream_still_needed()` / `still_needed()` 在仍有空闲硬解槽位时避免误杀正在运行的普通读前批次；`cached()` 捕获 `OSError` 兼容并发原子替换。
+- **前端改动**（[sentry-viewer.py](../../sentry-viewer.py)）：
+  - **35 秒预缓冲与放宽同伴让路**：新增 `PREVIEW_READ_AHEAD_SECONDS = 35`（iOS `ManagedMediaSource` 自动封顶 `Math.min(25, sdReadAhead)` 保护移动端内存，`720p` 同步由 `18s` 升至 `24s`）；四路同伴让路领先差由 `2 * baseRate` 放宽至 `5 * baseRate`；
+  - **低水位主动升优先级**：`previewStream()` 中当四路播放余量跌破 `3.5s`（`lowWater`）且存在同分片普通读前请求（`priority=2`）时，提前中止并升级为 `prime=1`（`priority=1`），在真正见底停顿前即切入 4 槽救援。
+- **新增测试**（[tests/test_video_codec.py](../../tests/test_video_codec.py)、[tests/test_preview_request_budget.cjs](../../tests/test_preview_request_budget.cjs)）：新增 `hw_thermal_tier()` 全区间与回滞/硬停恢复单测、`_hw_preview_slots()` `priority=1` 4 槽与 `tier=2/0` 校验、`_preview_batch_size()` 3 秒首包与 8 秒硬解低水位批量校验、`test_edf_lead_aging_prevents_camera_starvation` EDF 老化防饿死单测、以及前端 `lowWater` `<3.5s` 主动升级 `prime=1` 回归测试。
+
 ## 2. 本地测试与 F50 真机验收
 
 - **本地测试**：
   - `py_compile`（`vpu_codec.py`、`sentry-viewer.py`）通过；
-  - `python -B -m unittest`（`test_video_codec`、`test_sentry_resume`、`test_homepage_perf`、`test_orig_faststart`、`test_ota_history`）：**39/39 通过**（含内嵌前端全量 JS 语法检查）；
+  - `python -B -m unittest`（`test_video_codec`、`test_sentry_resume`、`test_homepage_perf`、`test_orig_faststart`、`test_ota_history`）：**40/40 通过**（含 `test_vfr_plan_hw_window_and_dual_slot_hw_preview` 15 连跑压测与内嵌前端全量 JS 语法检查）；
   - Node 前端回归（`test_preview_request_budget.cjs`、`test_playback_timeline.cjs`、`test_overview_recovery.cjs`、`test_seek_drag.cjs`、`test_autoplay_recovery.cjs`、`test_buffered_timeline.cjs`、`test_header_stability.cjs`）：**7/7 全部通过**；
   - 此前 A 类命名单测（`test_setup_wizard`、`test_ffmpeg_system`、`test_deploy_layer1`、`test_apple_touch_icon`）：**全部通过**。
 - **F50 真机部署与接口/浏览器验收（`10.10.1.240`）**：
+  - **方案 A+B+C（35 秒）四路消闪、EDF 均衡爬坡与 35 秒预缓冲实测（严格锁定 `360p`，`BAD_QUALITY_REQUESTS=[]`）**：
+    - 三组冷小数秒跳转（行车记录 `08:00:00–08:23:46` 四路全览 `clip7 +13.85s`、`clip14 +11.80s`、同段冷跳 `clip14 +36.80s`，每组揭幕后以 `25ms` 周期持续监测 6 秒）：揭幕耗时 **`2065–2605 ms`**，`CURTAIN=True`、`MAX_HOLDS=4`、`PARTIAL_LEAK=False`，**全部 `postRevealFlashCount=0`（0 次闪缓冲）、`postRevealMinReady=4`**，6 秒后四路均稳步爬升至 `3.12–4.17s` 领先；
+    - 四路连续 30 秒长播实测（`clip10 +0.80s`）：揭幕 `2186 ms`，全程 30 秒 **`postRevealFlashCount=0`、`postRevealMinReady=4`、`minLeadPostReveal=0.45s`**（零单路饿死），30 秒末四路均衡爬升至 `12.17s / 13.17s / 16.17s / 16.17s`（已缓冲至 `43–47s`）；
+    - 单路 `360p` 35 秒预缓冲上限实测（`clip12 +0.80s`）：冷起播 **`696 ms`**，0 次闪缓冲，缓存领先量在 `+6s` 突破 `22.14s`、`+8s` 达 `30.15s`、`+10s` 达 **`35.18s`**（峰值 `35.83s`）并稳定维持在 `35.14s` 随播放平滑推进；
+    - 布局与设备健康：`LAYOUT_CHECK shift=false`（`#vgrid` 坐标 0px 偏移）、控制台与页面 **0 报错**、测试末期机身最高温 **`38.3°C`**（24 路传感器）、可用内存 **`662 MB`**、`dmesg` 仅见正常 `vpu_enc0`/`vpu_enc1`/`sprd_vsp` `vpu_pw_off OK`，**0 条 VPU/ION/OOM 异常**。
   - **360P VFR 卡死修复与任意跳转实测（严格锁定 `360p`，零高码率流量）**：
     - 原卡死夜间 VFR 片段（`2026-11-30_18-11-11` 四路全览 `360p`）：所有批次 `idx=0/1/5/10` 产出分片严格为 `1.000000s`（24 帧），四路从 `0s` 连续顺畅播过 `4.5s` 至 `10.34s+`，四路缓冲均为单段连续无空洞（`[[0,16..20]]`），零死循环、零报错；
     - 四路全览 `360p` 未缓存冷跳转（4 槽跳转并行 + 旧帧保留 + 同步揭幕）：跨段冷跳 `1974–1993 ms`（`CURTAIN=True`、`MAX_HOLDS=4`、`PARTIAL_LEAK=False`、`LIFT_AT==DONE_AT`，四路首帧差从 `1031 ms` 缩至 `607–684 ms` 且零黑屏闪烁、零逐个出画），同段冷跳降至 **`1514 ms`**，暂停态冷跳 **`1428 ms`** 同步齐出，命中缓存热跳从 `597 ms` 降至 **`205 ms`**（提速 **2.9×**）；

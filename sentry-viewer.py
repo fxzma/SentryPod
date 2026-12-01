@@ -5880,7 +5880,8 @@ const PREVIEW_360_START_SECONDS = 0.95;
 const PREVIEW_480_START_SECONDS = 1.2;
 const PREVIEW_HD_START_SECONDS = 2;
 const PREVIEW_HD_RECOVERY_SECONDS = 2;
-const PREVIEW_HD_READ_AHEAD_SECONDS = 18;
+const PREVIEW_READ_AHEAD_SECONDS = 35;
+const PREVIEW_HD_READ_AHEAD_SECONDS = 24;
 let _partsSpecCache = null;
 function previewMime(quality, codec, mimeOverride) {
   if (mimeOverride) return mimeOverride;
@@ -5989,11 +5990,12 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
   video.dataset.previewLead = String(typeof previewLeadForQuality === 'function'
     ? previewLeadForQuality(quality)
     : (quality === '720p' ? PREVIEW_HD_START_SECONDS : PREVIEW_START_SECONDS));
-  const readAhead = quality === '720p' ? PREVIEW_HD_READ_AHEAD_SECONDS : 20;
   const hasStdMse = typeof window !== 'undefined' ? !!window.MediaSource : typeof MediaSource !== 'undefined';
   const MediaSourceCtor = (typeof window !== 'undefined' && (window.MediaSource || window.ManagedMediaSource)) ||
     (typeof MediaSource !== 'undefined' ? MediaSource : (typeof ManagedMediaSource !== 'undefined' ? ManagedMediaSource : null));
   const managed = !!(!hasStdMse && MediaSourceCtor);
+  const sdReadAhead = typeof PREVIEW_READ_AHEAD_SECONDS === 'number' ? PREVIEW_READ_AHEAD_SECONDS : 35;
+  const readAhead = quality === '720p' ? PREVIEW_HD_READ_AHEAD_SECONDS : (managed ? Math.min(25, sdReadAhead) : sdReadAhead);
   // Apple WebKit ManagedMediaSource (iOS 17.1+ Edge/Safari/Chrome) silently refuses to fire
   // sourceopen unless remote playback is disabled before attaching the object URL.
   if (managed) {
@@ -6145,7 +6147,7 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
         if (pEnd >= pDur - .5) continue;
         minPeerLead = Math.min(minPeerLead, Math.max(0, pEnd - pt));
       }
-      if (minPeerLead < readAhead * baseRate && bufferedLead - minPeerLead >= 2 * baseRate) {
+      if (minPeerLead < readAhead * baseRate && bufferedLead - minPeerLead >= 5 * baseRate) {
         if (fetching && fetchingPriority >= 2) fetching.abort();
         return;
       }
@@ -6156,7 +6158,7 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
     const priority = !ahead ? 0 : prime ? 1 : 2;
     const seekRevision = Number(video.dataset.seekRevision) || 0;
     if (fetching) {
-      if (fetchingIndex === index && (seekRevision !== fetchingSeekRevision || recovering) && priority < fetchingPriority ||
+      if (fetchingIndex === index && (seekRevision !== fetchingSeekRevision || recovering || lowWater) && priority < fetchingPriority ||
           fetchingIndex !== index && (fetchingIndex < indexAt(at) || fetchingIndex > indexAt(at) + 1)) fetching.abort();
       return;
     }
@@ -17229,6 +17231,64 @@ _thermal_mode = 0
 _thermal_hold = False
 _thermal_recovering = False
 _thermal_cool_since = None
+_hw_thermal_last = 0
+_hw_thermal_mode = 3
+_hw_thermal_hold = False
+_hw_thermal_cool_since = None
+
+
+def _read_thermal_max():
+    readings = []
+    for path in _thermal_files:
+        try:
+            with open(path) as f:
+                value = int(f.read()) / 1000
+            if 0 < value < 150:
+                readings.append(value)
+        except (ValueError, OSError):
+            continue
+    return max(readings, default=None)
+
+
+def hw_thermal_tier():
+    """Decoupled thermal budget for VPU hardware transcoding (low CPU load ~20-30%).
+
+    Returns:
+      3: full speed (< 78°C; allows 4-slot seek/low-water burst + 2-slot steady-state)
+      2: warm throttle (78-84°C; caps to 2 slots)
+      0: hard safety stop (>= 85°C or missing thermal sensors; resumes after 3s < 78°C)
+    """
+    global _hw_thermal_last, _hw_thermal_mode, _hw_thermal_hold, _hw_thermal_cool_since, _thermal_value
+    with _thermal_lock:
+        now = time.monotonic()
+        if _hw_thermal_last and now - _hw_thermal_last < .4:
+            return _hw_thermal_mode
+        hot = _read_thermal_max()
+        if hot is None and os.name != "posix" and not _thermal_files:
+            _hw_thermal_last = now
+            _hw_thermal_mode = 3
+            return _hw_thermal_mode
+        if hot is None or hot >= 85:
+            _hw_thermal_hold = True
+        if _hw_thermal_hold:
+            if hot is not None and hot < 78:
+                if _hw_thermal_cool_since is None:
+                    _hw_thermal_cool_since = now
+                if now - _hw_thermal_cool_since >= 3:
+                    _hw_thermal_hold = False
+                    _hw_thermal_cool_since = None
+            else:
+                _hw_thermal_cool_since = None
+        if _hw_thermal_hold:
+            _hw_thermal_mode = 0
+        elif hot >= 78 or (_hw_thermal_mode == 2 and hot >= 75):
+            _hw_thermal_mode = 2
+        else:
+            _hw_thermal_mode = 3
+        _hw_thermal_last = now
+        if hot is not None:
+            _thermal_value = hot
+        return _hw_thermal_mode
 
 
 def preview_cores():
@@ -17238,16 +17298,7 @@ def preview_cores():
         elapsed = now - _thermal_last
         if elapsed < .4:
             return _thermal_mode
-        readings = []
-        for path in _thermal_files:
-            try:
-                with open(path) as f:
-                    value = int(f.read()) / 1000
-                if 0 < value < 150:
-                    readings.append(value)
-            except (ValueError, OSError):
-                continue
-        hot = max(readings, default=None)
+        hot = _read_thermal_max()
         rising = (hot is not None and _thermal_value is not None and elapsed <= 2
                   and hot >= 65 and hot - _thermal_value >= 3 * elapsed)
         if hot is None or hot >= 78:
@@ -17341,13 +17392,17 @@ class SentryPreviewJobs:
 
 
 def run_variant(cmd, wanted, jobs=None, key=None, preferred=None, hd_preview=False, startup_boost=False,
-                on_poll=None, poll_interval=0.45):
-    count = preview_cores()
+                on_poll=None, poll_interval=0.45, hw_pipeline=False):
+    count = hw_thermal_tier() if hw_pipeline else preview_cores()
     if wanted is not None and (not count or not wanted()):
         return False
     available = sorted(os.sched_getaffinity(0))
     target = [n for n in (preferred or (4, 5, 6, 7)) if n in available] or available
     def cpu_mask(core_count):
+        if hw_pipeline:
+            # HW VPU pipelines have light CPU overhead (demux/scale/mux); allow all big A76 cores
+            # without SW thermal core-pinning so parallel HW streams never contend on 2 cores.
+            return target[:min(4, len(target))]
         if core_count <= 0:
             return target[:2]
         if (hd_preview and startup_boost and core_count == 3 and len(target) >= 4
@@ -17392,7 +17447,7 @@ def run_variant(cmd, wanted, jobs=None, key=None, preferred=None, hd_preview=Fal
             except subprocess.TimeoutExpired:
                 if on_poll is not None:
                     on_poll(False)
-                count = preview_cores()
+                count = hw_thermal_tier() if hw_pipeline else preview_cores()
                 if wanted is not None and (not count or not wanted()):
                     # A thermal hold must stop CPU use without erasing the partial Sentry preview.
                     if jobs is not None:
@@ -17454,7 +17509,7 @@ def get_variant(fp, qv, slot=True, wanted=None, jobs=None):
         )
         try:
             # Never SIGSTOP-park hardware VPU pipelines (pausing mid-session can hold VPU locks).
-            ok = run_variant(cmd, wanted, (None if used_hw else jobs), (fp, qv))
+            ok = run_variant(cmd, wanted, (None if used_hw else jobs), (fp, qv), hw_pipeline=used_hw)
             if used_hw and not (ok and os.path.isfile(tmp) and os.path.getsize(tmp) > 0) and (wanted is None or wanted()):
                 try:
                     os.unlink(tmp)
@@ -17593,6 +17648,9 @@ def playback_variant_state(fp, qv, codec=None, mode=None):
         return "ready"
     if not os.access(FFMPEG_BIN, os.X_OK):
         return "failed"
+    eff_mode = mode if mode is not None else video_codec_prefs()[0]
+    if eff_mode == "hw" and vpu_codec.probe_vpu_status(auto_load=False)["hw_available"]:
+        return "pending" if hw_thermal_tier() else "cooling"
     return "pending" if preview_cores() else "cooling"
 
 
@@ -17614,13 +17672,15 @@ def _preview_batch_size(quality, ahead, warm, startup_boost, cache_only=False, h
     if cache_only:
         return 6 if (quality == '720p' or hw) else 4
     if not ahead:
-        if hw:
-            return 3 if quality == '720p' else 2
-        return 4
+        # HW seek produces 3s in one pipeline: first 1-2s satisfy reveal immediately while the 3rd
+        # second finishes in background to eliminate post-reveal buffering flashes on camera #4.
+        return 3 if hw else 4
+    if hw and quality != '720p':
+        # HW 360p/480p already run parallel slots (up to 4 on low-water prime=1), so keep 8s
+        # batches instead of legacy 1-slot SW 4s stubs to avoid repeated ~1s pipeline startup tax.
+        return 8
     if startup_boost:
         return 4
-    if hw and quality != '720p':
-        return 8
     return 6
 
 
@@ -17707,7 +17767,8 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
         rot_pool = _BIG_CORE_ROTATIONS if cores >= 3 else _BIG_CORE_ROTATIONS_2
         preferred = rot_pool[(index + camera_index) % len(rot_pool)]
         complete = run_variant(cmd, connected, preferred=preferred, hd_preview=fast_hd,
-                               startup_boost=fast_hd and startup_boost, on_poll=publish, poll_interval=0.04)
+                               startup_boost=fast_hd and startup_boost, on_poll=publish, poll_interval=0.04,
+                               hw_pipeline=used_hw)
         publish(complete)
         if used_hw and not complete and not published and connected():
             for part in range(index, index + count):
@@ -17753,18 +17814,22 @@ def _mem_available_kb():
 
 
 def _hw_preview_slots(mode, quality=None, priority=2):
-    """Allow parallel HW VPU preview pipelines when hardware VPU is active and device is cool.
+    """Allow parallel HW VPU preview pipelines using decoupled HW thermal tiers.
 
-    - First-frame seek burst (priority == 0) on 360p/480p: up to 4 concurrent HW pipelines
-      when cool (cores >= 3) and MemAvailable >= 320 MB so all 4 overview cameras arrive together.
-    - Steady-state read-ahead / 720p / warm device: up to 2 concurrent HW pipelines (cores >= 2).
+    - First-frame seek (priority == 0) & low-water rescue (priority == 1) on 360p/480p:
+      up to 4 concurrent HW pipelines when HW thermal tier == 3 (< 78°C) and MemAvailable >= 320 MB.
+    - Steady-state read-ahead / 720p / warm HW (78-84°C): up to 2 concurrent HW pipelines.
+    - Hard HW thermal stop (>= 85°C): 0 slots.
+    - SW mode (or mocked unit tests): 1 slot under legacy SW thermal control.
     """
     if (mode == "hw" and _encode_preview_parts is _ORIGINAL_ENCODE_PREVIEW_PARTS
             and vpu_codec.probe_vpu_status(auto_load=False)["hw_available"]):
-        cores = preview_cores()
-        if priority == 0 and quality in ("360p", "480p") and cores >= 3 and _mem_available_kb() >= 320000:
+        tier = hw_thermal_tier()
+        if tier <= 0:
+            return 0
+        if priority in (0, 1) and quality in ("360p", "480p") and tier >= 3 and _mem_available_kb() >= 320000:
             return 4
-        if cores >= 2:
+        if tier >= 2:
             return 2
     return 1
 
@@ -17794,7 +17859,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
         try:
             with open(target, "rb") as f:
                 raw = f.read()
-        except FileNotFoundError:
+        except OSError:
             return None
         if not _valid_preview_bytes(raw, transport):
             try:
@@ -17806,9 +17871,13 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
     data = cached()
     if data:
         return data
-    deadline = time.monotonic() + 24
+    now = time.monotonic()
+    deadline = now + 24
     priority = 3 if cache_only else (0 if not ahead else (1 if prime else 2))
-    lead_rank = max(0, min(999, int(lead_ds))) if not cache_only else 999
+    lead_sec = max(0, min(999, int(lead_ds))) / 10.0 if not cache_only else 999.0
+    # Absolute run-dry deadline (EDF): a waiting camera ages naturally as its buffer drains
+    # so newly-arrived peers can never starve it behind a frozen initial lead_ds value.
+    lead_rank = now + lead_sec
     ticket = (priority, object(), prefix, transport, index, lead_rank)
     ticket_active = True
     with _part_queue_changed:
@@ -17861,11 +17930,18 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
         with _part_queue_changed:
             with _part_ready_changed:
                 live = list(_active_streams)
+            running = _part_running
+            higher = None
             for q in _part_waiters:
                 if q == ticket:
                     break
                 if q[0] < priority and not any(_stream_covers(s, q[2], q[3], q[4], q[0]) for s in live):
-                    return False
+                    higher = q[0]
+                    break
+        if higher is not None:
+            if higher >= 1 and running < _hw_preview_slots(mode, quality, higher):
+                return True
+            return False
         return True
 
     def release_slot():
@@ -17897,14 +17973,18 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                     _part_ready_changed.wait(0.05)
                     continue
             max_slots = _hw_preview_slots(mode, quality, priority)
+            hw_budget = max_slots > 1 or (mode == "hw" and _encode_preview_parts is _ORIGINAL_ENCODE_PREVIEW_PARTS
+                                          and vpu_codec.probe_vpu_status(auto_load=False)["hw_available"])
             need_sem = False
             claimed_slot = False
             resource_ok = True
             with _part_queue_changed:
-                if not ticket_eligible_locked(max_slots):
+                if max_slots <= 0:
+                    resource_ok = False
+                elif not ticket_eligible_locked(max_slots):
                     _part_queue_changed.wait(.05)
                     continue
-                if not preview_cores() or not preview_memory_available():
+                elif not (hw_thermal_tier() if hw_budget else preview_cores()) or not preview_memory_available():
                     resource_ok = False
                 elif 0 < _part_running < max_slots:
                     # Preview group already holds Q_SEM; atomically claim next HW VPU slot.
@@ -17957,12 +18037,13 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                         stream["cancelled"] = True
                         return False
                     return True
-                if not preview_cores() or not preview_memory_available():
+                if not (hw_thermal_tier() if stream["hw"] else preview_cores()) or not preview_memory_available():
                     stream["cancelled"] = True
                     return False
                 with _part_queue_changed:
                     with _part_ready_changed:
                         live = list(_active_streams)
+                    running = _part_running
                     # Check if a newer seek for this exact camera jumped outside our current batch.
                     if stream["hw"] and stream["priority"] == 0 and (stream["end"] - stream["start"]) <= 3:
                         for q in _part_waiters:
@@ -17980,10 +18061,12 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 if head[2] == prefix and head[3] == transport and index < head[4] < stream["end"]:
                     return True
                 # Preempt an already-delivering stream only for first-frame seeks (priority == 0)
-                # or strictly higher-priority requests (e.g., low-water prime preempting ordinary read-ahead).
-                # Same-or-lower priority peers let the current streaming batch complete so four cameras
-                # amortize startup cost and build real buffer ahead of the playhead.
-                if head[0] >= 1 and head[0] >= stream["priority"]:
+                # or strictly higher-priority requests (e.g., low-water prime preempting ordinary read-ahead)
+                # when no spare HW VPU slot is available for the arriving waiter.
+                if head[0] >= 1 and (
+                    head[0] >= stream["priority"]
+                    or (stream["hw"] and running < _hw_preview_slots(mode, quality, head[0]))
+                ):
                     return True
                 stream["cancelled"] = True
                 return False
@@ -18053,7 +18136,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
             if data:
                 schedule_res_cleanup()
                 return data
-            if stream["done"] and not stream["cancelled"] and preview_cores() and still_needed(hw_multi=stream["hw"]):
+            if stream["done"] and not stream["cancelled"] and (hw_thermal_tier() if stream["hw"] else preview_cores()) and still_needed(hw_multi=stream["hw"]):
                 raise ValueError("preview encoding failed")
     finally:
         USER_TRANS[0] = max(0, USER_TRANS[0] - 1)

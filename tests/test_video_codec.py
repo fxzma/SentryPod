@@ -500,31 +500,63 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertIn("-r 24.000", cmd[-1])
         self.assertNotIn("-r 30.000", cmd[-1])
 
-        # Verify HW batch sizing: seek (ahead=False, prime=True) stays compact (2s for 360p/480p, 3s for 720p)
-        # while steady-state ahead scales to 8s and warm uses 3s in one pipeline.
-        self.assertEqual(self.viewer._preview_batch_size("360p", False, False, True, hw=True), 2)
+        # Verify HW batch sizing: seek (ahead=False, prime=True) uses 3s so first 1-2s reveal immediately
+        # while the 3rd second finishes in background; steady-state ahead scales to 8s and warm uses 3s.
+        self.assertEqual(self.viewer._preview_batch_size("360p", False, False, True, hw=True), 3)
         self.assertEqual(self.viewer._preview_batch_size("720p", False, False, True, hw=True), 3)
         self.assertEqual(self.viewer._preview_batch_size("360p", True, False, False, hw=True), 8)
         self.assertEqual(self.viewer._preview_batch_size("360p", True, True, False, hw=True), 3)
 
-        # Verify _hw_preview_slots policy: 4 slots for cool 360p/480p seek burst, 2 for steady-state/720p/warm, 1 for SW
+        # Verify decoupled HW thermal tiers (<78C -> 3, 78-84C -> 2, >=85C -> 0, 3s <78C recovery, missing -> 0)
+        sensor = self.root / "hw_temp"
+        now = [100.0]
+        self.viewer._hw_thermal_last = 0
+        self.viewer._hw_thermal_mode = 3
+        self.viewer._hw_thermal_hold = False
+        self.viewer._hw_thermal_cool_since = None
+        with patch.object(self.viewer, "_thermal_files", [str(sensor)]), \
+             patch.object(self.viewer.time, "monotonic", side_effect=lambda: now[0]):
+            def hw_sample(temp_c, dt=1.0):
+                now[0] += dt
+                sensor.write_text(str(int(temp_c * 1000)), encoding="utf-8")
+                return self.viewer.hw_thermal_tier()
+            self.assertEqual(hw_sample(72), 3, "HW VPU stays full speed at 72C where legacy SW throttled")
+            self.assertEqual(hw_sample(77), 3)
+            self.assertEqual(hw_sample(79), 2, "HW VPU steps down to 2-slot at 78-84C")
+            self.assertEqual(hw_sample(84), 2, "HW VPU keeps running at 84C instead of 78C SW hard stop")
+            self.assertEqual(hw_sample(85), 0, "HW VPU hard-stops at >=85C")
+            self.assertEqual(hw_sample(76), 0, "must wait 3s below 78C before resuming")
+            self.assertEqual(hw_sample(76), 0)
+            self.assertEqual(hw_sample(76), 0)
+            self.assertEqual(hw_sample(76), 3, "resumes cleanly after 3s continuous <78C")
+            sensor.unlink()
+            now[0] += 5
+            self.assertEqual(self.viewer.hw_thermal_tier(), 0, "unreadable sensor retains hard stop")
+
+        # Verify _hw_preview_slots policy: 4 slots for cool 360p/480p seek & low-water rescue (priority 0 & 1),
+        # 2 slots for steady-state/720p/warm/low-mem, 0 at >=85C, 1 for SW.
         with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value={"hw_available": True}), \
-             patch.object(self.viewer, "preview_cores", return_value=3), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
              patch.object(self.viewer, "_mem_available_kb", return_value=600000):
             self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 0), 4)
+            self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 1), 4)
             self.assertEqual(self.viewer._hw_preview_slots("hw", "480p", 0), 4)
+            self.assertEqual(self.viewer._hw_preview_slots("hw", "480p", 1), 4)
             self.assertEqual(self.viewer._hw_preview_slots("hw", "720p", 0), 2)
-            self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 1), 2)
             self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 2), 2)
             self.assertEqual(self.viewer._hw_preview_slots("sw", "360p", 0), 1)
         with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value={"hw_available": True}), \
-             patch.object(self.viewer, "preview_cores", return_value=3), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
              patch.object(self.viewer, "_mem_available_kb", return_value=220000):
             self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 0), 2)
         with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value={"hw_available": True}), \
-             patch.object(self.viewer, "preview_cores", return_value=2), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=2), \
              patch.object(self.viewer, "_mem_available_kb", return_value=600000):
             self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 0), 2)
+        with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value={"hw_available": True}), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=0), \
+             patch.object(self.viewer, "_mem_available_kb", return_value=600000):
+            self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 0), 0)
 
         # Dual/quad-slot HW preview scheduler: four cameras run concurrently when _hw_preview_slots == 4
         # and Q_SEM is cleanly released when all complete.
@@ -553,6 +585,7 @@ class VideoCodecApiTest(unittest.TestCase):
                     cur_active[0] -= 1
 
         with patch.object(self.viewer, "preview_cores", return_value=3), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
              patch.object(self.viewer, "_hw_preview_slots", return_value=4), \
              patch.object(self.viewer, "_encode_preview_parts", side_effect=par_encode), \
              ThreadPoolExecutor(max_workers=4) as pool:
