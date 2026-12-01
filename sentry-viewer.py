@@ -39,12 +39,23 @@ import tempfile
 import sys
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+_TSF_IMPORT_DIR = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
+if _TSF_IMPORT_DIR and os.path.isdir(_TSF_IMPORT_DIR) and _TSF_IMPORT_DIR not in sys.path:
+    sys.path.append(_TSF_IMPORT_DIR)
 import storage_allocation
 import storage_resize
 import exfat_volume
 import image_media
-import vpu_codec
+try:
+    import vpu_codec
+except ModuleNotFoundError:
+    if "--ota-check" in sys.argv:
+        vpu_codec = None  # 允许旧版 OTA 先通过 --ota-check, 随后由配套同步/启动自愈补齐 vpu_codec.py
+    else:
+        raise
 
 # ---- 配置加载兜底 ----
 # OpenWrt procd 不会把 init.d 脚本里 export 的变量传给服务进程 (实测 /proc/PID/environ 为空),
@@ -500,6 +511,157 @@ OTA_SIDECAR_ALLOW_CREATE = frozenset((
     "exfat_volume.py", "image_media.py", "storage_resize.py", "vpu_codec.py", "vpu-load.sh",
     "prepare-card.py", "mu300-usb-boot.py", "tesla-usb-start.sh",
 ))
+# F50 硬件 VPU 运行时二进制清单: (仓库相对路径, 设备 TSF_DIR 下相对路径, 最小字节数, 是否可执行)
+# 仅在 F50 5.4.254 + Android chroot 平台上自动同步 (~660 KB 全部已裁剪调试符号), 非目标平台静默跳过。
+OTA_VPU_FILES = (
+    ("vpu-runtime/ko/sprd-ion.ko", "vpu/ko/sprd-ion.ko", 8000, False),
+    ("vpu-runtime/ko/sprd-vpu-pw-domain.ko", "vpu/ko/sprd-vpu-pw-domain.ko", 8000, False),
+    ("vpu-runtime/ko/vpu.ko", "vpu/ko/vpu.ko", 30000, False),
+    ("vpu-runtime/bin/vpu_h264_dec", "vpu/bin/vpu_h264_dec", 8000, True),
+    ("vpu-runtime/bin/vpu_h265_dec", "vpu/bin/vpu_h265_dec", 8000, True),
+    ("vpu-runtime/bin/vpu_h264_enc", "vpu/bin/vpu_h264_enc", 8000, True),
+    ("vpu-runtime/bin/vpu_h265_enc", "vpu/bin/vpu_h265_enc", 8000, True),
+    ("vpu-runtime/lib/libmemion.so", "vpu/lib/libmemion.so", 8000, False),
+    ("vpu-runtime/lib/libomx_avcdec_hw_sprd.so", "vpu/lib/libomx_avcdec_hw_sprd.so", 40000, False),
+    ("vpu-runtime/lib/libomx_avcenc_hw_sprd.so", "vpu/lib/libomx_avcenc_hw_sprd.so", 40000, False),
+    ("vpu-runtime/lib/libomx_hevcdec_hw_sprd.so", "vpu/lib/libomx_hevcdec_hw_sprd.so", 30000, False),
+    ("vpu-runtime/lib/libomx_hevcenc_hw_sprd.so", "vpu/lib/libomx_hevcenc_hw_sprd.so", 30000, False),
+)
+_OTA_VPU_SYNC_LOCK = threading.Lock()
+
+
+def _ota_vpu_platform_eligible(android_root=None):
+    """仅 F50 厂商 5.4.254 内核且具备 Android Bionic chroot 的设备需要同步 VPU 运行时二进制。"""
+    if os.environ.get("TSF_OTA_FORCE_VPU") == "1":
+        return True
+    if os.name != "posix" or vpu_codec is None:
+        return False
+    try:
+        kver = os.uname().release
+    except (AttributeError, OSError):
+        return False
+    if kver != vpu_codec.EXPECTED_KERNEL:
+        return False
+    aroot = android_root or vpu_codec.ANDROID_ROOT
+    return (
+        os.path.lexists(os.path.join(aroot, "system/bin/linker64"))
+        or os.path.isfile(os.path.join(aroot, "apex/com.android.runtime/bin/linker64"))
+    )
+
+
+def _ota_vpu_files_missing(tsf_dir=None):
+    d = tsf_dir or os.environ.get("TSF_DIR", "/opt/tesla-sentry")
+    if not os.path.isfile(os.path.join(d, "vpu-load.sh")):
+        return True
+    for _rel, dest_rel, minsz, _is_exec in OTA_VPU_FILES:
+        p = os.path.join(d, dest_rel)
+        try:
+            if os.path.getsize(p) < minsz:
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _ota_fetch_rel(rel, base, timeout, limit, validate):
+    """优先从指定镜像 base 拉取文件，失败或无镜像时自动多源竞速。"""
+    ts = int(time.time())
+    if base and base.startswith("http") and "api.github.com" not in base:
+        try:
+            data = _http_get("%s/%s?ts=%d" % (base.rstrip("/"), rel.lstrip("/"), ts),
+                             timeout=timeout, limit=limit)
+            if validate(data):
+                return data, base
+        except Exception:
+            pass
+    return _race_get("/%s?ts=%d" % (rel.lstrip("/"), ts), timeout=timeout, limit=limit, validate=validate)
+
+
+def _ota_sync_vpu_runtime(base=None, sync_loader=False, force_reload=False):
+    """同步 F50 硬件 VPU 编译产物 (vpu-runtime/{ko,bin,lib}) 并按需加载驱动与 chroot 运行库。
+
+    返回 (已更新相对路径列表, 失败数)。单文件失败不阻断主流程，内容一致跳过写入。
+    """
+    if not _ota_vpu_platform_eligible():
+        return [], 0
+    d = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
+    if not os.path.isdir(d):
+        return [], len(OTA_VPU_FILES)
+    if not _OTA_VPU_SYNC_LOCK.acquire(blocking=False):
+        return [], 0
+    updated, failed = [], 0
+    ko_updated = False
+    cur_base = base
+    try:
+        if sync_loader:
+            ld_dest = os.path.join(d, "vpu-load.sh")
+            if not os.path.isfile(ld_dest) or os.path.getsize(ld_dest) < 200:
+                try:
+                    data, cur_base = _ota_fetch_rel(
+                        "scripts/vpu-load.sh", cur_base, timeout=12, limit=256 << 10,
+                        validate=lambda b: len(b) >= 200 and b"#!/bin/sh" in b[:64],
+                    )
+                    tmp = ld_dest + ".ota-tmp"
+                    with open(tmp, "wb") as f:
+                        f.write(data)
+                    try:
+                        os.chmod(tmp, 0o755)
+                    except OSError:
+                        pass
+                    os.replace(tmp, ld_dest)
+                    updated.append("vpu-load.sh")
+                except Exception as ex:
+                    failed += 1
+                    print("ota vpu-load.sh skip: %s" % ex)
+
+        for rel, dest_rel, minsz, is_exec in OTA_VPU_FILES:
+            dest = os.path.join(d, dest_rel)
+            try:
+                data, cur_base = _ota_fetch_rel(
+                    rel, cur_base, timeout=20, limit=2 << 20,
+                    validate=lambda b, m=minsz: len(b) >= m and b[:4] == b"\x7fELF",
+                )
+                if os.path.isfile(dest):
+                    with open(dest, "rb") as f:
+                        if f.read() == data:
+                            continue
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                tmp = dest + ".ota-tmp"
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                try:
+                    os.chmod(tmp, 0o755 if is_exec else 0o644)
+                except OSError:
+                    pass
+                os.replace(tmp, dest)
+                updated.append(dest_rel)
+                if dest_rel == "vpu/ko/vpu.ko":
+                    ko_updated = True
+            except Exception as ex:
+                failed += 1
+                try:
+                    os.unlink(dest + ".ota-tmp")
+                except OSError:
+                    pass
+                print("ota vpu skip %s: %s" % (dest_rel, ex))
+
+        # 若 vpu.ko 已更新且当前空闲（rmmod 成功），顺手安全热重载；忙碌则留待重启自动生效
+        if ko_updated and os.name == "posix" and os.path.isfile("/proc/modules"):
+            try:
+                mods = open("/proc/modules", encoding="ascii", errors="ignore").read()
+                if any(line.startswith("vpu ") for line in mods.splitlines()):
+                    subprocess.run(["rmmod", "vpu"], capture_output=True, timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+        if vpu_codec is not None and (updated or force_reload or not vpu_codec.probe_vpu_status(auto_load=False)["hw_available"]):
+            try:
+                vpu_codec.ensure_vpu_ready(force=True)
+            except Exception as ex:
+                print("ota vpu ensure_vpu_ready skip: %s" % ex)
+    finally:
+        _OTA_VPU_SYNC_LOCK.release()
+    return updated, failed
 
 
 def _ota_sidecars(base):
@@ -539,6 +701,13 @@ def _ota_sidecars(base):
             except OSError:
                 pass
             print("ota sidecar skip %s: %s" % (name, ex))
+    # 同步 F50 硬件 VPU 运行时二进制产物 (vpu-runtime/{ko,bin,lib}) 并刷新 chroot 运行库
+    try:
+        vpu_upd, vpu_fail = _ota_sync_vpu_runtime(base=base, force_reload=("vpu-load.sh" in updated))
+        updated.extend(vpu_upd)
+        failed += vpu_fail
+    except Exception as ex:
+        print("ota vpu runtime sync error:", ex)
     # 在线同步脚本换了必须重启常驻进程, 否则跑的还是旧代码
     if any(n in updated for n in ("tesla-live-sync.py", "exfat_volume.py", "storage_allocation.py")):
         try:
@@ -615,8 +784,12 @@ def ota_apply():
                            capture_output=True, timeout=90)
         if r.returncode != 0:
             return False, "语法校验失败: " + r.stderr.decode("utf-8", "replace")[-160:]
+        chk_env = dict(os.environ)
+        here_dir = os.path.dirname(os.path.realpath(__file__))
+        prev_pp = chk_env.get("PYTHONPATH", "")
+        chk_env["PYTHONPATH"] = here_dir + (os.pathsep + prev_pp if prev_pp else "")
         r = subprocess.run([sys.executable or "python3", tmp, "--ota-check"],
-                           capture_output=True, timeout=90)
+                           capture_output=True, timeout=90, env=chk_env)
         if r.returncode != 0 or b"ok" not in (r.stdout or b"").lower():
             return False, "启动自检失败: " + (r.stderr or r.stdout).decode("utf-8", "replace")[-160:]
         os.remove(tmp)
@@ -651,9 +824,13 @@ def ota_apply():
         pass
     msg = "已升级到 %s, 服务正在重启…" % latest
     if upd:
-        msg += " 配套脚本已更新: " + ", ".join(upd)
+        vpu_n = sum(1 for x in upd if x.startswith("vpu/"))
+        shown = [x for x in upd if not x.startswith("vpu/")]
+        if vpu_n:
+            shown.append("vpu-runtime(%d项)" % vpu_n)
+        msg += " 配套组件已更新: " + ", ".join(shown)
     if skipped:
-        msg += " (%d 个脚本源不可用, 保持原文件)" % skipped
+        msg += " (%d 项源不可用, 保持原文件)" % skipped
     threading.Timer(1.2, _ota_restart).start()
     return True, msg
 
@@ -19326,7 +19503,10 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             force_load = q.get("load", ["0"])[0] == "1"
             if force_load:
-                vpu_codec.ensure_vpu_ready(force=True)
+                if _ota_vpu_platform_eligible() and _ota_vpu_files_missing():
+                    _ota_sync_vpu_runtime(base=None, sync_loader=True, force_reload=True)
+                else:
+                    vpu_codec.ensure_vpu_ready(force=True)
             self._json(video_codec_status(auto_load=not force_load))
         elif path == "/api/system/adb":
             self._json(usb_adb_status())
@@ -20403,6 +20583,17 @@ if __name__ == "__main__":
             print("startup self-heal skipped: usb lock held by another process")
     else:
         print("storage card not ready: running in internal-only standby mode")
+    def _vpu_boot_init():
+        try:
+            mode, _ = video_codec_prefs()
+            if mode != "hw" or not _ota_vpu_platform_eligible():
+                return
+            if not vpu_codec.ensure_vpu_ready(force=True) and _ota_vpu_files_missing():
+                _ota_sync_vpu_runtime(base=None, sync_loader=True, force_reload=True)
+        except Exception as ex:
+            print("vpu boot init skip:", ex)
+
+    threading.Thread(target=_vpu_boot_init, daemon=True).start()
     threading.Thread(target=disk_guard, daemon=True).start()
     threading.Thread(target=health_logger, daemon=True).start()
     threading.Thread(target=notify_loop, daemon=True).start()

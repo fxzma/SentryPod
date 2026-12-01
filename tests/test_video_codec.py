@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -397,6 +398,64 @@ class VideoCodecApiTest(unittest.TestCase):
         good_path.write_bytes(valid_fmp4)
         self.assertFalse(self.viewer._valid_preview_part(str(bad_path), "mp4"))
         self.assertTrue(self.viewer._valid_preview_part(str(good_path), "mp4"))
+
+    def test_ota_vpu_runtime_manifest_sync_idempotency_and_elf_validation(self):
+        # 1. OTA_VPU_FILES must cover every single compiled artifact under vpu-runtime/
+        vpu_dir = REPO / "vpu-runtime"
+        repo_rels = sorted(
+            "vpu-runtime/" + p.relative_to(vpu_dir).as_posix()
+            for p in vpu_dir.rglob("*") if p.is_file()
+        )
+        manifest_rels = sorted(entry[0] for entry in self.viewer.OTA_VPU_FILES)
+        self.assertEqual(manifest_rels, repo_rels)
+
+        # 2. Simulate full OTA VPU sync into a fresh TSF_DIR (reads real binaries from REPO)
+        tsf_dir = self.root / "tsf_ota"
+        tsf_dir.mkdir()
+        served = {}
+        for rel, _dest_rel, _minsz, _is_exec in self.viewer.OTA_VPU_FILES:
+            served[rel] = (REPO / rel).read_bytes()
+        served["scripts/vpu-load.sh"] = (REPO / "scripts" / "vpu-load.sh").read_bytes()
+
+        def fake_http_get(url, timeout=10, limit=8 << 20):
+            path = url.split("://", 1)[1].split("/", 1)[1].split("?", 1)[0]
+            if path in served:
+                return served[path]
+            raise OSError("404 " + path)
+
+        ready_calls = []
+        with patch.dict(os.environ, {"TSF_DIR": str(tsf_dir), "TSF_OTA_FORCE_VPU": "1"}), \
+             patch.object(self.viewer, "_http_get", side_effect=fake_http_get), \
+             patch.object(self.viewer.vpu_codec, "ensure_vpu_ready", side_effect=lambda force=False: ready_calls.append(force) or True), \
+             patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value={"hw_available": True}):
+            self.assertTrue(self.viewer._ota_vpu_files_missing(str(tsf_dir)))
+            upd1, fail1 = self.viewer._ota_sync_vpu_runtime(base="https://mirror.example", sync_loader=True)
+            self.assertEqual(fail1, 0)
+            self.assertEqual(len(upd1), 13)  # vpu-load.sh + 12 vpu-runtime artifacts
+            self.assertFalse(self.viewer._ota_vpu_files_missing(str(tsf_dir)))
+            self.assertEqual(ready_calls, [True])
+
+            # Second sync with identical bytes must be a zero-write no-op
+            upd2, fail2 = self.viewer._ota_sync_vpu_runtime(base="https://mirror.example", sync_loader=True)
+            self.assertEqual((upd2, fail2), ([], 0))
+
+            # Corrupt non-ELF payload for vpu.ko must be rejected without overwriting good file
+            orig_ko = (tsf_dir / "vpu" / "ko" / "vpu.ko").read_bytes()
+            served["vpu-runtime/ko/vpu.ko"] = b"not-an-elf-html-error-page" * 2000
+            with patch.object(self.viewer, "_race_get", side_effect=RuntimeError("no mirror")):
+                upd3, fail3 = self.viewer._ota_sync_vpu_runtime(base="https://mirror.example")
+            self.assertEqual(upd3, [])
+            self.assertEqual(fail3, 1)
+            self.assertEqual((tsf_dir / "vpu" / "ko" / "vpu.ko").read_bytes(), orig_ko)
+
+        # 3. --ota-check must succeed when sentry-viewer.py is executed from a temp path outside TSF_DIR
+        if os.name == "posix":
+            tmp_copy = self.root / "tsf-ota-new.py"
+            tmp_copy.write_bytes((REPO / "sentry-viewer.py").read_bytes())
+            env = dict(os.environ, TSF_DIR=str(REPO))
+            r = subprocess.run([sys.executable, str(tmp_copy), "--ota-check"], capture_output=True, timeout=30, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+            self.assertIn(b"ok ", r.stdout.lower())
 
 
 if __name__ == "__main__":
