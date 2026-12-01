@@ -391,8 +391,31 @@ def _parse_fps(val):
         return 0.0
 
 
-def probe_video_stream(inp, ffprobe_bin="/usr/bin/ffprobe"):
-    """Probe (codec, width, height, fps) for a local file, subfile protocol, or HTTP stream with LRU caching."""
+def probe_mp4_stream_fast(fp, open_media_fn=None):
+    """Fast (~0.2ms) pure-Python MP4 moov video stream probe reusing _KF_CACHE, avoiding external ffprobe."""
+    if fp is None:
+        return None
+    if open_media_fn is None and (not isinstance(fp, str) or not os.path.isfile(fp)):
+        return None
+    timing = _get_mp4_timing(fp, open_media_fn=open_media_fn)
+    if not timing:
+        return None
+    codec = timing.get("codec") or ""
+    w = int(timing.get("width") or 0)
+    h = int(timing.get("height") or 0)
+    fps = float(timing.get("fps") or 0.0)
+    if codec not in ("h264", "hevc") or w < 128 or h < 96:
+        return None
+    if fps < 1.0 or fps > 120.0:
+        fps = 36.0
+    return {"codec": codec, "width": w, "height": h, "fps": fps}
+
+
+def probe_video_stream(inp, ffprobe_bin="/usr/bin/ffprobe", fp=None, open_media_fn=None):
+    """Probe (codec, width, height, fps) using fast pure-Python MP4 moov parsing with ffprobe fallback."""
+    fast = probe_mp4_stream_fast(fp if fp is not None else inp, open_media_fn=open_media_fn)
+    if fast is not None:
+        return fast
     if not inp or not ffprobe_bin or not os.path.isfile(ffprobe_bin):
         return None
     s_inp = str(inp)
@@ -521,8 +544,20 @@ def _read_mp4_timing(fp, open_media_fn=None):
         stsd = find1(b"stsd", stbl[0], stbl[1])
         if not stsd:
             continue
-        if moov.find(b"avcC", stsd[0], stsd[1]) < 0 and moov.find(b"hvcC", stsd[0], stsd[1]) < 0:
+        has_avcc = moov.find(b"avcC", stsd[0], stsd[1]) >= 0
+        has_hvcc = moov.find(b"hvcC", stsd[0], stsd[1]) >= 0
+        if not has_avcc and not has_hvcc:
             continue
+        vid_codec = "hevc" if has_hvcc else "h264"
+        vid_w = 0
+        vid_h = 0
+        if stsd[0] + 44 <= stsd[1]:
+            entry_fmt = moov[stsd[0] + 12 : stsd[0] + 16]
+            if entry_fmt in (b"hvc1", b"hev1"):
+                vid_codec = "hevc"
+            elif entry_fmt in (b"avc1", b"avc3"):
+                vid_codec = "h264"
+            vid_w, vid_h = struct.unpack_from(">HH", moov, stsd[0] + 40)
         mdhd = find1(b"mdhd", mdia[0], mdia[1])
         stts = find1(b"stts", stbl[0], stbl[1])
         stss = find1(b"stss", stbl[0], stbl[1])
@@ -553,9 +588,15 @@ def _read_mp4_timing(fp, open_media_fn=None):
         if not starts:
             return None
         total_dur = tick * inv_ts
+        avg_fps = (len(starts) / total_dur) if total_dur > 0.05 else 36.0
+        if avg_fps < 1.0 or avg_fps > 120.0:
+            avg_fps = 36.0
         if not stss:
             kfs = [(i, t) for i, t in enumerate(starts)]
-            return {"kfs": kfs, "starts": starts, "duration": total_dur}
+            return {
+                "kfs": kfs, "starts": starts, "duration": total_dur,
+                "codec": vid_codec, "width": vid_w, "height": vid_h, "fps": avg_fps,
+            }
         ss_cnt = struct.unpack_from(">I", moov, stss[0] + 4)[0]
         kfs = []
         off = stss[0] + 8
@@ -569,7 +610,10 @@ def _read_mp4_timing(fp, open_media_fn=None):
         if not kfs:
             return None
         kfs.sort(key=lambda item: item[1])
-        return {"kfs": kfs, "starts": starts, "duration": total_dur}
+        return {
+            "kfs": kfs, "starts": starts, "duration": total_dur,
+            "codec": vid_codec, "width": vid_w, "height": vid_h, "fps": avg_fps,
+        }
     return None
 
 
@@ -1028,7 +1072,7 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
 
     if m == "hw":
         pr = probe if probe is not None else probe_vpu_status(auto_load=True)
-        si = src_info if src_info is not None else probe_video_stream(inp, ffprobe_bin)
+        si = src_info if src_info is not None else probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
         win = plan_hw_window(
             fp, start_sec, length, fallback_fps=(si["fps"] if si else 36.0), open_media_fn=open_media_fn
         ) if (pr["hw_available"] and _can_hw_decode_stream(si)) else None
@@ -1174,7 +1218,7 @@ def build_push_video_cmd(fp, inp, tmp_out, ss, dur, target_w, target_h, kbps, as
     ow, oh = int(target_w), int(target_h)
     if m == "hw":
         pr = probe if probe is not None else probe_vpu_status(auto_load=True)
-        si = probe_video_stream(inp, ffprobe_bin)
+        si = probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
         kf_info = find_keyframe_before(fp, ss, open_media_fn=open_media_fn) if (pr["hw_available"] and _can_hw_decode_stream(si)) else None
         if pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(ow, oh) and (kf_info is not None or ss <= 0.005):
             if kf_info is not None:
@@ -1250,7 +1294,7 @@ def build_export_single_hw_cmd(fp, inp, out_path, ss, seg_dur, ow, oh, fps, ass_
     pr = probe if probe is not None else probe_vpu_status(auto_load=True)
     if not pr["hw_available"] or not _can_hw_encode_size(ow, oh):
         return None
-    si = probe_video_stream(inp, ffprobe_bin)
+    si = probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
     if not _can_hw_decode_stream(si):
         return None
     ss = max(0.0, float(ss or 0.0))

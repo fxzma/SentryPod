@@ -107,6 +107,18 @@
   - **单路播放（`前视`，360P，HW H.265）**：未缓存跳转（`at=15`）、段内跳转（`-19s`，`0` 新请求）与跨分钟自动续播均顺滑无缝、**0 黑屏闪烁**、**0 重缓**；
   - **软解模式（FFmpeg SW，360P，4 路）**：非零跳转（`at=21`）揭幕 `4.7s`、**0 重缓**、**0 暂停**、**1 ms 四路最大偏差**，完整兼容原有软解逻辑；
   - **设置页稳定性**：切换硬解/软解及 H.265/H.264 实测 45 个可见元素 **`CLS = 0`（`0.00 px` 偏移）**。
+
+### 1.9 四路冷跳转提速：全局共享强缓存 `init.mp4` + 纯 Python `moov` 极速流探测（保留 2 秒分片）
+- **根因定位（F50 毫秒级基准实测）**：
+  1. 实测 F50 缓存中全部 111 个 `sentry-5-*-init.mp4` 按 `(mode, codec, quality)` 维度 **100% 字节完全一致**（65 个 `360p` H.265 同哈希 `853 B`、34 个 `480p` H.265 同哈希 `853 B`、12 个 `360p` H.264 同哈希 `781 B`）；原先每段独立下发 `init.mp4?file=...&at=...` 导致四路同时发出 8 个请求，在 Chrome 同域 6 连接上限（SSE 占 1 条剩 5 条）下将第 3/4 路阻塞在浏览器队列约 `~0.7–1.0 s`；
+  2. 新片段首次硬转需拉起外部 `ffprobe` 进程探测宽高/编码/帧率，冷耗时 `138–176 ms`，而 [vpu_codec.py](../../vpu_codec.py) 自身已纯 Python 解析 MP4 `moov`（仅 `0.2 ms`）。
+- **改动清单**：
+  - [sentry-viewer.py](../../sentry-viewer.py)：新增 `_SHARED_INIT_MEM` + `_get_shared_init()` / `_save_shared_init()` 磁盘与内存双层共享头缓存（`res_cleanup()` 自动豁免 `sentry-5-init-*` 淘汰）；`/api/playback-preview/init.mp4` 命中共享头时无需 `file=` 校验即以 `Cache-Control: public, max-age=31536000, immutable` + `X-TSF-Init: shared` 在 `<1 ms` 响应；`/index.m3u8` 在共享头就绪后统一输出固定 URL `init.mp4?q=...&codec=...&m=...&v=5-...`；前端 `xhrSetup` 不改写共享 `init.mp4` URL，保证 Chrome 100% 命中本地缓存、0 连接占用；
+  - [vpu_codec.py](../../vpu_codec.py)：`_read_mp4_timing()` 顺带从 `stsd` VisualSampleEntry 解析 `codec` / `width` / `height` / `fps`，新增 `probe_mp4_stream_fast()` 并在 `probe_video_stream()` 中优先复用 `_KF_CACHE`（`0.2 ms` vs 冷 `ffprobe` `176 ms`，失败时无损回退 `ffprobe`）；
+  - [tests/test_video_codec.py](../../tests/test_video_codec.py)、[tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs)：补充共享不可变 `init.mp4` 接口/清单校验、纯 Python `moov` 探测零 `ffprobe` 断言及前端 `xhrSetup` 不破坏共享 `init.mp4` 缓存的回归用例（32/32 Python + 13/13 Node 全部通过）。
+- **F50 真机 360P 复测实测**：
+  - 预热首段后，连续 6 次未缓存四路跳转及全部跨分钟自动续播的 `init.mp4` **100% 命中浏览器本地缓存**（`X-TSF-Init: shared`、`immutable`、固定 `Date`、0 连接阻塞）；
+  - 跨分钟自动续播四路 `part=0` 同步返回耗时降至 **`+0s / +1s / +1s / +1s`**，段尾未缓存跳转 **`+1s / +1s / +1s / +1s`**，中段未缓存四路跳转同步收敛至 **`+1s..+2s`**（四路单波齐出，消除原第 3/4 路滞后 +1s 现象），全程 `0` 中止、`0` 重缓、`0` 暂停、`0` 控制台报错。
 - **F50 真机部署与接口/浏览器验收（`10.10.1.240`）**：
   - **方案 A+B+C（35 秒）四路消闪、EDF 均衡爬坡与 35 秒预缓冲实测（严格锁定 `360p`，`BAD_QUALITY_REQUESTS=[]`）**：
     - 三组冷小数秒跳转（行车记录 `08:00:00–08:23:46` 四路全览 `clip7 +13.85s`、`clip14 +11.80s`、同段冷跳 `clip14 +36.80s`，每组揭幕后以 `25ms` 周期持续监测 6 秒）：揭幕耗时 **`2065–2605 ms`**，`CURTAIN=True`、`MAX_HOLDS=4`、`PARTIAL_LEAK=False`，**全部 `postRevealFlashCount=0`（0 次闪缓冲）、`postRevealMinReady=4`**，6 秒后四路均稳步爬升至 `3.12–4.17s` 领先；

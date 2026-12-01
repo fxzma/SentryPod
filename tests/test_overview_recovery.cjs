@@ -609,6 +609,13 @@ function makeVideoStub(cam, opts = {}) {
   assert.ok(opened[0][1].includes('g=9') && opened[0][1].includes('pri=0'), 'target segment gets live g and pri=0');
   created[0].cfg.xhrSetup(fakeXhr, 'http://10.10.1.240:8080/api/playback-preview/part.m4s?file=x&part=20&g=5');
   assert.ok(opened[1][1].includes('g=9') && opened[1][1].includes('pri=2'), 'far-ahead segment gets live g and pri=2');
+  // Shared immutable init.mp4 (no file= param) MUST NOT be rewritten so Chrome HTTP cache hits at 0ms.
+  created[0].cfg.xhrSetup(fakeXhr, 'http://10.10.1.240:8080/api/playback-preview/init.mp4?q=360p&codec=h265&m=hw&v=5-2');
+  assert.equal(opened.length, 2, 'shared immutable init.mp4 URL must stay untouched for browser cache hit');
+  // Cold per-file init.mp4 (with file= param) gets live seekGen.
+  created[0].cfg.xhrSetup(fakeXhr, 'http://10.10.1.240:8080/api/playback-preview/init.mp4?file=x&q=360p&at=10&g=5');
+  assert.equal(opened.length, 3);
+  assert.ok(opened[2][1].includes('g=9'), 'cold per-file init.mp4 gets live g');
   created[0].handlers.hlsFragBuffered();
   assert.equal(timelineUpdates, 1);
   ac.abort();

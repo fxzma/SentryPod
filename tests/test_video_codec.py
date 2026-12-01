@@ -703,11 +703,55 @@ class VideoCodecApiTest(unittest.TestCase):
                 self.assertIn("part.m4s?", m3u8)
                 self.assertIn("&part=10&ahead=0", m3u8)
                 self.assertIn("&g=7", m3u8)
+
+                # Once shared init.mp4 is cached, index.m3u8 switches to global immutable init URL
+                # (no file=/at=/g=) and /init.mp4 serves it in <1ms without requiring file=.
+                self.assertTrue(self.viewer._save_shared_init("360p", "h265", "sw", init_seg))
+                conn.request("GET", "/api/playback-preview/index.m3u8?" + urllib.parse.urlencode({
+                    "file": url, "q": "360p", "codec": "h265", "at": "20.5", "watch": "w1", "g": "8"
+                }))
+                r = conn.getresponse()
+                m3u8_shared = r.read().decode("utf-8")
+                self.assertEqual(r.status, 200)
+                self.assertIn('#EXT-X-MAP:URI="init.mp4?q=360p&codec=h265&m=sw&v=5-', m3u8_shared)
+                self.assertNotIn("&at=10\"", m3u8_shared)
+                conn.request("GET", "/api/playback-preview/init.mp4?q=360p&codec=h265&m=sw&v=5-2")
+                r = conn.getresponse()
+                got_init = r.read()
+                self.assertEqual(r.status, 200)
+                self.assertEqual(got_init, init_seg)
+                self.assertEqual(r.getheader("X-TSF-Init"), "shared")
+                self.assertIn("immutable", r.getheader("Cache-Control") or "")
         finally:
             conn.close()
 
+        # 4b. Pure-Python MP4 moov stream probe skips external ffprobe subprocess completely.
+        for fmt, cfg_box, want_codec, want_w, want_h in (
+            (b"avc1", _box(b"avcC", b"\x01\x4d\x40\x29\xff"), "h264", 1280, 960),
+            (b"hvc1", _box(b"hvcC", b"\x01\x01\x60\x00\x00"), "hevc", 1448, 938),
+        ):
+            vse = b"\x00" * 24 + struct.pack(">HH", want_w, want_h) + b"\x00" * 50 + cfg_box
+            mdhd = _box(b"mdhd", struct.pack(">4sIIIIHH", b"\x00\x00\x00\x00", 0, 0, 36000, 180000, 0, 0))
+            stsd = _box(b"stsd", b"\x00\x00\x00\x00\x00\x00\x00\x01" + _box(fmt, vse))
+            stts = _box(b"stts", struct.pack(">4sIII", b"\x00\x00\x00\x00", 1, 180, 1000))
+            stss = _box(b"stss", struct.pack(">4sII", b"\x00\x00\x00\x00", 1, 1))
+            mp4_p = self.root / f"fast_probe_{want_codec}.mp4"
+            mp4_p.write_bytes(
+                _box(b"ftyp", b"isom\x00\x00\x02\x00isom")
+                + _box(b"moov", _box(b"trak", _box(b"mdia", mdhd + _box(b"minf", _box(b"stbl", stsd + stts + stss)))))
+            )
+            with patch.object(vpu_codec.subprocess, "run", side_effect=AssertionError("ffprobe must not run")):
+                si = vpu_codec.probe_video_stream(str(mp4_p), "/nonexistent/ffprobe", fp=str(mp4_p))
+            self.assertEqual(si["codec"], want_codec)
+            self.assertEqual((si["width"], si["height"]), (want_w, want_h))
+            self.assertAlmostEqual(si["fps"], 36.0, places=2)
+
         # 5. Concurrent 4-camera (init.mp4 + part.m4s = 8 simultaneous requests) slot coalescing:
         #    MUST launch exactly 4 streams (1 per camera, never 2 for one camera) so camera #4 never starves!
+        self.viewer._SHARED_INIT_MEM.clear()
+        sh_p = self.viewer._shared_init_path("360p", "h265", "sw")
+        if sh_p and os.path.isfile(sh_p):
+            os.unlink(sh_p)
         from concurrent.futures import ThreadPoolExecutor
         ev4 = self.root / "coalesce4"
         ev4.mkdir()

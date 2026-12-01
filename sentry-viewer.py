@@ -6039,7 +6039,7 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
         try {
           const baseOrigin = (typeof location !== 'undefined' && location.origin) || 'http://127.0.0.1';
           const u = new URL(reqUrl, baseOrigin);
-          if (u.pathname.endsWith('/part.m4s') || u.pathname.endsWith('/init.mp4')) {
+          if (u.pathname.endsWith('/part.m4s') || (u.pathname.endsWith('/init.mp4') && u.searchParams.has('file'))) {
             if (typeof seekGen === 'number' && seekGen > 0) u.searchParams.set('g', String(seekGen));
             if (u.pathname.endsWith('/part.m4s')) {
               const pIdx = Number(u.searchParams.get('part'));
@@ -14448,6 +14448,8 @@ def res_cleanup():
                         except OSError:
                             pass
                     continue
+                if name.startswith("sentry-5-init-"):
+                    continue
                 if name.endswith(".mp4") or (name.startswith("sentry-") and name.endswith((".ts", ".m4s"))):
                     files.append((st.st_mtime, st.st_size, entry.path))
                     total += st.st_size
@@ -17878,6 +17880,82 @@ def _preview_batch_size(quality, ahead, warm, startup_boost, cache_only=False, h
     return min(12, max(1, int(remaining))) if remaining is not None else 12
 
 
+_SHARED_INIT_LOCK = threading.Lock()
+_SHARED_INIT_MEM = {}
+
+
+def _shared_init_key(quality, codec, eff_mode):
+    if quality not in RES_SCALE:
+        return None
+    w, h, kbps = RES_SCALE[quality]
+    c = vpu_codec.normalize_video_codec(codec)
+    m = "hw" if eff_mode == "hw" else "sw"
+    return (m, c, quality, w, h, kbps, RES_ENC_VER)
+
+
+def _shared_init_path(quality, codec, eff_mode):
+    k = _shared_init_key(quality, codec, eff_mode)
+    if not k:
+        return ""
+    return os.path.join(RES_DIR, "sentry-5-init-%s-%s-%s-%dx%d-%dk-v%s.mp4" % k)
+
+
+def _get_shared_init(quality, codec, eff_mode):
+    """Return cached global fMP4 init.mp4 bytes for (mode, codec, quality) in <0.1ms if available."""
+    k = _shared_init_key(quality, codec, eff_mode)
+    if not k:
+        return None
+    with _SHARED_INIT_LOCK:
+        hit = _SHARED_INIT_MEM.get(k)
+        if hit is not None:
+            return hit
+    path = _shared_init_path(quality, codec, eff_mode)
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    if not vpu_codec.is_valid_fmp4_init(raw):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return None
+    with _SHARED_INIT_LOCK:
+        _SHARED_INIT_MEM[k] = raw
+    return raw
+
+
+def _save_shared_init(quality, codec, eff_mode, data):
+    """Persist and cache a validated global fMP4 init.mp4 so subsequent clips hit browser/RAM cache in 0ms."""
+    k = _shared_init_key(quality, codec, eff_mode)
+    if not k or not vpu_codec.is_valid_fmp4_init(data):
+        return False
+    with _SHARED_INIT_LOCK:
+        if _SHARED_INIT_MEM.get(k) == data:
+            return True
+    path = _shared_init_path(quality, codec, eff_mode)
+    if not path:
+        return False
+    pub_tmp = "%s.pub-%d-%d" % (path, os.getpid(), threading.get_ident())
+    try:
+        os.makedirs(RES_DIR, exist_ok=True)
+        with open(pub_tmp, "wb") as wf:
+            wf.write(data)
+        os.replace(pub_tmp, path)
+    except OSError:
+        try:
+            os.unlink(pub_tmp)
+        except OSError:
+            pass
+        return False
+    with _SHARED_INIT_LOCK:
+        _SHARED_INIT_MEM[k] = data
+    return True
+
+
 def _min_m4s_frames(part, total_parts, duration, seconds=PREVIEW_PART_SECONDS):
     """Minimum expected frame count for an fMP4 HLS segment so SIGTERM-flushed partial segments are never cached."""
     if part < total_parts - 1:
@@ -17963,7 +18041,7 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
         init_path=init_tmp, playlist_path=playlist_tmp,
     )
     published = set()
-    init_state = {"timescale": 0, "published": False}
+    init_state = {"timescale": 0, "published": False, "used_hw": used_hw}
 
     def cleanup_temps():
         extra = [init_tmp, playlist_tmp] if transport == "m4s" else []
@@ -17995,6 +18073,7 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
                 if vpu_codec.is_valid_fmp4_init(ib):
                     init_state["timescale"] = vpu_codec.parse_fmp4_init_timescale(ib)
                     if not init_state["published"]:
+                        _save_shared_init(quality, out_codec, ("hw" if init_state["used_hw"] else "sw"), ib)
                         need_write = not _valid_preview_part(init_final, "init")
                         if need_write:
                             pub_tmp = "%s.pub-%s" % (init_final, run_tag)
@@ -18089,6 +18168,8 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
         if used_hw and not complete and not published and connected():
             cleanup_temps()
             init_state["timescale"] = 0
+            init_state["published"] = False
+            init_state["used_hw"] = False
             sw_cmd, _ = vpu_codec.build_preview_parts_cmd(
                 fp, inp, tmp, index, count, length, seconds, width, height, bitrate, transport,
                 "sw", out_codec, FFMPEG_BIN, FFPROBE_BIN, threads=threads, use_ultrafast=use_ultrafast,
@@ -18154,6 +18235,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
     _record_watch_gen(watch, gen)
     mode, pref_codec = video_codec_prefs()
     out_codec = vpu_codec.normalize_video_codec(codec if codec is not None else pref_codec)
+    eff_mode_now = "hw" if (mode == "hw" and vpu_codec.probe_vpu_status(auto_load=False)["hw_available"]) else "sw"
     key = os.path.basename(_variant_path(fp, quality, codec=out_codec, mode=mode))
     if not key:
         return None
@@ -18165,6 +18247,10 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
     min_frames = _min_m4s_frames(index, total_parts_all, duration, PREVIEW_PART_SECONDS) if check_transport == "m4s" else 1
 
     def cached():
+        if want_init:
+            shared = _get_shared_init(quality, out_codec, eff_mode_now)
+            if shared:
+                return shared
         if cache_only and not want_init:
             total = total_parts_all
             missing = index
@@ -20197,10 +20283,38 @@ class Handler(BaseHTTPRequestHandler):
 
     def _playback_preview(self, path):
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        quality = query.get("q", [""])[0]
+        if quality not in RES_SCALE:
+            return self._send(400, b"invalid preview", "text/plain")
+        req_codec = query.get("codec", [""])[0].strip().lower()
+        part_codec = req_codec if req_codec in vpu_codec.VIDEO_CODECS else None
+        req_mode = query.get("m", [""])[0].strip().lower()
+        mode, pref_codec = video_codec_prefs()
+        eff_hw = (mode == "hw" and vpu_codec.probe_vpu_status(auto_load=False)["hw_available"])
+        eff_mode = req_mode if req_mode in ("hw", "sw") else ("hw" if eff_hw else "sw")
+        eff_codec = part_codec or pref_codec
+        watch = playback_watch(query)
+        try:
+            gen = int(query.get("g", ["0"])[0] or 0)
+        except ValueError:
+            gen = 0
+
+        # Fast path for global shared fMP4 init.mp4 (0ms RAM hit + browser immutable cache;
+        # eliminates 4 extra HTTP requests contending on Chrome's 5 remaining HTTP/1.1 slots).
+        if path.endswith("/init.mp4"):
+            shared = _get_shared_init(quality, eff_codec, eff_mode)
+            if shared:
+                return self._send(
+                    200, shared, "video/mp4", watch=watch,
+                    cache="public, max-age=31536000, immutable",
+                    extra_headers={"X-TSF-Init": "shared"},
+                )
+
         url = query.get("file", [""])[0]
         name = playback_archive_name(url)
-        quality = query.get("q", [""])[0]
-        if not name or quality not in RES_SCALE:
+        if not name:
+            if path.endswith("/init.mp4"):
+                return self._send(503, b"init warming", "text/plain")
             return self._send(400, b"invalid preview", "text/plain")
         fp = resolve_media_url(url)
         if not fp:
@@ -20214,13 +20328,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(422, b"invalid duration", "text/plain")
         seconds = PREVIEW_PART_SECONDS
         total = max(1, math.ceil((duration - .08) / seconds))
-        req_codec = query.get("codec", [""])[0].strip().lower()
-        part_codec = req_codec if req_codec in vpu_codec.VIDEO_CODECS else None
-        watch = playback_watch(query)
-        try:
-            gen = int(query.get("g", ["0"])[0] or 0)
-        except ValueError:
-            gen = 0
         if path.endswith("/index.m3u8"):
             try:
                 at = max(0.0, min(float(query.get("at", [0])[0]), duration))
@@ -20235,6 +20342,12 @@ class Handler(BaseHTTPRequestHandler):
             if gen > 0:
                 fields["g"] = str(gen)
             params = urllib.parse.urlencode(fields)
+            if _get_shared_init(quality, eff_codec, eff_mode):
+                init_uri = "init.mp4?" + urllib.parse.urlencode({
+                    "q": quality, "codec": eff_codec, "m": eff_mode, "v": "5-" + RES_ENC_VER,
+                })
+            else:
+                init_uri = "init.mp4?%s&m=%s&at=%d" % (params, eff_mode, at_part)
             playlist = [
                 "#EXTM3U",
                 "#EXT-X-VERSION:7",
@@ -20243,7 +20356,7 @@ class Handler(BaseHTTPRequestHandler):
                 "#EXT-X-MEDIA-SEQUENCE:0",
                 "#EXT-X-INDEPENDENT-SEGMENTS",
                 "#EXT-X-START:TIME-OFFSET=%.4f,PRECISE=YES" % at,
-                '#EXT-X-MAP:URI="init.mp4?%s&at=%d"' % (params, at_part),
+                '#EXT-X-MAP:URI="%s"' % init_uri,
             ]
             for index in range(total):
                 length = duration - index * seconds if index + 1 == total else seconds
