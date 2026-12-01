@@ -6199,8 +6199,8 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
           fill();
         }, {signal});
       }
-      timer = setInterval(fill, 120);
-      fill();
+      timer = setInterval(() => { fill().catch(() => {}); }, 120);
+      fill().catch(() => {});
     } catch (e) { stop(); failed(); }
   }, {once:true});
   return url;
@@ -6374,6 +6374,53 @@ async function cachePreviewFiles(files, slot, offset, nextClip) {
   }
 }
 
+function nativeBufferedLead(v, at = v ? v.currentTime : 0) {
+  if (!v || !v.buffered || !v.buffered.length) return 0;
+  for (let i = 0; i < v.buffered.length; i++) {
+    const s = v.buffered.start(i), e = v.buffered.end(i);
+    if (s <= at + 0.15 && e >= at - 0.05) return Math.max(0, e - at);
+  }
+  return 0;
+}
+
+function nativeBufferedToEnd(v, at = v ? v.currentTime : 0) {
+  const dur = typeof videoDuration === 'function' ? videoDuration(v) : (Number.isFinite(v?.duration) ? v.duration : 0);
+  if (!dur || !v || !v.buffered || !v.buffered.length) return false;
+  for (let i = 0; i < v.buffered.length; i++) {
+    if (v.buffered.start(i) <= at + 0.15 && v.buffered.end(i) >= dur - 0.25) return true;
+  }
+  return false;
+}
+
+function recoverNativeStall(v, now = (typeof performance !== 'undefined' ? performance.now() : Date.now()), allowPaused = false) {
+  if (!v || v.dataset.mse || !wantedPlay || v.ended || v.error || v.dataset.loadFailed ||
+      v.seeking || v.dataset.positioning || (!allowPaused && v.paused)) {
+    if (v) v._nativeStallAt = 0;
+    return false;
+  }
+  const lead = nativeBufferedLead(v);
+  const atEndBuf = nativeBufferedToEnd(v);
+  // Chromium progressive MP4 DEMUXER_UNDERFLOW deadlock: after a brief underrun on a high-bitrate
+  // orig MP4, readyState can stay stuck at 2 (HAVE_CURRENT_DATA) forever even with 3-14+ MB buffered
+  // ahead. A 5ms currentTime nudge cleanly resets the demuxer/renderer buffering state.
+  if (v.readyState === 2 && (lead >= 2.2 || atEndBuf)) {
+    if (!v._nativeStallAt) v._nativeStallAt = now;
+    if (now - v._nativeStallAt >= 700 && (!v._nativeNudgeAt || now - v._nativeNudgeAt >= 2200)) {
+      v._nativeStallAt = 0;
+      v._nativeNudgeAt = now;
+      const dur = typeof videoDuration === 'function' ? videoDuration(v) : (Number.isFinite(v.duration) ? v.duration : 0);
+      const nudge = dur ? Math.min(Math.max(0, dur - 0.02), v.currentTime + 0.005) : v.currentTime + 0.005;
+      if (typeof setVideoTime === 'function') setVideoTime(v, nudge);
+      else v.currentTime = nudge;
+      if (!allowPaused && camSel !== 'all') tryPlay(v);
+      return true;
+    }
+  } else {
+    v._nativeStallAt = 0;
+  }
+  return false;
+}
+
 function holdOverview() {
   if (camSel !== 'all' || !wantedPlay) return;
   const videos = activeVideos();
@@ -6383,7 +6430,10 @@ function holdOverview() {
     clipOffset = overviewPosition;
     resetPlaybackClock();
   }
-  videos.forEach(v => v.pause());
+  videos.forEach(v => {
+    if (typeof clearPlayWatch === 'function') clearPlayWatch(v, true);
+    v.pause();
+  });
 }
 
 function syncOverview(videos) {
@@ -6396,9 +6446,20 @@ function syncOverview(videos) {
   // running cleanly; visibilitychange will re-sync immediately on return to foreground.
   if (typeof document !== 'undefined' && document.hidden) return overviewPosition === null;
   const times = playing.map(v => v.currentTime);
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const nativeReady = v => {
+    if (v.readyState >= 3) return true;
+    if (v.readyState < 2) return false;
+    if (Number.isFinite(v.duration) && v.duration - v.currentTime <= .08) return true;
+    // Let recoverNativeStall() nudge a stuck Chrome rs=2 video into rs>=3 while paused first;
+    // if a browser (e.g. iOS Safari) keeps paused <video> at rs=2 even after nudging with ample buffer, allow resume.
+    const nudged = !!(v._nativeNudgeAt && now - v._nativeNudgeAt >= 800);
+    if (nudged && typeof nativeBufferedToEnd === 'function' && nativeBufferedToEnd(v)) return true;
+    return nudged && typeof nativeBufferedLead === 'function' && nativeBufferedLead(v) >= 2.5;
+  };
   const needsHold = v => v.paused || v.seeking || v.dataset.positioning || v.dataset.startBuffer ||
     (v.dataset.mse ? (v.readyState < 2 || (v.readyState < 3 && !hasPreviewLead(v)))
-      : (v.readyState < 3 && v.duration - v.currentTime > .08));
+      : !nativeReady(v));
   if (playing.some(needsHold) || Math.max(...times) - Math.min(...times) > .15) holdOverview();
   if (overviewPosition === null) return true;
   for (const v of playing) {
@@ -6408,14 +6469,24 @@ function syncOverview(videos) {
       v.dataset.seekTarget = String(target);
       v.dataset.appSeek = String(target);
       v.currentTime = target;
+    } else if (!v.dataset.mse && typeof recoverNativeStall === 'function') {
+      recoverNativeStall(v, now, true);
     }
   }
   if (playing.some(v => v.seeking || v.dataset.positioning ||
-      v.readyState < 2 || (v.dataset.mse ? !hasPreviewLead(v) :
-        v.readyState < 3 && v.duration - v.currentTime > .08))) return false;
+      v.readyState < 2 || (v.dataset.mse ? !hasPreviewLead(v) : !nativeReady(v)))) return false;
   overviewPosition = null;
   resetPlaybackClock();
-  playing.forEach(v => tryPlay(v, true));
+  playing.forEach(v => {
+    if (!v.dataset.mse && v.readyState === 2 && (!v._nativeNudgeAt || now - v._nativeNudgeAt >= 1500)) {
+      v._nativeNudgeAt = now;
+      const dur = Number.isFinite(v.duration) ? v.duration : 0;
+      const nudge = dur ? Math.min(Math.max(0, dur - 0.02), v.currentTime + 0.005) : v.currentTime + 0.005;
+      if (typeof setVideoTime === 'function') setVideoTime(v, nudge);
+      else v.currentTime = nudge;
+    }
+    tryPlay(v, true);
+  });
   return true;
 }
 
@@ -6450,8 +6521,9 @@ function wechatKickPlay(cb) {
   }
 }
 
-function clearPlayWatch(v) {
+function clearPlayWatch(v, invalidate = false) {
   if (!v) return;
+  if (invalidate) v._playGen = (v._playGen || 0) + 1;
   if (v._playWatch) { clearTimeout(v._playWatch); v._playWatch = null; }
   if (v._loadWatch) { clearTimeout(v._loadWatch); v._loadWatch = null; }
   v._decodeWaitSince = 0;
@@ -6510,7 +6582,8 @@ function tryPlay(v, synchronized = false) {
     }
   };
   const handleBlocked = (fromReject = false) => {
-    if (v._playGen !== playGen || !v.isConnected || !wantedPlay || (!fromReject && !v.paused)) return;
+    if (v._playGen !== playGen || !v.isConnected || !wantedPlay ||
+        (!fromReject && (!v.paused || (camSel === 'all' && overviewPosition !== null)))) return;
     clearPlayWatch(v);
     if (typeof isWeChatBrowser === 'function' && isWeChatBrowser() && !v.dataset.wxRetried) {
       v.dataset.wxRetried = '1';
@@ -6737,6 +6810,10 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     if (generation !== renderId) return;
     if (v._loadWatch) { clearTimeout(v._loadWatch); v._loadWatch = null; }
     if (!v.dataset.outside && (!v.dataset.startBuffer || !wantedPlay)) status.hidden = true;
+    if (!v.dataset.mse && wantedPlay && camSel !== 'all' && v.paused && !v.ended &&
+        !v.dataset.positioning && !v.dataset.playPending) {
+      tryPlay(v);
+    }
   };
   v.onplaying = () => {
     if (generation !== renderId) return;
@@ -8862,6 +8939,7 @@ function tick() {
   const advancing = [];
   for (const v of videos) {
     if (v.dataset.startBuffer) tryPlay(v);
+    if (!v.dataset.mse && typeof recoverNativeStall === 'function') recoverNativeStall(v, now, false);
     const previous = videoTimes.get(v), time = v.currentTime;
     videoTimes.set(v, time);
     if (wantedPlay && !v.paused && !v.ended && !v.error && !v.seeking && !v.dataset.positioning &&
@@ -8940,6 +9018,11 @@ function playAll() {
     delete v.dataset.wxRetried;
     if (v.readyState === 0 && !v.dataset.mse && v.getAttribute('src')) {
       try { v.load(); } catch (e) {}
+    } else if (!v.dataset.mse && v.readyState === 2 && !v.seeking && !v.dataset.positioning &&
+        typeof nativeBufferedLead === 'function' && (nativeBufferedLead(v) >= 0.5 || nativeBufferedToEnd(v))) {
+      const dur = videoDuration(v);
+      const nudge = dur ? Math.min(Math.max(0, dur - 0.02), v.currentTime + 0.005) : v.currentTime + 0.005;
+      setVideoTime(v, nudge);
     }
     const status = v.parentElement?.querySelector?.('.cload');
     if (status && !v.dataset.outside && !v.dataset.loadFailed && !v.error &&
@@ -8966,7 +9049,7 @@ function pauseAll(keepFollow = false) {
     if (typeof stopLiveWaitPoll === 'function') stopLiveWaitPoll();
   }
   activeVideos().forEach(v => {
-    if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
+    if (typeof clearPlayWatch === 'function') clearPlayWatch(v, true);
     v.pause();
     const status = v.parentElement?.querySelector?.('.cload');
     if (status && !v.dataset.outside && !v.dataset.loadFailed && !v.error &&
@@ -12191,6 +12274,231 @@ def _open_media(src):
             raise FileNotFoundError("镜像卷不可用或已变更")
         return image_media.ImageStream(src)
     return open(src, "rb")
+
+
+_MP4_FASTSTART_CONTAINERS = frozenset((b"moov", b"trak", b"mdia", b"minf", b"stbl"))
+_FASTSTART_CACHE = OrderedDict()
+_FASTSTART_LOCK = threading.Lock()
+_FASTSTART_CACHE_MAX = 32
+
+
+class _FastStartPlan:
+    __slots__ = ("header", "mdat_orig_start", "moov_orig_end", "moov_size", "total_size")
+
+    def __init__(self, header, mdat_orig_start, moov_orig_end, moov_size, total_size):
+        self.header = header
+        self.mdat_orig_start = mdat_orig_start
+        self.moov_orig_end = moov_orig_end
+        self.moov_size = moov_size
+        self.total_size = total_size
+
+
+class _FastStartStream:
+    """零拷贝虚拟 FastStart MP4 流：将文件尾部的 moov 动态前移到 mdat 之前，
+    总文件长度不变、不写磁盘、不转码，兼容普通归档文件与 U 盘镜像直读流。"""
+    __slots__ = ("_raw", "_plan", "_pos", "faststart")
+
+    def __init__(self, raw_stream, plan):
+        self._raw = raw_stream
+        self._plan = plan
+        self._pos = 0
+        self.faststart = True
+
+    def seek(self, pos, whence=os.SEEK_SET):
+        if whence == os.SEEK_SET:
+            npos = pos
+        elif whence == os.SEEK_CUR:
+            npos = self._pos + pos
+        elif whence == os.SEEK_END:
+            npos = self._plan.total_size + pos
+        else:
+            raise ValueError("unsupported whence")
+        self._pos = max(0, min(self._plan.total_size, int(npos)))
+        return self._pos
+
+    def read(self, n=-1):
+        p = self._plan
+        pos = self._pos
+        if pos >= p.total_size:
+            return b""
+        rem = (p.total_size - pos) if (n is None or n < 0) else min(int(n), p.total_size - pos)
+        if rem <= 0:
+            return b""
+        out = bytearray()
+        hdr_end = len(p.header)
+        mdat_virt_end = p.moov_orig_end
+        while rem > 0 and pos < p.total_size:
+            if pos < hdr_end:
+                take = min(rem, hdr_end - pos)
+                out.extend(p.header[pos:pos + take])
+                pos += take
+                rem -= take
+            elif pos < mdat_virt_end:
+                take = min(rem, mdat_virt_end - pos)
+                self._raw.seek(pos - p.moov_size)
+                chunk = self._raw.read(take)
+                if not chunk:
+                    break
+                out.extend(chunk)
+                pos += len(chunk)
+                rem -= len(chunk)
+            else:
+                take = min(rem, p.total_size - pos)
+                self._raw.seek(pos)
+                chunk = self._raw.read(take)
+                if not chunk:
+                    break
+                out.extend(chunk)
+                pos += len(chunk)
+                rem -= len(chunk)
+        self._pos = pos
+        return bytes(out)
+
+    def close(self):
+        self._raw.close()
+
+
+def _patch_moov_chunk_offsets(buf, delta, start, end, mdat_orig_start, moov_orig_start):
+    """递归遍历 moov 内部容器，将指向 [mdat_orig_start, moov_orig_start) 的 stco/co64 偏移加上 +delta。"""
+    pos = start
+    patched = 0
+    while pos + 8 <= end:
+        ln, typ = struct.unpack_from(">I4s", buf, pos)
+        hdr = 8
+        if ln == 1:
+            if pos + 16 > end:
+                return None
+            ln = struct.unpack_from(">Q", buf, pos + 8)[0]
+            hdr = 16
+        elif ln == 0:
+            ln = end - pos
+        if ln < hdr or pos + ln > end:
+            return None
+        body_start = pos + hdr
+        body_end = pos + ln
+        if typ in _MP4_FASTSTART_CONTAINERS:
+            sub = _patch_moov_chunk_offsets(buf, delta, body_start, body_end, mdat_orig_start, moov_orig_start)
+            if sub is None:
+                return None
+            patched += sub
+        elif typ == b"stco":
+            if body_start + 8 > body_end:
+                return None
+            count = struct.unpack_from(">I", buf, body_start + 4)[0]
+            if body_start + 8 + count * 4 > body_end:
+                return None
+            off = body_start + 8
+            for _ in range(count):
+                val = struct.unpack_from(">I", buf, off)[0]
+                if mdat_orig_start <= val < moov_orig_start:
+                    nval = val + delta
+                    if nval > 0xFFFFFFFF:
+                        return None
+                    struct.pack_into(">I", buf, off, nval)
+                    patched += 1
+                off += 4
+        elif typ == b"co64":
+            if body_start + 8 > body_end:
+                return None
+            count = struct.unpack_from(">I", buf, body_start + 4)[0]
+            if body_start + 8 + count * 8 > body_end:
+                return None
+            off = body_start + 8
+            for _ in range(count):
+                val = struct.unpack_from(">Q", buf, off)[0]
+                if mdat_orig_start <= val < moov_orig_start:
+                    struct.pack_into(">Q", buf, off, val + delta)
+                    patched += 1
+                off += 8
+        pos = body_end
+    return patched
+
+
+def _build_faststart_plan(raw_stream, size):
+    """解析顶层 MP4 Box，仅当 moov 位于 mdat 之后时生成零拷贝 FastStart 映射计划。"""
+    if size < 64:
+        return None
+    pos = 0
+    mdat_start = None
+    moov_start = None
+    moov_end = None
+    boxes_seen = 0
+    while pos + 8 <= size and boxes_seen < 64:
+        raw_stream.seek(pos)
+        hdr = raw_stream.read(16)
+        if len(hdr) < 8:
+            return None
+        ln, typ = struct.unpack_from(">I4s", hdr, 0)
+        hdr_len = 8
+        if ln == 1:
+            if len(hdr) < 16:
+                return None
+            ln = struct.unpack_from(">Q", hdr, 8)[0]
+            hdr_len = 16
+        elif ln == 0:
+            ln = size - pos
+        if ln < hdr_len or pos + ln > size:
+            return None
+        if typ == b"moof":
+            return None  # 已经是分片 fMP4，无需重写
+        if typ == b"mdat" and mdat_start is None:
+            mdat_start = pos
+        elif typ == b"moov":
+            if mdat_start is None:
+                return None  # moov 已在 mdat 之前，本身就是 faststart
+            if moov_start is not None:
+                return None  # 异常多 moov，原样回退
+            moov_start = pos
+            moov_end = pos + ln
+        pos += ln
+        boxes_seen += 1
+    if mdat_start is None or moov_start is None:
+        return None
+    moov_size = moov_end - moov_start
+    if mdat_start <= 0 or mdat_start > 65536 or moov_size <= 16 or moov_size > 2 * 1024 * 1024:
+        return None
+    raw_stream.seek(0)
+    prefix = raw_stream.read(mdat_start)
+    if len(prefix) != mdat_start:
+        return None
+    raw_stream.seek(moov_start)
+    moov_buf = bytearray(raw_stream.read(moov_size))
+    if len(moov_buf) != moov_size:
+        return None
+    patched = _patch_moov_chunk_offsets(moov_buf, moov_size, 0, moov_size, mdat_start, moov_start)
+    if not patched:
+        return None
+    return _FastStartPlan(prefix + bytes(moov_buf), mdat_start, moov_end, moov_size, size)
+
+
+def _open_media_faststart(src, size=None):
+    """打开媒体流；若是 moov 在文件尾的 MP4（如特斯拉原画），透明包装为零拷贝 FastStart 流。"""
+    raw = _open_media(src)
+    try:
+        ident, sz, mtime_ns, _ = _media_stat_key(src)
+        if size is not None and sz != size:
+            return raw
+        ckey = (ident, sz, mtime_ns)
+    except OSError:
+        return raw
+    with _FASTSTART_LOCK:
+        hit = ckey in _FASTSTART_CACHE
+        plan = _FASTSTART_CACHE.get(ckey)
+        if hit:
+            _FASTSTART_CACHE.move_to_end(ckey)
+    if not hit:
+        try:
+            plan = _build_faststart_plan(raw, sz)
+        except Exception:
+            plan = None
+        with _FASTSTART_LOCK:
+            _FASTSTART_CACHE[ckey] = plan
+            if len(_FASTSTART_CACHE) > _FASTSTART_CACHE_MAX:
+                _FASTSTART_CACHE.popitem(last=False)
+    if plan is not None:
+        return _FastStartStream(raw, plan)
+    raw.seek(0)
+    return raw
 
 
 def ffmpeg_input_for(src):
@@ -20133,7 +20441,7 @@ class Handler(BaseHTTPRequestHandler):
             stream = None
             try:
                 try:
-                    stream = _open_media(fp)
+                    stream = _open_media_faststart(fp, size)
                 except OSError:
                     self._send(404, b"not found")
                     return
@@ -20142,6 +20450,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(length))
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("X-TSF-Source", src_tag)
+                if getattr(stream, "faststart", False):
+                    self.send_header("X-TSF-FastStart", "1")
                 if variant_note or "livefile" in params:
                     self.send_header("Cache-Control", "no-store")
                 else:
