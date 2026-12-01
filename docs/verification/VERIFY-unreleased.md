@@ -151,6 +151,23 @@
     - `/warm-next`（4 路 `sec=4` 纯硬解）：耗时 **`2.30 s`**、`49.0°C`，切段后 4 路 `part=0` 命中缓存 **`9.4–20.7 ms`**；`res_cleanup()` 清理旧 `sentry-5-*` 并保留 `sentry-6-init-hw-*`。
   - **F50 真实页面轻量冒烟（独立临时标签页，`360P` 四路 `全览`，`SentryClips`）**：四路清晰出画无黑块、同分钟/跨分钟跳转顺畅无卡「缓冲中…」，跨 1 分钟边界实测连续播放 43 秒严格 1:1 推进零停顿、灰色缓存条持续领先、稳态 CPU `11.6% / 48.3°C`，SentryPod 控制台 **0 报错**，临时标签页已关闭。
 
+### 1.12 修复原画（`orig`）切换与播放变慢：立即终止残留转码流、无拉片看门狗、取消 4 路原画黑幕与预加载带宽避让
+- **根因定位（代码对比 `54ca5a3..HEAD` + F50 实机排查）**：
+  1. **后台残留 360P/480P/720P 持续硬转进程争抢同一张 TF 卡 I/O 与系统负载**：引入持续流式 HLS 后，`stream_still_needed()` 在首个分片产出（`stream["yielded"] = True`）后只靠 `_is_watch_gen_obsolete(watch, gen)` 判断取消；但前端原画 `/media/` URL 未携带 `&g=${seekGen}` 且后端 `/media/` 未调用 `_record_watch_gen()`，导致从 `360P/480P/720P` 切到「原画」（或暂停/关页）后，旧持续转码管线（实机现场抓到 3 路 15 进程同时读 `teslacam.img` 并写 `res-cache`，`load average` 飙升至 `4.81–5.97`）继续在后台硬转 20–40 秒，严重挤占 `/media/` 原画读取的 TF 卡带宽；
+  2. **4 路原画被新增全览黑幕隐藏等待**：`showClip()` 新增的 `armOverviewCurtain()` 把 4 个 `<video>` 整体设为 `opacity: 0`，直到四路 26–40 MB 原画 MP4 全部到达 `readyState >= 3`（或 6 秒超时）才一起显现，导致弱网/WireGuard 下四路原画长时间黑屏显「缓冲中…」；
+  3. **原画 `prepareNext()` 在当前片段未缓完时提前并发再拉 4 路 40 MB MP4**：距片尾 `< 15s` 时直接新建 4 个原画 `<video>` 预下载，在当前 4 路尚未缓完时造成 8 路大文件并发抢占浏览器 6 连接与远端链路带宽。
+- **改动清单**（[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_video_codec.py](../../tests/test_video_codec.py)、[tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs)）：
+  - **原画/整片请求携带 `&g=${seekGen}` 并即时终止旧转码**：前端 `mountCell()`（`curQ === 'orig'`）与 `readySource()`（`orig` 与预热整片 `?q=...&exact=1`）统一附带 `&g=${seekGen}`；后端 `/media/` 入口在获取 `MEDIA_SEM` 之前即解析 `watch` 与 `g` 并调用 `_record_watch_gen(watch, media_gen)`，同 `watch` 旧世代持续流在 `~40 ms` 内全部中止；
+  - **持续流无拉片看门狗（`last_touch`）**：`preview_part()` 为每个活跃流记录 `last_touch`（每次真实非抢跑请求命中缓存或进入 `covering` 等待、以及 `yielded = True` 时刷新）；对已产出且非 `cache_only` 的持续流，空闲超过 `PREVIEW_YIELDED_IDLE_SEC = 8.0s` 或在 `MEDIA_ACTIVE[0] > 0` 且已产出 `≥ 4` 片时超过 `PREVIEW_YIELDED_MEDIA_IDLE_SEC = 2.0s` 自动中止，杜绝关页/暂停/旧缓存页遗留僵尸转码进程；
+  - **取消 4 路原画黑幕 & 逐路保留旧帧**：`showClip()` 将 `needCurtain` 明确排除 `curQ === 'orig'`（各路原画首帧解码后即显，仍由 `syncOverview()` 维持四路同步起播互锁），跨段/跳转时为 4 路原画改用逐路 `armSingleHold()`；
+  - **原画 `prepareNext()` 缓冲完再预拉**：`curQ === 'orig'` 仅在当前所有健康播放中的原画 `<video>` 满足 `!paused && readyState >= 3 && nativeBufferedToEnd(v)` 时才发起下一分钟预下载（高速局域网依然无缝预拉，弱网/4G WireGuard 不再抢占当前播放带宽）。
+- **本地回归与 F50 实机验收**：
+  - **本地测试**：`py_compile` + 4 块内嵌 JS `node --check` 通过；13 项前端 `.cjs` 单测 **13/13** 通过（新增 #12 校验 `readySource` 原画 `&g=`、`prepareNext` 未缓完延迟 / 缓完预拉、`showClip` 排除 `orig` 黑幕）；Python 核心回放单测 **34/34** 通过（新增 `test_orig_media_cancels_preview_and_idle_watchdog`，覆盖 `/media/?watch=...&g=5` 即时中止 `g=4` 预览流、8s 空闲自动终止与 `MEDIA_ACTIVE` 2s 加速终止）。
+  - **F50 真机部署与轻量页面验收（`10.10.1.240`，独立临时标签页，验收后已还原画质并关闭）**：
+    - 已部署至 `/opt/tesla-sentry/sentry-viewer.py`（SHA256 `8142a4e6b95a`，`PID 24246`）；
+    - 真机 Chrome 从 `360p` 四路 `全览` 直接切换至 `原画`（事件 `2026-12-01_19-46-47`）：四路 `/media/...mp4` 均携带 `?watch=...&g=5` 并返回 HTTP `206`，四路原画即刻清晰出画无黑幕、无缓冲卡顿；切单路 `前视` 原画顺畅播至片尾、零布局跳动、SentryPod 控制台 **0 报错**；
+    - 验收结束后 SSH 复核 F50：`ZERO_ZOMBIE_VPU`（0 个残留 `vpu_*`/`ffmpeg` 进程）、机身最高温 `44.9°C`。
+
 - **F50 真机部署与接口/浏览器验收（`10.10.1.240`）**：
   - **方案 A+B+C（35 秒）四路消闪、EDF 均衡爬坡与 35 秒预缓冲实测（严格锁定 `360p`，`BAD_QUALITY_REQUESTS=[]`）**：
     - 三组冷小数秒跳转（行车记录 `08:00:00–08:23:46` 四路全览 `clip7 +13.85s`、`clip14 +11.80s`、同段冷跳 `clip14 +36.80s`，每组揭幕后以 `25ms` 周期持续监测 6 秒）：揭幕耗时 **`2065–2605 ms`**，`CURTAIN=True`、`MAX_HOLDS=4`、`PARTIAL_LEAK=False`，**全部 `postRevealFlashCount=0`（0 次闪缓冲）、`postRevealMinReady=4`**，6 秒后四路均稳步爬升至 `3.12–4.17s` 领先；

@@ -992,6 +992,130 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertTrue(cancelled_ev.wait(timeout=1.0), "unclaimed prestart must auto-cancel")
         self.assertLess(dt, 1.0, "unclaimed prestart must exit promptly after claim deadline")
 
+    def test_orig_media_cancels_preview_and_idle_watchdog(self):
+        import time
+        watch_id = "a" * 32
+        fp = str(self.archive / "SentryClips" / "2026-12-01_06-00-00" / "2026-12-01_06-00-00-front.mp4")
+        valid_seg = (
+            _box(b"styp", b"msdh\x00\x00\x00\x00msdh")
+            + _box(b"moof", _box(b"mfhd", b"\x00\x00\x00\x00" + struct.pack(">I", 1))
+                   + _box(b"traf", _box(b"tfdt", b"\x00\x00\x00\x00" + struct.pack(">I", 0))
+                          + _box(b"trun", b"\x00\x00\x00\x00" + struct.pack(">I", 24))))
+            + _box(b"mdat", b"\x00\x00\x00\x04\x65\x88\x84\x00")
+        )
+
+        # 1. Switching to orig (/media/...?watch=<id>&g=5) records watch gen=5 and immediately cancels g=4 preview stream.
+        cancelled_on_orig = threading.Event()
+        stream_started = threading.Event()
+
+        def continuous_enc(fp_arg, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+            Path(f"{prefix}{index}.{transport}").write_bytes(valid_seg)
+            stream_started.set()
+            t_end = time.monotonic() + 3.0
+            while time.monotonic() < t_end:
+                if not connected():
+                    cancelled_on_orig.set()
+                    return
+                time.sleep(0.01)
+
+        with patch.object(self.viewer, "preview_cores", return_value=3), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
+             patch.object(self.viewer, "_hw_preview_slots", return_value=4), \
+             patch.object(self.viewer, "_encode_preview_parts", side_effect=continuous_enc):
+            seg = self.viewer.preview_part(
+                fp, "360p", 0, 60.0, "m4s", False, lambda: True,
+                codec="h265", watch=watch_id, gen=4,
+            )
+            self.assertEqual(seg, valid_seg)
+            self.assertTrue(stream_started.wait(timeout=1.0))
+            self.assertFalse(cancelled_on_orig.is_set())
+
+            conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+            try:
+                conn.request(
+                    "GET",
+                    f"/media/SentryClips/2026-12-01_06-00-00/2026-12-01_06-00-00-front.mp4?watch={watch_id}&g=5",
+                    headers={"Range": "bytes=0-63"},
+                )
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 206)
+            finally:
+                conn.close()
+            self.assertTrue(cancelled_on_orig.wait(timeout=1.0), "/media/ with newer g must cancel active preview stream")
+            self.assertTrue(self.viewer._is_watch_gen_obsolete(watch_id, 4))
+
+        # Wait briefly for background encoder thread to release slot cleanly.
+        self.assertTrue(self.viewer.Q_SEM.acquire(timeout=2))
+        self.viewer.Q_SEM.release()
+
+        # 2. Yielded continuous preview stream auto-cancels when idle (no client segment pulls),
+        #    and cancels faster when MEDIA_ACTIVE[0] > 0 after >=4 segments published.
+        fp_idle = self.root / "idle_watchdog.mp4"
+        fp_idle.write_bytes(b"src")
+        idle_cancelled = threading.Event()
+
+        def idle_enc(fp_arg, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+            Path(f"{prefix}{index}.{transport}").write_bytes(valid_seg)
+            t_end = time.monotonic() + 3.0
+            while time.monotonic() < t_end:
+                if not connected():
+                    idle_cancelled.set()
+                    return
+                time.sleep(0.01)
+
+        with patch.object(self.viewer, "PREVIEW_YIELDED_IDLE_SEC", 0.15), \
+             patch.object(self.viewer, "preview_cores", return_value=3), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
+             patch.object(self.viewer, "_hw_preview_slots", return_value=4), \
+             patch.object(self.viewer, "_encode_preview_parts", side_effect=idle_enc):
+            seg2 = self.viewer.preview_part(
+                str(fp_idle), "360p", 0, 60.0, "m4s", False, lambda: True,
+                codec="h265", watch="b" * 32, gen=1,
+            )
+            self.assertEqual(seg2, valid_seg)
+            self.assertTrue(idle_cancelled.wait(timeout=1.0), "yielded stream must auto-cancel after idle timeout")
+        self.assertTrue(self.viewer.Q_SEM.acquire(timeout=2))
+        self.viewer.Q_SEM.release()
+
+        # 3. MEDIA_ACTIVE accelerated idle watchdog cancels once published_count >= 4.
+        fp_media = self.root / "media_watchdog.mp4"
+        fp_media.write_bytes(b"src")
+        media_cancelled = threading.Event()
+
+        def media_enc(fp_arg, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+            Path(f"{prefix}{index}.{transport}").write_bytes(valid_seg)
+            with self.viewer._part_ready_changed:
+                for s in self.viewer._active_streams:
+                    if s["prefix"] == prefix:
+                        s["published_count"] = 4
+            t_end = time.monotonic() + 3.0
+            while time.monotonic() < t_end:
+                if not connected():
+                    media_cancelled.set()
+                    return
+                time.sleep(0.01)
+
+        old_media_active = self.viewer.MEDIA_ACTIVE[0]
+        self.viewer.MEDIA_ACTIVE[0] = 1
+        try:
+            with patch.object(self.viewer, "PREVIEW_YIELDED_IDLE_SEC", 10.0), \
+                 patch.object(self.viewer, "PREVIEW_YIELDED_MEDIA_IDLE_SEC", 0.12), \
+                 patch.object(self.viewer, "preview_cores", return_value=3), \
+                 patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
+                 patch.object(self.viewer, "_hw_preview_slots", return_value=4), \
+                 patch.object(self.viewer, "_encode_preview_parts", side_effect=media_enc):
+                seg3 = self.viewer.preview_part(
+                    str(fp_media), "360p", 0, 60.0, "m4s", False, lambda: True,
+                    codec="h265", watch="c" * 32, gen=1,
+                )
+                self.assertEqual(seg3, valid_seg)
+                self.assertTrue(media_cancelled.wait(timeout=1.0), "MEDIA_ACTIVE must accelerate idle preview cancellation")
+        finally:
+            self.viewer.MEDIA_ACTIVE[0] = old_media_active
+        self.assertTrue(self.viewer.Q_SEM.acquire(timeout=2))
+        self.viewer.Q_SEM.release()
+
 
 if __name__ == "__main__":
     unittest.main()

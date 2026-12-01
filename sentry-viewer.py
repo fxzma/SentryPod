@@ -5936,7 +5936,8 @@ function previewReadyToPlay(video) {
 }
 
 async function readySource(file, quality, signal, openParts) {
-  if (quality === 'orig') return file.url + '?watch=' + watchId;
+  const gPart = (typeof seekGen === 'number' && seekGen > 0) ? '&g=' + seekGen : '';
+  if (quality === 'orig') return file.url + '?watch=' + watchId + gPart;
   const wantHevc = !!(openParts && typeof supportsHevcMse === 'function' && supportsHevcMse());
   // DriveClips/RecentClips never pre-encode whole-file variants; SentryClips/SavedClips only
   // prewarm 480p whole-file variants in prewarm_loop(), so non-480p qualities (e.g. 360p) can
@@ -5988,7 +5989,7 @@ async function readySource(file, quality, signal, openParts) {
   }
   if (state === 'pending' || state === 'cooling') return null;
   if (state !== 'ready') throw Error('quality');
-  return file.url + '?q=' + quality + '&exact=1&watch=' + watchId;
+  return file.url + '?q=' + quality + '&exact=1&watch=' + watchId + gPart;
 }
 
 function previewStream(video, file, seconds, quality, signal, failed, codec, mimeOverride) {
@@ -6535,6 +6536,10 @@ async function prepareNext() {
   }
   const remaining = currentClip().length - clipOffset;
   if (remaining >= Math.max(curQ === 'orig' ? 15 : 20, baseRate * 6)) return;
+  if (curQ === 'orig' && typeof activeVideos === 'function' && typeof nativeBufferedToEnd === 'function') {
+    const videos = activeVideos().filter(v => !v.ended && !v.dataset.outside && !v.error && !v.dataset.loadFailed);
+    if (!videos.length || videos.some(v => v.paused || v.readyState < 3 || !nativeBufferedToEnd(v))) return;
+  }
   const slot = {file: files[0], video: null, videos: new Map(), quality: curQ, nextKey: next.key, done: false};
   prefetch = slot;
   if (curQ !== 'orig') updateDemand(files[0]);
@@ -7258,7 +7263,8 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     if (v.readyState >= 1) { v.removeEventListener('loadedmetadata', position); position(); }
     status.hidden = v.readyState >= 2;
   } else if (curQ === 'orig') {
-    v.src = file.url + '?watch=' + watchId;
+    const gPart = (typeof seekGen === 'number' && seekGen > 0) ? '&g=' + seekGen : '';
+    v.src = file.url + '?watch=' + watchId + gPart;
     setTimeout(armSourceStart, 0);
   } else {
     const streamFailed = () => { if (v._onStreamFail) v._onStreamFail(); };
@@ -7328,7 +7334,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
     const cell = mountCell(cam, file, prepared, offset, generation, seekStartup, reused);
     const incoming = cell.querySelector('video');
     if ((continuous || seekStartup) && !reused && last && last.videoWidth && incoming && incoming.readyState < 2) {
-      if (camSel !== 'all' && typeof armSingleHold === 'function') {
+      if ((camSel !== 'all' || curQ === 'orig') && typeof armSingleHold === 'function') {
         armSingleHold(cell, last, incoming);
       } else {
         const still = typeof captureHoldCanvas === 'function' ? captureHoldCanvas(cell, last, 'overview') : null;
@@ -7350,7 +7356,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   grid.classList.remove('loading');
   grid.classList.toggle('one', cells.length === 1);
   const incomingVideos = cells.map(c => c.querySelector?.('video')).filter(Boolean);
-  const needCurtain = camSel === 'all' && incomingVideos.length > 1 &&
+  const needCurtain = camSel === 'all' && curQ !== 'orig' && incomingVideos.length > 1 &&
     incomingVideos.some(v => !v.error && !v.dataset.loadFailed && !v.dataset.outside && (v.readyState < 2 || v.dataset.positioning));
   if (needCurtain) {
     if (typeof armOverviewCurtain === 'function') armOverviewCurtain(grid);
@@ -17955,6 +17961,8 @@ def playback_variant_state(fp, qv, codec=None, mode=None):
 
 PREVIEW_PART_SECONDS = 1
 HYBRID_PULSE_SECONDS = 4
+PREVIEW_YIELDED_IDLE_SEC = 8.0
+PREVIEW_YIELDED_MEDIA_IDLE_SEC = 2.0
 _part_cleanup_at = 0
 _part_queue_changed = threading.Condition()
 _part_waiters = []
@@ -18476,12 +18484,16 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
     min_frames = _min_m4s_frames(index, total_parts_all, duration, PREVIEW_PART_SECONDS) if check_transport == "m4s" else 1
     is_prestart = prestart_claim_sec > 0.0
     if not is_prestart and not cache_only:
-        # Mark any matching index.m3u8 pre-start stream as claimed by a real HTTP client even if
-        # part=index already finished and hits cached() below, so it never gets killed as an orphan.
+        # Mark any matching active stream as claimed & recently touched by a real HTTP client even
+        # if part=index already finished and hits cached() below, so it never gets killed as orphan
+        # or idle while the player is actively draining segments.
+        now_touch = time.monotonic()
         with _part_ready_changed:
             for s in _active_streams:
-                if s["prefix"] == prefix and s["transport"] == transport and not s.get("claimed", True):
-                    s["claimed"] = True
+                if s["prefix"] == prefix and s["transport"] == transport:
+                    if not s.get("claimed", True):
+                        s["claimed"] = True
+                    s["last_touch"] = now_touch
 
     def cached():
         if want_init and eff_mode_now == "hw":
@@ -18624,6 +18636,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 if not cache_only and covering is not None:
                     if not is_prestart:
                         covering["claimed"] = True
+                        covering["last_touch"] = time.monotonic()
                     if priority < covering["priority"]:
                         covering["priority"] = priority
                     _part_ready_changed.wait(0.05)
@@ -18656,13 +18669,15 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 return min(total_parts, index + sz)
 
             batch_end = calc_batch_end(hw_mode)
-            prestart_deadline = (time.monotonic() + float(prestart_claim_sec)) if is_prestart else 0.0
+            now_stream = time.monotonic()
+            prestart_deadline = (now_stream + float(prestart_claim_sec)) if is_prestart else 0.0
             stream = {
                 "prefix": prefix, "transport": transport, "start": index, "end": batch_end,
                 "priority": priority, "done": False, "cancelled": False, "yielded": False,
                 "hw": hw_mode, "watch": watch, "gen": gen, "published_count": 0,
                 "hw_fallback": False, "hybrid": use_hybrid,
                 "claimed": (not is_prestart), "prestart_deadline": prestart_deadline,
+                "last_touch": now_stream,
             }
             need_sem = False
             claimed_slot = False
@@ -18746,6 +18761,14 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                         stream["cancelled"] = True
                         return False
                     return True
+                if not cache_only:
+                    idle_sec = time.monotonic() - stream.get("last_touch", 0.0)
+                    if idle_sec > PREVIEW_YIELDED_IDLE_SEC or (
+                        MEDIA_ACTIVE[0] > 0 and stream["published_count"] >= 4
+                        and idle_sec > PREVIEW_YIELDED_MEDIA_IDLE_SEC
+                    ):
+                        stream["cancelled"] = True
+                        return False
                 if not (hw_thermal_tier() if stream["hw"] else preview_cores()) or not preview_memory_available():
                     stream["cancelled"] = True
                     return False
@@ -18848,6 +18871,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                         leave_queue()
                         with _part_ready_changed:
                             stream["yielded"] = True
+                            stream["last_touch"] = time.monotonic()
                             _part_ready_changed.notify_all()
                         schedule_res_cleanup()
                         return data
@@ -21825,6 +21849,13 @@ class Handler(BaseHTTPRequestHandler):
             src_tag = _source_tag(fp)
             # 清晰度: ?q=360p/480p/720p 时返回按需转码的缓存副本 (失败回退原文件)
             params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            watch = playback_watch(params)
+            try:
+                media_gen = int(params.get("g", ["0"])[0] or 0)
+            except (TypeError, ValueError):
+                media_gen = 0
+            if watch and media_gen > 0:
+                _record_watch_gen(watch, media_gen)
             qv = params.get("q", ["orig"])[0]
             variant_note = ""
             if "livefile" in params:
@@ -21924,7 +21955,6 @@ class Handler(BaseHTTPRequestHandler):
                     self.connection.settimeout(2)
                 except OSError:
                     pass
-                watch = playback_watch(params)
                 peer_dead = False
                 stream.seek(start)
                 remain = length

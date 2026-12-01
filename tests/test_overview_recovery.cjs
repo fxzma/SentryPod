@@ -677,3 +677,65 @@ function makeVideoStub(cam, opts = {}) {
     assert.ok(r480.includes('q=480p&exact=1'));
   })();
 }
+
+// 12. Orig playback fixes: readySource stamps &g=<seekGen>, orig prepareNext defers until active
+//     orig videos buffer to end, and 4-view orig never hides frames behind overview curtain.
+{
+  const created = [];
+  let activeList = [];
+  const ctx = vm.createContext({
+    AbortController, URLSearchParams, performance: {now: () => 5000},
+    watchId: 'w_orig',
+    seekGen: 7,
+    curClipIx: 0,
+    curClips: [
+      {key: 'c0', length: 60, vids: [{cam: 'front', url: '/media/c0-f.mp4'}, {cam: 'back', url: '/media/c0-b.mp4'}]},
+      {key: 'c1', length: 60, vids: [
+        {cam: 'front', url: '/media/c1-f.mp4'},
+        {cam: 'back', url: '/media/c1-b.mp4'},
+        {cam: 'left_repeater', url: '/media/c1-l.mp4'},
+        {cam: 'right_repeater', url: '/media/c1-r.mp4'},
+      ]},
+    ],
+    clipOffset: 50,
+    prefetch: null,
+    editingSeek: false,
+    camSel: 'all',
+    curQ: 'orig',
+    baseRate: 1,
+    wantedPlay: true,
+    clipRequest: {signal: {aborted: false}},
+    currentClip() { return ctx.curClips[0]; },
+    usesPreviewParts: () => false,
+    updateDemand() {},
+    activeVideos: () => activeList,
+    makeVideo() { const v = {src: '', loaded: false, load() { this.loaded = true; }}; created.push(v); return v; },
+    setTimeout, clearTimeout, console,
+  });
+  vm.runInContext([fn('nativeBufferedToEnd'), fn('readySource'), fn('prepareNext')].join('\n'), ctx);
+  (async () => {
+    const uOrig = await vm.runInContext("readySource({url:'/media/ev/a.mp4'}, 'orig', {aborted:false})", ctx);
+    assert.equal(uOrig, '/media/ev/a.mp4?watch=w_orig&g=7', 'orig URL must carry &g=<seekGen> to cancel preview streams');
+
+    // Current orig video still downloading (buffered only to 54s of 60s): prepareNext must defer!
+    activeList = [{
+      currentTime: 50, duration: 60, paused: false, ended: false, readyState: 3, dataset: {},
+      buffered: {length: 1, start: () => 0, end: () => 54},
+    }];
+    await vm.runInContext('prepareNext()', ctx);
+    assert.equal(created.length, 0, 'orig prepareNext must not steal bandwidth while current orig clip is still downloading');
+    assert.equal(ctx.prefetch, null);
+
+    // Once current orig videos have buffered to end (>= 59.75s), prepareNext prefetches all 4 next cameras.
+    activeList = [{
+      currentTime: 50, duration: 60, paused: false, ended: false, readyState: 3, dataset: {},
+      buffered: {length: 1, start: () => 0, end: () => 60},
+    }];
+    await vm.runInContext('prepareNext()', ctx);
+    assert.equal(created.length, 4, 'orig prepareNext prefetches next 4 cameras once current clip is fully buffered');
+    assert(created.every(v => v.loaded && v.src.includes('&g=7')));
+
+    // Confirm showClip explicitly skips overview black curtain when curQ === 'orig'.
+    assert.match(fn('showClip'), /const needCurtain = camSel === 'all' && curQ !== 'orig'/, '4-view orig must skip black curtain');
+  })();
+}
