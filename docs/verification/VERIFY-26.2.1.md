@@ -1,8 +1,8 @@
-# 版本验收记录：未发布
+# 版本验收记录：26.2.1
 
 - **日期**：2026-12-02
 - **变更主题**：外置 TF 卡晚就绪自动补挂与导盘自愈、修复 GitHub CI 两处回归失败（`test_drive_retention.py` 与 `test_sentry_resume.py`）
-- **交付模式**：日常内部迭代（部署至 F50 真机校验通过，仅本地 `git commit`，未占正式版本号、未推送 GitHub、未构建 `dist/*.run`）
+- **交付模式**：正式对外发布 `26.2.1`（F50 真机与 CI 回归全部通过，推送至 `fxzma/SentryPod` 并构建归档 `sentrypod-26.2.1.run`）
 
 ## 1. 改动清单
 
