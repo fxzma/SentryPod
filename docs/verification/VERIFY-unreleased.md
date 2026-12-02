@@ -1,7 +1,7 @@
 # 版本验收记录：未发布
 
 - **日期**：2026-12-02
-- **变更主题**：进一步缩短四路全览拖动起播与消除 `/api/telemetry` 读盘争抢（含 `vpu_transcode` 40ms HLS 关键帧前向吸附、整秒落点对齐与 4 路探测合并）；全面启用服务端 HTTP/1.1 Keep-Alive 长连接复用与 `TCP_NODELAY`（含 RFC 9112 边界护栏与自适应降级）；升级单进程零拷贝硬件转码引擎（`vpu_transcode`）替代五进程管道；优化原画四路全览起播速度与缓存命中、跨会话即时终止残留转码流（兼容硬解/软解）、错峰执行时间轴缺录扫描
+- **变更主题**：升级四路全览「2 路硬解 + 2 路 A76 协同解码」异构调度（缓存速度翻倍 + 温控回落纯硬解）；缩短四路全览拖动起播与消除 `/api/telemetry` 读盘争抢；全面启用服务端 HTTP/1.1 Keep-Alive 长连接复用与 `TCP_NODELAY`；升级单进程零拷贝硬件转码引擎（`vpu_transcode`）；优化原画四路全览起播速度与跨会话停流
 - **交付模式**：日常内部迭代（F50 真机接口自检 + 真实页面冒烟均已通过，仅本地 `git commit` 保存断点，暂不占用正式版本号、不推送 GitHub、不打 `.run` 包）
 
 ## 1. 改动清单（[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs)、[tests/test_video_codec.py](../../tests/test_video_codec.py)）
@@ -131,3 +131,33 @@
 - **F50 真实页面轻量冒烟（独立桌面新标签页，经 WireGuard `10.10.1.240`，不干扰已有标签页）**：
   - 连续测试两条 `DriveClips` 4 路 `480P` 全览（`18:17–18:53` 与 `07:10–08:14`）及 2 次中段拖动（`1200s` 对齐 `&at=49`、`2500s` 对齐 `&at=18`），4 路均同步秒出画、跨分钟无缝推进且零缓冲卡顿；
   - Network 全量核验（870 条请求）：`/api/playback-source` 全程仅发 **1 次**（四路去重生效），6 次 `/api/telemetry` 均在首帧 `part.m4s` 后错峰发出且全部迅速 `200`（HUD 车速/挡位/转向灯/油门/G 值实时刷新），所有完成 `part.m4s` 均为 `200` + `HTTP/1.1 keep-alive`；**`0` 次** `5xx`/`409`/`ERR_CONTENT_LENGTH_MISMATCH`，SentryPod 应用侧控制台报错 **`0`** 条。
+
+---
+
+## 6. 四路全览「2 路 `vpu_transcode` 硬解 + 2 路 A76-1T 协同解码」异构调度改动与实机验收
+
+### 6.1 改动清单（[vpu_codec.py](../../vpu_codec.py)、[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_video_codec.py](../../tests/test_video_codec.py)）
+- **统一跨引擎时间基准与协同管线（[vpu_codec.py](../../vpu_codec.py)）**：
+  - `build_preview_parts_cmd()` 在 FFmpeg HLS fMP4 封装参数补充 `-hls_segment_options video_track_timescale=90000`，确保 A76 软解 + `vpu_h265_enc` 硬编产出的 `.m4s` 与 `vpu_transcode` 共享 `719 B` `init.mp4` 具有完全一致的 `timescale=90000` 和 `hvcC` 参数集；
+  - 允许显式 `hybrid_sw_dec=True`（配合 `threads="1"` 单线程 A76 解码）绕过 `vpu_transcode` 承接 3–4 路异构分流，默认 `hybrid_sw_dec=False` 仍走零拷贝 `vpu_transcode`。
+- **原子化 2+2 异构槽位调度、精准重基准与温控回落（[sentry-viewer.py](../../sentry-viewer.py)）**：
+  - 新增 `_can_hetero_hybrid_offload()`，限定在 `vpu_transcode` 就绪、`360p/480p`、本地/镜像 H.264 源且 `hybrid_burst_allowed()`（SoC `< 65°C`，回滞 `< 62°C`）时开放异构分流；
+  - 在 `preview_part()` 槽位锁内原子统计活跃 `hw_dec_active` 与 `hyb_active`：1–2 路并发 100% 保持纯硬解 `vpu_transcode`（~15% CPU）；第 3–4 路并发时自动将后 2 路分配为连续整段 `HYBRID-1T`（`hetero_hybrid=True`，`threads="1"`），不设 4 秒中断悬崖；若连续负载触发温控（`>= 65°C`）则自动无感回落为 4 路纯硬解降温；
+  - `_encode_preview_parts()` 改为按实际产出引擎 `used_xcd`（是否由 `vpu_transcode` 产出）决定是否跳过 `rebase_fmp4_segment()`，确保 `HYBRID-1T`（即使 `timescale=90000`）在中段拖动时仍严格重基准至 `part * 90000`；`_save_shared_init()` 优先保留 `vpu_transcode` 的 `719 B` `init.mp4`。
+
+### 6.2 本地全量回归测试
+- `py_compile`（`vpu_codec.py`、`sentry-viewer.py`）通过；
+- 全量 **Python 21/21 套件**（含 `test_video_codec.py` 19/19 新增 `hybrid_sw_dec=True` `-threads 1` + `-hls_segment_options video_track_timescale=90000` 与 `_can_hetero_hybrid_offload()` 温控/画质/缓存门控单测）+ **Node 13/13 脚本** 全部通过。
+
+### 6.3 F50 真机 60s 温升/同步离线验证、部署与真实页面验收（`10.10.1.240`）
+- **部署状态**：`/opt/tesla-sentry/vpu_codec.py`（SHA-256 `f25f56c9dadd23cc`）、`/opt/tesla-sentry/sentry-viewer.py`（SHA-256 `3cc45949ba78fed5`，`--ota-check` 返回 `ok 26.2.1`，运行 `PID 11714`）。
+- **离线 60 秒满载温升、夜间 VFR 与跨引擎共享头实测**：
+  - 白天 `36fps` 整段 60s（`DriveClips`）：四路总耗时由 `~39s`（`1.53×` 实时）降至 **`19.06s`（`3.15×` 实时）**，首片 `p0_max` 由 `830 ms` 降至 **`412 ms`**；机身板温峰值仅 `50.9°C`（5s 冷却回落至 `45.7°C`），`HYBRID-1T` 在 12–14s 跑完即退、整段结束时 SoC 已自然回落至 `47–58°C`；
+  - 夜间 `RecentClips`（`U盘直读` `24/33.35fps` 20s）：四路 **`4.82s`（`4.15×` 实时）**，`p0_max = 360 ms`，`back` 达 `5.42×` 彻底不掉队；
+  - 晨昏剧烈 VFR 整段 60s（`07-53-53`）：四路 **`14.55s`（`4.12×` 实时）**，`p0_max = 410 ms`；全部 4 路统一拼 `vpu_transcode` 共享 `719 B` `init.mp4` 全程解码 **`0` 报错**，`t=45s` 跨 VFR 同帧 PSNR 达 `32.5–43.5 dB`。
+- **生产 `preview_part()` 四路并发自检（白天 36fps，`ss=30s`）**：
+  - 实时捕获 `_active_streams` 精确分流为 **`2 VPU_XCD + 2 HYBRID-1T`**（均 `start=30, end=60` 连续整段）；四路 `p30` 齐发 `689 ms`（`HYBRID-1T` 精准重基准 `tfdt=30.000s`，`VPU_XCD` 为 `30.028s/30.038s`）；持续运行 `4.7s` 产出 `13–18` 秒分片（最慢路 **`2.77×` 实时**），取消后残留进程 **`0`**。
+- **F50 真实页面轻量冒烟（独立桌面新标签页，经 WireGuard `10.10.1.240`，验后关闭）**：
+  - 白天 `DriveClips`（`08:00–08:23`）4 路 `480P` 全览及 2 次未缓存中段拖动（`450s`、`1020s`）：视觉核对四路物理车辆跨视角精准对齐、1.0× 正常播放速度、缓存条快速领先、零卡顿；
+  - 夜间 `RecentClips`（`U盘直读`）4 路 `480P` 全览 + 拖动（`1800s`）：四路同步流畅推进（`part=48..58`）；
+  - Network 核验 `part.m4s` 全部 `200` + `HTTP/1.1 keep-alive`（`max=74/83`），**`0` 次** `5xx`/`409`/`MEDIA_ERR`，SentryPod 应用侧控制台报错 **`0`** 条。

@@ -1347,8 +1347,10 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
         si = None
         if pr["hw_available"] and _can_hw_encode_size(w, h):
             si = src_info if src_info is not None else probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
-        # Fast single-process zero-copy VPU transcoder for fMP4 HLS preview (0 pipes, true PTS, 0 VFR drift)
-        if transport == "m4s" and has_vpu_transcode(pr) and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
+        use_hybrid = bool(hybrid_sw_dec and pr["hw_available"] and _can_hw_encode_size(w, h) and can_hybrid_sw_dec(si, inp))
+        # Fast single-process zero-copy VPU transcoder for fMP4 HLS preview (0 pipes, true PTS, 0 VFR drift).
+        # Bypassed only when the scheduler explicitly requests heterogeneous A76 CPU-decode offload (hybrid_sw_dec=True).
+        if not use_hybrid and transport == "m4s" and has_vpu_transcode(pr) and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
             local_in = _parse_local_mp4_input(inp)
             pat_str = str(tmp_pattern or "")
             pat_dir = os.path.dirname(pat_str) or "."
@@ -1372,7 +1374,6 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
                     "--tfdt-mode", "abs",
                 ]
                 return _build_vpu_transcode_cmd(pr, in_path, in_off, in_sz, pat_dir, xcd_args, oom_adj=300), True
-        use_hybrid = bool(hybrid_sw_dec and pr["hw_available"] and _can_hw_encode_size(w, h) and can_hybrid_sw_dec(si, inp))
         plan = None
         if not use_hybrid and pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
             plan = _plan_hw_window_detail(
@@ -1398,6 +1399,7 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
                 out_m3u8 = str(playlist_path) if playlist_path else (str(tmp_pattern) + ".m3u8")
                 mux_parts += [
                     "-f", "hls", "-hls_segment_type", "fmp4",
+                    "-hls_segment_options", "video_track_timescale=90000",
                     "-hls_fmp4_init_filename", init_name,
                     "-hls_time", str(seconds), "-hls_list_size", "0",
                     "-start_number", str(index),

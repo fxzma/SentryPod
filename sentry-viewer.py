@@ -18419,6 +18419,31 @@ def _should_use_hybrid_pulse(fp, quality, eff_mode, transport, ahead, cache_only
     return vpu_codec.can_hybrid_sw_dec(si, inp)
 
 
+def _can_hetero_hybrid_offload(fp, quality, eff_mode, transport, cache_only):
+    """Return True when slots 3-4 of 4-cam 360p/480p HW playback may offload H.264 decode to A76-1T.
+
+    Keeps 1-2 cam playback 100% pure vpu_transcode (~15% CPU), while in 3-4 cam playback pairs
+    2 vpu_transcode HW-dec streams with 2 single-thread A76-dec + VPU-enc streams (~3.15x-4.15x RT,
+    p0 ~0.40s) and automatically falls back to pure 4x HW when SoC >= 65°C (hysteresis < 62°C).
+    """
+    if eff_mode != "hw" or transport != "m4s" or cache_only:
+        return False
+    if not vpu_codec.has_vpu_transcode():
+        return False
+    if quality not in ("360p", "480p"):
+        return False
+    if not hybrid_burst_allowed():
+        return False
+    try:
+        inp = ffmpeg_input_for(fp)
+    except OSError:
+        return False
+    if not inp or str(inp).startswith(("http://", "https://")):
+        return False
+    si = vpu_codec.probe_mp4_stream_fast(fp, open_media_fn=_open_media)
+    return vpu_codec.can_hybrid_sw_dec(si, inp)
+
+
 _SHARED_INIT_LOCK = threading.Lock()
 _SHARED_INIT_MEM = {}
 _HW_FAILED_LOCK = threading.Lock()
@@ -18594,10 +18619,11 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
         eff_mode = "hw" if (pref_mode == "hw" and hw_avail) else "sw"
     strict_hw = (eff_mode == "hw" and transport == "m4s")
     use_hw_batch = bool(hw_hint or (eff_mode == "hw" and hw_avail))
+    hetero_hybrid = bool(stream_meta and stream_meta.get("hetero_hybrid"))
     remaining = max(1, end - index)
     if max_parts is not None:
         batch_size = max(1, min(int(max_parts), remaining))
-    elif hybrid_burst:
+    elif hybrid_burst and not hetero_hybrid:
         pulse_parts = max(1, HYBRID_PULSE_SECONDS // seconds)
         batch_size = min(pulse_parts, remaining)
     else:
@@ -18616,7 +18642,7 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
         stream_meta["end"] = index + count
     length = duration - index * seconds if index + count == end else count * seconds
     width, height, bitrate = RES_SCALE[quality]
-    threads = "3" if cores >= 3 else "2"
+    threads = "1" if hetero_hybrid else ("3" if cores >= 3 else "2")
     use_ultrafast = fast_hd or cores <= 2
     try:
         inp = ffmpeg_input_for(fp)
@@ -18640,6 +18666,7 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
         quality=quality, open_media_fn=_open_media,
         init_path=init_tmp, playlist_path=playlist_tmp, hybrid_sw_dec=bool(hybrid_burst),
     )
+    used_xcd = bool(used_hw and cmd and "/vpu_transcode" in str(cmd[-1]))
     if strict_hw and not used_hw:
         # Never run SW FFmpeg into an HW m4s prefix (browser expects HW VPU init.mp4).
         if stream_meta is not None:
@@ -18647,7 +18674,7 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
         _mark_hw_preview_failed(fp, quality, out_codec)
         return
     published = set()
-    init_state = {"timescale": 0, "published": False, "used_hw": used_hw}
+    init_state = {"timescale": 0, "published": False, "used_hw": used_hw, "used_xcd": used_xcd}
 
     def cleanup_temps():
         extra = [init_tmp, playlist_tmp] if transport == "m4s" else []
@@ -18679,7 +18706,7 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
                 if vpu_codec.is_valid_fmp4_init(ib):
                     init_state["timescale"] = vpu_codec.parse_fmp4_init_timescale(ib)
                     if not init_state["published"]:
-                        if init_state["used_hw"]:
+                        if init_state["used_hw"] and (init_state["used_xcd"] or not _get_shared_init(quality, out_codec, "hw")):
                             _save_shared_init(quality, out_codec, "hw", ib)
                         need_write = not _valid_preview_part(init_final, "init")
                         if need_write:
@@ -18721,9 +18748,12 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
                         except OSError:
                             pass
                         continue
-                    # vpu_transcode emits 90kHz segments with exact gapless clip-absolute tfdt & mfhd seq;
-                    # only rebase legacy FFmpeg HLS outputs (ts != 90000) whose tfdt resets to 0 per seek.
-                    rebased = sb if ts == 90000 else vpu_codec.rebase_fmp4_segment(sb, ts, part * seconds, seq_num=part + 1)
+                    # Only vpu_transcode emits clip-absolute 90kHz tfdt; FFmpeg HLS (including
+                    # heterogeneous hybrid_sw_dec with timescale=90000) resets tfdt to 0 per seek
+                    # and must always be rebased to part * seconds.
+                    rebased = sb if init_state["used_xcd"] else vpu_codec.rebase_fmp4_segment(
+                        sb, ts, part * seconds, seq_num=part + 1
+                    )
                     final_path = "%s%d.m4s" % (prefix, part)
                     pub_tmp = "%s.pub-%s" % (final_path, run_tag)
                     try:
@@ -19048,13 +19078,20 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 and _encode_preview_parts is _ORIGINAL_ENCODE_PREVIEW_PARTS
                 and _should_use_hybrid_pulse(fp, quality, eff_mode_now, transport, ahead, cache_only)
             )
+            hetero_eligible = (
+                max_parts is None
+                and not use_hybrid
+                and _encode_preview_parts is _ORIGINAL_ENCODE_PREVIEW_PARTS
+                and _can_hetero_hybrid_offload(fp, quality, eff_mode_now, transport, cache_only)
+            )
             pulse_parts = max(1, HYBRID_PULSE_SECONDS // PREVIEW_PART_SECONDS)
 
-            def calc_batch_end(hw_flag):
+            def calc_batch_end(hw_flag, is_pulse=None):
                 rem = max(1, total_parts - index)
+                pulse = use_hybrid if is_pulse is None else bool(is_pulse)
                 if max_parts is not None:
                     sz = max(1, min(int(max_parts), rem))
-                elif use_hybrid:
+                elif pulse:
                     sz = min(pulse_parts, rem)
                 else:
                     sz = _preview_batch_size(
@@ -19070,7 +19107,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 "prefix": prefix, "transport": transport, "start": index, "end": batch_end,
                 "priority": priority, "done": False, "cancelled": False, "yielded": False,
                 "hw": hw_mode, "watch": watch, "gen": gen, "published_count": 0,
-                "hw_fallback": False, "hybrid": use_hybrid,
+                "hw_fallback": False, "hybrid": use_hybrid, "hetero_hybrid": False,
                 "claimed": (not is_prestart), "prestart_deadline": prestart_deadline,
                 "last_touch": now_stream,
             }
@@ -19099,6 +19136,19 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                         # immediately coalesces instead of spawning a duplicate pipeline.
                         _part_running += 1
                         with _part_ready_changed:
+                            if hetero_eligible and hw_mode:
+                                hw_dec_active = sum(
+                                    1 for s in _active_streams
+                                    if s.get("hw") and not s.get("hybrid") and not s.get("done") and not s.get("cancelled")
+                                )
+                                hyb_active = sum(
+                                    1 for s in _active_streams
+                                    if s.get("hw") and s.get("hybrid") and not s.get("done") and not s.get("cancelled")
+                                )
+                                if hw_dec_active >= 2 and hyb_active < 2:
+                                    stream["hybrid"] = True
+                                    stream["hetero_hybrid"] = True
+                                    stream["end"] = calc_batch_end(hw_mode, is_pulse=False)
                             _active_streams.append(stream)
                             _active_stream = _active_streams[0]
                             _part_ready_changed.notify_all()
@@ -19232,7 +19282,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                                   ahead or cache_only, stream_still_needed, warm,
                                   startup_boost=prime, cache_only=cache_only, codec=out_codec,
                                   hw_hint=stream["hw"], stream_meta=stream, mode=eff_mode_now,
-                                  hybrid_burst=use_hybrid, max_parts=max_parts)
+                                  hybrid_burst=bool(stream["hybrid"]), max_parts=max_parts)
                     else:
                         encode_fn(fp, quality, prefix, index, duration, transport,
                                   ahead or prime or cache_only, stream_still_needed, warm,

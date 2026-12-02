@@ -1437,7 +1437,7 @@ class VideoCodecApiTest(unittest.TestCase):
             "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
             src_info=si_264, probe=fake_probe_xcd,
             init_path="/tmp/cache/sentry-6-abc-1-2-init.mp4", playlist_path="/tmp/cache/p.m3u8",
-            hybrid_sw_dec=True,
+            hybrid_sw_dec=False,
         )
         self.assertTrue(used_hls)
         s_hls = cmd_hls[-1]
@@ -1454,6 +1454,23 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertIn("--init-name sentry-6-abc-1-2-init.mp4", s_hls)
         self.assertIn("--seg-prefix sentry-6-abc-1-2-", s_hls)
         self.assertIn("--seg-ext .m4s", s_hls)
+
+        # 2b. Heterogeneous hybrid_sw_dec=True overrides vpu_transcode for slots 3-4 with 1-thread A76
+        #     decode + VPU HW encode and timescale=90000 compatible with vpu_transcode's shared init.mp4.
+        cmd_het, used_het = vpu_codec.build_preview_parts_cmd(
+            "/mnt/mmc/a.mp4", "subfile,,start,8192,end,508192,,:/mnt/mmc/teslacam.img",
+            "/tmp/cache/sentry-6-abc-1-2-%d.m4s", 20, 40, 40.0, 1, 640, 480, 500, "m4s",
+            "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", threads="1",
+            src_info=si_264, probe=fake_probe_xcd,
+            init_path="/tmp/cache/sentry-6-abc-1-2-init.mp4", playlist_path="/tmp/cache/p.m3u8",
+            hybrid_sw_dec=True,
+        )
+        self.assertTrue(used_het)
+        s_het = cmd_het[-1]
+        self.assertNotIn("/opt/vpu-runtime/vpu_transcode", s_het)
+        self.assertIn("-threads 1", s_het)
+        self.assertIn("vpu_h265_enc", s_het)
+        self.assertIn("-hls_segment_options video_track_timescale=90000", s_het)
 
         # 3. Variant, Push (no watermark), Single-cam Export (no watermark) use FastStart MP4 vpu_transcode
         cmd_var, hw_var = vpu_codec.build_variant_cmd(
@@ -1512,9 +1529,19 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertTrue(vpu_codec.is_valid_fmp4_segment(seg_dark_1s, min_frames=22, min_duration_ticks=54000))
         self.assertFalse(vpu_codec.is_valid_fmp4_segment(seg_trunc, min_frames=22, min_duration_ticks=54000))
 
-        # 5. _should_use_hybrid_pulse disables SW-dec burst when vpu_transcode is available
-        with patch.object(vpu_codec, "probe_vpu_status", return_value=fake_probe_xcd):
+        # 5. _should_use_hybrid_pulse disables legacy 4s pulse when vpu_transcode is available,
+        #    while _can_hetero_hybrid_offload enables 2-HW + 2-A76-1T split on 360p/480p H.264 when cool.
+        with patch.object(vpu_codec, "probe_vpu_status", return_value=fake_probe_xcd), \
+             patch.object(vpu_codec, "probe_mp4_stream_fast", return_value=si_264), \
+             patch.object(self.viewer, "ffmpeg_input_for", return_value="/mnt/mmc/a.mp4"):
             self.assertFalse(self.viewer._should_use_hybrid_pulse("/mnt/mmc/a.mp4", "480p", "hw", "m4s", False, False))
+            with patch.object(self.viewer, "hybrid_burst_allowed", return_value=True):
+                self.assertTrue(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "480p", "hw", "m4s", False))
+                self.assertTrue(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "360p", "hw", "m4s", False))
+                self.assertFalse(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "720p", "hw", "m4s", False))
+                self.assertFalse(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "480p", "hw", "m4s", True))
+            with patch.object(self.viewer, "hybrid_burst_allowed", return_value=False):
+                self.assertFalse(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "480p", "hw", "m4s", False))
         self.assertEqual(self.viewer.RES_ENC_VER, "4")
 
 
