@@ -21,9 +21,11 @@
 - 实机测量 `DriveClips`（63 段 = 252 个 MP4）冷扫 `annotate_timeline_gaps()`（`gaps=1`）耗时 `11.68s`、`RecentClips` 耗时 `3.79s`，此前在 `openPlayer()` 挂载四路视频的同一毫秒同步发出，直接挤破 Chrome 单域名 6 连接上限并与首帧争抢 TF 卡 I/O。
 - 新增 `cancelGapEvidenceTimer()` 与 `scheduleGapEvidence(minDelay, maxWait)`：先同步复用已有内存缓存绘制时间轴，再等待全部活跃健康视角完成首帧解码（`readyState >= 2`）且至少 `1.2s`（兜底上限 `4.5s`；实时预览 `0.8s / 3.0s`）后才发起 `/api/timeline?...&gaps=1`，并在 `closePlayback()` 中及时取消定时器。
 
-### 1.4 缩短原画四路全览起播等待并消除首帧缓冲提示闪烁
-- `mountCell()` 为新挂载的原画 `<video>` 标记 `_nativeFresh = true`（复用原画 `seekWall()` 跳转时同步重置），并将初始「缓冲中…」提示延迟 `300ms` 展示（首帧提前到达则直接取消不闪烁）；
-- `syncOverview()` 的 `nativeReady()` 对刚挂载/刚跳转的原画视角在 `readyState === 2` 且已缓冲 `>= 0.6s`（或至片尾）时即同步放行起播，并给予 `2.0s` 升级过渡窗口（期间保持 `lead >= 0.3s` 不回弹 `holdOverview()`；升至 `readyState >= 3` 自动毕业，触发 `onwaiting` 或超时仍未升级则无缝回退至 `recoverNativeStall()` 5ms 轻推恢复逻辑），避免远程 WireGuard 单流速度略低于原画码率时在首帧已就绪后仍被迫多等 `3–5s`。
+### 1.4 缩短原画四路全览起播等待并消除首帧缓冲提示闪烁（含第 4 路 `onwaiting` 反杀与连接槽让路修复）
+- `mountCell()` 为新挂载的原画 `<video>` 标记 `_nativeFresh = true`（复用原画 `seekWall()` 跳转时同步重置），并将初始「缓冲中…」提示延迟 `800ms` 展示（首帧提前到达则直接取消不闪烁）；
+- `syncOverview()` 的 `nativeReady()` 对刚挂载/刚跳转的原画视角在 `readyState === 2` 且已缓冲 `>= 0.6s`（或至片尾）时即同步放行起播，并给予 `2.0s` 升级过渡窗口（期间保持 `lead >= 0.3s` 不回弹 `holdOverview()`；升至 `readyState >= 3` 自动毕业，超时仍未升级则无缝回退至 `recoverNativeStall()` 5ms 轻推恢复逻辑）；
+- `mountCell()` 的 `v.onwaiting` 在 `_nativeFresh` 2 秒过渡期内且实际已有 `>= 0.25s` 缓冲（或已至片尾）时，忽略 Chromium 对 `readyState === 2` 调用 `play()` 附带触发的规范 `waiting` 事件，避免前 3 路出画后唯一处于 `rs=2` 的第 4 路自我反杀回 `holdOverview()` 并弹出「缓冲中…」；真正缺缓冲（`< 0.25s`）仍立刻进入缓冲同步；
+- 四路起播前腾空 Chrome 6 连接槽：新增 `scheduleTelemetry()`，四路全览下将 `/api/telemetry` 错峰延后 `300ms`（`SentryClips` `900ms`，同时保留单路即时拉取与哨兵导出水印数据）；`updateDemand()` / `releaseDemand()` 通过 `demandPreviewWatch` 仅在确实有在途低清转码需要取消时发送 `POST /api/live/demand`，纯原画打开/切换/关闭全程零空发、零 7 秒空心跳。
 
 ## 2. 本地测试与 F50 真机验收
 
@@ -39,7 +41,5 @@
   - 真实 CPU 软解 `360p`（`mode="sw"`）产片 `44,068 B`（`263 ms`）后，发送 `live_demand(closed=True, watch=...)` 仅用 **`672 ms`** 释放 `Q_SEM` 并永久封堵旧 `watchId`；
   - 原画 `/media/...?watch=...`（无 `&g=`）返回 HTTP `206` + `X-TSF-FastStart: 1` + `Cache-Control: private, max-age=600`；结束后 F50 残留 `vpu_h26*` / `ffmpeg` 进程数为 **`0`**。
 - **F50 真实页面轻量冒烟（独立桌面标签页，经 WireGuard `10.10.1.240`，验后还原 `360p` 并关闭）**：
-  - 两条哨兵录像（`2026/12/02 07:04:31`、`2026/12/01 19:45:48`）四路原画全览迅速清晰出画并同步推进至片尾，起播无长时间卡「缓冲中…」；
-  - 全程 28 条 `/media/...` 请求均无 `&g=`（仅 `?watch=...`），全部 `206` 且含 `x-tsf-faststart: 1`；
-  - Network 确认 `/api/timeline?...&gaps=1`（`09:04:05`）明确在首帧 `/media/`（`09:04:03–04`）之后错峰发出；
-  - `360p` 硬解四路播放 14s 流畅无异常，切回原画 `/api/live/demand` 返回 `200` 且四路迅速出画；SentryPod 页面控制台报错 **`0`** 条。
+  - 首轮冒烟（`eaf72cd8600d`）：两条哨兵录像四路原画全览迅速清晰出画，28 条 `/media/` 均无 `&g=`（全部 `206` + `x-tsf-faststart: 1`），`gaps=1` 错峰发出，`360p` 硬解四路播放 14s 流畅、切回原画迅速出画；
+  - 跟进复测（`761c0771671f`，`PID 5751`）：连续测试 1 条哨兵 + 2 条行车记录（含四路全览 seek `180s` 跨段），4 路均迅速同步清晰出画并平滑推进，**彻底消除「先出 3 路、第 4 路弹缓冲中…」**；Network 验证纯原画切换与四路跨段期间 `POST /api/live/demand` 为 **`0` 次**，四路 `/api/telemetry` 与 `gaps=1` 均在 4 路 `/media/` 首包之后错峰发出；SentryPod 应用侧控制台报错 **`0`** 条。

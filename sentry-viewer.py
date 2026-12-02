@@ -7346,6 +7346,14 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   v.onwaiting = () => {
     // A queued waiting event can arrive after decoding recovered or the clip changed.
     if (generation !== renderId || !wantedPlay || v.readyState >= 3) return;
+    if (!v.dataset.mse && v._nativeFresh) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const lead = typeof nativeBufferedLead === 'function' ? nativeBufferedLead(v) : 0;
+      const atEndBuf = typeof nativeBufferedToEnd === 'function' && nativeBufferedToEnd(v);
+      if ((!v._nativeFreshUntil || now < v._nativeFreshUntil) && (atEndBuf || lead >= 0.25)) {
+        return;
+      }
+    }
     clearBufDelay();
     v._nativeFresh = false;
     v._nativeFreshUntil = 0;
@@ -7425,7 +7433,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
       if (generation === renderId && !v.dataset.outside && !v.dataset.loadFailed && !v.error && v.readyState < 2) {
         status.hidden = false;
       }
-    }, 300);
+    }, 800);
     v.src = file.url + '?watch=' + watchId;
     setTimeout(armSourceStart, 0);
   } else {
@@ -7531,7 +7539,8 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   drawTimeline();
   updateControls();
   const metaFile = group.vids.find(v => v.cam === 'front') || group.vids[0];
-  loadTelemetry(metaFile.url, cur.meta);
+  if (typeof scheduleTelemetry === 'function') scheduleTelemetry(metaFile.url, cur.meta);
+  else loadTelemetry(metaFile.url, cur.meta);
   byId('startmask').classList.remove('show');
 }
 
@@ -7825,6 +7834,30 @@ function resetHud() {
   q('tp-st').title = '—'; q('tp-st').querySelector('svg').style.transform = '';
   renderTelDetails(null, null);
   if (typeof resetGforceHud === 'function') resetGforceHud();
+}
+let telTimer = null;
+function cancelTelemetryTimer() {
+  if (telTimer) { clearTimeout(telTimer); telTimer = null; }
+}
+function scheduleTelemetry(url, meta) {
+  cancelTelemetryTimer();
+  if (camSel !== 'all') {
+    loadTelemetry(url, meta);
+    return;
+  }
+  const current = currentClip();
+  const source = current?.vids.find(v => v.cam === 'front') || current?.vids[0];
+  const key = [libraryCat, current?.key || '', source?.url || '', source?.revision || '', cur?.trip || cur?.name || ''].join('|');
+  if (key === TEL_KEY) return;
+  const p = document.getElementById('tpanel');
+  if (p) p.classList.toggle('show', libraryCat !== 'SentryClips');
+  if (typeof resetHud === 'function') resetHud();
+  const delay = libraryCat === 'SentryClips' ? 900 : 300;
+  const ticket = sessionId, gen = renderId;
+  telTimer = setTimeout(() => {
+    telTimer = null;
+    if (ticket === sessionId && gen === renderId) loadTelemetry(url, meta);
+  }, delay);
 }
 function loadTelemetry(url, meta) {
   const current = currentClip();
@@ -8528,28 +8561,46 @@ function newClientId() {
   return Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
 }
 const demandClient = newClientId();
-let demandRevision = 0, demandTimer = null, activeDemand = null;
+let demandRevision = 0, demandTimer = null, activeDemand = null, demandPreviewWatch = '';
 function postDemand(body, closing = false) {
   return fetch('/api/live/demand', {method:'POST', headers:{'Content-Type':'application/json'},
     body:JSON.stringify(body), keepalive:closing}).catch(() => {});
 }
 function releaseDemand() {
   clearInterval(demandTimer);
-  const closingWatch = (activeDemand && activeDemand.watch) || (typeof watchId === 'string' ? watchId : '');
+  demandTimer = null;
+  const closingWatch = demandPreviewWatch || (activeDemand && activeDemand.watch) || '';
   if (activeDemand || closingWatch) {
     const payload = {client:demandClient, rev:++demandRevision, q:'orig', paths:[], closed:true};
     if (closingWatch) payload.watch = closingWatch;
     postDemand(payload, true);
   }
+  demandPreviewWatch = '';
   activeDemand = null;
 }
 function updateDemand(nextFile) {
   if (!cur) return;
+  if (curQ === 'orig') {
+    clearInterval(demandTimer);
+    demandTimer = null;
+    const cancelWatch = demandPreviewWatch || (activeDemand && activeDemand.q !== 'orig' ? (activeDemand.watch || watchId) : '');
+    if (cancelWatch || (activeDemand && activeDemand.q !== 'orig')) {
+      const payload = {client:demandClient, rev:++demandRevision, q:'orig', paths:[]};
+      if (cancelWatch) payload.watch = cancelWatch;
+      if (typeof seekGen === 'number' && seekGen > 0) payload.gen = seekGen;
+      postDemand(payload);
+    }
+    demandPreviewWatch = '';
+    activeDemand = null;
+    return;
+  }
   const files = curVids().filter(v => camSel === 'all' || v.cam === camSel);
   if (nextFile) files.push(nextFile);
-  activeDemand = {client:demandClient, rev:++demandRevision, q:curQ, paths:curQ === 'orig' ? [] : files.filter(v => !usesPreviewParts(v)).map(v => v.url)};
-  if (typeof watchId === 'string' && watchId) activeDemand.watch = watchId;
-  if (curQ === 'orig' && typeof seekGen === 'number' && seekGen > 0) activeDemand.gen = seekGen;
+  activeDemand = {client:demandClient, rev:++demandRevision, q:curQ, paths:files.filter(v => !usesPreviewParts(v)).map(v => v.url)};
+  if (typeof watchId === 'string' && watchId) {
+    activeDemand.watch = watchId;
+    demandPreviewWatch = watchId;
+  }
   postDemand(activeDemand);
   clearInterval(demandTimer);
   demandTimer = setInterval(() => { if (activeDemand) postDemand(activeDemand); }, 7000);
@@ -9699,6 +9750,7 @@ function closePlayback() {
   if (clipRequest) clipRequest.abort();
   if (gapRequest) gapRequest.abort();
   if (typeof cancelGapEvidenceTimer === 'function') cancelGapEvidenceTimer();
+  if (typeof cancelTelemetryTimer === 'function') cancelTelemetryTimer();
   gapSignature = ''; gapEvidence.clear();
   clearInterval(syncTimer); clearInterval(liveTimer);
   if (typeof stopLiveWaitPoll === 'function') stopLiveWaitPoll();

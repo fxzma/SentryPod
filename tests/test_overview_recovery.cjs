@@ -786,27 +786,35 @@ function makeVideoStub(cam, opts = {}) {
   assert.equal(ctx._videos[1]._nativeFresh, false);
 }
 
-// 14. releaseDemand() / updateDemand() send watch & gen, and scheduleGapEvidence() defers gaps=1 until videos decode.
+// 14. updateDemand/releaseDemand skip empty POST on pure orig, cancel immediately when leaving 480p/360p,
+//     and scheduleGapEvidence()/scheduleTelemetry() defer off the critical 4-cam startup burst.
 {
   const posted = [];
-  let gapLoads = 0, timers = [];
+  let gapLoads = 0, telLoads = 0, timers = [];
   const ctx = vm.createContext({
     demandClient: 'a'.repeat(32),
     demandRevision: 0,
     demandTimer: null,
     activeDemand: null,
+    demandPreviewWatch: '',
     watchId: 'b'.repeat(32),
     seekGen: 4,
     cur: {name: 'ev1'},
-    curClips: [{vids: [{cam: 'front', url: '/media/DriveClips/ev1/c-front.mp4', revision: '1:1'}]}],
+    curClips: [{key: 'k1', vids: [{cam: 'front', url: '/media/DriveClips/ev1/c-front.mp4', revision: '1:1'}]}],
     curClipIx: 0,
     camSel: 'all',
     curQ: 'orig',
+    libraryCat: 'SentryClips',
     sessionId: 1,
+    renderId: 1,
     editingSeek: false,
     gapTimer: null,
+    telTimer: null,
+    TEL_KEY: '',
     gapSignature: '',
     gapEvidence: new Map(),
+    document: {getElementById: () => ({classList: {toggle() {}}})},
+    currentClip: () => ctx.curClips[0],
     curVids: () => ctx.curClips[0].vids,
     usesPreviewParts: () => false,
     postDemand(body, closing) { posted.push({body, closing: !!closing}); },
@@ -819,27 +827,117 @@ function makeVideoStub(cam, opts = {}) {
     activeVideos: () => ctx._vids,
     _vids: [{ended: false, error: null, readyState: 1, dataset: {positioning: '1'}}],
     drawTimeline() {},
+    resetHud() {},
     loadGapEvidence() { gapLoads++; },
+    loadTelemetry() { telLoads++; },
     console,
   });
-  vm.runInContext([fn('releaseDemand'), fn('updateDemand'), fn('cancelGapEvidenceTimer'), fn('scheduleGapEvidence')].join('\n'), ctx);
+  vm.runInContext([
+    fn('releaseDemand'), fn('updateDemand'),
+    fn('cancelGapEvidenceTimer'), fn('scheduleGapEvidence'),
+    fn('cancelTelemetryTimer'), fn('scheduleTelemetry'),
+  ].join('\n'), ctx);
 
+  // Pure orig open & close: ZERO pointless /api/live/demand POSTs competing for Chrome 6-conn pool!
   vm.runInContext('updateDemand()', ctx);
-  assert.equal(posted[0].body.watch, 'b'.repeat(32));
-  assert.equal(posted[0].body.gen, 4);
+  assert.equal(posted.length, 0, 'pure orig open must not waste a connection on empty /api/live/demand');
   vm.runInContext('releaseDemand()', ctx);
-  assert.equal(posted[1].body.closed, true);
-  assert.equal(posted[1].body.watch, 'b'.repeat(32));
-  assert.equal(posted[1].closing, true);
+  assert.equal(posted.length, 0, 'closing pure orig must not send empty /api/live/demand');
 
+  // Playing 480p -> switching to orig MUST send cancel with watch & gen, then stop heartbeat.
+  ctx.curQ = '480p';
+  vm.runInContext('updateDemand()', ctx);
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].body.watch, 'b'.repeat(32));
+  ctx.curQ = 'orig';
+  vm.runInContext('updateDemand()', ctx);
+  assert.equal(posted.length, 2, 'switching from 480p to orig must send cancel demand');
+  assert.equal(posted[1].body.q, 'orig');
+  assert.equal(posted[1].body.watch, 'b'.repeat(32));
+  assert.equal(posted[1].body.gen, 4);
+
+  // Playing 480p -> closePlayback/releaseDemand MUST send closed=true with old watchId.
+  ctx.curQ = '480p';
+  vm.runInContext('updateDemand()', ctx);
+  vm.runInContext('releaseDemand()', ctx);
+  const lastPost = posted[posted.length - 1];
+  assert.equal(lastPost.body.closed, true);
+  assert.equal(lastPost.body.watch, 'b'.repeat(32));
+  assert.equal(lastPost.closing, true);
+
+  // scheduleGapEvidence defers gaps=1 until videos decode.
   vm.runInContext('scheduleGapEvidence(1200, 4500)', ctx);
   assert.equal(gapLoads, 0, 'gaps=1 must NOT fire synchronously on openPlayer');
+  const t0 = timers[timers.length - 1];
   ctx._now = 2300;
-  timers[0].cb();
+  t0.cb();
   assert.equal(gapLoads, 0, 'gaps=1 keeps waiting while videos are still positioning/rs<2');
   ctx._vids[0].readyState = 2;
   delete ctx._vids[0].dataset.positioning;
+  const t1 = timers[timers.length - 1];
   ctx._now = 2700;
-  timers[1].cb();
+  t1.cb();
   assert.equal(gapLoads, 1, 'gaps=1 fires once videos reach readyState>=2 after minDelay');
+
+  // scheduleTelemetry defers in 4-cam overview (900ms for SentryClips, 300ms for DriveClips), immediate in single-cam.
+  vm.runInContext("scheduleTelemetry('/media/x.mp4', {})", ctx);
+  assert.equal(telLoads, 0, '4-cam overview must defer /api/telemetry off initial 4-video burst');
+  assert.equal(timers[timers.length - 1].ms, 900);
+  timers[timers.length - 1].cb();
+  assert.equal(telLoads, 1);
+  ctx.camSel = 'front';
+  vm.runInContext("scheduleTelemetry('/media/x.mp4', {})", ctx);
+  assert.equal(telLoads, 2, 'single-cam calls loadTelemetry immediately');
+}
+
+// 15. mountCell v.onwaiting ignores Chromium's spec waiting event during _nativeFresh grace when buffered >=0.25s,
+//     and immediately holds + shows buffering when buffer actually runs dry (<0.25s).
+{
+  let holds = 0, now = 1000;
+  const mkEl = tag => {
+    const el = {
+      tagName: tag.toUpperCase(), className: '', dataset: {}, textContent: '', hidden: false, children: [],
+      classList: {add() {}, remove() {}},
+      append(...a) { this.children.push(...a); },
+      prepend(...a) { this.children.unshift(...a); },
+      addEventListener() {}, removeEventListener() {},
+    };
+    return el;
+  };
+  let mountedV = null;
+  const ctx = vm.createContext({
+    document: {createElement: mkEl},
+    AbortController,
+    clipRequest: new AbortController(),
+    camSel: 'all', curQ: 'orig', watchId: 'w1', renderId: 1, wantedPlay: true, baseRate: 1,
+    camLabel: c => c, setCam() {},
+    performance: {now: () => now},
+    setTimeout: () => 1, clearTimeout() {},
+    updateBufferedTimeline() {}, layoutPlayer() {},
+    holdOverview() { holds++; },
+    makeVideo() {
+      const v = mkEl('video');
+      v.readyState = 2; v.currentTime = 0; v.duration = 60; v.paused = false; v.ended = false; v.error = null;
+      v.buffered = {length: 1, start: () => 0, end: () => 0.7};
+      mountedV = v;
+      return v;
+    },
+    console,
+  });
+  vm.runInContext([fn('nativeBufferedLead'), fn('nativeBufferedToEnd'), fn('mountCell')].join('\n'), ctx);
+  const cell = ctx.mountCell('back', {url: '/media/ev/b.mp4', duration: 60}, null, 0, 1);
+  const status = cell.children.find(c => c.className === 'cload');
+  assert.equal(status.hidden, true, 'fresh orig hides buffering badge during 800ms grace');
+  mountedV._nativeFreshUntil = 3000;
+  // Spec waiting event fires right after play() at rs=2 with 0.7s buffered -> must NOT hold or flash buffering!
+  mountedV.onwaiting();
+  assert.equal(holds, 0, 'fresh orig with >=0.25s buffered must ignore startup waiting event');
+  assert.equal(status.hidden, true, 'must not flash buffering badge during fresh grace with buffer ahead');
+  assert.equal(mountedV._nativeFresh, true);
+  // Real buffer underrun (lead drops to 0.1s) -> MUST hold overview and show buffering!
+  mountedV.buffered = {length: 1, start: () => 0, end: () => 0.1};
+  mountedV.onwaiting();
+  assert.equal(holds, 1, 'real buffer underrun (<0.25s) must trigger holdOverview');
+  assert.equal(status.hidden, false, 'real buffer underrun must show buffering badge');
+  assert.equal(mountedV._nativeFresh, false);
 }
