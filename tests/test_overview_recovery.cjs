@@ -678,8 +678,8 @@ function makeVideoStub(cam, opts = {}) {
   })();
 }
 
-// 12. Orig playback fixes: readySource stamps &g=<seekGen>, orig prepareNext defers until active
-//     orig videos buffer to end, and 4-view orig never hides frames behind overview curtain.
+// 12. Orig playback optimizations: clean cacheable URL (no &g=), smart prepareNext, no black curtain,
+//     fast fresh-start syncOverview at rs=2 with >=0.6s lead, deferred loadGapEvidence, and releaseDemand watch cancel.
 {
   const created = [];
   let activeList = [];
@@ -712,10 +712,10 @@ function makeVideoStub(cam, opts = {}) {
     makeVideo() { const v = {src: '', loaded: false, load() { this.loaded = true; }}; created.push(v); return v; },
     setTimeout, clearTimeout, console,
   });
-  vm.runInContext([fn('nativeBufferedToEnd'), fn('readySource'), fn('prepareNext')].join('\n'), ctx);
+  vm.runInContext([fn('nativeBufferedLead'), fn('nativeBufferedToEnd'), fn('readySource'), fn('prepareNext')].join('\n'), ctx);
   (async () => {
     const uOrig = await vm.runInContext("readySource({url:'/media/ev/a.mp4'}, 'orig', {aborted:false})", ctx);
-    assert.equal(uOrig, '/media/ev/a.mp4?watch=w_orig&g=7', 'orig URL must carry &g=<seekGen> to cancel preview streams');
+    assert.equal(uOrig, '/media/ev/a.mp4?watch=w_orig', 'orig URL must omit &g= so in-session HTTP cache hits');
 
     // Current orig video still downloading (buffered only to 54s of 60s): prepareNext must defer!
     activeList = [{
@@ -726,16 +726,120 @@ function makeVideoStub(cam, opts = {}) {
     assert.equal(created.length, 0, 'orig prepareNext must not steal bandwidth while current orig clip is still downloading');
     assert.equal(ctx.prefetch, null);
 
-    // Once current orig videos have buffered to end (>= 59.75s), prepareNext prefetches all 4 next cameras.
+    // Once remaining tail is buffered (e.g. clip length 60s, buffered to 59.8s even if file duration is 60.5s), prefetch proceeds.
     activeList = [{
-      currentTime: 50, duration: 60, paused: false, ended: false, readyState: 3, dataset: {},
-      buffered: {length: 1, start: () => 0, end: () => 60},
+      currentTime: 50, duration: 60.5, paused: false, ended: false, readyState: 3, dataset: {},
+      buffered: {length: 1, start: () => 0, end: () => 59.8},
     }];
     await vm.runInContext('prepareNext()', ctx);
-    assert.equal(created.length, 4, 'orig prepareNext prefetches next 4 cameras once current clip is fully buffered');
-    assert(created.every(v => v.loaded && v.src.includes('&g=7')));
+    assert.equal(created.length, 4, 'orig prepareNext prefetches next 4 cameras once current clip tail is buffered');
+    assert(created.every(v => v.loaded && !v.src.includes('&g=')));
 
     // Confirm showClip explicitly skips overview black curtain when curQ === 'orig'.
     assert.match(fn('showClip'), /const needCurtain = camSel === 'all' && curQ !== 'orig'/, '4-view orig must skip black curtain');
   })();
+}
+
+// 13. Fresh 4-cam orig startup releases syncOverview at rs=2 with >=0.6s buffered lead (no 4-5s stall wait),
+//     holds grace window for 2s without ping-pong, and falls back to recoverNativeStall if stuck past grace.
+{
+  let now = 1000;
+  const played = [], nudged = [];
+  const mkBuf = (s, e) => ({length: 1, start: () => s, end: () => e});
+  const ctx = vm.createContext({
+    camSel: 'all',
+    wantedPlay: true,
+    overviewPosition: 0,
+    clipOffset: 0,
+    curQ: 'orig',
+    performance: {now: () => now},
+    activeVideos: () => ctx._videos,
+    resetPlaybackClock() {},
+    bufferedPosition: (_v, t) => t,
+    hasPreviewLead: () => true,
+    videoDuration: v => v.duration,
+    setVideoTime(v, t) { nudged.push([v.dataset.cam, t]); v.currentTime = t; },
+    tryPlay(v, sync) { played.push([v.dataset.cam, sync]); v.paused = false; },
+    console,
+  });
+  vm.runInContext([
+    fn('nativeBufferedLead'), fn('nativeBufferedToEnd'), fn('recoverNativeStall'),
+    fn('holdOverview'), fn('syncOverview'),
+  ].join('\n'), ctx);
+
+  ctx._videos = [
+    Object.assign(makeVideoStub('front', {currentTime: 0, readyState: 3, paused: true}), {buffered: mkBuf(0, 3), _nativeFresh: true, _nativeFreshUntil: 0}),
+    Object.assign(makeVideoStub('back', {currentTime: 0, readyState: 2, paused: true}), {buffered: mkBuf(0, 0.3), _nativeFresh: true, _nativeFreshUntil: 0}),
+  ];
+  assert.equal(vm.runInContext('syncOverview(_videos)', ctx), false, 'fresh orig with <0.6s buffered still waits');
+  ctx._videos[1].buffered = mkBuf(0, 0.7);
+  assert.equal(vm.runInContext('syncOverview(_videos)', ctx), true, 'fresh orig at rs=2 with >=0.6s buffered starts immediately');
+  assert.equal(ctx.overviewPosition, null);
+  assert.equal(nudged.length, 0, 'fresh orig start must not inject spurious 5ms seek nudge');
+  assert.deepEqual(played, [['front', true], ['back', true]]);
+  // Next tick 200ms later while back is still playing at rs=2 with >=0.3s lead must NOT ping-pong into holdOverview.
+  now = 1200;
+  assert.equal(vm.runInContext('syncOverview(_videos)', ctx), true, 'fresh grace window prevents rs=2 ping-pong');
+  // Once grace expires (now >= 3000) and back is STILL stuck at rs=2, syncOverview holds and falls back to recoverNativeStall.
+  now = 3100;
+  assert.equal(vm.runInContext('syncOverview(_videos)', ctx), false, 'expired grace falls back to holdOverview + recoverNativeStall');
+  assert.equal(ctx._videos[1]._nativeFresh, false);
+}
+
+// 14. releaseDemand() / updateDemand() send watch & gen, and scheduleGapEvidence() defers gaps=1 until videos decode.
+{
+  const posted = [];
+  let gapLoads = 0, timers = [];
+  const ctx = vm.createContext({
+    demandClient: 'a'.repeat(32),
+    demandRevision: 0,
+    demandTimer: null,
+    activeDemand: null,
+    watchId: 'b'.repeat(32),
+    seekGen: 4,
+    cur: {name: 'ev1'},
+    curClips: [{vids: [{cam: 'front', url: '/media/DriveClips/ev1/c-front.mp4', revision: '1:1'}]}],
+    curClipIx: 0,
+    camSel: 'all',
+    curQ: 'orig',
+    sessionId: 1,
+    editingSeek: false,
+    gapTimer: null,
+    gapSignature: '',
+    gapEvidence: new Map(),
+    curVids: () => ctx.curClips[0].vids,
+    usesPreviewParts: () => false,
+    postDemand(body, closing) { posted.push({body, closing: !!closing}); },
+    setInterval: () => 1,
+    clearInterval() {},
+    setTimeout(cb, ms) { const id = timers.length + 1; timers.push({id, cb, ms, cleared: false}); return id; },
+    clearTimeout(id) { const t = timers.find(x => x.id === id); if (t) t.cleared = true; },
+    performance: {now: () => ctx._now},
+    _now: 1000,
+    activeVideos: () => ctx._vids,
+    _vids: [{ended: false, error: null, readyState: 1, dataset: {positioning: '1'}}],
+    drawTimeline() {},
+    loadGapEvidence() { gapLoads++; },
+    console,
+  });
+  vm.runInContext([fn('releaseDemand'), fn('updateDemand'), fn('cancelGapEvidenceTimer'), fn('scheduleGapEvidence')].join('\n'), ctx);
+
+  vm.runInContext('updateDemand()', ctx);
+  assert.equal(posted[0].body.watch, 'b'.repeat(32));
+  assert.equal(posted[0].body.gen, 4);
+  vm.runInContext('releaseDemand()', ctx);
+  assert.equal(posted[1].body.closed, true);
+  assert.equal(posted[1].body.watch, 'b'.repeat(32));
+  assert.equal(posted[1].closing, true);
+
+  vm.runInContext('scheduleGapEvidence(1200, 4500)', ctx);
+  assert.equal(gapLoads, 0, 'gaps=1 must NOT fire synchronously on openPlayer');
+  ctx._now = 2300;
+  timers[0].cb();
+  assert.equal(gapLoads, 0, 'gaps=1 keeps waiting while videos are still positioning/rs<2');
+  ctx._vids[0].readyState = 2;
+  delete ctx._vids[0].dataset.positioning;
+  ctx._now = 2700;
+  timers[1].cb();
+  assert.equal(gapLoads, 1, 'gaps=1 fires once videos reach readyState>=2 after minDelay');
 }

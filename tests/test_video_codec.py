@@ -1116,6 +1116,89 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertTrue(self.viewer.Q_SEM.acquire(timeout=2))
         self.viewer.Q_SEM.release()
 
+        # 4. Clean /media/?watch=<id> (NO &g=) cancels active preview stream without over-bumping _watch_gens
+        #    on parallel requests, AND live_demand(closed=True, watch=<old_id>) cancels both HW & SW old-watch streams!
+        watch_clean = "d" * 32
+        cancelled_clean = threading.Event()
+        started_clean = threading.Event()
+        fp_clean = str(self.archive / "SentryClips" / "2026-12-01_06-00-00" / "2026-12-01_06-00-00-front.mp4")
+
+        def enc_clean(fp_arg, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+            Path(f"{prefix}{index}.{transport}").write_bytes(valid_seg)
+            started_clean.set()
+            t_end = time.monotonic() + 3.0
+            while time.monotonic() < t_end:
+                if not connected():
+                    cancelled_clean.set()
+                    return
+                time.sleep(0.01)
+
+        with patch.object(self.viewer, "preview_cores", return_value=3), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
+             patch.object(self.viewer, "_hw_preview_slots", return_value=4), \
+             patch.object(self.viewer, "_encode_preview_parts", side_effect=enc_clean):
+            seg4 = self.viewer.preview_part(
+                fp_clean, "360p", 10, 60.0, "m4s", False, lambda: True,
+                codec="h265", watch=watch_clean, gen=2,
+            )
+            self.assertEqual(seg4, valid_seg)
+            self.assertTrue(started_clean.wait(timeout=1.0))
+            # Fire 4 parallel-like clean orig requests (NO &g= param)
+            for _ in range(4):
+                conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+                try:
+                    conn.request(
+                        "GET",
+                        f"/media/SentryClips/2026-12-01_06-00-00/2026-12-01_06-00-00-front.mp4?watch={watch_clean}",
+                        headers={"Range": "bytes=0-31"},
+                    )
+                    r = conn.getresponse()
+                    r.read()
+                    self.assertEqual(r.status, 206)
+                finally:
+                    conn.close()
+            self.assertTrue(cancelled_clean.wait(timeout=1.0), "clean /media/?watch=<id> without &g= must cancel active stream")
+            # Switching back orig -> 480p with next seekGen=4 must NOT be treated as obsolete!
+            self.assertFalse(self.viewer._is_watch_gen_obsolete(watch_clean, 4),
+                             "repeated clean /media/?watch= requests must not over-bump _watch_gens")
+        self.assertTrue(self.viewer.Q_SEM.acquire(timeout=2))
+        self.viewer.Q_SEM.release()
+
+        # 5. Closing player or switching events (live_demand closed=True with old watchId) immediately cancels SW & HW streams.
+        watch_closed = "e" * 32
+        cancelled_sw = threading.Event()
+        started_sw = threading.Event()
+
+        def enc_sw(fp_arg, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+            Path(f"{prefix}{index}.{transport}").write_bytes(valid_seg)
+            started_sw.set()
+            t_end = time.monotonic() + 3.0
+            while time.monotonic() < t_end:
+                if not connected():
+                    cancelled_sw.set()
+                    return
+                time.sleep(0.01)
+
+        with patch.object(self.viewer, "preview_cores", return_value=2), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=0), \
+             patch.object(self.viewer, "_hw_preview_slots", return_value=1), \
+             patch.object(self.viewer, "_encode_preview_parts", side_effect=enc_sw):
+            seg5 = self.viewer.preview_part(
+                fp_clean, "360p", 12, 60.0, "m4s", False, lambda: True,
+                codec="h264", watch=watch_closed, gen=1, mode="sw",
+            )
+            self.assertEqual(seg5, valid_seg)
+            self.assertTrue(started_sw.wait(timeout=1.0))
+            res_dem = self.viewer.live_demand({
+                "client": "f" * 32, "rev": 1, "q": "orig", "paths": [],
+                "closed": True, "watch": watch_closed,
+            })
+            self.assertEqual(res_dem, {})
+            self.assertTrue(cancelled_sw.wait(timeout=1.0), "live_demand closed=True must immediately cancel old-watch SW stream")
+            self.assertTrue(self.viewer._is_watch_gen_obsolete(watch_closed, 99), "permanent close must block late prestarts on old watchId")
+        self.assertTrue(self.viewer.Q_SEM.acquire(timeout=2))
+        self.viewer.Q_SEM.release()
+
     def test_two_slot_hw_fair_round_robin_prevents_pri2_starvation(self):
         """Bug 2 regression (720p 2-slot / thermal tier 2): a yielded pri=0 stream MUST yield
         after 8s to a waiting peer camera on pri=2 read-ahead instead of encoding to clip end.

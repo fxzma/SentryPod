@@ -5540,7 +5540,7 @@ let liveMode = false, followLatest = false, atEnd = false;
 let overviewPosition = null;
 let clockVideo = null, videoTimes = new WeakMap();
 let indexRequest = null, clipRequest = null;
-let gapRequest = null, gapSignature = '';
+let gapRequest = null, gapTimer = null, gapSignature = '';
 const gapEvidence = new Map();
 let allCameras = [];
 const activeVideos = () => [...byId('vgrid').querySelectorAll('video')];
@@ -5649,6 +5649,7 @@ function bufferedPosition(video, time) {
 
 function releaseVideo(v) {
   if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
+  if (v._bufShowTimer) { clearTimeout(v._bufShowTimer); v._bufShowTimer = null; }
   if (v._streamAbort) { v._streamAbort.abort(); v._streamAbort = null; }
   if (v._hls) {
     try { v._hls.destroy(); } catch (e) {}
@@ -5748,6 +5749,37 @@ async function fetchTimeline(category, name, signal) {
   const response = await fetch('/api/timeline?' + query, {signal, cache: 'no-store'});
   if (!response.ok) throw Error('timeline');
   return timelineOf(await response.json());
+}
+
+function cancelGapEvidenceTimer() {
+  if (gapTimer) { clearTimeout(gapTimer); gapTimer = null; }
+}
+
+function scheduleGapEvidence(minDelay = 1200, maxWait = 4500) {
+  cancelGapEvidenceTimer();
+  const files = curClips.flatMap(group => group.vids);
+  for (const file of files) file.gap_before = gapEvidence.get(file.url + '|' + file.revision) || file.gap_before;
+  if (!editingSeek && typeof drawTimeline === 'function') drawTimeline();
+  const signature = files.map(file => file.url + '|' + file.revision).join();
+  if (!files.length || signature === gapSignature) return;
+  const ticket = sessionId;
+  const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const check = () => {
+    gapTimer = null;
+    if (ticket !== sessionId || !curClips.length || !cur) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const elapsed = now - started;
+    const vids = typeof activeVideos === 'function'
+      ? activeVideos().filter(v => !v.ended && !v.dataset.outside && !v.error && !v.dataset.loadFailed)
+      : [];
+    const startupDone = !vids.length || vids.every(v => !v.dataset.positioning && v.readyState >= 2);
+    if ((startupDone && elapsed >= minDelay) || elapsed >= maxWait) {
+      loadGapEvidence();
+    } else {
+      gapTimer = setTimeout(check, 400);
+    }
+  };
+  gapTimer = setTimeout(check, minDelay);
 }
 
 async function loadGapEvidence(attempt = 0) {
@@ -5915,7 +5947,8 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
         : allCameras.includes(preferred) ? preferred : (curClips[target.ix].vids.find(v => v.cam === 'front') || curClips[target.ix].vids[0]).cam;
       showClip(target.ix, target.offset);
     }
-    loadGapEvidence();
+    if (typeof scheduleGapEvidence === 'function') scheduleGapEvidence(1200, 4500);
+    else loadGapEvidence();
     syncTimer = setInterval(tick, 100);
     return true;
   } catch (error) {
@@ -6019,8 +6052,8 @@ function previewReadyToPlay(video) {
 }
 
 async function readySource(file, quality, signal, openParts) {
+  if (quality === 'orig') return file.url + '?watch=' + watchId;
   const gPart = (typeof seekGen === 'number' && seekGen > 0) ? '&g=' + seekGen : '';
-  if (quality === 'orig') return file.url + '?watch=' + watchId + gPart;
   const wantHevc = !!(openParts && typeof supportsHevcMse === 'function' && supportsHevcMse());
   // DriveClips/RecentClips never pre-encode whole-file variants; SentryClips/SavedClips only
   // prewarm 480p whole-file variants in prewarm_loop(), so non-480p qualities (e.g. 360p) can
@@ -6621,7 +6654,17 @@ async function prepareNext() {
   if (remaining >= Math.max(curQ === 'orig' ? 15 : 20, baseRate * 6)) return;
   if (curQ === 'orig' && typeof activeVideos === 'function' && typeof nativeBufferedToEnd === 'function') {
     const videos = activeVideos().filter(v => !v.ended && !v.dataset.outside && !v.error && !v.dataset.loadFailed);
-    if (!videos.length || videos.some(v => v.paused || v.readyState < 3 || !nativeBufferedToEnd(v))) return;
+    const origReady = v => {
+      if (v.paused || v.readyState < 3) return false;
+      if (nativeBufferedToEnd(v)) return true;
+      if (typeof nativeBufferedLead === 'function') {
+        const lead = nativeBufferedLead(v);
+        if (lead >= Math.max(0.5, remaining - 0.25)) return true;
+        if (lead >= Math.max(12, baseRate * 10)) return true;
+      }
+      return false;
+    };
+    if (!videos.length || videos.some(v => !origReady(v))) return;
   }
   const slot = {file: files[0], video: null, videos: new Map(), quality: curQ, nextKey: next.key, done: false};
   prefetch = slot;
@@ -6892,14 +6935,28 @@ function syncOverview(videos) {
   const times = playing.map(v => v.currentTime);
   const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const nativeReady = v => {
-    if (v.readyState >= 3) return true;
+    if (v.readyState >= 3) {
+      v._nativeFresh = false;
+      v._nativeFreshUntil = 0;
+      return true;
+    }
     if (v.readyState < 2) return false;
     if (Number.isFinite(v.duration) && v.duration - v.currentTime <= .08) return true;
+    const lead = typeof nativeBufferedLead === 'function' ? nativeBufferedLead(v) : 0;
+    const atEndBuf = typeof nativeBufferedToEnd === 'function' && nativeBufferedToEnd(v);
+    if (v._nativeFresh) {
+      if (v._nativeFreshUntil && now >= v._nativeFreshUntil) {
+        v._nativeFresh = false;
+        v._nativeFreshUntil = 0;
+      } else if (atEndBuf || lead >= (v._nativeFreshUntil ? 0.3 : 0.6)) {
+        return true;
+      }
+    }
     // Let recoverNativeStall() nudge a stuck Chrome rs=2 video into rs>=3 while paused first;
     // if a browser (e.g. iOS Safari) keeps paused <video> at rs=2 even after nudging with ample buffer, allow resume.
     const nudged = !!(v._nativeNudgeAt && now - v._nativeNudgeAt >= 800);
-    if (nudged && typeof nativeBufferedToEnd === 'function' && nativeBufferedToEnd(v)) return true;
-    return nudged && typeof nativeBufferedLead === 'function' && nativeBufferedLead(v) >= 2.5;
+    if (nudged && atEndBuf) return true;
+    return nudged && lead >= 2.5;
   };
   const needsHold = v => v.paused || v.seeking || v.dataset.positioning || v.dataset.startBuffer ||
     (v.dataset.mse ? (v.readyState < 2 || (v.readyState < 3 && !hasPreviewLead(v)))
@@ -6929,12 +6986,16 @@ function syncOverview(videos) {
   if (typeof revealOverviewCurtain === 'function') revealOverviewCurtain();
   resetPlaybackClock();
   playing.forEach(v => {
-    if (!v.dataset.mse && v.readyState === 2 && (!v._nativeNudgeAt || now - v._nativeNudgeAt >= 1500)) {
-      v._nativeNudgeAt = now;
-      const dur = Number.isFinite(v.duration) ? v.duration : 0;
-      const nudge = dur ? Math.min(Math.max(0, dur - 0.02), v.currentTime + 0.005) : v.currentTime + 0.005;
-      if (typeof setVideoTime === 'function') setVideoTime(v, nudge);
-      else v.currentTime = nudge;
+    if (!v.dataset.mse && v.readyState === 2) {
+      if (v._nativeFresh) {
+        if (!v._nativeFreshUntil) v._nativeFreshUntil = now + 2000;
+      } else if (!v._nativeNudgeAt || now - v._nativeNudgeAt >= 1500) {
+        v._nativeNudgeAt = now;
+        const dur = Number.isFinite(v.duration) ? v.duration : 0;
+        const nudge = dur ? Math.min(Math.max(0, dur - 0.02), v.currentTime + 0.005) : v.currentTime + 0.005;
+        if (typeof setVideoTime === 'function') setVideoTime(v, nudge);
+        else v.currentTime = nudge;
+      }
     }
     tryPlay(v, true);
   });
@@ -7260,8 +7321,12 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
       layoutPlayer();
     });
   }
+  const clearBufDelay = () => {
+    if (v._bufShowTimer) { clearTimeout(v._bufShowTimer); v._bufShowTimer = null; }
+  };
   v.onloadeddata = v.oncanplay = () => {
     if (generation !== renderId) return;
+    clearBufDelay();
     if (v._loadWatch) { clearTimeout(v._loadWatch); v._loadWatch = null; }
     if (!v.dataset.outside && (!v.dataset.startBuffer || !wantedPlay)) status.hidden = true;
     if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
@@ -7272,6 +7337,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   };
   v.onplaying = () => {
     if (generation !== renderId) return;
+    clearBufDelay();
     if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
     delete v.dataset.wxRetried;
     if (!v.dataset.outside && (!v.dataset.startBuffer || !wantedPlay)) status.hidden = true;
@@ -7280,6 +7346,9 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   v.onwaiting = () => {
     // A queued waiting event can arrive after decoding recovered or the clip changed.
     if (generation !== renderId || !wantedPlay || v.readyState >= 3) return;
+    clearBufDelay();
+    v._nativeFresh = false;
+    v._nativeFreshUntil = 0;
     if (camSel === 'all') holdOverview();
     if (v.dataset.startBuffer || (v.dataset.mse && v.seeking)) return;
     status.textContent = '缓冲中…'; status.hidden = false;
@@ -7290,11 +7359,13 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   };
   v.onended = () => {
     if (generation !== renderId) return;
+    clearBufDelay();
     status.hidden = true;
     tick();
   };
   const failed = () => {
     if (generation !== renderId) return;
+    clearBufDelay();
     v.dataset.loadFailed = '1';
     cell.querySelector?.('canvas.hold')?.remove();
     updateBufferedTimeline();
@@ -7346,8 +7417,16 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     if (v.readyState >= 1) { v.removeEventListener('loadedmetadata', position); position(); }
     status.hidden = v.readyState >= 2;
   } else if (curQ === 'orig') {
-    const gPart = (typeof seekGen === 'number' && seekGen > 0) ? '&g=' + seekGen : '';
-    v.src = file.url + '?watch=' + watchId + gPart;
+    v._nativeFresh = true;
+    v._nativeFreshUntil = 0;
+    status.hidden = true;
+    v._bufShowTimer = setTimeout(() => {
+      v._bufShowTimer = null;
+      if (generation === renderId && !v.dataset.outside && !v.dataset.loadFailed && !v.error && v.readyState < 2) {
+        status.hidden = false;
+      }
+    }, 300);
+    v.src = file.url + '?watch=' + watchId;
     setTimeout(armSourceStart, 0);
   } else {
     const streamFailed = () => { if (v._onStreamFail) v._onStreamFail(); };
@@ -8456,7 +8535,12 @@ function postDemand(body, closing = false) {
 }
 function releaseDemand() {
   clearInterval(demandTimer);
-  if (activeDemand) postDemand({client:demandClient, rev:++demandRevision, q:'orig', paths:[], closed:true}, true);
+  const closingWatch = (activeDemand && activeDemand.watch) || (typeof watchId === 'string' ? watchId : '');
+  if (activeDemand || closingWatch) {
+    const payload = {client:demandClient, rev:++demandRevision, q:'orig', paths:[], closed:true};
+    if (closingWatch) payload.watch = closingWatch;
+    postDemand(payload, true);
+  }
   activeDemand = null;
 }
 function updateDemand(nextFile) {
@@ -8464,6 +8548,8 @@ function updateDemand(nextFile) {
   const files = curVids().filter(v => camSel === 'all' || v.cam === camSel);
   if (nextFile) files.push(nextFile);
   activeDemand = {client:demandClient, rev:++demandRevision, q:curQ, paths:curQ === 'orig' ? [] : files.filter(v => !usesPreviewParts(v)).map(v => v.url)};
+  if (typeof watchId === 'string' && watchId) activeDemand.watch = watchId;
+  if (curQ === 'orig' && typeof seekGen === 'number' && seekGen > 0) activeDemand.gen = seekGen;
   postDemand(activeDemand);
   clearInterval(demandTimer);
   demandTimer = setInterval(() => { if (activeDemand) postDemand(activeDemand); }, 7000);
@@ -8593,7 +8679,8 @@ async function liveTick(force = true) {
       }
       if (!atEnd && wantedPlay && nextReadyIx >= 0) prepareNext();
     }
-    loadGapEvidence();
+    if (typeof scheduleGapEvidence === 'function') scheduleGapEvidence(800, 3000);
+    else loadGapEvidence();
   } catch (error) {
     if (ticket === sessionId) byId('lv-status').textContent = '更新暂不可用';
   } finally {
@@ -9393,7 +9480,13 @@ function seekWall(target, direction = 1) {
         v.pause();
         status.classList.add('buffering');
         status.textContent = '缓冲中…';
-      } else delete v.dataset.startBuffer;
+      } else {
+        delete v.dataset.startBuffer;
+        if (!v.dataset.mse) {
+          v._nativeFresh = true;
+          v._nativeFreshUntil = 0;
+        }
+      }
       const durCap = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (videoDuration(v) || offset);
       const target = bufferedPosition(v, Math.min(offset, durCap));
       setVideoTime(v, target);
@@ -9605,6 +9698,7 @@ function closePlayback() {
   if (indexRequest) indexRequest.abort();
   if (clipRequest) clipRequest.abort();
   if (gapRequest) gapRequest.abort();
+  if (typeof cancelGapEvidenceTimer === 'function') cancelGapEvidenceTimer();
   gapSignature = ''; gapEvidence.clear();
   clearInterval(syncTimer); clearInterval(liveTimer);
   if (typeof stopLiveWaitPoll === 'function') stopLiveWaitPoll();
@@ -18041,6 +18135,14 @@ def live_demand(body):
             threading.Thread(target=live_worker, daemon=True).start()
             _live_worker_started = True
         _live_changed.notify()
+    raw_watch = body.get("watch")
+    if isinstance(raw_watch, str) and re.fullmatch(r"[0-9a-zA-Z_-]{1,64}", raw_watch):
+        raw_gen = body.get("gen")
+        gen_val = raw_gen if type(raw_gen) is int and raw_gen > 0 else 0
+        if body.get("closed"):
+            _cancel_watch_streams(raw_watch, gen=gen_val, permanent=True)
+        elif qv == "orig":
+            _cancel_watch_streams(raw_watch, gen=gen_val, permanent=False)
     return files
 
 
@@ -18098,6 +18200,48 @@ def _is_watch_gen_obsolete(watch, gen):
         return False
     with _watch_gens_lock:
         return gen < _watch_gens.get(watch, 0)
+
+
+def _cancel_watch_streams(watch, gen=0, permanent=False):
+    """Immediately cancel active/queued preview streams for `watch` (HW and SW).
+    When `permanent=True` (player closed / switched to a new watchId), also advance
+    `_watch_gens[watch]` past any in-flight prestart so no late thread can spin up.
+    When `permanent=False` (same watchId switched to orig), only advance `_watch_gens`
+    up to `max(gen, max_uncancelled_stream_gen + 1)` so parallel `/media/` requests
+    never over-bump past a future `orig -> 480p` seekGen.
+    """
+    if not watch:
+        return
+    cancelled_any = False
+    max_active_gen = 0
+    with _part_ready_changed:
+        for s in _active_streams:
+            if s.get("watch") == watch and not s.get("cancelled"):
+                s["cancelled"] = True
+                cancelled_any = True
+                sg = s.get("gen") or 0
+                if sg > max_active_gen:
+                    max_active_gen = sg
+    bump = max(int(gen or 0), max_active_gen + 1 if max_active_gen > 0 else 0)
+    gen_changed = False
+    with _watch_gens_lock:
+        prev = _watch_gens.get(watch, 0)
+        if permanent:
+            target = max(prev + 1, bump, 10 ** 9)
+        else:
+            target = max(prev, bump) if bump > 0 else prev
+        if target > prev:
+            _watch_gens[watch] = target
+            gen_changed = True
+            if len(_watch_gens) > 128:
+                for old_k in list(_watch_gens.keys())[:64]:
+                    if old_k != watch:
+                        _watch_gens.pop(old_k, None)
+    if cancelled_any or gen_changed:
+        with _part_queue_changed:
+            _part_queue_changed.notify_all()
+        with _part_ready_changed:
+            _part_ready_changed.notify_all()
 
 
 def _preview_batch_size(quality, ahead, warm, startup_boost, cache_only=False, hw=False, remaining=None):
@@ -18847,7 +18991,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 return data
 
             def stream_still_needed():
-                if _is_watch_gen_obsolete(watch, gen):
+                if stream.get("cancelled") or _is_watch_gen_obsolete(watch, gen):
                     stream["cancelled"] = True
                     return False
                 if not stream["claimed"] and stream["prestart_deadline"] and time.monotonic() >= stream["prestart_deadline"]:
@@ -21972,9 +22116,12 @@ class Handler(BaseHTTPRequestHandler):
                 media_gen = int(params.get("g", ["0"])[0] or 0)
             except (TypeError, ValueError):
                 media_gen = 0
-            if watch and media_gen > 0:
-                _record_watch_gen(watch, media_gen)
             qv = params.get("q", ["orig"])[0]
+            if watch:
+                if media_gen > 0:
+                    _record_watch_gen(watch, media_gen)
+                if qv == "orig":
+                    _cancel_watch_streams(watch, gen=media_gen, permanent=False)
             variant_note = ""
             if "livefile" in params:
                 variant = params["livefile"][0]
