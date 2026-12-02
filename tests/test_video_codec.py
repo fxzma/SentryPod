@@ -1306,6 +1306,16 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertNotIn(" -ss ", pre_fc)
         self.assertNotIn(" -t ", pre_fc)
 
+    def test_ensure_vpu_ready_skips_loader_on_non_f50_linux_host(self):
+        # On non-F50 Linux hosts (e.g. Ubuntu CI runners with kernel 6.x), ensure_vpu_ready
+        # must return False without spawning /bin/sh vpu-load.sh via subprocess.run.
+        with patch.object(vpu_codec.os, "name", "posix"), \
+             patch.object(vpu_codec.platform, "system", return_value="Linux"), \
+             patch.object(vpu_codec.platform, "release", return_value="6.8.0-1020-azure"), \
+             patch.object(vpu_codec.os.path, "isfile", side_effect=lambda p: p == "/bin/sh" or "vpu-load.sh" in str(p)), \
+             patch.object(vpu_codec.subprocess, "run", side_effect=AssertionError("must not invoke loader on non-F50 host")):
+            self.assertFalse(vpu_codec.ensure_vpu_ready(force=True, android_root=str(self.root / "no-android")))
+
 
 if __name__ == "__main__":
     unittest.main()

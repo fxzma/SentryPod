@@ -18591,7 +18591,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                         s["claimed"] = True
                     s["last_touch"] = now_touch
 
-    def cached():
+    def cached(allow_unlink=True):
         if want_init and eff_mode_now == "hw":
             shared = _get_shared_init(quality, out_codec, "hw")
             if shared:
@@ -18612,14 +18612,15 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
         except OSError:
             return None
         if not _valid_preview_bytes(raw, check_transport, min_frames=min_frames):
-            try:
-                os.unlink(target)
-            except OSError:
-                pass
+            if allow_unlink:
+                try:
+                    os.unlink(target)
+                except OSError:
+                    pass
             return None
         return raw
 
-    data = cached()
+    data = cached(allow_unlink=(_part_running == 0))
     if data:
         return data
     now = time.monotonic()
@@ -18721,7 +18722,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
         while time.monotonic() < deadline and connected() and not _is_watch_gen_obsolete(watch, gen):
             if is_prestart and time.monotonic() >= outer_prestart_deadline:
                 return None
-            data = cached()
+            data = cached(allow_unlink=(_part_running == 0))
             if data:
                 return data
             with _part_ready_changed:
@@ -18969,7 +18970,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                     stream["cancelled"] = True
                     return None
                 if not cache_only:
-                    data = cached()
+                    data = cached(allow_unlink=False)
                     if data:
                         leave_queue()
                         with _part_ready_changed:

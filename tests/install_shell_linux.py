@@ -178,7 +178,7 @@ esac
         self.assertEqual((self.root / 'tmp/calls').read_text().splitlines(), ['gadget-on'])
 
     def test_usb_selfheal_remounts_late_matching_card_and_blocks_wrong_card(self):
-        for name in ('dirname', 'date', 'flock', 'ls', 'echo'):
+        for name in ('dirname', 'date', 'flock', 'ls', 'echo', 'head'):
             link = self.root / 'bin' / name
             if not link.exists():
                 link.symlink_to('busybox')

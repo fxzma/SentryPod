@@ -12,6 +12,13 @@ import unittest
 from unittest.mock import Mock, patch
 
 
+def _write_part_atomic(path, payload):
+    dest = Path(path)
+    tmp = dest.with_name(dest.name + f".{threading.get_ident()}.tmp")
+    tmp.write_bytes(payload)
+    os.replace(tmp, dest)
+
+
 def load_viewer(folder):
     with patch.dict(os.environ, TSF_CACHE=folder):
         spec = importlib.util.spec_from_file_location("viewer", Path(__file__).resolve().parents[1] / "sentry-viewer.py")
@@ -169,7 +176,7 @@ class PreviewQueueTest(unittest.TestCase):
                         self.assertTrue(viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 1, timeout=3))
                     self.assertFalse(connected(), 'cancelled encode must stay cancelled after preemptor leaves')
                     return
-                Path(f'{prefix}{index}.{transport}').write_bytes(b'preview')
+                _write_part_atomic(f'{prefix}{index}.{transport}', b'preview')
 
             with (patch.object(viewer, 'preview_cores', return_value=2),
                   patch.object(viewer, '_encode_preview_parts', side_effect=encode),
@@ -209,7 +216,7 @@ class PreviewQueueTest(unittest.TestCase):
                     self.assertTrue(queued)
                     self.assertFalse(connected())
                     return
-                Path(f"{prefix}{index}.{transport}").write_bytes(f"part-{index}".encode())
+                _write_part_atomic(f"{prefix}{index}.{transport}", f"part-{index}".encode())
 
             with (patch.object(viewer, "preview_cores", return_value=2),
                   patch.object(viewer, "_encode_preview_parts", side_effect=encode),
@@ -236,7 +243,7 @@ class PreviewQueueTest(unittest.TestCase):
 
             def encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
                 if fp == str(front) and index == 0:
-                    Path(f"{prefix}0.{transport}").write_bytes(b"front-0")
+                    _write_part_atomic(f"{prefix}0.{transport}", b"front-0")
                     with viewer._part_ready_changed:
                         viewer._part_ready_changed.notify_all()
                     part0_written.set()
@@ -250,7 +257,7 @@ class PreviewQueueTest(unittest.TestCase):
                     return
                 if fp == str(back) and index == 0:
                     back_started.set()
-                    Path(f"{prefix}0.{transport}").write_bytes(b"back-0")
+                    _write_part_atomic(f"{prefix}0.{transport}", b"back-0")
                     with viewer._part_ready_changed:
                         viewer._part_ready_changed.notify_all()
 
@@ -280,18 +287,18 @@ class PreviewQueueTest(unittest.TestCase):
 
             def encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
                 if fp == str(front) and index == 0:
-                    Path(f"{prefix}0.{transport}").write_bytes(b"front-0")
+                    _write_part_atomic(f"{prefix}0.{transport}", b"front-0")
                     with viewer._part_ready_changed:
                         viewer._part_ready_changed.notify_all()
                     part0_written.set()
                     self.assertTrue(peer_queued.wait(timeout=3))
                     # Same-priority peer read-ahead must NOT kill our streaming batch after part 0.
                     self.assertTrue(connected(), "same-priority read-ahead prematurely killed streaming batch")
-                    Path(f"{prefix}1.{transport}").write_bytes(b"front-1")
+                    _write_part_atomic(f"{prefix}1.{transport}", b"front-1")
                     batch_finished_uninterrupted.set()
                     return
                 if fp == str(back) and index == 0:
-                    Path(f"{prefix}0.{transport}").write_bytes(b"back-0")
+                    _write_part_atomic(f"{prefix}0.{transport}", b"back-0")
 
             with (patch.object(viewer, "preview_cores", return_value=3),
                   patch.object(viewer, "_encode_preview_parts", side_effect=encode),
@@ -324,7 +331,7 @@ class PreviewQueueTest(unittest.TestCase):
                 if cam == "front":
                     front_started.set()
                     gate.wait(timeout=3)
-                Path(f"{prefix}{index}.{transport}").write_bytes(cam.encode())
+                _write_part_atomic(f"{prefix}{index}.{transport}", cam.encode())
 
             with (patch.object(viewer, "preview_cores", return_value=3),
                   patch.object(viewer, "_encode_preview_parts", side_effect=encode),

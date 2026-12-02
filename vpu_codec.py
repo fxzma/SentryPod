@@ -152,9 +152,18 @@ def ensure_vpu_ready(force=False, android_root=None):
     global _LAST_LOAD_ATTEMPT
     if os.name != "posix" or platform.system() != "Linux":
         return False
-    st = probe_vpu_status(auto_load=False, android_root=android_root)
+    aroot = android_root or ANDROID_ROOT
+    st = probe_vpu_status(auto_load=False, android_root=aroot)
     if st["hw_available"]:
         return True
+    # Only invoke vpu-load.sh on matching F50 kernel with Android chroot present;
+    # non-F50 Linux hosts (e.g. CI runners) can never load Unisoc T760 VPU modules.
+    linker_ok = (
+        os.path.lexists(os.path.join(aroot, "system/bin/linker64"))
+        or os.path.isfile(os.path.join(aroot, "apex/com.android.runtime/bin/linker64"))
+    )
+    if st["kernel"] != EXPECTED_KERNEL or not linker_ok:
+        return False
     loader = _find_loader_script()
     if not loader or not os.path.isfile("/bin/sh"):
         return False
@@ -164,7 +173,7 @@ def ensure_vpu_ready(force=False, android_root=None):
             return False
         _LAST_LOAD_ATTEMPT = now
         env = dict(os.environ)
-        env["VPU_ANDROID_ROOT"] = android_root or ANDROID_ROOT
+        env["VPU_ANDROID_ROOT"] = aroot
         env["VPU_EXPECTED_KVER"] = EXPECTED_KERNEL
         override = (os.environ.get("VPU_CHROOT_TARGET") or os.environ.get("TSF_VPU_CHROOT_REL") or "").strip()
         if override:
