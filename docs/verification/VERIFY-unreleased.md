@@ -1,7 +1,7 @@
 # 版本验收记录：未发布
 
 - **日期**：2026-12-02
-- **变更主题**：全面启用服务端 HTTP/1.1 Keep-Alive 长连接复用与 `TCP_NODELAY`（含 RFC 9112 边界护栏与自适应降级）；升级单进程零拷贝硬件转码引擎（`vpu_transcode`）替代五进程管道；优化原画四路全览起播速度与缓存命中、跨会话即时终止残留转码流（兼容硬解/软解）、错峰执行时间轴缺录扫描
+- **变更主题**：进一步缩短四路全览拖动起播与消除 `/api/telemetry` 读盘争抢（含 `vpu_transcode` 40ms HLS 关键帧前向吸附、整秒落点对齐与 4 路探测合并）；全面启用服务端 HTTP/1.1 Keep-Alive 长连接复用与 `TCP_NODELAY`（含 RFC 9112 边界护栏与自适应降级）；升级单进程零拷贝硬件转码引擎（`vpu_transcode`）替代五进程管道；优化原画四路全览起播速度与缓存命中、跨会话即时终止残留转码流（兼容硬解/软解）、错峰执行时间轴缺录扫描
 - **交付模式**：日常内部迭代（F50 真机接口自检 + 真实页面冒烟均已通过，仅本地 `git commit` 保存断点，暂不占用正式版本号、不推送 GitHub、不打 `.run` 包）
 
 ## 1. 改动清单（[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs)、[tests/test_video_codec.py](../../tests/test_video_codec.py)）
@@ -103,3 +103,31 @@
   - 首页 54 条哨兵事件直出无布局跳动；打开 `SentryClips/2026-12-02_07-05-35` 四路全览，`480P` 起播与流畅播放、时间轴中段 `320s` 跳转、切换 `原画` 跨分钟段（`2.49–2.75 MB/s`）均顺滑无卡顿；
   - Network 抽检确认 `GET /api/events`（`200 max=81`、`304 max=67`）、`GET /api/playback-preview/part.m4s`（`200 max=10`，单连接已连续复用 90 次）与 `GET /media/...mp4`（`206 max=94/98`）均稳定复用 `HTTP/1.1` + `Connection: keep-alive`；全程 **`0` 次** `ERR_CONTENT_LENGTH_MISMATCH` / `ERR_EMPTY_RESPONSE` / `5xx`，SentryPod 应用侧控制台报错 **`0`** 条；
   - 关闭页面并过空闲超时后 F50 进程健康复检：`PID 10008`，`VmRSS 83.5 MB`，`Threads 10`，`FDs 8`，残留转码进程 `0`。
+
+---
+
+## 5. 四路全览拖动起播延迟、遥测扫盘与 HLS 关键帧吸附优化改动与实机验收
+
+### 5.1 改动清单（[sentry-viewer.py](../../sentry-viewer.py)、[vpu-runtime/bin/vpu_transcode](../../vpu-runtime/bin/vpu_transcode)、[tests/test_drive_retention.py](../../tests/test_drive_retention.py)、[tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs)）
+- **极速化 `/api/telemetry` 与四路首帧错峰（消除 93% TF 卡读盘尖峰与 6 连接占槽）**：
+  - [sentry-viewer.py](../../sentry-viewer.py) 新增 `_sample_tesla_sei()`：每帧仅读前 `1 KB` NAL 头部并在遇到编码视频 slice 时立即停止，避免原先 `f.read(ln)` 把整帧 `40–100 KB` 图像负载全部读入 Python（读盘量直降 **97%+**）；`parse_telemetry()` 对无 SEI 片段（如部分 `RecentClips` / 停车录像）在采样头部 12 帧 + 中尾 2 哨兵帧无命中后立即早退；
+  - `telemetry_cached()` 为正常解析但无 SEI 的片段写入 `{"_no_sei": true}` 负缓存，重复访问免二次扫盘；
+  - 前端 `scheduleTelemetry()` 在四路全览（`camSel === 'all'`）下对齐 `scheduleGapEvidence()` 策略，等待所有活跃健康视角达到 `readyState >= 2`（兜底上限 `2000ms` / 哨兵 `3000ms`）后再发起 `/api/telemetry`，避免冷起播阶段争抢 TF 卡与 Chrome 6 连接槽。
+- **冷拖动落点对齐与 `/api/playback-source` 四路合并**：
+  - 新增 `snapPreviewOffset(offset, maxLen)` 并在 `seekWall()` 处于非原画未缓冲冷跳转时调用：将落在 `.38–.99` 双片死区（剩余时长 `< 0.55s` 起播门槛或边缘废片）的拖动目标对齐至整秒边界（`.65–.99` 向上进 1 秒、`.38–.64` 向下取整，已缓冲区间内拖动保持精确微调不吸附），避免 55% 随机拖动被迫等待 2 片（省 `+420–650ms`）及白编尾部碎片；
+  - `readySource()` 新增 `_partsSpecInflight` 并发去重并将 `_partsSpecCache` 有效窗口扩至 `180s`（编解码设置变更时同步清空），四路并发冷开共享 **1 次** `/api/playback-source` 探测。
+- **单进程硬转引擎 `vpu_transcode` HLS 40ms 关键帧前向吸附（仅合入已裁剪编译产物 `vpu-runtime/bin/vpu_transcode`，83,056 B，`$ORIGIN` RUNPATH，不含任何 C 源码）**：
+  - 实机排查发现 Tesla 白天 36fps 录像的 IDR 关键帧常落在整秒后 `18–21ms`（如 `25.018s`），此前 `2ms`（`180` ticks）容差导致三路同时回退 0.5s 多解 54 帧废帧；在 HLS 模式下放宽前向吸附容差至 `40ms`（`3600` ticks，严格低于前端 `bufferedPosition()` `45ms` 容差，MP4 导出维持 `2ms` 精确帧裁剪），直接免去 0.5s 无效前导硬解。
+
+### 5.2 本地全量回归测试
+- `py_compile`（`sentry-viewer.py`）与全部 5 块内嵌 `<script>` `node --check` 通过；
+- 全量 **Python 21/21 套件** + **Node 13/13 脚本** 通过（含 `test_drive_retention.py` 新增 `parse_telemetry` 仅读头部 + 无 SEI 早退/负缓存用例，`test_overview_recovery.cjs` 新增 `scheduleTelemetry` 首帧等待、`snapPreviewOffset` 边界与 4 路 `readySource` 合并探测用例，以及 `test_video_codec.py` 二进制无源码/无符号/含 `$ORIGIN` 校验）。
+
+### 5.3 F50 真机部署、同条件前后对比与真实页面验收（`10.10.1.240`）
+- **部署状态**：`/opt/tesla-sentry/sentry-viewer.py`（SHA-256 `52352e180f0bf4df`，`--ota-check` 返回 `ok 26.2.1`，运行 `PID 12819`）、`/opt/tesla-sentry/vpu/bin/vpu_transcode` 与 `/opt/mu300/android/opt/vpu-runtime/vpu_transcode`（SHA-256 `98b8f4bf1d1dd9d5`，83,056 B）。
+- **同条件实机前后对照**：
+  - `/api/telemetry`：`DriveClips`（38.5 MB，648 帧 SEI）耗时由 **`1,162.9 ms → 299.6 ms`**（提速 **3.9×**，读盘量降 **97%+**）；`RecentClips` 无 SEI 由 `38.4 ms` 降至 **`8.9 ms`**（冷扫）与 **`0.16 ms`**（负缓存命中）；
+  - 白天 `DriveClips` 4 路并行 `480P H.265`（`ss=25s, count=6s`）：`front/left/right` 解码帧数由 `234 → 216`（零废帧前导），首片 `seg0` 分别由 `1.042s → 0.560s`（**-46%**）、`1.104s → 0.720s`（**-35%**）、`1.075s → 0.716s`（**-33%**），四路最慢路首片由 **`1,104 ms → 793 ms`**（**-28%**），输出字节完全一致。
+- **F50 真实页面轻量冒烟（独立桌面新标签页，经 WireGuard `10.10.1.240`，不干扰已有标签页）**：
+  - 连续测试两条 `DriveClips` 4 路 `480P` 全览（`18:17–18:53` 与 `07:10–08:14`）及 2 次中段拖动（`1200s` 对齐 `&at=49`、`2500s` 对齐 `&at=18`），4 路均同步秒出画、跨分钟无缝推进且零缓冲卡顿；
+  - Network 全量核验（870 条请求）：`/api/playback-source` 全程仅发 **1 次**（四路去重生效），6 次 `/api/telemetry` 均在首帧 `part.m4s` 后错峰发出且全部迅速 `200`（HUD 车速/挡位/转向灯/油门/G 值实时刷新），所有完成 `part.m4s` 均为 `200` + `HTTP/1.1 keep-alive`；**`0` 次** `5xx`/`409`/`ERR_CONTENT_LENGTH_MISMATCH`，SentryPod 应用侧控制台报错 **`0`** 条。

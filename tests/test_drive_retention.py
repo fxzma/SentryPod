@@ -250,6 +250,63 @@ class DriveRetentionTest(unittest.TestCase):
         self.assertEqual([fr[1] for fr in tel["frames"]], ["P", "D"])
         self.assertEqual([fr[2] for fr in tel["frames"]], [0.0, 18.0])
 
+    def test_parse_telemetry_reads_only_sample_head_and_caches_no_sei(self):
+        # 1. With SEI at sample head + 64KB video slice payload: must never read the 64KB slice body.
+        fp_sei = self.root / "sei-head-only.mp4"
+        sei_nal = (20).to_bytes(4, "big") + b"\x06" + b"\xaa" * 19
+        slice_nal = (65536).to_bytes(4, "big") + b"\x65" + b"\x00" * 65535
+        sample = sei_nal + slice_nal
+        n_samples = 6
+        fp_sei.write_bytes(sample * n_samples)
+        offs = [(i * len(sample), len(sample)) for i in range(n_samples)]
+        bytes_read = {"n": 0}
+        real_open = self.viewer._open_media
+
+        class CountingFile:
+            def __init__(self, f):
+                self._f = f
+            def seek(self, off, whence=0):
+                return self._f.seek(off, whence)
+            def read(self, n=-1):
+                d = self._f.read(n)
+                bytes_read["n"] += len(d)
+                return d
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return self._f.close()
+
+        with patch.object(self.viewer, "_mp4_video_samples", return_value=(offs, 4)), \
+             patch.object(self.viewer, "media_duration", return_value=6.0), \
+             patch.object(self.viewer, "_open_media", side_effect=lambda p: CountingFile(real_open(p))), \
+             patch.object(self.viewer, "_tesla_sei", return_value={1: 1, 2: 1, 3: 50, 4: 10.0}):
+            tel = self.viewer.parse_telemetry(str(fp_sei), stride=1)
+        self.assertIsNotNone(tel)
+        self.assertEqual(len(tel["frames"]), n_samples)
+        # 6 samples * 1024B head = 6KB, far below 6 * 65KB (~393KB)
+        self.assertLess(bytes_read["n"], 16384)
+
+        # 2. Without SEI: early-exits after head + 2 sentinel probes, and telemetry_cached caches _no_sei.
+        fp_none = self.root / "no-sei-clip.mp4"
+        only_slice = (65536).to_bytes(4, "big") + b"\x41" + b"\x00" * 65535
+        n_none = 60
+        fp_none.write_bytes(only_slice * n_none)
+        offs_none = [(i * len(only_slice), len(only_slice)) for i in range(n_none)]
+        bytes_read["n"] = 0
+        tel_dir = str(self.root / "tel-cache")
+        with patch.object(self.viewer, "TEL_DIR", tel_dir), \
+             patch.object(self.viewer, "_mp4_video_samples", return_value=(offs_none, 4)), \
+             patch.object(self.viewer, "media_duration", return_value=60.0), \
+             patch.object(self.viewer, "_open_media", side_effect=lambda p: CountingFile(real_open(p))):
+            res1 = self.viewer.telemetry_cached(str(fp_none))
+        self.assertIsNone(res1)
+        # Early exit after 12 + 2 = 14 head reads (~14KB vs 60 * 65KB = 3.9MB)
+        self.assertLess(bytes_read["n"], 24576)
+        with patch.object(self.viewer, "TEL_DIR", tel_dir), \
+             patch.object(self.viewer, "parse_telemetry", side_effect=AssertionError("must hit negative cache")):
+            res2 = self.viewer.telemetry_cached(str(fp_none))
+        self.assertIsNone(res2)
+
 
 if __name__ == "__main__":
     unittest.main()

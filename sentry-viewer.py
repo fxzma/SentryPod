@@ -6008,6 +6008,17 @@ const PREVIEW_READ_AHEAD_SECONDS = 35;
 const PREVIEW_HD_READ_AHEAD_SECONDS = 24;
 let seekGen = 1;
 let _partsSpecCache = null;
+let _partsSpecInflight = null;
+function snapPreviewOffset(offset, maxLen) {
+  if (!Number.isFinite(offset) || offset <= 0) return 0;
+  const cap = Number.isFinite(maxLen) && maxLen > 0 ? maxLen : Infinity;
+  if (offset >= cap - 1.2) return offset;
+  const base = Math.floor(offset);
+  const frac = offset - base;
+  if (frac >= 0.65 && base + 1 < cap - 0.8) return base + 1;
+  if (frac >= 0.38) return base;
+  return offset;
+}
 function previewMime(quality, codec, mimeOverride) {
   if (mimeOverride) return mimeOverride;
   if (codec === 'h265' || codec === 'hevc') return 'video/mp4; codecs="hvc1.1.6.L120.B0"';
@@ -6063,38 +6074,79 @@ async function readySource(file, quality, signal, openParts) {
     (quality !== '480p' && /^\/media\/(SentryClips|SavedClips)\//.test(file.url || ''));
   if (openParts && typeof _partsSpecCache !== 'undefined' && _partsSpecCache &&
       _partsSpecCache.quality === quality && _partsSpecCache.hevc === wantHevc &&
-      performance.now() - _partsSpecCache.at < 60000 && canSkipSourceProbe) {
+      performance.now() - _partsSpecCache.at < 180000 && canSkipSourceProbe) {
     if (signal.aborted) return null;
     return openParts(_partsSpecCache.seconds, quality, _partsSpecCache.codec, _partsSpecCache.mime);
+  }
+  // Deduplicate concurrent cold-start /api/playback-source probes across all 4 cameras so
+  // only 1 HTTP request is sent instead of 4 competing for Chrome's 6-connection pool.
+  if (openParts && canSkipSourceProbe && typeof _partsSpecInflight !== 'undefined' &&
+      _partsSpecInflight && _partsSpecInflight.quality === quality && _partsSpecInflight.hevc === wantHevc) {
+    try {
+      const shared = await new Promise((resolve, reject) => {
+        if (signal.aborted) { reject(Error('aborted')); return; }
+        const onAbort = () => reject(Error('aborted'));
+        signal.addEventListener('abort', onAbort, {once: true});
+        _partsSpecInflight.promise.then(
+          val => { signal.removeEventListener('abort', onAbort); resolve(val); },
+          err => { signal.removeEventListener('abort', onAbort); reject(err); }
+        );
+      });
+      if (signal.aborted) return null;
+      if (shared && shared.state === 'parts') {
+        return openParts(shared.seconds, quality, shared.codec, shared.mime);
+      }
+    } catch (e) {
+      if (signal.aborted) return null;
+    }
   }
   const params = new URLSearchParams({file: file.url, q: quality});
   if (openParts) {
     params.set('parts', '1');
     if (wantHevc) params.set('hevc', '1');
   }
+  let resolveShared = null, rejectShared = null, ownShared = null;
+  if (openParts && canSkipSourceProbe && typeof _partsSpecInflight !== 'undefined' && !_partsSpecInflight) {
+    const p = new Promise((res, rej) => { resolveShared = res; rejectShared = rej; });
+    p.catch(() => {});
+    ownShared = {quality, hevc: wantHevc, promise: p};
+    _partsSpecInflight = ownShared;
+  }
   const deadline = performance.now() + 30000;
   let info;
-  while (!signal.aborted) {
-    const remaining = deadline - performance.now();
-    if (remaining <= 0) throw Error('source timeout');
-    const request = new AbortController();
-    const abort = () => request.abort();
-    signal.addEventListener('abort', abort, {once:true});
-    const timeout = setTimeout(abort, remaining);
-    try {
-      const response = await fetch('/api/playback-source?' + params, {signal:request.signal, cache:'no-store'});
-      if (response.status !== 503) {
-        if (!response.ok) throw Error('source');
-        info = await response.json();
-        break;
+  try {
+    while (!signal.aborted) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw Error('source timeout');
+      const request = new AbortController();
+      const abort = () => request.abort();
+      signal.addEventListener('abort', abort, {once:true});
+      const timeout = setTimeout(abort, remaining);
+      try {
+        const response = await fetch('/api/playback-source?' + params, {signal:request.signal, cache:'no-store'});
+        if (response.status !== 503) {
+          if (!response.ok) throw Error('source');
+          info = await response.json();
+          break;
+        }
+      } catch (e) {
+        if (!(e instanceof TypeError) || request.signal.aborted || signal.aborted) throw e;
+      } finally {
+        clearTimeout(timeout);
+        signal.removeEventListener('abort', abort);
       }
-    } catch (e) {
-      if (!(e instanceof TypeError) || request.signal.aborted || signal.aborted) throw e;
-    } finally {
-      clearTimeout(timeout);
-      signal.removeEventListener('abort', abort);
+      await new Promise(resolve => setTimeout(resolve, Math.min(500, Math.max(0, deadline - performance.now()))));
     }
-    await new Promise(resolve => setTimeout(resolve, Math.min(500, Math.max(0, deadline - performance.now()))));
+  } catch (e) {
+    if (ownShared) {
+      if (_partsSpecInflight === ownShared) _partsSpecInflight = null;
+      rejectShared(e);
+    }
+    throw e;
+  }
+  if (ownShared) {
+    if (_partsSpecInflight === ownShared) _partsSpecInflight = null;
+    resolveShared(signal.aborted ? null : info);
   }
   if (signal.aborted) return null;
   const {state, seconds, codec, mime} = info;
@@ -7853,12 +7905,26 @@ function scheduleTelemetry(url, meta) {
   const p = document.getElementById('tpanel');
   if (p) p.classList.toggle('show', libraryCat !== 'SentryClips');
   if (typeof resetHud === 'function') resetHud();
-  const delay = libraryCat === 'SentryClips' ? 900 : 300;
+  const minDelay = libraryCat === 'SentryClips' ? 900 : 300;
+  const maxWait = libraryCat === 'SentryClips' ? 3000 : 2000;
   const ticket = sessionId, gen = renderId;
-  telTimer = setTimeout(() => {
+  const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const check = () => {
     telTimer = null;
-    if (ticket === sessionId && gen === renderId) loadTelemetry(url, meta);
-  }, delay);
+    if (ticket !== sessionId || gen !== renderId) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const elapsed = now - started;
+    const vids = typeof activeVideos === 'function'
+      ? activeVideos().filter(v => !v.ended && !v.dataset.outside && !v.error && !v.dataset.loadFailed)
+      : [];
+    const startupDone = !vids.length || vids.every(v => !v.dataset.positioning && v.readyState >= 2);
+    if (startupDone || elapsed >= maxWait) {
+      loadTelemetry(url, meta);
+    } else {
+      telTimer = setTimeout(check, 250);
+    }
+  };
+  telTimer = setTimeout(check, minDelay);
 }
 function loadTelemetry(url, meta) {
   const current = currentClip();
@@ -9500,12 +9566,20 @@ function seekWall(target, direction = 1) {
     videos.every(v => !v.error && !v.dataset.loadFailed && available.some(f => f.cam === v.dataset.cam));
   if (canReuse) {
     if (typeof seekGen === 'number') seekGen += 1;
+    videos.forEach(v => { v.dataset.previewLead = String(previewLeadForQuality()); });
+    let needsParts = videos.some(v => v.dataset.mse ? !hasPreviewLead(v, offset)
+      : v.dataset.parts && !hasBufferedTime(v, offset));
+    if (curQ !== 'orig' && needsParts && typeof snapPreviewOffset === 'function') {
+      const snapped = snapPreviewOffset(offset, group.length);
+      if (snapped !== offset && (!available.length || available.every(f => !videoDuration(f) || snapped < f.duration))) {
+        offset = snapped;
+        needsParts = videos.some(v => v.dataset.mse ? !hasPreviewLead(v, offset)
+          : v.dataset.parts && !hasBufferedTime(v, offset));
+      }
+    }
     clipOffset = offset; atEnd = false; lastTick = performance.now();
     resetPlaybackClock();
     dropPrefetch();
-    videos.forEach(v => { v.dataset.previewLead = String(previewLeadForQuality()); });
-    const needsParts = videos.some(v => v.dataset.mse ? !hasPreviewLead(v, offset)
-      : v.dataset.parts && !hasBufferedTime(v, offset));
     if (camSel === 'all' && needsParts && videos.length > 1) {
       videos.forEach(v => {
         if (typeof captureHoldCanvas === 'function' && v.parentElement) captureHoldCanvas(v.parentElement, v, 'overview');
@@ -9549,7 +9623,15 @@ function seekWall(target, direction = 1) {
       if (wantedPlay) tryPlay(v);
     });
     updateControls(); updateHud(offset);
-  } else showClip(ix, offset, false, true);
+  } else {
+    if (curQ !== 'orig' && typeof snapPreviewOffset === 'function') {
+      const snapped = snapPreviewOffset(offset, group.length);
+      if (!available.length || available.every(f => !videoDuration(f) || snapped < f.duration)) {
+        offset = snapped;
+      }
+    }
+    showClip(ix, offset, false, true);
+  }
 }
 
 function advanceClip() {
@@ -11551,6 +11633,7 @@ async function vcSave(patch) {
       toast('❌ ' + em);
     } else {
       if (typeof _partsSpecCache !== 'undefined') _partsSpecCache = null;
+      if (typeof _partsSpecInflight !== 'undefined') _partsSpecInflight = null;
       const okTxt = '✅ ' + (j.msg || '设置已生效');
       if (msg) { msg.textContent = okTxt; msg.style.color = j.fallback_active ? 'var(--warn-text, var(--muted))' : 'var(--success-text)'; msg.title = okTxt; }
       toast(okTxt);
@@ -20589,6 +20672,47 @@ def drive_clip_gears(path):
         return 60, []
 
 
+def _sample_tesla_sei(f, o, ln, len_size):
+    """Read only the leading NAL headers of an MP4 video sample to extract Tesla SEI without loading the full video slice."""
+    f.seek(o)
+    head = f.read(min(1024, ln))
+    if not head:
+        return None
+    pos = 0
+    while pos + len_size < ln:
+        if pos + len_size + 1 <= len(head):
+            n2 = int.from_bytes(head[pos:pos + len_size], "big")
+            nal_hdr = head[pos + len_size]
+        elif pos < 4096:
+            f.seek(o + pos)
+            hdr = f.read(len_size + 1)
+            if len(hdr) != len_size + 1:
+                break
+            n2 = int.from_bytes(hdr[:-1], "big")
+            nal_hdr = hdr[-1]
+        else:
+            break
+        payload_off = pos + len_size
+        next_pos = payload_off + n2
+        if n2 <= 0 or next_pos > ln:
+            break
+        nal_type = nal_hdr & 0x1F
+        if nal_type == 6 and n2 <= 4096:
+            if next_pos <= len(head):
+                nal = head[payload_off:next_pos]
+            else:
+                f.seek(o + payload_off)
+                nal = f.read(n2)
+            msg = _tesla_sei(nal)
+            if msg and (1 in msg or 3 in msg):
+                return msg
+        elif nal_type in (1, 5) and n2 > 4096:
+            # Reached the coded video slice; Tesla SEI always precedes the slice payload.
+            break
+        pos = next_pos
+    return None
+
+
 def parse_telemetry(fp, stride=3):
     """从 mp4 SEI 提取遥测, 返回 dict 或 None(无SEI)"""
     r = _mp4_video_samples(fp)
@@ -20602,40 +20726,45 @@ def parse_telemetry(fp, stride=3):
     fsize = _media_size(fp)
     frames = []
     gear_map = {0: "P", 1: "D", 2: "R", 3: "N"}
+    checked = 0
     with _open_media(fp) as f, TEL_SEM:
         for k in range(0, len(offs), stride):
             o, ln = offs[k]
             if o + ln > fsize:
                 continue
-            f.seek(o)
-            data = f.read(ln)
-            pos = 0
-            while pos + len_size <= len(data):
-                n2 = int.from_bytes(data[pos:pos + len_size], "big")
-                if n2 <= 0 or pos + len_size + n2 > len(data):
-                    break
-                nal = data[pos + len_size:pos + len_size + n2]
-                pos += len_size + n2
-                msg = _tesla_sei(nal)
-                if not msg or (1 not in msg and 3 not in msg):
-                    continue
-                spd = msg.get(4, 0.0) * 3.6
-                frames.append([
-                    round(k / fps, 2),
-                    gear_map.get(msg.get(2, 0), "P"),
-                    round(spd, 1),
-                    int(round(msg.get(5, 0.0))),
-                    round(msg.get(6, 0.0), 1),
-                    1 if msg.get(9) else 0,
-                    1 if msg.get(7) else (2 if msg.get(8) else 0),
-                    int(msg.get(10, 0)),
-                    round(msg.get(11, 0.0), 6),
-                    round(msg.get(12, 0.0), 6),
-                    round(msg.get(13, 0.0), 1),
-                    round(msg.get(14, 0.0), 2),
-                    round(msg.get(15, 0.0), 2),
-                    round(msg.get(16, 0.0), 2),
-                ])
+            checked += 1
+            msg = _sample_tesla_sei(f, o, ln, len_size)
+            if not msg:
+                # Early-exit for clips without SEI (e.g. parked/RecentClips) after checking head + 2 sentinels.
+                if not frames and checked == 12:
+                    has_later = False
+                    for probe_k in (len(offs) // 2, len(offs) - 1):
+                        if probe_k <= k:
+                            continue
+                        po, pln = offs[probe_k]
+                        if po + pln <= fsize and _sample_tesla_sei(f, po, pln, len_size):
+                            has_later = True
+                            break
+                    if not has_later:
+                        return None
+                continue
+            spd = msg.get(4, 0.0) * 3.6
+            frames.append([
+                round(k / fps, 2),
+                gear_map.get(msg.get(2, 0), "P"),
+                round(spd, 1),
+                int(round(msg.get(5, 0.0))),
+                round(msg.get(6, 0.0), 1),
+                1 if msg.get(9) else 0,
+                1 if msg.get(7) else (2 if msg.get(8) else 0),
+                int(msg.get(10, 0)),
+                round(msg.get(11, 0.0), 6),
+                round(msg.get(12, 0.0), 6),
+                round(msg.get(13, 0.0), 1),
+                round(msg.get(14, 0.0), 2),
+                round(msg.get(15, 0.0), 2),
+                round(msg.get(16, 0.0), 2),
+            ])
     if not frames:
         return None
     speeds = [f[2] for f in frames]
@@ -20662,18 +20791,24 @@ def telemetry_cached(fp):
     if os.path.isfile(cache):
         try:
             with open(cache, "r", encoding="utf-8") as f:
-                return json.load(f)
+                cached = json.load(f)
+            if isinstance(cached, dict) and cached.get("_no_sei"):
+                return None
+            if isinstance(cached, dict) and cached.get("frames"):
+                return cached
         except Exception:
             pass
+    parsed_ok = False
     try:
         result = parse_telemetry(fp)
+        parsed_ok = True
     except Exception:
         result = None
-    if result:
+    if parsed_ok:
         try:
             tmp = cache + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(result, f, separators=(",", ":"))
+                json.dump(result if result else {"_no_sei": True}, f, separators=(",", ":"))
             os.replace(tmp, cache)
         except OSError:
             pass

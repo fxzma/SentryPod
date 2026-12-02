@@ -879,15 +879,66 @@ function makeVideoStub(cam, opts = {}) {
   t1.cb();
   assert.equal(gapLoads, 1, 'gaps=1 fires once videos reach readyState>=2 after minDelay');
 
-  // scheduleTelemetry defers in 4-cam overview (900ms for SentryClips, 300ms for DriveClips), immediate in single-cam.
+  // scheduleTelemetry defers in 4-cam overview until videos reach readyState>=2 (or maxWait), immediate in single-cam.
+  ctx._vids[0].readyState = 1;
+  ctx._vids[0].dataset.positioning = '1';
   vm.runInContext("scheduleTelemetry('/media/x.mp4', {})", ctx);
   assert.equal(telLoads, 0, '4-cam overview must defer /api/telemetry off initial 4-video burst');
   assert.equal(timers[timers.length - 1].ms, 900);
+  ctx._now += 900;
   timers[timers.length - 1].cb();
-  assert.equal(telLoads, 1);
+  assert.equal(telLoads, 0, 'scheduleTelemetry keeps waiting while videos are still positioning/rs<2');
+  ctx._vids[0].readyState = 2;
+  delete ctx._vids[0].dataset.positioning;
+  timers[timers.length - 1].cb();
+  assert.equal(telLoads, 1, 'scheduleTelemetry fires once videos decode first frame');
   ctx.camSel = 'front';
   vm.runInContext("scheduleTelemetry('/media/x.mp4', {})", ctx);
   assert.equal(telLoads, 2, 'single-cam calls loadTelemetry immediately');
+}
+
+// 16. snapPreviewOffset avoids 2-segment cold-seek dead zone (.38~.99), and readySource deduplicates
+//     4 concurrent /api/playback-source probes into 1 shared HTTP request.
+{
+  const ctx = vm.createContext({
+    AbortController, URLSearchParams, performance: {now: () => 1000},
+    setTimeout: (cb) => { cb(); return 1; }, clearTimeout() {},
+    supportsHevcMse: () => true,
+    _partsSpecCache: null,
+    _partsSpecInflight: null,
+    watchId: 'w'.repeat(32),
+    seekGen: 1,
+    fetches: 0,
+    fetch: () => {
+      ctx.fetches += 1;
+      return Promise.resolve({
+        status: 200, ok: true,
+        json: async () => ({state: 'parts', seconds: 1, codec: 'h265', mime: 'video/mp4; codecs="hvc1.1.6.L120.B0"'}),
+      });
+    },
+  });
+  const asyncFn = name => {
+    const start = source.indexOf(`async function ${name}(`);
+    assert(start >= 0, name);
+    const end = source.indexOf('\n}', start) + 2;
+    return source.slice(start, end);
+  };
+  vm.runInContext([fn('snapPreviewOffset'), asyncFn('readySource')].join('\n'), ctx);
+  assert.equal(ctx.snapPreviewOffset(0, 60), 0);
+  assert.equal(ctx.snapPreviewOffset(25.2, 60), 25.2, 'early fraction keeps exact offset (1 segment sufficient)');
+  assert.equal(ctx.snapPreviewOffset(25.5, 60), 25, 'mid fraction snaps to floor so 1 segment covers >=0.55s');
+  assert.equal(ctx.snapPreviewOffset(40.82, 60), 41, 'tail sliver snaps forward to avoid wasting 1 VPU segment');
+  assert.equal(ctx.snapPreviewOffset(59.4, 60), 59.4, 'near-EOF offset is preserved');
+
+  const sig = new AbortController().signal;
+  const cams = ['front', 'back', 'left_repeater', 'right_repeater'];
+  Promise.all(cams.map(c => ctx.readySource(
+    {url: `/media/DriveClips/ev1/2026-12-02_10-00-00-${c}.mp4`}, '480p', sig,
+    (sec, q, codec) => `${c}:${sec}:${q}:${codec}`
+  ))).then(res => {
+    assert.equal(ctx.fetches, 1, '4 concurrent cold-start cameras must share 1 /api/playback-source probe');
+    assert.deepEqual(res, cams.map(c => `${c}:1:480p:h265`));
+  });
 }
 
 // 15. mountCell v.onwaiting ignores Chromium's spec waiting event during _nativeFresh grace when buffered >=0.25s,
