@@ -1307,14 +1307,22 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertNotIn(" -t ", pre_fc)
 
     def test_ensure_vpu_ready_skips_loader_on_non_f50_linux_host(self):
-        # On non-F50 Linux hosts (e.g. Ubuntu CI runners with kernel 6.x), ensure_vpu_ready
-        # must return False without spawning /bin/sh vpu-load.sh via subprocess.run.
+        # On non-F50 Linux hosts (e.g. Ubuntu CI runners with kernel 6.x and /usr/bin/ffprobe),
+        # neither ensure_vpu_ready nor SW fallback builders may spawn vpu-load.sh or ffprobe.
+        dummy = self.root / "non-mp4-stub.mp4"
+        dummy.write_bytes(b"source A")
         with patch.object(vpu_codec.os, "name", "posix"), \
              patch.object(vpu_codec.platform, "system", return_value="Linux"), \
              patch.object(vpu_codec.platform, "release", return_value="6.8.0-1020-azure"), \
-             patch.object(vpu_codec.os.path, "isfile", side_effect=lambda p: p == "/bin/sh" or "vpu-load.sh" in str(p)), \
-             patch.object(vpu_codec.subprocess, "run", side_effect=AssertionError("must not invoke loader on non-F50 host")):
+             patch.object(vpu_codec.os.path, "isfile", side_effect=lambda p: str(p) in ("/bin/sh", "/usr/bin/ffprobe", str(dummy)) or "vpu-load.sh" in str(p)), \
+             patch.object(vpu_codec.subprocess, "run", side_effect=AssertionError("must not invoke subprocess.run on non-F50 SW fallback")):
             self.assertFalse(vpu_codec.ensure_vpu_ready(force=True, android_root=str(self.root / "no-android")))
+            _, used1 = vpu_codec.build_variant_cmd(str(dummy), str(self.root / "o.mp4"), 480, 360, 320, "hw", "h264", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", fp=str(dummy))
+            _, used2 = vpu_codec.build_preview_parts_cmd(str(dummy), str(dummy), str(self.root / "p_%d.mp4"), 0, 2, 2.0, 1, 480, 360, 320, "mp4", "hw", "h264", "/usr/bin/ffmpeg", "/usr/bin/ffprobe")
+            _, used3 = vpu_codec.build_push_video_cmd(str(dummy), str(dummy), str(self.root / "push.mp4"), 0.0, 5.0, 640, 480, 500, "", "", "hw", "h264", "/usr/bin/ffmpeg", "/usr/bin/ffprobe")
+            self.assertFalse(used1)
+            self.assertFalse(used2)
+            self.assertFalse(used3)
 
 
 if __name__ == "__main__":

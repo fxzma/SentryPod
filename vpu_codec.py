@@ -995,9 +995,11 @@ def build_variant_cmd(inp, tmp_out, width, height, kbps, mode, codec, ffmpeg_bin
     w, h = int(width), int(height)
     if m == "hw":
         pr = probe if probe is not None else probe_vpu_status(auto_load=True)
-        si = src_info if src_info is not None else probe_video_stream(
-            inp, ffprobe_bin, fp=(fp if fp is not None else inp), open_media_fn=open_media_fn
-        )
+        si = None
+        if pr["hw_available"] and _can_hw_encode_size(w, h):
+            si = src_info if src_info is not None else probe_video_stream(
+                inp, ffprobe_bin, fp=(fp if fp is not None else inp), open_media_fn=open_media_fn
+            )
         if pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
             src_w, src_h, src_fps = si["width"], si["height"], si["fps"]
             scale_wh = can_hw_half_scale(src_w, src_h, w, h)
@@ -1219,7 +1221,9 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
 
     if m == "hw":
         pr = probe if probe is not None else probe_vpu_status(auto_load=True)
-        si = src_info if src_info is not None else probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
+        si = None
+        if pr["hw_available"] and _can_hw_encode_size(w, h):
+            si = src_info if src_info is not None else probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
         use_hybrid = bool(hybrid_sw_dec and pr["hw_available"] and _can_hw_encode_size(w, h) and can_hybrid_sw_dec(si, inp))
         plan = None
         if not use_hybrid and pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
@@ -1389,7 +1393,9 @@ def build_push_video_cmd(fp, inp, tmp_out, ss, dur, target_w, target_h, kbps, as
     ow, oh = int(target_w), int(target_h)
     if m == "hw":
         pr = probe if probe is not None else probe_vpu_status(auto_load=True)
-        si = probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
+        si = None
+        if pr["hw_available"] and _can_hw_encode_size(ow, oh):
+            si = probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
         plan = _plan_hw_window_detail(
             fp, ss, dur, fallback_fps=(si["fps"] if si else 36.0), open_media_fn=open_media_fn, tail_pad=1.0
         ) if (pr["hw_available"] and _can_hw_decode_stream(si)) else None
