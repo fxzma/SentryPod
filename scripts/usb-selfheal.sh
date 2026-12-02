@@ -38,6 +38,35 @@ find_gadget() {
     return 1
 }
 
+remount_card_if_needed() {
+    # 外置 TF 卡重启晚于 60s 就绪（tsf-mount 超时进入无卡待机）时，检测到匹配 UUID 的
+    # ext4 数据卡已出现且目标挂载点空闲，自动补挂并拉起 tesla-live，再由下方逻辑补导出 U 盘。
+    [ "${TSF_STORAGE_MODE:-}" = "internal" ] && return 0
+    [ -n "${TSF_CARD_UUID:-}" ] && [ -n "${TSF_CARD_MNT:-}" ] || return 0
+    awk -v m="$TSF_CARD_MNT" '$2 == m {found=1} END {exit !found}' /proc/mounts && return 0
+    tsf_dev=""
+    if [ -b /dev/mmcblk1p1 ] && [ "$(blkid -o value -s UUID /dev/mmcblk1p1 2>/dev/null)" = "$TSF_CARD_UUID" ]; then
+        tsf_dev=/dev/mmcblk1p1
+    else
+        tsf_dev=$(blkid -U "$TSF_CARD_UUID" 2>/dev/null)
+    fi
+    [ -n "$tsf_dev" ] && [ -b "$tsf_dev" ] || return 1
+    [ "$(blkid -o value -s TYPE "$tsf_dev" 2>/dev/null)" = "ext4" ] || return 1
+    mkdir -p "$TSF_CARD_MNT" 2>/dev/null || return 1
+    if mount -t ext4 -o noatime "$tsf_dev" "$TSF_CARD_MNT" 2>/dev/null || mount -t ext4 "$tsf_dev" "$TSF_CARD_MNT" 2>/dev/null; then
+        mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
+        echo "[$(date +%Y-%m-%d\ %H:%M:%S)] selfheal: remounted TF card $tsf_dev -> $TSF_CARD_MNT" >> "$LOG"
+        if [ -x /etc/init.d/tesla-live ]; then
+            /etc/init.d/tesla-live running >/dev/null 2>&1 || \
+                setsid /etc/init.d/tesla-live start </dev/null >/dev/null 2>&1 8>&- 9>&- &
+        fi
+        return 0
+    fi
+    return 1
+}
+
+remount_card_if_needed >/dev/null 2>&1 || true
+
 [ -f "$IMG" ] || exit 0
 # 容量调整残留恢复文件期间不自动干预，避免覆盖恢复现场
 for tsf_pending in "$IMG.resize-state" "$IMG.resize-new" "$IMG.resize-backup"; do

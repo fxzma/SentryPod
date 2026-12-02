@@ -15110,74 +15110,86 @@ def storage_card_format(body):
                 with _storage_edit_lock:
                     update("正在停止存储服务并释放旧挂载", 15)
                     _stop_storage_services_for_format()
-                    update("正在分区并格式化 /dev/%s 为 ext4" % disk, 35)
-                    res = pc.format_card_ext4(disk, confirm, data_mount=CARD_MNT, root=CARD_ROOT)
-                    chosen = _select_card_preset(res.get("allocation"), preset_name)
-                    mode, roles = _effective_storage_layout()
-                    fs_mnt = _card_fs_path(CARD_MNT)
-                    fs_data_home = os.path.join(fs_mnt, "tesla-sentry")
-                    fs_int_home = _card_fs_path(INTERNAL_DATA)
-                    os.makedirs(fs_data_home, exist_ok=True)
-                    if mode == "hybrid":
-                        fs_img = (os.path.join(fs_int_home, "teslacam.img") if roles["img"] == "internal"
-                                  else os.path.join(fs_data_home, "teslacam.img"))
-                        fs_arc = (os.path.join(fs_int_home, "archive") if roles["archive"] == "internal"
-                                  else os.path.join(fs_data_home, "archive"))
-                        fs_cache = (os.path.join(fs_int_home, "cache") if roles["cache"] == "internal"
-                                    else os.path.join(fs_data_home, "cache"))
-                        fs_logs = os.path.join(fs_int_home, "logs")
-                        for d in (os.path.dirname(fs_img), fs_arc, fs_cache, fs_logs):
-                            os.makedirs(d, exist_ok=True)
-                    else:
-                        fs_img = os.path.join(fs_data_home, "teslacam.img")
-                        fs_arc = os.path.join(fs_data_home, "archive")
-                        fs_cache = os.path.join(fs_data_home, "cache")
-                        fs_logs = os.path.join(fs_data_home, "logs")
-                        for d in (fs_data_home, fs_arc, fs_cache, fs_logs):
-                            os.makedirs(d, exist_ok=True)
-                    if not (mode == "hybrid" and roles["img"] == "internal" and os.path.isfile(fs_img)):
-                        update("正在创建 %d GB 车机虚拟 U 盘镜像" % chosen["size_gb"], 65)
-                        mkexfat = _resolve_mkexfat_script()
-                        r = subprocess.run([sys.executable, "-B", mkexfat, fs_img, str(chosen["size_gb"])],
-                                           capture_output=True, text=True, timeout=180)
-                        if r.returncode != 0:
-                            raise ValueError("创建车机虚拟 U 盘镜像失败：" + (r.stderr or r.stdout or "").strip()[-200:])
-                    update("正在保存存储配额并启动服务", 85)
-                    values = dict(archive_gib=chosen["archive_gb"], drive_gib=chosen["drive_gb"],
-                                  free_min_gib=chosen["free_min_gb"], free_target_gib=chosen["free_target_gb"])
-                    storage_allocation.save(values, policy=storage_allocation.load_policy_compatible())
-                    uuid = res.get("uuid", "")
-                    logical_home = CARD_MNT.rstrip("/") + "/tesla-sentry"
-                    if mode == "hybrid":
-                        base_of = lambda p: INTERNAL_DATA if p == "internal" else logical_home
-                        conf_updates = {
-                            "TSF_STORAGE_MODE": "hybrid",
-                            "TSF_INTERNAL_DATA": INTERNAL_DATA,
-                            "TSF_IMG_POOL": roles["img"],
-                            "TSF_ARCHIVE_POOL": roles["archive"],
-                            "TSF_CACHE_POOL": roles["cache"],
-                            "TSF_CARD_UUID": uuid,
-                            "TSF_CARD_MNT": CARD_MNT,
-                            "TSF_IMG": base_of(roles["img"]) + "/teslacam.img",
-                            "TSF_ARCHIVE": base_of(roles["archive"]) + "/archive",
-                            "TSF_CACHE": base_of(roles["cache"]) + "/cache",
-                            "TSF_LOG_DIR": INTERNAL_DATA + "/logs",
-                            "TSF_LIVE_LOG": INTERNAL_DATA + "/logs/tesla-live.log",
-                            "TSF_LIVE_STATE": INTERNAL_DATA + "/live-state.json",
-                        }
-                    else:
-                        conf_updates = {
-                            "TSF_CARD_UUID": uuid,
-                            "TSF_CARD_MNT": CARD_MNT,
-                            "TSF_IMG": logical_home + "/teslacam.img",
-                            "TSF_ARCHIVE": logical_home + "/archive",
-                            "TSF_CACHE": logical_home + "/cache",
-                            "TSF_LOG_DIR": logical_home + "/logs",
-                            "TSF_LIVE_LOG": logical_home + "/logs/tesla-live.log",
-                            "TSF_LIVE_STATE": logical_home + "/live-state.json",
-                        }
-                    _update_sentry_conf(conf_updates)
-                    _apply_runtime_card_paths(uuid, CARD_MNT, fs_img, fs_arc, fs_cache, fs_logs)
+                    usb_locked = False
+                    try:
+                        try:
+                            usb_locked = bool(_acquire_usb_flock())
+                        except Exception:
+                            usb_locked = False
+                        update("正在分区并格式化 /dev/%s 为 ext4" % disk, 35)
+                        res = pc.format_card_ext4(disk, confirm, data_mount=CARD_MNT, root=CARD_ROOT)
+                        chosen = _select_card_preset(res.get("allocation"), preset_name)
+                        mode, roles = _effective_storage_layout()
+                        fs_mnt = _card_fs_path(CARD_MNT)
+                        fs_data_home = os.path.join(fs_mnt, "tesla-sentry")
+                        fs_int_home = _card_fs_path(INTERNAL_DATA)
+                        os.makedirs(fs_data_home, exist_ok=True)
+                        if mode == "hybrid":
+                            fs_img = (os.path.join(fs_int_home, "teslacam.img") if roles["img"] == "internal"
+                                      else os.path.join(fs_data_home, "teslacam.img"))
+                            fs_arc = (os.path.join(fs_int_home, "archive") if roles["archive"] == "internal"
+                                      else os.path.join(fs_data_home, "archive"))
+                            fs_cache = (os.path.join(fs_int_home, "cache") if roles["cache"] == "internal"
+                                        else os.path.join(fs_data_home, "cache"))
+                            fs_logs = os.path.join(fs_int_home, "logs")
+                            for d in (os.path.dirname(fs_img), fs_arc, fs_cache, fs_logs):
+                                os.makedirs(d, exist_ok=True)
+                        else:
+                            fs_img = os.path.join(fs_data_home, "teslacam.img")
+                            fs_arc = os.path.join(fs_data_home, "archive")
+                            fs_cache = os.path.join(fs_data_home, "cache")
+                            fs_logs = os.path.join(fs_data_home, "logs")
+                            for d in (fs_data_home, fs_arc, fs_cache, fs_logs):
+                                os.makedirs(d, exist_ok=True)
+                        if not (mode == "hybrid" and roles["img"] == "internal" and os.path.isfile(fs_img)):
+                            update("正在创建 %d GB 车机虚拟 U 盘镜像" % chosen["size_gb"], 65)
+                            mkexfat = _resolve_mkexfat_script()
+                            r = subprocess.run([sys.executable, "-B", mkexfat, fs_img, str(chosen["size_gb"])],
+                                               capture_output=True, text=True, timeout=180)
+                            if r.returncode != 0:
+                                raise ValueError("创建车机虚拟 U 盘镜像失败：" + (r.stderr or r.stdout or "").strip()[-200:])
+                        update("正在保存存储配额并启动服务", 85)
+                        values = dict(archive_gib=chosen["archive_gb"], drive_gib=chosen["drive_gb"],
+                                      free_min_gib=chosen["free_min_gb"], free_target_gib=chosen["free_target_gb"])
+                        storage_allocation.save(values, policy=storage_allocation.load_policy_compatible())
+                        uuid = res.get("uuid", "")
+                        logical_home = CARD_MNT.rstrip("/") + "/tesla-sentry"
+                        if mode == "hybrid":
+                            base_of = lambda p: INTERNAL_DATA if p == "internal" else logical_home
+                            conf_updates = {
+                                "TSF_STORAGE_MODE": "hybrid",
+                                "TSF_INTERNAL_DATA": INTERNAL_DATA,
+                                "TSF_IMG_POOL": roles["img"],
+                                "TSF_ARCHIVE_POOL": roles["archive"],
+                                "TSF_CACHE_POOL": roles["cache"],
+                                "TSF_CARD_UUID": uuid,
+                                "TSF_CARD_MNT": CARD_MNT,
+                                "TSF_IMG": base_of(roles["img"]) + "/teslacam.img",
+                                "TSF_ARCHIVE": base_of(roles["archive"]) + "/archive",
+                                "TSF_CACHE": base_of(roles["cache"]) + "/cache",
+                                "TSF_LOG_DIR": INTERNAL_DATA + "/logs",
+                                "TSF_LIVE_LOG": INTERNAL_DATA + "/logs/tesla-live.log",
+                                "TSF_LIVE_STATE": INTERNAL_DATA + "/live-state.json",
+                            }
+                        else:
+                            conf_updates = {
+                                "TSF_CARD_UUID": uuid,
+                                "TSF_CARD_MNT": CARD_MNT,
+                                "TSF_IMG": logical_home + "/teslacam.img",
+                                "TSF_ARCHIVE": logical_home + "/archive",
+                                "TSF_CACHE": logical_home + "/cache",
+                                "TSF_LOG_DIR": logical_home + "/logs",
+                                "TSF_LIVE_LOG": logical_home + "/logs/tesla-live.log",
+                                "TSF_LIVE_STATE": logical_home + "/live-state.json",
+                            }
+                        _update_sentry_conf(conf_updates)
+                        _apply_runtime_card_paths(uuid, CARD_MNT, fs_img, fs_arc, fs_cache, fs_logs)
+                    finally:
+                        if usb_locked:
+                            try:
+                                _release_usb_flock()
+                            except Exception:
+                                pass
                     _start_storage_services()
                 with _storage_job_lock:
                     _storage_job.update(state="done", message="TF 存储卡格式化与初始化完成", percent=100)
@@ -15473,7 +15485,7 @@ class DriveArchive:
             if (kind != "drive" or "DriveClips/" + name in pruned
                     or os.path.exists(os.path.join(retained, name))):
                 continue
-            if DRIVE_MAX_GB > 0 and size > int(round(float(DRIVE_MAX_GB) * (1 << 30))):
+            if DRIVE_MAX_GB <= 0 or size > int(round(float(DRIVE_MAX_GB) * (1 << 30))):
                 full = True
                 continue
             if from_image:
@@ -18867,10 +18879,11 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 if head[2] == prefix and head[3] == transport and (head[6] or index <= head[4] < stream["end"]):
                     return True
                 if not stream["hw"]:
-                    # SW single-slot fairness: let this camera finish at least 4s of video
-                    # before yielding the CPU slot to a waiting peer camera.
+                    # SW single-slot fairness: yield immediately to a 0-frame urgent camera
+                    # (head[0] == 0), while letting this stream finish >=4s before yielding to
+                    # lower/equal-priority read-ahead peers (head[0] > 0).
                     sw_min = max(2, 4 // PREVIEW_PART_SECONDS)
-                    if stream["published_count"] < sw_min and head[0] >= stream["priority"]:
+                    if head[0] > 0 and stream["published_count"] < sw_min and head[0] >= stream["priority"]:
                         return True
                     stream["cancelled"] = True
                     return False

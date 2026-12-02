@@ -177,6 +177,61 @@ esac
         self.assertEqual(res_gad.returncode, 0, res_gad.stderr)
         self.assertEqual((self.root / 'tmp/calls').read_text().splitlines(), ['gadget-on'])
 
+    def test_usb_selfheal_remounts_late_matching_card_and_blocks_wrong_card(self):
+        for name in ('dirname', 'date', 'flock', 'ls', 'echo'):
+            link = self.root / 'bin' / name
+            if not link.exists():
+                link.symlink_to('busybox')
+        shutil.copyfile(REPO / 'scripts/usb-selfheal.sh', self.root / 'opt/tesla-sentry/usb-selfheal.sh')
+        (self.root / 'opt/tesla-sentry/usb-selfheal.sh').chmod(0o755)
+        self.put('etc/tesla-sentry.conf',
+                 'TSF_DIR=/opt/tesla-sentry\nTSF_CARD_UUID=test-card\nTSF_CARD_MNT=/mnt/mmc\n'
+                 'TSF_IMG=/mnt/mmc/tesla-sentry/teslacam.img\n'
+                 'TSF_ARCHIVE=/mnt/mmc/tesla-sentry/archive\n'
+                 'TSF_LOG_DIR=/mnt/mmc/tesla-sentry/logs\n'
+                 'TSF_UDC=controller\nTSF_GADGET=/sys/kernel/config/usb_gadget/linux\nTSF_GADGET_CONFIG=c.1\n')
+        # Simulate card unmounted at boot (tsf-mount timed out), then appearing later:
+        self.put('proc/mounts', '/dev/loop0 / ext4 rw,noatime 0 0\n')
+        self.put('bin/mount', '''#!/bin/sh
+echo "mount:$*" >>/tmp/calls
+mkdir -p /mnt/mmc/tesla-sentry/logs
+echo img >/mnt/mmc/tesla-sentry/teslacam.img
+echo "/dev/card /mnt/mmc ext4 rw,noatime 0 0" >>/proc/mounts
+exit 0
+''', True)
+        # Make tesla-live report "not running" so selfheal triggers start
+        self.put('etc/rc.common', '''#!/bin/sh
+script=$1
+action=$2
+procd_open_instance() { :; }
+procd_set_param() {
+  if [ "$1" = command ]; then
+    echo "$3" >>/tmp/calls
+  fi
+}
+procd_close_instance() { :; }
+. "$script"
+case "$action" in
+  start) start_service;;
+  running) exit 1;;
+  stop) exit 0;;
+esac
+''', True)
+        res = self.shell('sh /opt/tesla-sentry/usb-selfheal.sh; sleep 1')
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = (self.root / 'tmp/calls').read_text().splitlines()
+        self.assertTrue(any(c.startswith('mount:') and '/dev/card' in c and '/mnt/mmc' in c for c in calls), calls)
+        self.assertIn('/opt/tesla-sentry/tesla-live-sync.py', calls)
+        self.assertIn('gadget-on', calls)
+
+        # Unrelated card already mounted on /mnt/mmc must NEVER be overridden
+        (self.root / 'tmp/calls').unlink()
+        (self.root / 'mnt/mmc/tesla-sentry/teslacam.img').unlink()
+        self.put('proc/mounts', '/dev/other /mnt/mmc ext4 rw,noatime 0 0\n')
+        res2 = self.shell('sh /opt/tesla-sentry/usb-selfheal.sh; sleep 1')
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertFalse((self.root / 'tmp/calls').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
