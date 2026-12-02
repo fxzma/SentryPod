@@ -110,7 +110,7 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / 'tmp/calls').exists())
         # Viewer runs from internal flash and remains reachable so the user can manage/format TF cards in Settings.
-        result = self.shell('. /etc/init.d/tesla-viewer; start_service')
+        result = self.shell('/etc/init.d/tesla-viewer start')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / 'tmp/calls').read_text().splitlines(),
                          ['/opt/tesla-sentry/sentry-viewer.py'])
@@ -121,7 +121,7 @@ esac
             result = self.shell('. /etc/init.d/%s; start_service' % service)
             self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / 'tmp/calls').exists())
-        result = self.shell('. /etc/init.d/tesla-viewer; start_service')
+        result = self.shell('/etc/init.d/tesla-viewer start')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / 'tmp/calls').read_text().splitlines(),
                          ['/opt/tesla-sentry/sentry-viewer.py'])
@@ -173,15 +173,17 @@ esac
                  'TSF_UDC=controller\nTSF_GADGET=/sys/kernel/config/usb_gadget/linux\nTSF_GADGET_CONFIG=c.1\n')
         res_live = self.shell('. /etc/init.d/tesla-live; start_service')
         self.assertNotEqual(res_live.returncode, 0)
-        res_gad = self.shell('. /etc/init.d/tesla-gadget; start_service')
+        res_gad = self.shell('. /etc/init.d/tesla-gadget; start_service; rc=$?; wait; exit $rc')
         self.assertEqual(res_gad.returncode, 0, res_gad.stderr)
         self.assertEqual((self.root / 'tmp/calls').read_text().splitlines(), ['gadget-on'])
 
     def test_usb_selfheal_remounts_late_matching_card_and_blocks_wrong_card(self):
-        for name in ('dirname', 'date', 'flock', 'ls', 'echo', 'head'):
+        for name in ('dirname', 'date', 'ls', 'head'):
             link = self.root / 'bin' / name
             if not link.exists():
                 link.symlink_to('busybox')
+        # Ubuntu busybox-static omits util-linux flock; stub lock acquisition for chroot test
+        self.put('bin/flock', '#!/bin/sh\nexit 0\n', True)
         shutil.copyfile(REPO / 'scripts/usb-selfheal.sh', self.root / 'opt/tesla-sentry/usb-selfheal.sh')
         (self.root / 'opt/tesla-sentry/usb-selfheal.sh').chmod(0o755)
         self.put('etc/tesla-sentry.conf',
@@ -217,7 +219,7 @@ case "$action" in
   stop) exit 0;;
 esac
 ''', True)
-        res = self.shell('sh /opt/tesla-sentry/usb-selfheal.sh; sleep 1')
+        res = self.shell('sh /opt/tesla-sentry/usb-selfheal.sh; rc=$?; sleep 1; exit $rc')
         self.assertEqual(res.returncode, 0, res.stderr)
         calls = (self.root / 'tmp/calls').read_text().splitlines()
         self.assertTrue(any(c.startswith('mount:') and '/dev/card' in c and '/mnt/mmc' in c for c in calls), calls)
@@ -228,7 +230,7 @@ esac
         (self.root / 'tmp/calls').unlink()
         (self.root / 'mnt/mmc/tesla-sentry/teslacam.img').unlink()
         self.put('proc/mounts', '/dev/other /mnt/mmc ext4 rw,noatime 0 0\n')
-        res2 = self.shell('sh /opt/tesla-sentry/usb-selfheal.sh; sleep 1')
+        res2 = self.shell('sh /opt/tesla-sentry/usb-selfheal.sh; rc=$?; sleep 1; exit $rc')
         self.assertEqual(res2.returncode, 0, res2.stderr)
         self.assertFalse((self.root / 'tmp/calls').exists())
 
