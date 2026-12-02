@@ -1,7 +1,7 @@
 # 版本验收记录：未发布
 
 - **日期**：2026-12-02
-- **变更主题**：升级单进程零拷贝硬件转码引擎（`vpu_transcode`）替代五进程管道；优化原画四路全览起播速度与缓存命中、跨会话即时终止残留转码流（兼容硬解/软解）、错峰执行时间轴缺录扫描
+- **变更主题**：全面启用服务端 HTTP/1.1 Keep-Alive 长连接复用与 `TCP_NODELAY`（含 RFC 9112 边界护栏与自适应降级）；升级单进程零拷贝硬件转码引擎（`vpu_transcode`）替代五进程管道；优化原画四路全览起播速度与缓存命中、跨会话即时终止残留转码流（兼容硬解/软解）、错峰执行时间轴缺录扫描
 - **交付模式**：日常内部迭代（F50 真机接口自检 + 真实页面冒烟均已通过，仅本地 `git commit` 保存断点，暂不占用正式版本号、不推送 GitHub、不打 `.run` 包）
 
 ## 1. 改动清单（[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs)、[tests/test_video_codec.py](../../tests/test_video_codec.py)）
@@ -72,3 +72,34 @@
 - **F50 真实页面轻量冒烟（独立桌面标签页，经 WireGuard `10.10.1.240`，验后还原 `480p` 并关闭）**：
   - 打开当日 `DriveClips` 4 路行程（`07:10:00–08:14:00`）全览：依次验证 **480P** 起播与播放（F50 CPU 仅 `19–22%`）、时间轴中段 **Seek**（精准落点 `07:42:26` 并平滑跨分钟推进）、切换 **360P** 与 **720P** 均 4 路同步清晰出画流畅推进；
   - Network 核验 `init.mp4`（`m=hw&v=6-4`）与全部 4 路 `part.m4s`（`480p/360p/720p`）均返回 HTTP `200`，**`0` 次 `409` 回退、`0` 次 `500/503` 错误**；SentryPod 应用侧控制台报错 **`0`** 条，界面零布局跳动。
+
+---
+
+## 4. HTTP/1.1 Keep-Alive 与 `TCP_NODELAY` 长连接复用改动与实机验收
+
+### 4.1 改动清单（[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_http_keepalive.py](../../tests/test_http_keepalive.py)）
+- **长连接复用与低延迟套接字（`Handler`）**：
+  - 将内嵌 HTTP 服务端 `Handler` 升级为 `protocol_version = "HTTP/1.1"`，启用 `disable_nagle_algorithm = True`（`TCP_NODELAY=1`），消除 Keep-Alive 下小包与响应头的 Nagle 延迟，并移除 `_viewer_text()` 与 `_json(..., etag_cache=True)` 中过时的局部 `HTTP/1.1 + Connection: close` 特判；
+  - 设置单连接复用空闲超时 `keep_alive_timeout = 8.0` 秒（首次请求与活跃读写仍维持 `SOCK_TIMEOUT = 30` 秒）、单连接最大复用 `keep_alive_max_requests = 100` 次，输出标准 `Connection: keep-alive` 与 `Keep-Alive: timeout=8, max=<剩余次数>` 响应头，并在空闲超时/对端断开时静默关闭不刷错误日志。
+- **RFC 9112 请求/响应边界护栏与流式写兜底**：
+  - 新增 `_CountingReader` 包装 `rfile`，在 `parse_request()` 后精确统计请求体消费字节数；凡 `POST/DELETE` 未读完 `Content-Length` 或携带 `Transfer-Encoding` 的请求统一强制 `Connection: close`，杜绝连接复用错位；
+  - 在 `send_response()` / `send_header()` / `end_headers()` 统一核验非无体响应（排除 `HEAD`/`204`/`304`/`1xx`）均携带 `Content-Length`，否则强制 `Connection: close`；`_send()` 对 `HEAD`/`204`/`304`/`1xx` 跳过响应体写出，且 `204`/`1xx` 不再发出多余 `Content-Length`；
+  - 全面审计并加固 `serve_file`、`_serve_internal_img`、`_serve_zip_download`、`/api/export/stitch/dl`、`/api/export/burn/dl`、`/media/` Range 循环、`_playback_preview`、`_serve_notify_thumb`、`_serve_thumb` 等全部流式写路径：任何提前中断或写入异常均强制 `self.close_connection = True`；SSE `/api/live/ready` 继续保持显式 `Connection: close`。
+- **线程池防饿死自适应降级（`BoundedServer`）**：
+  - 提升 `max_workers` 由 `48 → 64`，新增线程安全 `_active_workers` 计数与 `keep_alive_soft_limit = 36`；当并发活跃工作线程达到软上限时通过 `keep_alive_allowed()` 自动下发 `Connection: close` 降级为短连接，保证多标签页长开时不会耗尽 F50 线程槽位。
+
+### 4.2 本地回归测试
+- `py_compile`（`sentry-viewer.py`）通过；
+- 新增专项单测 [tests/test_http_keepalive.py](../../tests/test_http_keepalive.py)（**9/9** 通过）：覆盖单 socket 跨 10 路由/方法复用（`/`、`/static/hls.light.min.js` `200/304`、`/api/events` `200/304`、`HEAD /media/`、`Range 206`、`POST /api/live/demand`、`204 /api/skin`、`/api/ver`）、未登录 `HEAD 401` 零响应体保帧、未读 `POST` 体与 `Transfer-Encoding: chunked` 强制 `close`、`HTTP/1.0` 与客户端 `Connection: close`、软上限自适应降级、`max_requests` 上限收口、空闲超时自动回收工作线程、`TCP_NODELAY` 开启以及大文件流中断 / SSE 清理；
+- 全量本地回归 **Python 21/21 套件** + **Node 13/13 脚本** 全部通过。
+
+### 4.3 F50 真机部署、WireGuard 复测与真实页面验收（`10.10.1.240`）
+- **部署状态**：`/opt/tesla-sentry/sentry-viewer.py`（SHA-256 `a46336f4875c31e1`，`--ota-check` 返回 `ok 26.2.1`，运行 `PID 10008`）。
+- **WireGuard 直连 Keep-Alive 实测（本机 → `10.10.1.240:8080`）**：
+  - 10 次连续混合请求（`GET /manifest.json`、`HEAD/GET /favicon.ico`、`GET /login`、`GET /static/hls.light.min.js` `200` + 5 次 `304`）全程仅使用 **1 个 TCP 连接**（`10.10.1.50:52605`），响应头稳定返回 `HTTP/1.1`、`Connection: keep-alive`、`Keep-Alive: timeout=8, max=99..90`；
+  - 8 次连续 `HEAD /favicon.ico` 延迟对照：短连接（`Connection: close`）均值 **`50.6 ms`**（`40.1–70.3 ms`）→ Keep-Alive 复用均值 **`20.6 ms`**（`18.2–26.2 ms`），单次请求直接节省 **`30.0 ms`（`-59.3%`）**；
+  - 客户端静默等待后 F50 在 **`8.01 s`** 精准关闭空闲连接（`recv=b''`），无残留线程或 FD 泄漏。
+- **F50 真实页面轻量冒烟（独立桌面标签页，经 WireGuard `10.10.1.240`，验后还原 `480p` 并关闭）**：
+  - 首页 54 条哨兵事件直出无布局跳动；打开 `SentryClips/2026-12-02_07-05-35` 四路全览，`480P` 起播与流畅播放、时间轴中段 `320s` 跳转、切换 `原画` 跨分钟段（`2.49–2.75 MB/s`）均顺滑无卡顿；
+  - Network 抽检确认 `GET /api/events`（`200 max=81`、`304 max=67`）、`GET /api/playback-preview/part.m4s`（`200 max=10`，单连接已连续复用 90 次）与 `GET /media/...mp4`（`206 max=94/98`）均稳定复用 `HTTP/1.1` + `Connection: keep-alive`；全程 **`0` 次** `ERR_CONTENT_LENGTH_MISMATCH` / `ERR_EMPTY_RESPONSE` / `5xx`，SentryPod 应用侧控制台报错 **`0`** 条；
+  - 关闭页面并过空闲超时后 F50 进程健康复检：`PID 10008`，`VmRSS 83.5 MB`，`Threads 10`，`FDs 8`，残留转码进程 `0`。

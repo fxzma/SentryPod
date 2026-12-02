@@ -14280,9 +14280,12 @@ def serve_file(self, fp, head_only=False, source_tag=""):
                 break
             try:
                 self.wfile.write(chunk)
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self.close_connection = True
                 return
             remain -= len(chunk)
+        if remain > 0:
+            self.close_connection = True
     finally:
         if stream is not None:
             stream.close()
@@ -20956,11 +20959,167 @@ def text_encoding(header):
     return "identity" if identity > 0 else None
 
 
+class _CountingReader:
+    """Thin wrapper over BaseHTTPRequestHandler.rfile to ensure POST/DELETE bodies are fully drained before Keep-Alive reuse."""
+    __slots__ = ("_raw", "bytes_read")
+
+    def __init__(self, raw):
+        self._raw = raw
+        self.bytes_read = 0
+
+    def reset_count(self):
+        self.bytes_read = 0
+
+    def read(self, size=-1):
+        data = self._raw.read(size)
+        if data:
+            self.bytes_read += len(data)
+        return data
+
+    def readline(self, limit=-1):
+        data = self._raw.readline(limit)
+        if data:
+            self.bytes_read += len(data)
+        return data
+
+    def read1(self, size=-1):
+        data = self._raw.read1(size)
+        if data:
+            self.bytes_read += len(data)
+        return data
+
+    def readinto(self, b):
+        n = self._raw.readinto(b)
+        if n:
+            self.bytes_read += n
+        return n
+
+    def close(self):
+        return self._raw.close()
+
+    def __getattr__(self, name):
+        return getattr(self._raw, name)
+
+
 class Handler(BaseHTTPRequestHandler):
-    timeout = SOCK_TIMEOUT   # 慢连接/半包请求超时断开, 避免长期占用线程
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True  # 启用 TCP_NODELAY, 消除 Keep-Alive 下小包/分片头的 40ms Nagle 延迟
+    timeout = SOCK_TIMEOUT          # 首次请求/活跃传输超时, 避免慢连接或半包长期占用线程
+    keep_alive_timeout = 8.0        # Keep-Alive 复用空闲超时, 过期静默回收不刷日志
+    keep_alive_max_requests = 100   # 单连接最多复用 100 次后平滑换线
 
     def log_message(self, fmt, *args):
         pass
+
+    def setup(self):
+        self._ka_reqs = 0
+        self._resp_status = 0
+        self._resp_has_cl = False
+        self._resp_has_conn = False
+        self._req_body_expected = 0
+        super().setup()
+        self.rfile = _CountingReader(self.rfile)
+
+    def _req_body_incomplete(self):
+        exp = getattr(self, "_req_body_expected", 0)
+        if exp < 0:
+            return True
+        if exp == 0:
+            return False
+        return getattr(self.rfile, "bytes_read", 0) < exp
+
+    def send_response(self, code, message=None):
+        self._resp_status = int(code)
+        self._resp_has_cl = False
+        self._resp_has_conn = False
+        super().send_response(code, message)
+
+    def send_header(self, keyword, value):
+        kl = str(keyword).lower()
+        if kl == "content-length":
+            self._resp_has_cl = True
+        elif kl == "connection":
+            self._resp_has_conn = True
+            if "close" in str(value).lower():
+                self.close_connection = True
+        super().send_header(keyword, value)
+
+    def end_headers(self):
+        status = getattr(self, "_resp_status", 0)
+        bodyless = (getattr(self, "command", "") == "HEAD") or (status in (204, 304)) or (100 <= status < 200)
+        if not bodyless and not getattr(self, "_resp_has_cl", False):
+            self.close_connection = True
+        if self._req_body_incomplete():
+            self.close_connection = True
+        if getattr(self, "_ka_reqs", 0) >= self.keep_alive_max_requests:
+            self.close_connection = True
+        ka_ok = getattr(self.server, "keep_alive_allowed", None)
+        if callable(ka_ok) and not ka_ok():
+            self.close_connection = True
+        if not getattr(self, "_resp_has_conn", False):
+            if self.close_connection:
+                super().send_header("Connection", "close")
+            else:
+                rem = max(0, self.keep_alive_max_requests - getattr(self, "_ka_reqs", 0))
+                super().send_header("Connection", "keep-alive")
+                super().send_header("Keep-Alive", "timeout=%d, max=%d" % (max(1, int(self.keep_alive_timeout)), rem))
+        super().end_headers()
+
+    def handle_one_request(self):
+        self.close_connection = True
+        self._resp_status = 0
+        self._resp_has_cl = False
+        self._resp_has_conn = False
+        self._req_body_expected = 0
+        if hasattr(self.rfile, "reset_count"):
+            self.rfile.reset_count()
+        try:
+            idle_to = self.keep_alive_timeout if getattr(self, "_ka_reqs", 0) > 0 else self.timeout
+            try:
+                self.connection.settimeout(idle_to)
+            except OSError:
+                pass
+            self.raw_requestline = self.rfile.readline(65537)
+            if len(self.raw_requestline) > 65536:
+                self.requestline = ""
+                self.request_version = ""
+                self.command = ""
+                self.send_error(414)
+                return
+            if not self.raw_requestline:
+                self.close_connection = True
+                return
+            if not self.parse_request():
+                return
+            te = (self.headers.get("Transfer-Encoding") or "").strip()
+            cl_raw = self.headers.get("Content-Length")
+            if te:
+                self._req_body_expected = -1
+            elif cl_raw is not None:
+                try:
+                    cl_val = int(cl_raw.strip())
+                    self._req_body_expected = cl_val if cl_val >= 0 else -1
+                except ValueError:
+                    self._req_body_expected = -1
+            if hasattr(self.rfile, "reset_count"):
+                self.rfile.reset_count()
+            self._ka_reqs = getattr(self, "_ka_reqs", 0) + 1
+            try:
+                self.connection.settimeout(self.timeout)
+            except OSError:
+                pass
+            mname = "do_" + self.command
+            if not hasattr(self, mname):
+                self.close_connection = True
+                self.send_error(501, "Unsupported method (%r)" % self.command)
+                return
+            getattr(self, mname)()
+            if self._req_body_incomplete():
+                self.close_connection = True
+            self.wfile.flush()
+        except (socket.timeout, TimeoutError, BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            self.close_connection = True
+            return
 
     def _playback_preview(self, path):
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -21220,6 +21379,7 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             return self._send(422, b"preview encoding failed", "text/plain")
         if not connected():
+            self.close_connection = True
             return
         if data is None:
             return self._send(503, b"preview unavailable", "text/plain")
@@ -21373,13 +21533,9 @@ class Handler(BaseHTTPRequestHandler):
             policy = "public, max-age=31536000, immutable" if version == [HLS_JS_VERSION] else "public, max-age=86400"
         else:
             return False
-        # Chrome ignores ETags on HTTP/1.0 responses. Keep this connection short,
-        # as on the other routes served by the embedded HTTP server.
-        self.protocol_version = "HTTP/1.1"
         encoding = text_encoding(",".join(self.headers.get_all("Accept-Encoding", [])))
         if encoding is None:
             self.send_response(406)
-            self.send_header("Connection", "close")
             self.send_header("Vary", "Accept-Encoding")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", "0")
@@ -21389,7 +21545,6 @@ class Handler(BaseHTTPRequestHandler):
         validators = ",".join(self.headers.get_all("If-None-Match", [])).split(",")
         unchanged = any(tag.strip() in ("*", etag, "W/" + etag) for tag in validators)
         self.send_response(304 if unchanged else 200)
-        self.send_header("Connection", "close")
         self.send_header("Cache-Control", policy)
         self.send_header("ETag", etag)
         self.send_header("Vary", "Accept-Encoding")
@@ -21400,13 +21555,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Encoding", encoding)
         self.end_headers()
         if not unchanged and self.command != "HEAD":
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self.close_connection = True
         return True
 
     def _send(self, code, body, ctype="text/html; charset=utf-8", watch="", cache="", extra_headers=None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
+        if code != 204 and not (100 <= code < 200):
+            self.send_header("Content-Length", str(len(body)))
         if extra_headers:
             for hk, hv in extra_headers.items():
                 self.send_header(hk, hv)
@@ -21419,14 +21578,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Pragma", "no-cache")
             self.send_header("Expires", "0")
         self.end_headers()
-        if watch:
-            view = memoryview(body)
-            for start in range(0, len(view), 65536):
-                chunk = view[start:start + 65536]
-                self.wfile.write(chunk)
-                playback_bytes(watch, len(chunk))
-        else:
-            self.wfile.write(body)
+        if self.command == "HEAD" or code in (204, 304) or (100 <= code < 200):
+            return
+        try:
+            if watch:
+                view = memoryview(body)
+                for start in range(0, len(view), 65536):
+                    chunk = view[start:start + 65536]
+                    self.wfile.write(chunk)
+                    playback_bytes(watch, len(chunk))
+            else:
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
+            raise
 
     def _json(self, obj, code=200, etag_cache=False):
         raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -21445,12 +21610,9 @@ class Handler(BaseHTTPRequestHandler):
                     _JSON_ETAG_CACHE["events"] = (raw_sha, gz_body, etag_id, etag_gz)
             body = gz_body if (use_gz and gz_body is not None) else raw
             etag = etag_gz if (use_gz and gz_body is not None) else etag_id
-            # Chrome ignores ETag on HTTP/1.0 responses; use HTTP/1.1 with Connection: close.
-            self.protocol_version = "HTTP/1.1"
             validators = ",".join(self.headers.get_all("If-None-Match", [])).split(",")
             unchanged = any(tag.strip() in ("*", etag, "W/" + etag) for tag in validators)
             self.send_response(304 if unchanged else 200)
-            self.send_header("Connection", "close")
             self.send_header("Cache-Control", "private, no-cache")
             self.send_header("ETag", etag)
             self.send_header("Vary", "Accept-Encoding")
@@ -21461,7 +21623,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("Content-Encoding", "gzip")
             self.end_headers()
             if not unchanged and self.command != "HEAD":
-                self.wfile.write(body)
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    self.close_connection = True
             return
         if use_gz:
             gz = gzip.compress(raw, compresslevel=4, mtime=0)
@@ -21573,8 +21738,11 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     self.wfile.write(chunk)
                 except (BrokenPipeError, ConnectionResetError, OSError):
+                    self.close_connection = True
                     return
                 remain -= len(chunk)
+            if remain > 0:
+                self.close_connection = True
         finally:
             if stream is not None:
                 stream.close()
@@ -21694,6 +21862,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.wfile.write(chunk)
                         remain -= len(chunk)
                 if remain > 0:
+                    self.close_connection = True
                     return
                 offset += sz
                 crc &= 0xFFFFFFFF
@@ -21712,6 +21881,7 @@ class Handler(BaseHTTPRequestHandler):
                                cd_size, cd_offset, 0)
             self.wfile.write(eocd)
         except (BrokenPipeError, ConnectionResetError, ConnectionError, OSError):
+            self.close_connection = True
             return
 
     def do_HEAD(self):
@@ -21871,12 +22041,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(size))
             self.send_header("Content-Disposition", 'attachment; filename="%s"' % urllib.parse.quote(fname))
             self.end_headers()
-            with open(fp, "rb") as f:
-                while True:
-                    chunk = f.read(262144)
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
+            sent_stitch = 0
+            try:
+                with open(fp, "rb") as f:
+                    while True:
+                        chunk = f.read(262144)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        sent_stitch += len(chunk)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self.close_connection = True
+            if sent_stitch != size:
+                self.close_connection = True
             with STITCH_LOCK:
                 STITCH_JOBS.pop(jid, None)
             try:
@@ -21930,7 +22107,10 @@ class Handler(BaseHTTPRequestHandler):
                             break
                         self.wfile.write(chunk)
                         remain -= len(chunk)
+                if remain > 0:
+                    self.close_connection = True
             except (BrokenPipeError, ConnectionResetError, OSError):
+                self.close_connection = True
                 return
         elif path == "/api/timeline":
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -21964,7 +22144,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self._playback_preview(path)
             except ConnectionError:
-                pass  # A seek or camera change cancels the obsolete HTTP response.
+                self.close_connection = True  # A seek or camera change cancels the obsolete HTTP response.
         elif path == "/api/playback-source":
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             url = query.get("file", [""])[0]
@@ -22332,12 +22512,16 @@ class Handler(BaseHTTPRequestHandler):
                         if watch:
                             playback_bytes(watch, n)
                     if peer_dead:
+                        self.close_connection = True
                         break
                     remain -= sent
                     if time.monotonic() > deadline:
+                        self.close_connection = True
                         break     # 链路太慢, 交还线程给别的请求
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+                if remain > 0 or peer_dead:
+                    self.close_connection = True
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self.close_connection = True
             finally:
                 if stream is not None:
                     stream.close()
@@ -22429,8 +22613,8 @@ class Handler(BaseHTTPRequestHandler):
         if not head_only:
             try:
                 self.wfile.write(data)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self.close_connection = True
 
     def _serve_thumb(self, path):
         """列表缩略图: 用 ffmpeg 抽指定秒数一帧 (?t=秒, 默认 1), 结果按 (路径/镜像标识+大小+mtime+t) 哈希缓存在 eMMC"""
@@ -22466,8 +22650,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             self.wfile.write(data)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
 
     def do_POST(self):
         p = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
@@ -23077,9 +23261,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class BoundedServer(ThreadingHTTPServer):
-    """限并发的线程式服务: 设备只有 1.4G 内存, 无限开线程会被慢连接拖垮。"""
+    """限并发的线程式服务: 设备只有 1.4G 内存, 无限开线程会被慢连接拖垮。
+    启用 HTTP/1.1 Keep-Alive 时通过 keep_alive_soft_limit 自适应降级为短连接, 避免多标签页空闲连接占满槽位。"""
     daemon_threads = True
-    max_workers = 48
+    max_workers = 64
+    keep_alive_soft_limit = 36
     # TCP accept 队列。socketserver 默认只有 5 —— 手机打开播放页会瞬间连上来
     # 4 路视频 + 封面 + 接口, 超过 5 的连接会被内核直接丢掉, 客户端要等 1s/2s/4s 重传,
     # 表现就是「有时秒开, 有时卡两三秒才出画面」。放宽到 128 让内核替我们排队。
@@ -23089,6 +23275,11 @@ class BoundedServer(ThreadingHTTPServer):
         super().__init__(*args, **kwargs)
         _BOUND_PORT[0] = self.server_address[1]
         self._slots = threading.BoundedSemaphore(self.max_workers)
+        self._active_lock = threading.Lock()
+        self._active_workers = 0
+
+    def keep_alive_allowed(self):
+        return self._active_workers < self.keep_alive_soft_limit
 
     def process_request(self, request, client_address):
         if not self._slots.acquire(blocking=False):
@@ -23097,9 +23288,13 @@ class BoundedServer(ThreadingHTTPServer):
             except OSError:
                 pass
             return
+        with self._active_lock:
+            self._active_workers += 1
         try:
             super().process_request(request, client_address)
         except Exception:
+            with self._active_lock:
+                self._active_workers = max(0, self._active_workers - 1)
             self._slots.release()
             raise
 
@@ -23107,6 +23302,8 @@ class BoundedServer(ThreadingHTTPServer):
         try:
             super().process_request_thread(request, client_address)
         finally:
+            with self._active_lock:
+                self._active_workers = max(0, self._active_workers - 1)
             self._slots.release()
 
 
