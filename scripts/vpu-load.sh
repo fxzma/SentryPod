@@ -134,7 +134,7 @@ if [ -d "$VPU_SRC/bin" ] && [ -d "$VPU_SRC/lib" ]; then
             cp -f "$f" "$dst.tmp" && mv -f "$dst.tmp" "$dst"
         fi
     done
-    chmod 0755 "$CHROOT_VPU"/vpu_h26* 2>/dev/null || true
+    chmod 0755 "$CHROOT_VPU"/vpu_* 2>/dev/null || true
     chmod 0644 "$CHROOT_VPU"/*.so 2>/dev/null || true
 fi
 
@@ -148,7 +148,7 @@ for name in sprd_vsp vpu_enc0 ion; do
         exit 1
     fi
 done
-for bin in vpu_h264_dec vpu_h265_dec vpu_h264_enc vpu_h265_enc; do
+for bin in vpu_h264_dec vpu_h265_dec vpu_h264_enc vpu_h265_enc vpu_transcode; do
     [ -x "$CHROOT_VPU/$bin" ] || { echo "[vpu-load] missing binary: $CHROOT_VPU/$bin" >&2; exit 1; }
 done
 for lib in libmemion.so libomx_avcdec_hw_sprd.so libomx_avcenc_hw_sprd.so libomx_hevcdec_hw_sprd.so libomx_hevcenc_hw_sprd.so; do

@@ -31,7 +31,8 @@ DEFAULT_VIDEO_CODEC = "h265"
 EXPECTED_KERNEL = os.environ.get("VPU_EXPECTED_KVER") or os.environ.get("TSF_VPU_EXPECTED_KVER", "5.4.254-gb50db5b6224c")
 ANDROID_ROOT = os.environ.get("VPU_ANDROID_ROOT") or os.environ.get("TSF_ANDROID_ROOT", "/opt/mu300/android")
 CHROOT_CANDIDATES = ("/opt/vpu-runtime", "/opt/sentrypod-vpu")
-VPU_BINARIES = ("vpu_h264_dec", "vpu_h265_dec", "vpu_h264_enc", "vpu_h265_enc")
+VPU_CORE_BINARIES = ("vpu_h264_dec", "vpu_h265_dec", "vpu_h264_enc", "vpu_h265_enc")
+VPU_BINARIES = VPU_CORE_BINARIES + ("vpu_transcode",)
 VPU_LIBS = (
     "libmemion.so",
     "libomx_avcdec_hw_sprd.so",
@@ -142,7 +143,7 @@ def _pick_chroot_vpu_dir(android_root=None):
     dirs = ([override] if override else []) + list(CHROOT_CANDIDATES)
     for rel in dirs:
         full = os.path.join(aroot, rel.lstrip("/"))
-        if all(os.path.isfile(os.path.join(full, b)) for b in VPU_BINARIES):
+        if all(os.path.isfile(os.path.join(full, b)) for b in VPU_CORE_BINARIES):
             return rel
     return override or CHROOT_CANDIDATES[0]
 
@@ -210,7 +211,7 @@ def probe_vpu_status(auto_load=False, android_root=None):
 
     hw_ok = bool(
         chroot_bin and linker_ok and dev_vsp and dev_enc0 and dev_enc1 and dev_ion
-        and all(bins.values()) and all(libs.values())
+        and all(bins[b] for b in VPU_CORE_BINARIES) and all(libs.values())
     )
     reason = ""
     if not hw_ok:
@@ -225,8 +226,8 @@ def probe_vpu_status(auto_load=False, android_root=None):
                 reason = "当前内核 %s 与 VPU 驱动 (%s) 不匹配" % (kver, EXPECTED_KERNEL)
             else:
                 reason = "VPU 设备节点未就绪或 chroot 设备号不同步 (/dev/sprd_vsp, /dev/vpu_enc0)"
-        elif not all(bins.values()):
-            missing = [k for k, ok in bins.items() if not ok]
+        elif not all(bins[b] for b in VPU_CORE_BINARIES):
+            missing = [k for k in VPU_CORE_BINARIES if not bins[k]]
             reason = "缺少硬编解码运行程序: %s" % ", ".join(missing)
         elif not all(libs.values()):
             missing = [k for k, ok in libs.items() if not ok]
@@ -247,6 +248,7 @@ def probe_vpu_status(auto_load=False, android_root=None):
             "h265_dec": bins["vpu_h265_dec"],
             "h264_enc": bins["vpu_h264_enc"],
             "h265_enc": bins["vpu_h265_enc"],
+            "transcode": bins["vpu_transcode"],
         },
         "libs_ok": all(libs.values()),
     }
@@ -984,6 +986,78 @@ def _can_hw_decode_stream(src_info):
     return w >= 128 and h >= 96 and (w % 2) == 0 and (h % 2) == 0
 
 
+def has_vpu_transcode(probe=None):
+    """Return True when the single-process zero-copy vpu_transcode binary is available."""
+    pr = probe if probe is not None else probe_vpu_status(auto_load=False)
+    return bool(pr and pr.get("hw_available") and (pr.get("binaries") or {}).get("transcode"))
+
+
+def _parse_local_mp4_input(inp):
+    """Parse a local MP4 path or FFmpeg subfile: URI into (file_path, offset, size), or None if remote/unsupported."""
+    s = str(inp or "").strip()
+    if not s or s == "-" or s.startswith(("http://", "https://", "pipe:")):
+        return None
+    if s.startswith("subfile,"):
+        # Format from image_media.ImageEntry.subfile_uri():
+        #   subfile,,start,<S>,end,<E>,,:<IMG_PATH>
+        idx = s.find(":", 8)
+        if idx < 0:
+            return None
+        opts_part = s[8:idx]
+        path = s[idx + 1:]
+        if not path:
+            return None
+        tokens = [t for t in opts_part.split(",") if t != ""]
+        start = end = None
+        for i in range(0, len(tokens) - 1, 2):
+            k, v = tokens[i], tokens[i + 1]
+            if k == "start":
+                try:
+                    start = int(v)
+                except ValueError:
+                    return None
+            elif k == "end":
+                try:
+                    end = int(v)
+                except ValueError:
+                    return None
+        if start is None or end is None or start < 0 or end <= start:
+            return None
+        return path, start, end - start
+    if s.lower().endswith((".webm", ".mkv", ".avi", ".ts")):
+        return None
+    return s, 0, 0
+
+
+def _build_vpu_transcode_cmd(probe, in_path, offset, size, out_dir, args, oom_adj=300):
+    """Build single-process zero-copy chroot command using host-inherited FDs (zero bind mounts, zero pipes)."""
+    chroot_bin = shlex.quote(probe["chroot_bin"])
+    aroot = shlex.quote(probe["android_root"])
+    bin_path = shlex.quote(probe["chroot_dir"].rstrip("/") + "/vpu_transcode")
+    out_dir_use = out_dir or "."
+    cli = ["--in-fd", "3", "--out-dir-fd", "4"]
+    if offset:
+        cli += ["--offset", str(int(offset))]
+    if size:
+        cli += ["--size", str(int(size))]
+    cli += [str(x) for x in args]
+    arg_str = " ".join(shlex.quote(x) for x in cli)
+    script = (
+        "unset LD_PRELOAD LD_LIBRARY_PATH; "
+        "echo %d > /proc/self/oom_score_adj 2>/dev/null; "
+        "mkdir -p %s 2>/dev/null; "
+        "exec 3<%s; exec 4<%s; "
+        "exec %s %s %s %s"
+    ) % (
+        int(oom_adj),
+        shlex.quote(out_dir_use),
+        shlex.quote(in_path),
+        shlex.quote(out_dir_use),
+        chroot_bin, aroot, bin_path, arg_str,
+    )
+    return ["sh", "-c", script]
+
+
 def build_variant_cmd(inp, tmp_out, width, height, kbps, mode, codec, ffmpeg_bin, ffprobe_bin,
                       fps=24, src_info=None, probe=None, fp=None, open_media_fn=None):
     """Build command list for full-clip quality variant transcoding (360p/480p/720p).
@@ -1001,6 +1075,22 @@ def build_variant_cmd(inp, tmp_out, width, height, kbps, mode, codec, ffmpeg_bin
                 inp, ffprobe_bin, fp=(fp if fp is not None else inp), open_media_fn=open_media_fn
             )
         if pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
+            local_in = _parse_local_mp4_input(inp) if has_vpu_transcode(pr) else None
+            if local_in is not None:
+                in_path, in_off, in_sz = local_in
+                out_dir = os.path.dirname(str(tmp_out)) or "."
+                out_name = os.path.basename(str(tmp_out))
+                cmd = _build_vpu_transcode_cmd(
+                    pr, in_path, in_off, in_sz, out_dir,
+                    [
+                        "--format", "mp4", "--codec", c, "--out-file", out_name,
+                        "--width", w, "--height", h,
+                        "--fps", int(fps), "--bitrate", int(kbps) * 1000,
+                        "--gop-sec", "2.0",
+                    ],
+                    oom_adj=300,
+                )
+                return cmd, True
             src_w, src_h, src_fps = si["width"], si["height"], si["fps"]
             scale_wh = can_hw_half_scale(src_w, src_h, w, h)
             dec_w, dec_h = scale_wh if scale_wh else (src_w, src_h)
@@ -1104,6 +1194,33 @@ def is_valid_fmp4_init(data):
     return parse_fmp4_init_timescale(data) > 0
 
 
+def _parse_trun_stats(data, pay, end):
+    """Return (sample_count, total_duration_ticks) from a trun box payload."""
+    if pay + 8 > end:
+        return 0, 0
+    flags = ((data[pay + 1] << 16) | (data[pay + 2] << 8) | data[pay + 3])
+    count = struct.unpack_from(">I", data, pay + 4)[0]
+    if not (flags & 0x000100) or count == 0:
+        return count, 0
+    pos = pay + 8
+    if flags & 0x000001:
+        pos += 4  # data_offset
+    if flags & 0x000004:
+        pos += 4  # first_sample_flags
+    entry_sz = (
+        (4 if (flags & 0x000100) else 0)
+        + (4 if (flags & 0x000200) else 0)
+        + (4 if (flags & 0x000400) else 0)
+        + (4 if (flags & 0x000800) else 0)
+    )
+    if entry_sz <= 0 or pos + count * entry_sz > end:
+        return count, 0
+    total_dur = 0
+    for i in range(count):
+        total_dur += struct.unpack_from(">I", data, pos + i * entry_sz)[0]
+    return count, total_dur
+
+
 def fmp4_segment_frame_count(data):
     """Return total video sample count across all trun boxes in an fMP4 media segment (0 if invalid)."""
     if not data or len(data) < 32:
@@ -1117,20 +1234,20 @@ def fmp4_segment_frame_count(data):
                 continue
             for k2, s2, h2, e2 in _iter_mp4_boxes(data, s1 + h1, e1):
                 if k2 == b"trun":
-                    pay = s2 + h2
-                    if pay + 8 <= e2:
-                        total += struct.unpack_from(">I", data, pay + 4)[0]
+                    cnt, _ = _parse_trun_stats(data, s2 + h2, e2)
+                    total += cnt
     return total
 
 
-def is_valid_fmp4_segment(data, min_frames=1):
-    """Return True if data is a valid fMP4 media segment with moof/tfdt, non-empty mdat, and >= min_frames."""
+def is_valid_fmp4_segment(data, min_frames=1, min_duration_ticks=0):
+    """Return True if data is a valid fMP4 media segment with moof/tfdt, non-empty mdat, and enough frames/duration."""
     if not data or len(data) < 32:
         return False
     has_moof = False
     has_tfdt = False
     has_mdat = False
     frames = 0
+    dur_ticks = 0
     for kind, bstart, bhdr, bend in _iter_mp4_boxes(data):
         if kind == b"moof":
             has_moof = True
@@ -1140,12 +1257,18 @@ def is_valid_fmp4_segment(data, min_frames=1):
                         if k2 == b"tfdt":
                             has_tfdt = True
                         elif k2 == b"trun":
-                            pay = s2 + h2
-                            if pay + 8 <= e2:
-                                frames += struct.unpack_from(">I", data, pay + 4)[0]
+                            cnt, dt = _parse_trun_stats(data, s2 + h2, e2)
+                            frames += cnt
+                            dur_ticks += dt
         elif kind == b"mdat" and (bend - (bstart + bhdr)) > 0:
             has_mdat = True
-    return has_moof and has_tfdt and has_mdat and frames >= max(1, int(min_frames))
+    if not (has_moof and has_tfdt and has_mdat and frames >= 1):
+        return False
+    if frames >= max(1, int(min_frames)):
+        return True
+    if min_duration_ticks and dur_ticks >= int(min_duration_ticks):
+        return True
+    return False
 
 
 def rebase_fmp4_segment(data, timescale, target_sec, seq_num=None):
@@ -1224,6 +1347,31 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
         si = None
         if pr["hw_available"] and _can_hw_encode_size(w, h):
             si = src_info if src_info is not None else probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
+        # Fast single-process zero-copy VPU transcoder for fMP4 HLS preview (0 pipes, true PTS, 0 VFR drift)
+        if transport == "m4s" and has_vpu_transcode(pr) and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
+            local_in = _parse_local_mp4_input(inp)
+            pat_str = str(tmp_pattern or "")
+            pat_dir = os.path.dirname(pat_str) or "."
+            pat_base = os.path.basename(pat_str)
+            if local_in is not None and "%d" in pat_base:
+                seg_prefix, seg_ext = pat_base.split("%d", 1)
+                init_name = os.path.basename(str(init_path)) if init_path else "init.mp4"
+                in_path, in_off, in_sz = local_in
+                xcd_args = [
+                    "--format", "hls", "--codec", c,
+                    "--ss", "%.3f" % start_sec,
+                    "--dur", "%.3f" % (max(0.05, float(length)) + 0.15),
+                    "--start-index", int(index),
+                    "--seg-sec", "%.3f" % float(seconds),
+                    "--max-segs", max(1, int(count)),
+                    "--width", w, "--height", h,
+                    "--fps", "24", "--bitrate", int(bitrate) * 1000,
+                    "--init-name", init_name,
+                    "--seg-prefix", seg_prefix,
+                    "--seg-ext", seg_ext,
+                    "--tfdt-mode", "abs",
+                ]
+                return _build_vpu_transcode_cmd(pr, in_path, in_off, in_sz, pat_dir, xcd_args, oom_adj=300), True
         use_hybrid = bool(hybrid_sw_dec and pr["hw_available"] and _can_hw_encode_size(w, h) and can_hybrid_sw_dec(si, inp))
         plan = None
         if not use_hybrid and pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
@@ -1396,6 +1544,26 @@ def build_push_video_cmd(fp, inp, tmp_out, ss, dur, target_w, target_h, kbps, as
         si = None
         if pr["hw_available"] and _can_hw_encode_size(ow, oh):
             si = probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
+        if not ass_path and has_vpu_transcode(pr) and _can_hw_decode_stream(si) and _can_hw_encode_size(ow, oh):
+            local_in = _parse_local_mp4_input(inp)
+            if local_in is not None:
+                in_path, in_off, in_sz = local_in
+                out_fps = max(15, min(30, int(round(si["fps"]))))
+                out_dir = os.path.dirname(str(tmp_out)) or "."
+                out_name = os.path.basename(str(tmp_out))
+                cmd = _build_vpu_transcode_cmd(
+                    pr, in_path, in_off, in_sz, out_dir,
+                    [
+                        "--format", "mp4", "--codec", c, "--out-file", out_name,
+                        "--ss", "%.3f" % max(0.0, float(ss or 0.0)),
+                        "--dur", "%.3f" % max(0.05, float(dur)),
+                        "--width", ow, "--height", oh,
+                        "--fps", out_fps, "--bitrate", int(kbps) * 1000,
+                        "--gop-sec", "1.0",
+                    ],
+                    oom_adj=300,
+                )
+                return cmd, True
         plan = _plan_hw_window_detail(
             fp, ss, dur, fallback_fps=(si["fps"] if si else 36.0), open_media_fn=open_media_fn, tail_pad=1.0
         ) if (pr["hw_available"] and _can_hw_decode_stream(si)) else None
@@ -1473,6 +1641,24 @@ def build_export_single_hw_cmd(fp, inp, out_path, ss, seg_dur, ow, oh, fps, ass_
         return None
     ss = max(0.0, float(ss or 0.0))
     req_dur = float(seg_dur) if (seg_dur and float(seg_dur) > 0.05) else None
+    if not ass_path and has_vpu_transcode(pr):
+        local_in = _parse_local_mp4_input(inp)
+        if local_in is not None:
+            in_path, in_off, in_sz = local_in
+            kbps = hw_export_bitrate_kbps(ow, oh, fps, codec=codec, quality=quality)
+            c = normalize_video_codec(codec)
+            out_dir = os.path.dirname(str(out_path)) or "."
+            out_name = os.path.basename(str(out_path))
+            xcd_args = [
+                "--format", "mp4", "--codec", c, "--out-file", out_name,
+                "--ss", "%.3f" % ss,
+                "--width", ow, "--height", oh,
+                "--fps", int(fps), "--bitrate", int(kbps) * 1000,
+                "--gop-sec", "1.0", "--progress",
+            ]
+            if req_dur is not None:
+                xcd_args += ["--dur", "%.3f" % req_dur]
+            return _build_vpu_transcode_cmd(pr, in_path, in_off, in_sz, out_dir, xcd_args, oom_adj=800)
     plan = _plan_hw_window_detail(
         fp, ss, req_dur, fallback_fps=si["fps"], open_media_fn=open_media_fn, tail_pad=1.0
     )

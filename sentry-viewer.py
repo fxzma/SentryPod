@@ -657,6 +657,7 @@ OTA_VPU_FILES = (
     ("vpu-runtime/bin/vpu_h265_dec", "vpu/bin/vpu_h265_dec", 8000, True),
     ("vpu-runtime/bin/vpu_h264_enc", "vpu/bin/vpu_h264_enc", 8000, True),
     ("vpu-runtime/bin/vpu_h265_enc", "vpu/bin/vpu_h265_enc", 8000, True),
+    ("vpu-runtime/bin/vpu_transcode", "vpu/bin/vpu_transcode", 30000, True),
     ("vpu-runtime/lib/libmemion.so", "vpu/lib/libmemion.so", 8000, False),
     ("vpu-runtime/lib/libomx_avcdec_hw_sprd.so", "vpu/lib/libomx_avcdec_hw_sprd.so", 40000, False),
     ("vpu-runtime/lib/libomx_avcenc_hw_sprd.so", "vpu/lib/libomx_avcenc_hw_sprd.so", 40000, False),
@@ -14732,7 +14733,7 @@ def thumb_file(fp, ss_t=1.0, width=None, quality=7):
 # 8 核 T760 实测: -threads 8 + superfast 比 2 线程快一倍 (20s->10s/分钟片段), 内存峰值充足 (720p 后仍余 ~980MB)
 RES_SCALE = {"360p": (480, 352, 320), "480p": (640, 480, 500), "720p": (960, 720, 900)}  # 宽,高(16对齐),kbps
 # 编码参数版本号: 参与缓存 key。改码率/帧率/同步管道等参数时 +1, 旧缓存自动失效重新生成。
-RES_ENC_VER = "3"   # v3: 全硬解 VFR 分段 setpts + 滤镜精确帧裁剪，消除 4 路变帧率与关键帧不同步
+RES_ENC_VER = "4"   # v4: 单进程零拷贝 vpu_transcode（真 PTS 透传、0 管道、90kHz 精确 VFR fMP4）
 RES_DIR = os.environ.get("TSF_CACHE", "/opt/mu300") + "/res-cache"
 if not (_path_under(RES_DIR, CARD_MNT) or _path_under(RES_DIR, _card_fs_path(CARD_MNT))) or _storage_mount_ready():
     try:
@@ -18316,6 +18317,8 @@ def _should_use_hybrid_pulse(fp, quality, eff_mode, transport, ahead, cache_only
     """Return True if this urgent cold-start request should run a 4s hybrid (A76 sw_dec + VPU hw_enc) burst."""
     if eff_mode != "hw" or transport != "m4s" or ahead or cache_only:
         return False
+    if vpu_codec.has_vpu_transcode():
+        return False
     if quality not in ("360p", "480p"):
         return False
     if not hybrid_burst_allowed():
@@ -18454,13 +18457,19 @@ def _min_m4s_frames(part, total_parts, duration, seconds=PREVIEW_PART_SECONDS):
     return max(1, int(round(tail * 24)) - 2)
 
 
-def _valid_preview_bytes(data, transport, min_frames=1):
+def _min_m4s_dur_ticks(part, total_parts, duration, seconds=PREVIEW_PART_SECONDS):
+    """Minimum expected 90kHz trun duration for a VFR fMP4 HLS segment from vpu_transcode."""
+    seg_sec = float(seconds) if part < total_parts - 1 else max(0.05, float(duration) - part * seconds)
+    return max(1, int(seg_sec * 90000 * 0.60))
+
+
+def _valid_preview_bytes(data, transport, min_frames=1, min_duration_ticks=0):
     if not data:
         return False
     if transport == "init":
         return vpu_codec.is_valid_fmp4_init(data)
     if transport == "m4s":
-        return vpu_codec.is_valid_fmp4_segment(data, min_frames=min_frames)
+        return vpu_codec.is_valid_fmp4_segment(data, min_frames=min_frames, min_duration_ticks=min_duration_ticks)
     # Reject empty header-only fMP4 segments (ftyp+moov with zero moof/mdat samples)
     # so they can never poison the preview cache or trap MSE in a refetch loop.
     if transport == "mp4" and len(data) >= 8 and data[4:8] == b"ftyp" and b"moof" not in data[:16384]:
@@ -18468,15 +18477,16 @@ def _valid_preview_bytes(data, transport, min_frames=1):
     return True
 
 
-def _valid_preview_part(path, transport, min_frames=1):
+def _valid_preview_part(path, transport, min_frames=1, min_duration_ticks=0):
     try:
         sz = os.path.getsize(path)
         if sz <= 0:
             return False
         if transport in ("init", "m4s", "mp4"):
+            read_lim = (2 * 1024 * 1024) if transport == "m4s" else (65536 if transport == "init" else 16384)
             with open(path, "rb") as f:
-                head = f.read(65536 if transport in ("init", "m4s") else 16384)
-            return _valid_preview_bytes(head, transport, min_frames=min_frames)
+                head = f.read(read_lim)
+            return _valid_preview_bytes(head, transport, min_frames=min_frames, min_duration_ticks=min_duration_ticks)
         return True
     except OSError:
         return False
@@ -18512,7 +18522,8 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
     for step in range(1, count):
         step_path = "%s%d.%s" % (prefix, index + step, transport)
         step_min = _min_m4s_frames(index + step, end, duration, seconds) if transport == "m4s" else 1
-        if _valid_preview_part(step_path, transport, min_frames=step_min):
+        step_dur = _min_m4s_dur_ticks(index + step, end, duration, seconds) if transport == "m4s" else 0
+        if _valid_preview_part(step_path, transport, min_frames=step_min, min_duration_ticks=step_dur):
             count = step
             break
     if stream_meta is not None:
@@ -18614,7 +18625,8 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
                     except OSError:
                         continue
                     need_frames = _min_m4s_frames(part, end, duration, seconds)
-                    if not vpu_codec.is_valid_fmp4_segment(sb, min_frames=need_frames):
+                    need_dur = _min_m4s_dur_ticks(part, end, duration, seconds) if ts == 90000 else 0
+                    if not vpu_codec.is_valid_fmp4_segment(sb, min_frames=need_frames, min_duration_ticks=need_dur):
                         # Reject SIGTERM-flushed partial segments so truncated holes never poison the cache.
                         if not finished:
                             continue
@@ -18623,7 +18635,9 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
                         except OSError:
                             pass
                         continue
-                    rebased = vpu_codec.rebase_fmp4_segment(sb, ts, part * seconds, seq_num=part + 1)
+                    # vpu_transcode emits 90kHz segments with exact gapless clip-absolute tfdt & mfhd seq;
+                    # only rebase legacy FFmpeg HLS outputs (ts != 90000) whose tfdt resets to 0 per seek.
+                    rebased = sb if ts == 90000 else vpu_codec.rebase_fmp4_segment(sb, ts, part * seconds, seq_num=part + 1)
                     final_path = "%s%d.m4s" % (prefix, part)
                     pub_tmp = "%s.pub-%s" % (final_path, run_tag)
                     try:
@@ -18774,6 +18788,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
     check_transport = "init" if want_init else transport
     total_parts_all = max(1, math.ceil((duration - .08) / PREVIEW_PART_SECONDS))
     min_frames = _min_m4s_frames(index, total_parts_all, duration, PREVIEW_PART_SECONDS) if check_transport == "m4s" else 1
+    min_dur_ticks = _min_m4s_dur_ticks(index, total_parts_all, duration, PREVIEW_PART_SECONDS) if check_transport == "m4s" else 0
     is_prestart = prestart_claim_sec > 0.0
     if not is_prestart and not cache_only:
         # Mark any matching active stream as claimed & recently touched by a real HTTP client even
@@ -18798,7 +18813,8 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
             while missing < total:
                 part_path = "%s%d.%s" % (prefix, missing, transport)
                 part_min = _min_m4s_frames(missing, total, duration, PREVIEW_PART_SECONDS) if transport == "m4s" else 1
-                if not _valid_preview_part(part_path, transport, min_frames=part_min):
+                part_dur = _min_m4s_dur_ticks(missing, total, duration, PREVIEW_PART_SECONDS) if transport == "m4s" else 0
+                if not _valid_preview_part(part_path, transport, min_frames=part_min, min_duration_ticks=part_dur):
                     break
                 missing += 1
             return missing if missing > index else None
@@ -18807,7 +18823,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 raw = f.read()
         except OSError:
             return None
-        if not _valid_preview_bytes(raw, check_transport, min_frames=min_frames):
+        if not _valid_preview_bytes(raw, check_transport, min_frames=min_frames, min_duration_ticks=min_dur_ticks):
             if allow_unlink:
                 try:
                     os.unlink(target)
@@ -19219,7 +19235,8 @@ def _kick_preview_prestart(fp, quality, at_part, duration, codec, watch, gen, cl
     prefix = os.path.join(RES_DIR, "sentry-6-%s-" % key[:-4])
     total = max(1, math.ceil((duration - .08) / PREVIEW_PART_SECONDS))
     min_f = _min_m4s_frames(at_part, total, duration, PREVIEW_PART_SECONDS)
-    if _valid_preview_part("%s%d.m4s" % (prefix, at_part), "m4s", min_frames=min_f):
+    min_d = _min_m4s_dur_ticks(at_part, total, duration, PREVIEW_PART_SECONDS)
+    if _valid_preview_part("%s%d.m4s" % (prefix, at_part), "m4s", min_frames=min_f, min_duration_ticks=min_d):
         return False
     dedup_key = (prefix, at_part, watch, gen)
     with _part_ready_changed:
@@ -21016,7 +21033,8 @@ class Handler(BaseHTTPRequestHandler):
                 done = 0
                 while done < cap:
                     mf = _min_m4s_frames(done, tot, duri, seconds)
-                    if not _valid_preview_part("%s%d.m4s" % (pfx, done), "m4s", min_frames=mf):
+                    md = _min_m4s_dur_ticks(done, tot, duri, seconds)
+                    if not _valid_preview_part("%s%d.m4s" % (pfx, done), "m4s", min_frames=mf, min_duration_ticks=md):
                         break
                     done += 1
                 return done, cap, tot

@@ -54,6 +54,7 @@ INCLUDE_FILES = (
     'vpu-runtime/bin/vpu_h265_dec',
     'vpu-runtime/bin/vpu_h264_enc',
     'vpu-runtime/bin/vpu_h265_enc',
+    'vpu-runtime/bin/vpu_transcode',
     'vpu-runtime/lib/libmemion.so',
     'vpu-runtime/lib/libomx_avcdec_hw_sprd.so',
     'vpu-runtime/lib/libomx_avcenc_hw_sprd.so',

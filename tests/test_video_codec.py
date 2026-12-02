@@ -432,7 +432,7 @@ class VideoCodecApiTest(unittest.TestCase):
             self.assertTrue(self.viewer._ota_vpu_files_missing(str(tsf_dir)))
             upd1, fail1 = self.viewer._ota_sync_vpu_runtime(base="https://mirror.example", sync_loader=True)
             self.assertEqual(fail1, 0)
-            self.assertEqual(len(upd1), 13)  # vpu-load.sh + 12 vpu-runtime artifacts
+            self.assertEqual(len(upd1), 14)  # vpu-load.sh + 13 vpu-runtime artifacts
             self.assertFalse(self.viewer._ota_vpu_files_missing(str(tsf_dir)))
             self.assertEqual(ready_calls, [True])
 
@@ -1406,6 +1406,116 @@ class VideoCodecApiTest(unittest.TestCase):
             self.assertFalse(used1)
             self.assertFalse(used2)
             self.assertFalse(used3)
+
+    def test_single_process_vpu_transcode_builders_and_vfr_validation(self):
+        fake_probe_xcd = {
+            "hw_available": True, "hw_reason": "", "kernel": vpu_codec.EXPECTED_KERNEL,
+            "expected_kernel": vpu_codec.EXPECTED_KERNEL, "chroot_bin": "/usr/sbin/chroot",
+            "android_root": "/opt/mu300/android", "chroot_dir": "/opt/vpu-runtime",
+            "loader_present": True, "devices": {"vsp": True, "enc0": True, "ion": True},
+            "binaries": {
+                "h264_dec": True, "h265_dec": True, "h264_enc": True, "h265_enc": True,
+                "transcode": True,
+            },
+            "libs_ok": True,
+        }
+        si_264 = {"codec": "h264", "width": 1280, "height": 960, "fps": 36.0}
+
+        # 1. _parse_local_mp4_input parses regular paths & subfile: URIs, rejects HTTP/webm
+        self.assertEqual(vpu_codec._parse_local_mp4_input("/mnt/mmc/a.mp4"), ("/mnt/mmc/a.mp4", 0, 0))
+        self.assertEqual(
+            vpu_codec._parse_local_mp4_input("subfile,,start,4096,end,104096,,:/mnt/mmc/teslacam.img"),
+            ("/mnt/mmc/teslacam.img", 4096, 100000),
+        )
+        self.assertIsNone(vpu_codec._parse_local_mp4_input("http://127.0.0.1:8080/internal/img?f=a.mp4"))
+        self.assertIsNone(vpu_codec._parse_local_mp4_input("/tmp/upload.webm"))
+
+        # 2. Preview m4s HLS uses single-process vpu_transcode (0 pipes, --in-fd 3 --out-dir-fd 4, abs tfdt)
+        cmd_hls, used_hls = vpu_codec.build_preview_parts_cmd(
+            "/mnt/mmc/a.mp4", "subfile,,start,8192,end,508192,,:/mnt/mmc/teslacam.img",
+            "/tmp/cache/sentry-6-abc-1-2-%d.m4s", 20, 40, 40.0, 1, 640, 480, 500, "m4s",
+            "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
+            src_info=si_264, probe=fake_probe_xcd,
+            init_path="/tmp/cache/sentry-6-abc-1-2-init.mp4", playlist_path="/tmp/cache/p.m3u8",
+            hybrid_sw_dec=True,
+        )
+        self.assertTrue(used_hls)
+        s_hls = cmd_hls[-1]
+        self.assertIn("/opt/vpu-runtime/vpu_transcode", s_hls)
+        self.assertNotIn(" | ", s_hls)
+        self.assertIn("exec 3</mnt/mmc/teslacam.img", s_hls)
+        self.assertIn("exec 4</tmp/cache", s_hls)
+        self.assertIn("--offset 8192", s_hls)
+        self.assertIn("--size 500000", s_hls)
+        self.assertIn("--format hls", s_hls)
+        self.assertIn("--codec h265", s_hls)
+        self.assertIn("--start-index 20", s_hls)
+        self.assertIn("--tfdt-mode abs", s_hls)
+        self.assertIn("--init-name sentry-6-abc-1-2-init.mp4", s_hls)
+        self.assertIn("--seg-prefix sentry-6-abc-1-2-", s_hls)
+        self.assertIn("--seg-ext .m4s", s_hls)
+
+        # 3. Variant, Push (no watermark), Single-cam Export (no watermark) use FastStart MP4 vpu_transcode
+        cmd_var, hw_var = vpu_codec.build_variant_cmd(
+            "/mnt/mmc/a.mp4", "/tmp/cache/v.mp4.tmp", 480, 352, 320, "hw", "h264",
+            "/usr/bin/ffmpeg", "/usr/bin/ffprobe", fps=24, src_info=si_264, probe=fake_probe_xcd,
+        )
+        self.assertTrue(hw_var)
+        self.assertIn("vpu_transcode", cmd_var[-1])
+        self.assertIn("--format mp4", cmd_var[-1])
+        self.assertIn("--codec h264", cmd_var[-1])
+        self.assertIn("--out-file v.mp4.tmp", cmd_var[-1])
+        self.assertNotIn(" | ", cmd_var[-1])
+
+        wm_src = str(self.archive / "SentryClips" / "2026-12-01_06-00-00" / "2026-12-01_06-00-00-front.mp4")
+        with patch.object(vpu_codec, "probe_video_stream", return_value=si_264):
+            cmd_push, hw_push = vpu_codec.build_push_video_cmd(
+                wm_src, wm_src, "/tmp/push.tmp", 1.0, 3.0, 640, 480, 500, "", "",
+                "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", probe=fake_probe_xcd,
+            )
+            self.assertTrue(hw_push)
+            self.assertIn("vpu_transcode", cmd_push[-1])
+            self.assertNotIn(" | ", cmd_push[-1])
+
+            # With ASS watermark, push falls back to FFmpeg filter HW pipe
+            cmd_push_wm, hw_push_wm = vpu_codec.build_push_video_cmd(
+                wm_src, wm_src, "/tmp/push.tmp", 1.0, 3.0, 640, 480, 500, "/tmp/wm.ass", "/fonts",
+                "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", probe=fake_probe_xcd,
+            )
+            self.assertTrue(hw_push_wm)
+            self.assertIn("subtitles=", cmd_push_wm[-1])
+
+            cmd_exp = vpu_codec.build_export_single_hw_cmd(
+                wm_src, wm_src, "/tmp/exp.mp4", 1.0, 3.0, 960, 720, 24, "", "",
+                "h265", "720p", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", probe=fake_probe_xcd,
+            )
+            self.assertIsNotNone(cmd_exp)
+            self.assertIn("vpu_transcode", cmd_exp[-1])
+            self.assertIn("--progress", cmd_exp[-1])
+            self.assertIn("echo 800 > /proc/self/oom_score_adj", cmd_exp[-1])
+
+        # 4. VFR 90kHz segment validation: 20-frame 1.0s dark VFR segment passes with min_duration_ticks,
+        #    while truncated 4-frame 0.16s segment is strictly rejected.
+        def _make_vfr_seg(n_frames, dur_per_frame):
+            trun_pay = struct.pack(">IIi", 0x00000701, n_frames, 0)
+            for _ in range(n_frames):
+                trun_pay += struct.pack(">III", dur_per_frame, 1000, 0x01010000)
+            return (
+                _box(b"styp", b"msdh\x00\x00\x00\x00msdhmsix")
+                + _box(b"moof", _box(b"mfhd", struct.pack(">II", 0, 1))
+                       + _box(b"traf", _box(b"tfdt", struct.pack(">IQ", 0x01000000, 0))
+                              + _box(b"trun", trun_pay)))
+                + _box(b"mdat", b"\x00" * 16)
+            )
+        seg_dark_1s = _make_vfr_seg(20, 4500)   # 20fps x 1.0s = 90000 ticks
+        seg_trunc = _make_vfr_seg(4, 3750)      # 4 frames x 41.7ms = 15000 ticks
+        self.assertTrue(vpu_codec.is_valid_fmp4_segment(seg_dark_1s, min_frames=22, min_duration_ticks=54000))
+        self.assertFalse(vpu_codec.is_valid_fmp4_segment(seg_trunc, min_frames=22, min_duration_ticks=54000))
+
+        # 5. _should_use_hybrid_pulse disables SW-dec burst when vpu_transcode is available
+        with patch.object(vpu_codec, "probe_vpu_status", return_value=fake_probe_xcd):
+            self.assertFalse(self.viewer._should_use_hybrid_pulse("/mnt/mmc/a.mp4", "480p", "hw", "m4s", False, False))
+        self.assertEqual(self.viewer.RES_ENC_VER, "4")
 
 
 if __name__ == "__main__":
