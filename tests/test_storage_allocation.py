@@ -25,11 +25,11 @@ class StorageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '预算'):
             storage.check_budget(self.values, 64, {'budget_bytes': 97 * storage.GIB})
 
-        # Exact 113.4 GiB TF card: 64 USB + 49.4 Archive (35 Drive + 14.4 Sentry/Saved) leaves 0.0 GiB stranded!
+        # Exact 113.4 GiB TF card: 64 USB + 49.4 Archive leaves 0.0 GiB stranded!
         budget_113_4 = int(round(113.4 * storage.GIB))
         self.assertEqual(storage.budget_gib_tenths(budget_113_4), 113.4)
-        vals_full = storage.validate_values(dict(archive_gib=49.4, drive_gib=35.0), 64)
-        self.assertEqual(vals_full, dict(archive_gib=49.4, drive_gib=35, free_min_gib=0, free_target_gib=0))
+        vals_full = storage.validate_values(dict(archive_gib=49.4), 64)
+        self.assertEqual(vals_full, dict(archive_gib=49.4, drive_gib=49.4, free_min_gib=0, free_target_gib=0))
         storage.check_budget(vals_full, 64, {'budget_bytes': budget_113_4})
         with self.assertRaisesRegex(ValueError, '预算'):
             storage.check_budget(dict(vals_full, archive_gib=49.5), 64, {'budget_bytes': budget_113_4})
@@ -88,10 +88,10 @@ class StorageTest(unittest.TestCase):
         rt = storage.load_runtime_limits(path)
         self.assertEqual(rt, dict(archive_gib=0, drive_gib=0, free_min_gib=4, free_target_gib=20))
 
-        # load_for_disk() maps 0 to full card headroom within budget and returns legacy notice
+        # load_for_disk() maps 0 to full card headroom within budget and unifies drive_gib == archive_gib
         vals, notice = storage.load_for_disk(disk, path)
         self.assertEqual(vals['archive_gib'], 148)  # 232 - 64 - 20
-        self.assertEqual(vals['drive_gib'], round(148 * 0.7, 1))
+        self.assertEqual(vals['drive_gib'], 148)
         self.assertEqual(vals['free_min_gib'], 4)
         self.assertEqual(vals['free_target_gib'], 20)
         storage.validate_values(vals, 64)
@@ -104,9 +104,9 @@ class StorageTest(unittest.TestCase):
         path.write_text('{"archive_gib": 39, "archive_sentry": 1}\n', encoding='utf-8')
         vals_partial, notice_partial = storage.load_for_disk(disk, path)
         self.assertEqual(vals_partial['archive_gib'], 39)
-        self.assertTrue(1 <= vals_partial['drive_gib'] <= 39)
+        self.assertEqual(vals_partial['drive_gib'], 39)
         self.assertTrue(notice_partial)
-        self.assertTrue(storage.load_policy_compatible(path)['archive_sentry'])
+        self.assertEqual(storage.load_policy_compatible(path), dict(archive_sentry=False, archive_saved=False, archive_recent=False))
 
         path.write_text('{broken json', encoding='utf-8')
         vals_corrupt, notice_corrupt = storage.load_for_disk(disk, path)
@@ -122,23 +122,32 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(notice_ok, '')
         self.assertEqual(storage.inspect_legacy_file(path), '')
 
-    def test_archive_policy_defaults_validation_and_persistence(self):
+    def test_archive_policy_defaults_direct_read_and_locked_usage_deduplicates(self):
         path = self.root / 'storage.json'
-        self.assertEqual(storage.load_policy(path), dict(archive_sentry=True, archive_saved=True, archive_recent=False))
+        direct = dict(archive_sentry=False, archive_saved=False, archive_recent=False)
+        self.assertEqual(storage.load_policy(path), direct)
         with self.assertRaisesRegex(ValueError, '行车记录'):
             storage.validate_policy(dict(archive_drive=False))
         with self.assertRaises(ValueError):
             storage.validate_policy(dict(archive_sentry='yes'))
-        policy = dict(archive_sentry=False, archive_saved=True, archive_recent=True)
-        storage.save(self.values, path, policy=policy)
-        self.assertEqual(storage.load(path), self.values)
-        self.assertEqual(storage.load_policy(path), policy)
-        image = self.root / 'image'
-        image.write_bytes(b'img')
-        self.assertNotEqual(
-            storage.revision(self.values, image, dict(archive_sentry=True, archive_saved=True, archive_recent=False)),
-            storage.revision(self.values, image, policy),
-        )
+        # Legacy policy flags in storage.json are always normalized to direct-read (all False)
+        path.write_text(json.dumps({**self.values, 'archive_sentry': True, 'archive_saved': True}), encoding='utf-8')
+        self.assertEqual(storage.load_policy(path), direct)
+        self.assertEqual(storage.load_policy_compatible(path), direct)
+
+        # locked_usage sums locked directories across all 4 categories with hardlink deduplication
+        arc = self.root / 'arc'
+        f1 = arc / 'SentryClips' / '2026-11-20_08-00-00' / 'a.mp4'
+        f2 = arc / 'RecentClips' / '2026-11-20_09-00-00' / 'b.mp4'
+        f3 = arc / 'DriveClips' / '2026-11-20_09-00-00' / 'b.mp4'
+        f1.parent.mkdir(parents=True)
+        f2.parent.mkdir(parents=True)
+        f3.parent.mkdir(parents=True)
+        f1.write_bytes(b'a' * 1000)
+        f2.write_bytes(b'b' * 2000)
+        os.link(f2, f3)
+        used = storage.locked_usage(arc, {'SentryClips/2026-11-20_08-00-00', 'RecentClips/2026-11-20_09-00-00', 'DriveClips/2026-11-20_09-00-00', '../bad'})
+        self.assertEqual(used, 3000)
 
     def test_internal_mode_reserves_8g_os_headroom_while_card_has_no_os_reserve(self):
         # Single-disk internal mode deducts 8 GiB OS headroom; card mode deducts 0 GiB OS headroom.

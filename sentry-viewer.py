@@ -2373,7 +2373,7 @@ html[data-theme="dark"] .tp-c.st.ap-on { background:rgba(59,130,246,.22); color:
 .storage-row { display:grid; grid-template-columns:minmax(0,1fr) 84px 24px; gap:8px; align-items:center; margin:8px 0; min-height:40px; font-size:13px; }
 .storage-row .ninput { margin:0; width:100%; text-align:right; }
 .storage-row output { text-align:right; font-variant-numeric:tabular-nums; }
-.storage-help { display:grid; place-items:center; width:24px; height:36px; padding:0; border:0; background:transparent; color:var(--muted); cursor:pointer; font-size:0; -webkit-tap-highlight-color:transparent; }
+.storage-help { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; padding:0; border:0; background:transparent; color:var(--muted); cursor:pointer; font-size:0; line-height:0; flex:none; -webkit-tap-highlight-color:transparent; }
 .storage-help::before { content:'?'; display:block; width:14px; height:14px; box-sizing:border-box; border:1px solid currentColor; border-radius:50%; font:10px/12px system-ui,sans-serif; text-align:center; }
 .storage-help:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .storage-summary { display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px 12px; margin:12px 0 8px; font-size:12px; }
@@ -2950,6 +2950,7 @@ body.watching .library-page,body.settings-open .library-page { display:none; }
 #grid .cnum { display:none; }
 #grid .meta { min-width:0; padding:0; display:flex; flex-direction:column; gap:8px; }
 .record-time { font-size:19px; font-variant-numeric:tabular-nums; line-height:1.3; }
+.record-lock-tag { width:14px; height:14px; color:var(--danger); margin-left:6px; vertical-align:-2px; display:inline-block; flex:none; }
 .record-reason,.record-location { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .record-reason,.record-size,.record-location { color:var(--muted); }
 .record-play { color:var(--accent); fill:none; stroke:currentColor; width:22px; }
@@ -3017,13 +3018,15 @@ body.settings-open { overflow:hidden; }
 #storage-plan.is-invalid .sb-track { opacity:.58; }
 .sb-card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px 20px; margin:0 0 14px; }
 .sb-card[hidden], .sb-pool-label[hidden], #storage-hybrid-summary[hidden] { display:none; }
-.sb-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px 16px; flex-wrap:wrap; margin-bottom:14px; }
-.sb-title-block { min-width:0; flex:1 1 280px; }
-.sb-title-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.sb-head { display:flex; align-items:center; justify-content:space-between; gap:10px 14px; flex-wrap:wrap; margin-bottom:12px; }
+.sb-title-block { min-width:0; flex:1 1 100%; display:flex; flex-direction:column; gap:8px; }
+.sb-title-row { display:flex; align-items:center; gap:6px; flex-wrap:nowrap; }
 .sb-title-row h3 { margin:0; font-size:16px; font-weight:600; color:var(--text); }
-.sb-cap-pill { display:inline-flex; align-items:center; gap:4px; padding:2px 9px; border-radius:999px; font-size:12px; color:var(--muted); background:var(--panel2); border:1px solid var(--line); font-variant-numeric:tabular-nums; }
+.sb-title-row .storage-help { margin-left:auto; }
+.sb-cap-row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.sb-cap-pill { display:inline-flex; align-items:center; gap:4px; padding:3px 9px; border-radius:999px; font-size:12px; color:var(--muted); background:var(--panel2); border:1px solid var(--line); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .sb-cap-pill output { font-weight:600; color:var(--text); }
-.sb-presets { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.sb-presets { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; flex:none; }
 .sb-preset { min-height:30px; padding:4px 11px; border-radius:999px; border:1px solid var(--line); background:var(--panel2); color:var(--text); font-size:12px; font-weight:500; cursor:pointer; transition:border-color .15s,background .15s,color .15s; }
 .sb-preset:hover:not(:disabled) { border-color:var(--muted2); }
 .sb-preset.on { border-color:var(--accent); background:var(--selected); color:var(--accent-text); font-weight:600; }
@@ -3038,23 +3041,18 @@ body.settings-open { overflow:hidden; }
 .sb-seg { position:relative; flex:0 0 auto; height:100%; overflow:hidden; box-sizing:border-box; display:flex; align-items:center; justify-content:center; }
 .sb-seg:first-child { border-top-left-radius:9px; border-bottom-left-radius:9px; }
 .sb-seg-free,
-.sb-seg-sentry:has(+ .sb-seg-free[hidden]),
-.sb-seg-drive:has(+ .sb-seg-sentry[hidden] + .sb-seg-free[hidden]),
+.sb-seg-archive:has(+ .sb-seg-free[hidden]),
 .sb-seg-usb:has(+ .sb-seg-free[hidden]) { border-top-right-radius:9px; border-bottom-right-radius:9px; }
 .sb-seg[hidden] { display:none; }
 .sb-seg + .sb-seg:not([hidden]) { border-left:1px solid rgba(255,255,255,.32); }
 html[data-theme="dark"] .sb-seg + .sb-seg:not([hidden]) { border-left-color:rgba(15,23,42,.55); }
 .sb-seg-usb { background:rgba(8,127,161,.16); --seg-fill:#087fa1; --seg-txt:#065f7a; }
-.sb-seg-drive { background:rgba(31,138,107,.16); --seg-fill:#1f8a6b; --seg-txt:#14644d; }
-.sb-seg-sentry { background:rgba(217,119,6,.16); --seg-fill:#d97706; --seg-txt:#9a4d04; }
-.sb-seg-sentry.is-over { background:rgba(220,38,38,.18); --seg-fill:#dc2626; --seg-txt:#991b1b; }
-.sb-seg-drive.is-over { background:rgba(220,38,38,.18); --seg-fill:#dc2626; --seg-txt:#991b1b; }
+.sb-seg-archive { background:rgba(31,138,107,.16); --seg-fill:#1f8a6b; --seg-txt:#14644d; }
+.sb-seg-archive.is-over { background:rgba(220,38,38,.18); --seg-fill:#dc2626; --seg-txt:#991b1b; }
 .sb-seg-free { background:repeating-linear-gradient(-45deg, transparent 0 6px, rgba(128,140,156,.08) 6px 12px); --seg-txt:var(--muted); }
 html[data-theme="dark"] .sb-seg-usb { background:rgba(56,189,248,.18); --seg-fill:#1ca3c9; --seg-txt:#bae6fd; }
-html[data-theme="dark"] .sb-seg-drive { background:rgba(45,212,160,.18); --seg-fill:#29ab84; --seg-txt:#a7f3d0; }
-html[data-theme="dark"] .sb-seg-sentry { background:rgba(245,158,11,.20); --seg-fill:#d97706; --seg-txt:#fde68a; }
-html[data-theme="dark"] .sb-seg-sentry.is-over,
-html[data-theme="dark"] .sb-seg-drive.is-over { background:rgba(248,113,113,.22); --seg-fill:#ef4444; --seg-txt:#fecaca; }
+html[data-theme="dark"] .sb-seg-archive { background:rgba(45,212,160,.18); --seg-fill:#29ab84; --seg-txt:#a7f3d0; }
+html[data-theme="dark"] .sb-seg-archive.is-over { background:rgba(248,113,113,.22); --seg-fill:#ef4444; --seg-txt:#fecaca; }
 .sb-used { position:absolute; left:0; top:0; bottom:0; width:0; background:var(--seg-fill, var(--accent)); opacity:.72; pointer-events:none; }
 .sb-seg-lbl { position:relative; z-index:2; font-size:11.5px; font-weight:600; line-height:1.15; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:2px 6px; border-radius:5px; color:var(--seg-txt, var(--text)); background:rgba(255,255,255,.72); backdrop-filter:blur(2px); font-variant-numeric:tabular-nums; pointer-events:none; max-width:calc(100% - 10px); }
 .sb-seg-lbl:empty { display:none; }
@@ -3066,11 +3064,9 @@ html[data-theme="dark"] .sb-seg-lbl { background:rgba(15,23,42,.66); }
 .sb-handle .sb-grip { width:10px; height:32px; border-radius:999px; background:var(--panel); border:2.5px solid var(--h-color, var(--accent)); box-shadow:0 2px 6px rgba(0,0,0,.22); position:relative; transition:transform .12s ease,box-shadow .12s ease; }
 .sb-handle .sb-grip::after { content:''; position:absolute; left:50%; top:50%; width:2px; height:12px; margin:-6px 0 0 -1px; border-radius:1px; background:var(--h-color, var(--accent)); opacity:.55; }
 .sb-h-usb { --h-color:#087fa1; }
-.sb-h-drive { --h-color:#1f8a6b; }
-.sb-h-sentry { --h-color:#d97706; }
+.sb-h-archive { --h-color:#1f8a6b; }
 html[data-theme="dark"] .sb-h-usb { --h-color:#38bdf8; }
-html[data-theme="dark"] .sb-h-drive { --h-color:#34d399; }
-html[data-theme="dark"] .sb-h-sentry { --h-color:#fbbf24; }
+html[data-theme="dark"] .sb-h-archive { --h-color:#34d399; }
 .sb-handle:hover .sb-grip,
 .sb-handle:focus-visible .sb-grip,
 .sb-handle.dragging .sb-grip { transform:scale(1.14); box-shadow:0 0 0 3px rgba(8,127,161,.22), 0 3px 10px rgba(0,0,0,.28); }
@@ -3088,21 +3084,18 @@ html[data-theme="dark"] .sb-h-sentry { --h-color:#fbbf24; }
 .sb-plan-key b { color:var(--text); font-weight:600; }
 .sb-swatch-free { width:10px; height:10px; border-radius:3px; border:1px dashed var(--muted2); background:repeating-linear-gradient(-45deg, transparent 0 3px, rgba(128,140,156,.22) 3px 6px); display:inline-block; flex:none; }
 .sb-disk-free output { font-weight:600; color:var(--text); }
-.sb-cards { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-top:12px; }
+.sb-cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:12px; }
 .sb-zone { border:1px solid var(--line); border-top:3px solid var(--zone-color, var(--accent)); border-radius:10px; padding:12px 14px; background:var(--panel2); display:flex; flex-direction:column; gap:8px; min-width:0; }
 .sb-zone-usb { --zone-color:#087fa1; }
-.sb-zone-drive { --zone-color:#1f8a6b; }
-.sb-zone-sentry { --zone-color:#d97706; }
+.sb-zone-archive { --zone-color:#1f8a6b; }
 html[data-theme="dark"] .sb-zone-usb { --zone-color:#38bdf8; }
-html[data-theme="dark"] .sb-zone-drive { --zone-color:#34d399; }
-html[data-theme="dark"] .sb-zone-sentry { --zone-color:#fbbf24; }
+html[data-theme="dark"] .sb-zone-archive { --zone-color:#34d399; }
 .sb-zone.is-dirty { background:var(--panel); box-shadow:0 0 0 1px var(--zone-color); }
 .sb-zone.is-warn { border-color:rgba(220,38,38,.45); border-top-color:#dc2626; }
 .sb-zone-top { display:flex; align-items:center; justify-content:space-between; gap:6px; }
 .sb-zone-top label { display:inline-flex; align-items:center; gap:7px; font-size:14px; font-weight:600; color:var(--text); cursor:pointer; }
 .sb-dot-usb { background:#087fa1; }
-.sb-dot-drive { background:#1f8a6b; }
-.sb-dot-sentry { background:#d97706; }
+.sb-dot-archive { background:#1f8a6b; }
 .sb-zone-inp-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .sb-zone-inp-row .storage-unit-box { flex:0 0 112px; }
 .sb-usb-chips { display:inline-flex; align-items:center; gap:4px; flex-wrap:wrap; }
@@ -3114,8 +3107,7 @@ html[data-theme="dark"] .sb-chip.on { color:#57c4e5; border-color:#57c4e5; backg
 .sb-zone-meter { height:5px; border-radius:999px; background:var(--line); overflow:hidden; }
 .sb-zone-meter-fill { display:block; height:100%; width:0; border-radius:999px; transition:width .16s ease-out; }
 .sb-fill-usb { background:#087fa1; }
-.sb-fill-drive { background:#1f8a6b; }
-.sb-fill-sentry { background:#d97706; }
+.sb-fill-archive { background:#1f8a6b; }
 .sb-zone-meter-fill.is-over { background:#dc2626; }
 .sb-zone-meta { display:flex; align-items:baseline; justify-content:space-between; gap:6px; flex-wrap:nowrap; font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .sb-zone-note { height:20px; line-height:20px; font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-variant-numeric:tabular-nums; }
@@ -3124,8 +3116,8 @@ html[data-theme="dark"] .sb-chip.on { color:#57c4e5; border-color:#57c4e5; backg
 .sb-budget-row { margin-top:10px; height:20px; line-height:20px; font-size:12.5px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .sb-budget-row[data-error="true"] { color:var(--danger-text); font-weight:500; }
 .sb-policy-card { padding:14px 20px 12px; }
-.sb-action-bar { display:flex; align-items:center; justify-content:space-between; gap:12px 16px; flex-wrap:wrap; padding:12px 18px; border-radius:12px; border:1px solid var(--line); background:var(--panel); }
-.sb-action-info { min-width:0; flex:1 1 280px; }
+.sb-action-bar { display:flex; align-items:center; justify-content:space-between; gap:12px 16px; flex-wrap:wrap; padding:12px 18px; border-radius:12px; border:1px solid var(--line); background:var(--panel); box-sizing:border-box; max-width:100%; overflow:hidden; }
+.sb-action-info { min-width:0; flex:1 1 280px; overflow:hidden; }
 .sb-change-summary { height:20px; line-height:20px; font-size:13px; font-weight:500; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .sb-change-summary[data-tone="ready"] { color:var(--accent-text); }
 .sb-change-summary[data-tone="danger"] { color:var(--danger-text); font-weight:600; }
@@ -3142,11 +3134,15 @@ html[data-theme="dark"] .storage-swatch-cap { background:rgba(56,189,248,.18); b
 .nocard-banner .nocard-text { display:flex; align-items:center; gap:9px; min-width:0; flex:1 1 260px; }
 .nocard-banner .nocard-dot { width:8px; height:8px; border-radius:50%; background:#d99b26; flex:none; }
 .nocard-banner .nocard-btn { flex:none; padding:6px 13px; border-radius:6px; border:1px solid var(--accent); background:var(--accent); color:#fff; font-size:12.5px; cursor:pointer; }
-.storage-card-bar { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 14px; margin:0 0 10px; border-radius:9px; border:1px solid var(--line); background:var(--panel); font-size:12.5px; }
+.storage-card-bar { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 14px; margin:0 0 10px; border-radius:9px; border:1px solid var(--line); background:var(--panel); font-size:12.5px; }
 .storage-card-bar[hidden] { display:none; }
-.storage-card-bar .scb-meta { display:flex; align-items:center; gap:8px; flex-wrap:wrap; color:var(--muted); }
+.storage-card-bar .scb-meta { display:flex; align-items:center; gap:8px 10px; flex-wrap:wrap; width:100%; min-width:0; color:var(--muted); }
+.storage-card-bar .scb-head-row { display:contents; }
+.storage-card-bar .scb-title-wrap { display:inline-flex; align-items:center; gap:7px; flex:none; }
 .storage-card-bar .scb-meta strong { color:var(--text); font-weight:600; }
-.storage-card-bar .scb-ok { display:inline-block; width:8px; height:8px; border-radius:50%; background:#23a36d; }
+.storage-card-bar .scb-ok { display:inline-block; width:8px; height:8px; border-radius:50%; background:#23a36d; flex:none; }
+.storage-card-bar .scb-btn-inline { margin-left:auto; order:3; flex:none; }
+.storage-card-bar #storage-card-bar-text { min-width:0; line-height:1.45; }
 .storage-card-setup { border:1px solid var(--line); border-radius:10px; background:var(--panel); padding:18px 20px; margin:8px 0 16px; }
 .storage-card-setup[hidden] { display:none; }
 .storage-card-setup h3 { margin:0 0 8px; font-size:16px; display:flex; align-items:center; gap:8px; }
@@ -3172,13 +3168,44 @@ html[data-theme="dark"] .scs-badge.warn { color:#eab308; }
 .storage-unit-box input { width:100%; padding-right:30px !important; text-align:right; font-variant-numeric:tabular-nums; font-weight:600; }
 .storage-unit-box .unit { position:absolute; right:9px; font-size:11.5px; color:var(--muted); pointer-events:none; user-select:none; }
 @media (max-width:780px) {
-  .sb-cards { grid-template-columns:1fr; gap:10px; }
+  .storage-card-bar { padding:10px 12px; }
+  .storage-card-bar .scb-meta { flex-direction:column; align-items:stretch; gap:6px; }
+  .storage-card-bar .scb-head-row { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; }
+  .storage-card-bar .scb-btn-inline { margin-left:0; order:0; min-height:32px !important; padding:4px 10px; font-size:12px; }
+  .storage-card-bar #storage-card-bar-text { font-size:12px; }
+  .sb-head { margin-bottom:10px; }
+  .sb-title-row .storage-help,
+  .sb-zone-top .storage-help { margin:-8px -10px -8px 0; }
+  .sb-cap-row { flex-wrap:nowrap; gap:6px; }
+  .sb-cap-pill { font-size:11.5px; padding:3px 8px; }
+  .sb-preset { min-height:32px !important; padding:4px 10px; font-size:11.5px; white-space:nowrap; }
+  .sb-bar-shell { padding:6px 4px; }
   .sb-track { height:44px; }
+  .sb-seg-usb { padding:0 8px 0 3px; }
+  .sb-seg-archive { padding:0 8px; }
+  .sb-seg-free { padding:0 3px 0 8px; }
+  .sb-seg-lbl { font-size:11px; padding:2px 4px; max-width:100%; }
   .sb-handle { width:34px; margin-left:-17px; }
   .sb-handle .sb-grip { width:12px; height:34px; }
   .sb-os-lock { min-width:76px; font-size:11px; }
-  .sb-action-bar { flex-direction:column; align-items:stretch; }
-  .sb-action-btns { justify-content:flex-end; }
+  .sb-scale-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 8px; align-items:center; font-size:11.5px; }
+  .sb-plan-key { display:contents; }
+  .sb-plan-key > span { white-space:nowrap; }
+  .sb-plan-key > span:nth-child(2),
+  .sb-disk-free { justify-self:end; white-space:nowrap; }
+  .sb-cards { grid-template-columns:1fr; gap:10px; }
+  .sb-zone { padding:11px 12px; }
+  .sb-zone-inp-row { flex-wrap:nowrap; gap:6px; }
+  .sb-zone-inp-row .storage-unit-box { flex:0 0 86px; }
+  .sb-zone-inp-row .storage-unit-box input { min-height:38px !important; height:38px; padding-right:26px !important; }
+  .sb-zone-inp-row .storage-unit-box .unit { right:7px; }
+  .sb-usb-chips { flex:1 1 0; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:5px; }
+  .sb-chip { min-height:36px; padding:0 4px; font-size:12px; text-align:center; }
+  .sb-action-bar { flex-direction:column; align-items:stretch; gap:10px; padding:12px 14px; }
+  .sb-action-info { flex:none; width:100%; max-width:100%; overflow:hidden; }
+  .sb-change-summary { font-size:12.5px; }
+  .sb-action-btns { width:100%; display:grid; grid-template-columns:84px minmax(0,1fr); gap:8px; }
+  .sb-action-btns .mini { width:100%; text-align:center; padding:6px 10px; }
 }
 .storage-policy-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
 .storage-policy-head h4 { margin:0; font-size:14.5px; font-weight:600; color:var(--text); }
@@ -4041,8 +4068,13 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
   <div class="settings-content"><button class="settings-back" onclick="settingsBack()">‹ 设置</button><h2 id="settings-title">存储分配</h2>
   <div id="tab-storage" style="display:none">
     <div class="storage-card-bar" id="storage-card-bar" hidden>
-      <div class="scb-meta"><span class="scb-ok" aria-hidden="true"></span><strong id="storage-card-bar-title">外置 TF 卡</strong><span id="storage-card-bar-text">已就绪</span></div>
-      <button type="button" class="mini" id="storage-card-bar-btn" onclick="storageScanCards()">刷新卡状态</button>
+      <div class="scb-meta">
+        <div class="scb-head-row">
+          <span class="scb-title-wrap"><span class="scb-ok" aria-hidden="true"></span><strong id="storage-card-bar-title">外置 TF 卡</strong></span>
+          <button type="button" class="mini scb-btn-inline" id="storage-card-bar-btn" onclick="storageScanCards()">刷新卡状态</button>
+        </div>
+        <span id="storage-card-bar-text">已就绪</span>
+      </div>
     </div>
     <section class="storage-card-setup" id="storage-card-setup" hidden>
       <h3 id="scs-heading">未检测到外置 TF 存储卡</h3>
@@ -4059,15 +4091,15 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
           <div class="sb-title-block">
             <div class="sb-title-row">
               <h3 id="storage-total-label">存储卡空间分配</h3>
-              <span class="sb-cap-pill"><output id="storage-total">—</output> GB 识别 · 可分配 <output id="storage-available">—</output> GB</span>
               <button class="storage-help" type="button" aria-label="存储容量说明" aria-expanded="false" aria-controls="storage-tip" data-help="total">?</button>
             </div>
+            <div class="sb-cap-row">
+              <span class="sb-cap-pill"><output id="storage-total">—</output> GB 识别 · 可分配 <output id="storage-available">—</output> GB</span>
+              <div class="sb-presets" id="storage-presets" role="group" aria-label="快捷分配">
+                <button type="button" class="sb-preset" id="storage-fill-archive" onclick="storageFillArchive()">归档占满剩余</button>
+              </div>
+            </div>
             <div class="hint" id="storage-hybrid-summary" hidden style="margin-top:4px"></div>
-          </div>
-          <div class="sb-presets" id="storage-presets" role="group" aria-label="一键推荐比例">
-            <button type="button" class="sb-preset" data-preset="balanced" onclick="storageApplyPreset('balanced')">均衡推荐</button>
-            <button type="button" class="sb-preset" data-preset="drive" onclick="storageApplyPreset('drive')">行车优先</button>
-            <button type="button" class="sb-preset" data-preset="sentry" onclick="storageApplyPreset('sentry')">哨兵优先</button>
           </div>
         </div>
 
@@ -4084,17 +4116,15 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
         </div>
 
         <div class="sb-pool-section">
-          <div class="sb-pool-label" id="storage-main-pool-head" hidden><strong id="storage-main-pool-title">录像归档所在存储</strong><span id="storage-main-pool-meta"></span></div>
+          <div class="sb-pool-label" id="storage-main-pool-head" hidden><strong id="storage-main-pool-title">归档区所在存储</strong><span id="storage-main-pool-meta"></span></div>
           <div class="sb-drag-hint" id="storage-summary-label">直接拖动分隔滑块分配容量，右侧留白自动作为预留空间（1 GB = 1024 MB）</div>
           <div class="sb-bar-shell">
             <div class="sb-track" id="storage-bar" role="group" aria-label="容量分配横条">
               <div class="sb-seg sb-seg-usb" data-sb-seg="usb"><i class="sb-used" data-sb-used="usb"></i><span class="sb-seg-lbl" data-sb-lbl="usb"></span></div>
-              <div class="sb-seg sb-seg-drive" data-sb-seg="drive"><i class="sb-used" data-sb-used="drive"></i><span class="sb-seg-lbl" data-sb-lbl="drive"></span></div>
-              <div class="sb-seg sb-seg-sentry" data-sb-seg="sentry"><i class="sb-used" data-sb-used="sentry"></i><span class="sb-seg-lbl" data-sb-lbl="sentry"></span></div>
+              <div class="sb-seg sb-seg-archive" data-sb-seg="archive"><i class="sb-used" data-sb-used="archive"></i><span class="sb-seg-lbl" data-sb-lbl="archive"></span></div>
               <div class="sb-seg sb-seg-free" data-sb-seg="free"><span class="sb-seg-lbl" data-sb-lbl="free"></span></div>
-              <div class="sb-handle sb-h-usb" id="sb-handle-usb" data-handle="usb" role="slider" tabindex="0" aria-label="拖动调整车机 U 盘与行车记录边界"><span class="sb-grip"></span><span class="sb-float" id="sb-float-usb"></span></div>
-              <div class="sb-handle sb-h-drive" id="sb-handle-drive" data-handle="drive" role="slider" tabindex="0" aria-label="拖动调整行车记录与哨兵/手动边界"><span class="sb-grip"></span><span class="sb-float" id="sb-float-drive"></span></div>
-              <div class="sb-handle sb-h-sentry" id="sb-handle-sentry" data-handle="sentry" role="slider" tabindex="0" aria-label="拖动调整哨兵/手动与预留空间边界"><span class="sb-grip"></span><span class="sb-float" id="sb-float-sentry"></span></div>
+              <div class="sb-handle sb-h-usb" id="sb-handle-usb" data-handle="usb" role="slider" tabindex="0" aria-label="拖动调整车机 U 盘与归档区边界"><span class="sb-grip"></span><span class="sb-float" id="sb-float-usb"></span></div>
+              <div class="sb-handle sb-h-archive" id="sb-handle-archive" data-handle="archive" role="slider" tabindex="0" aria-label="拖动调整归档区与预留空间边界"><span class="sb-grip"></span><span class="sb-float" id="sb-float-archive"></span></div>
             </div>
             <div class="sb-os-lock" id="storage-os-lock" hidden title="机身系统固定保留 8 GB，防止系统写满，不可拖动分配">系统保留 <b id="storage-os-gb">8</b> GB</div>
           </div>
@@ -4121,45 +4151,24 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
             </div>
             <div class="sb-zone-meter"><span class="sb-zone-meter-fill sb-fill-usb" id="storage-meter-usb"></span></div>
             <div class="sb-zone-meta"><span id="storage-used-usb">已用 —</span><span id="storage-est-usb"></span></div>
-            <div class="sb-zone-note" id="storage-usb-impact">未修改 · 调整容量将清空车机 U 盘</div>
+            <div class="sb-zone-note" id="storage-usb-impact">直读最近1小时/哨兵/手动 · 调容将清空 U 盘</div>
           </div>
 
-          <div class="sb-zone sb-zone-drive" id="sb-card-drive">
+          <div class="sb-zone sb-zone-archive" id="sb-card-archive">
             <div class="sb-zone-top">
-              <label for="storage-drive"><i class="storage-dot sb-dot-drive"></i>行车记录</label>
-              <button class="storage-help" type="button" aria-label="行车记录说明" aria-expanded="false" aria-controls="storage-tip" data-help="drive">?</button>
+              <label for="storage-archive"><i class="storage-dot sb-dot-archive"></i>归档区</label>
+              <button class="storage-help" type="button" aria-label="归档区说明" aria-expanded="false" aria-controls="storage-tip" data-help="archive">?</button>
             </div>
             <div class="sb-zone-inp-row">
-              <div class="storage-unit-box"><input class="ninput" id="storage-drive" type="number" min="1" max="4096" step="0.1" inputmode="decimal" aria-describedby="storage-budget"><span class="unit">GB</span></div>
+              <div class="storage-unit-box"><input class="ninput" id="storage-archive" type="number" min="1" max="4096" step="0.1" inputmode="decimal" aria-describedby="storage-budget"><span class="unit">GB</span></div>
             </div>
-            <div class="sb-zone-meter"><span class="sb-zone-meter-fill sb-fill-drive" id="storage-meter-drive"></span></div>
-            <div class="sb-zone-meta"><span id="storage-used-drive">已用 —</span><span id="storage-est-drive"></span></div>
-            <div class="sb-zone-note" id="storage-drive-note">循环保留最新行程 · 不受 U 盘调容影响</div>
-          </div>
-
-          <div class="sb-zone sb-zone-sentry" id="sb-card-sentry">
-            <div class="sb-zone-top">
-              <label for="storage-sentry"><i class="storage-dot sb-dot-sentry"></i>哨兵与手动保存</label>
-              <button class="storage-help" type="button" aria-label="哨兵与手动保存说明" aria-expanded="false" aria-controls="storage-tip" data-help="sentry">?</button>
-            </div>
-            <div class="sb-zone-inp-row">
-              <div class="storage-unit-box"><input class="ninput" id="storage-sentry" type="number" min="0" max="4096" step="0.1" inputmode="decimal" aria-describedby="storage-budget"><span class="unit">GB</span></div>
-            </div>
-            <div class="sb-zone-meter"><span class="sb-zone-meter-fill sb-fill-sentry" id="storage-meter-sentry"></span></div>
-            <div class="sb-zone-meta"><span id="storage-used-sentry">已用 —</span><span id="storage-est-sentry"></span></div>
-            <div class="sb-zone-note" id="storage-sentry-note">哨兵与手动共用配额 · 不限天数</div>
+            <div class="sb-zone-meter"><span class="sb-zone-meter-fill sb-fill-archive" id="storage-meter-archive"></span></div>
+            <div class="sb-zone-meta"><span id="storage-used-archive">已用 —</span><span id="storage-est-archive"></span></div>
+            <div class="sb-zone-note" id="storage-archive-note">行车记录自动循环 · 已锁定录像永久保留</div>
           </div>
         </div>
 
         <div class="sb-budget-row" id="storage-budget" role="status"></div>
-      </section>
-
-      <section class="sb-card sb-policy-card" id="storage-policy">
-        <div class="storage-policy-head"><h4>录像归档策略</h4><button class="storage-help" type="button" aria-label="录像归档策略说明" aria-expanded="false" aria-controls="storage-tip" data-help="policy">?</button></div>
-        <div class="policy-row"><div class="policy-meta"><span class="policy-name">行车记录</span><small>强制保存到盒子归档区，按行车记录配额循环覆盖，不允许关闭</small></div><div class="policy-ctrl"><span class="policy-lock-tag">始终归档</span><input class="nt-switch" id="policy-drive" type="checkbox" checked disabled data-locked="1" aria-label="行车记录始终归档"></div></div>
-        <div class="policy-row"><div class="policy-meta"><label for="policy-sentry">哨兵录像</label><small>开启时同步保存到归档区；关闭后仅直读车机 U 盘镜像（微信 / Bark / 飞书推送仍即时触发）</small></div><div class="policy-ctrl"><input class="nt-switch" id="policy-sentry" type="checkbox"></div></div>
-        <div class="policy-row"><div class="policy-meta"><label for="policy-saved">手动保存</label><small>开启时同步保存到归档区；关闭后仅直读车机 U 盘镜像，随车机 U 盘循环覆盖</small></div><div class="policy-ctrl"><input class="nt-switch" id="policy-saved" type="checkbox"></div></div>
-        <div class="policy-row"><div class="policy-meta"><label for="policy-recent">最近 1 小时</label><small>默认关闭（零拷贝直读 U 盘镜像，节省空间与写盘寿命）；开启后同步拷贝到归档区</small></div><div class="policy-ctrl"><input class="nt-switch" id="policy-recent" type="checkbox"></div></div>
       </section>
 
       <div class="sb-action-bar" id="storage-action-bar">
@@ -5014,7 +5023,7 @@ function openDeepLink() {
 }
 
 function sigOf(d) {
-  return Object.keys(d).map(c => c + ':' + d[c].map(e => e.name + '/' + e.videos.length + '/' + !!e.locked + '/' + !!e.lock_unknown).join(',')).join('|');
+  return Object.keys(d).map(c => c + ':' + d[c].map(e => e.name + '/' + e.videos.length + '/' + !!e.locked + '/' + !!e.in_archive + '/' + !!e.lock_unknown).join(',')).join('|');
 }
 
 /* 容量条配色: <30% 绿 / 30%~85% 蓝 / >85% 红 (三行同规则) */
@@ -5140,7 +5149,11 @@ async function refreshLive() {
       if (!document.getElementById('player').classList.contains('open')) render(currentCat);
       if (playerRecording) {
         const item = (d[playerRecording.cat] || []).find(e => e.name === playerRecording.name);
-        if (item) { playerRecording.locked = !!item.locked; playerRecording.lock_unknown = !!item.lock_unknown; }
+        if (item) {
+          playerRecording.locked = !!item.locked;
+          playerRecording.in_archive = !!item.in_archive;
+          playerRecording.lock_unknown = !!item.lock_unknown;
+        }
         updateRecordingActions();
       }
     }
@@ -5496,7 +5509,7 @@ function dheadLabel(d, today, yesterday) {
 let recordingRows = new Map();
 function recordingRowKey(ev, cat) {
   const mm = ev.meta || {};
-  return [cat, ev.name, ev.end || '', (ev.videos || []).length, ev.size || 0, mm.reason || '', mm.camera || '', mm.city || '', mm.street || ''].join('|');
+  return [cat, ev.name, ev.end || '', (ev.videos || []).length, ev.size || 0, ev.locked ? '1' : '0', mm.reason || '', mm.camera || '', mm.city || '', mm.street || ''].join('|');
 }
 function recordingCard(ev, cat) {
   const card = document.createElement('div'); card.className = 'card';
@@ -5525,7 +5538,8 @@ function recordingCard(ev, cat) {
      (目录名是录制收尾时间, 常比触发晚几十秒) */
   const tmTxt = evTime(ev).replace(/^\d{4}\/\d{2}\/\d{2} /, '');
   const locationText = [mm.city, mm.street].filter(Boolean).join(' · ');
-  card.innerHTML = th + '<div class="meta"><strong class="record-time">' + esc(tmTxt) +
+  const lockMark = ev.locked ? '<svg class="ic record-lock-tag" aria-label="已锁定"><use href="#i-lock"/></svg>' : '';
+  card.innerHTML = th + '<div class="meta"><strong class="record-time">' + esc(tmTxt) + lockMark +
     '</strong><span class="record-reason">' + esc(title) + '</span></div><span class="record-size">' +
     esc(fmtSize(ev.size || 0)) + '</span><span class="record-cameras">' + vids.length + ' ' + t('路') +
     '</span><span class="record-location">' + esc(locationText || '—') +
@@ -5923,9 +5937,9 @@ async function loadGapEvidence(attempt = 0) {
 let playerRecording = null, recordingBusy = false;
 function updateRecordingActions() {
   const record = playerRecording;
-  const available = record && !liveMode && ['SentryClips','SavedClips','DriveClips'].includes(record.cat);
+  const available = record && !liveMode && ['SentryClips','SavedClips','DriveClips','RecentClips'].includes(record.cat);
   const imageOnly = available && record.in_archive === false;
-  const commonReason = record?.lock_unknown ? '无法读取录像锁定状态' : !available ? '循环录像不支持锁定和删除' : '';
+  const commonReason = record?.lock_unknown ? '无法读取录像锁定状态' : !available ? '实时预览暂不支持锁定和删除' : '';
   const lockReason = commonReason;
   const deleteReason = commonReason || (imageOnly ? '该录像为只读 U 盘直读，无法直接删除' : (record?.locked ? '请先解锁后再删除' : ''));
   const lock = byId('record-lock'), remove = byId('record-delete');
@@ -5937,11 +5951,11 @@ function updateRecordingActions() {
   lock.dataset.reason = lockReason;
   remove.dataset.reason = deleteReason;
   lock.setAttribute('aria-pressed', String(!!record?.locked));
-  lock.setAttribute('aria-label', t(record?.locked ? '解锁' : (imageOnly ? '保存到盒子归档并锁定' : '锁定')));
+  lock.setAttribute('aria-label', t(record?.locked ? '解锁' : '锁定'));
   remove.setAttribute('aria-label', t('删除'));
   lock.querySelector('use').setAttribute('href', record?.locked ? '#i-lock' : '#i-unlock');
-  lock.title = lockReason || (record?.locked ? '解除自动清理保护' : (imageOnly ? '保存到盒子归档并锁定' : '锁定后不参与自动清理'));
-  remove.title = deleteReason || '删除整条录像的所有视角';
+  lock.title = lockReason || (record?.locked ? '取消锁定（保留在归档区，可手动删除或等待循环覆盖）' : (imageOnly ? '复制到归档区并锁定' : '锁定后不参与自动循环覆盖'));
+  remove.title = deleteReason || '删除归档区中的录像';
 }
 async function manageRecording(action) {
   const record = playerRecording, ticket = sessionId;
@@ -5953,7 +5967,7 @@ async function manageRecording(action) {
   if (action === 'delete') {
     const ok = await uiConfirm({
       title: t('删除录像'),
-      message: '确定删除这条' + t(CATS_NAME[record.cat]) + '的全部片段和所有视角吗？\n' + record.label + '\n仅删除盒子里的录像，删除后不可恢复。',
+      message: '确定删除这条' + t(CATS_NAME[record.cat]) + '的全部片段和所有视角吗？\n' + record.label + '\n仅删除归档区中的录像，删除后不可恢复。',
       okText: t('删除录像'),
       danger: true
     });
@@ -5967,13 +5981,27 @@ async function manageRecording(action) {
     const result = await response.json();
     if (result.ok && action === 'lock') {
       record.locked = result.locked;
-      if (result.in_archive) {
-        record.in_archive = true;
-        if (ticket === sessionId && curClips.length) {
-          curClips.forEach(g => (g.vids || []).forEach(v => { v.source = 'archive'; }));
-          renderSourceBadge();
-          renderInfo();
-        }
+      if (result.in_archive) record.in_archive = true;
+      const listItem = (data[record.cat] || []).find(e => e.name === record.name);
+      if (listItem) {
+        listItem.locked = result.locked;
+        if (result.in_archive) listItem.in_archive = true;
+      }
+      if (result.in_archive && ticket === sessionId && curClips.length) {
+        curClips.forEach(g => {
+          if (record.cat !== 'RecentClips' || g.event?.name === record.name) {
+            if (g.event) { g.event.locked = result.locked; g.event.in_archive = true; }
+            (g.vids || []).forEach(v => { v.source = 'archive'; });
+          }
+        });
+        renderSourceBadge();
+        renderInfo();
+      } else if (ticket === sessionId && curClips.length) {
+        curClips.forEach(g => {
+          if (record.cat !== 'RecentClips' || g.event?.name === record.name) {
+            if (g.event) g.event.locked = result.locked;
+          }
+        });
       }
     }
     // The request owns the captured recording, even if another recording has since opened.
@@ -6025,7 +6053,7 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
     const groups = await fetchTimeline(libraryCat, clipName || (ev && ev.name), indexRequest.signal);
     if (ticket !== sessionId) return false;
     curClips = groups;
-    if (playerRecording && playerRecording.in_archive === false && curClips.some(g => (g.vids || []).some(v => v.source === 'archive'))) {
+    if (playerRecording && playerRecording.in_archive === false && curClips.some(g => (playerRecording.cat !== 'RecentClips' || g.event?.name === playerRecording.name) && (g.vids || []).some(v => v.source === 'archive'))) {
       playerRecording.in_archive = true;
       updateRecordingActions();
     }
@@ -7847,6 +7875,26 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
     byId('watch-items').querySelectorAll('button').forEach(b => b.classList.toggle('selected', b.dataset.event === eventName));
   }
   curClipIx = ix; cur = group.event; clipOffset = offset; atEnd = false;
+  if (typeof libraryCat !== 'undefined' && libraryCat === 'RecentClips' && typeof liveMode !== 'undefined' && !liveMode && group.event) {
+    const liveItem = (typeof data !== 'undefined' && data.RecentClips || []).find(e => e.name === group.event.name) || group.event;
+    const inArc = typeof liveItem.in_archive === 'boolean'
+      ? liveItem.in_archive
+      : (group.vids || []).some(v => v.source === 'archive');
+    if (typeof playerRecording !== 'undefined' && (!playerRecording || playerRecording.cat !== 'RecentClips' || playerRecording.name !== group.event.name)) {
+      playerRecording = {
+        cat: 'RecentClips',
+        name: group.event.name,
+        clips: [group.event.name],
+        locked: !!liveItem.locked,
+        lock_unknown: !!liveItem.lock_unknown,
+        in_archive: inArc,
+        label: evTime(group.event),
+      };
+      const pt = byId('ptitle');
+      if (pt) pt.textContent = playerRecording.label;
+      if (typeof updateRecordingActions === 'function') updateRecordingActions();
+    }
+  }
   if (typeof stopLiveWaitPoll === 'function') stopLiveWaitPoll();
   resetPlaybackClock();
   overviewPosition = camSel === 'all' ? offset : null;
@@ -10631,11 +10679,9 @@ function stab(which) {
 }
 
 const STORAGE_HELP = {
-  total: '设备识别到的文件系统容量，按 1 GB = 1024 MB 计算。外置 TF 卡全部可用空间均可自由拖动分配（不强扣 8G/10G 预留，右侧留白即自然预留，后台仅保留 512 MB 防写爆保护）；F50 存储版机身内部固定锁定 8 GB 系统保留空间。',
-  usb: '车机可用的录像 U 盘容量，支持 1～128 GB 整数。若拖动改变了 U 盘容量，应用时会自动等待车机进入 55 秒无写入安全窗（VolumeDirty=0）后再短断重连并重建车机 U 盘（盒子归档保留）；不改 U 盘时仅无损更新归档配额。',
-  drive: '行车记录在盒子归档区的容量上限（步进 0.1 GB）。超限时按行程从最旧开始循环清理，永远保留最新片段。',
-  sentry: '哨兵录像与手动保存在盒子归档区共用的容量上限（步进 0.1 GB，可设为 0）。超限时从最旧未锁定事件开始清理，不再受旧版固定 12 GB / 14 天限制。',
-  policy: '控制哪些分类的新录像同步拷贝到盒子归档区。关闭后仅停止新增拷贝、不删除已有历史归档；播放时始终优先读归档区，缺失时自动零拷贝直读车机 U 盘镜像。行车记录强制保存到归档区并按配额循环录制。'
+  total: '设备识别到的文件系统容量，按 1 GB = 1024 MB 计算。外置 TF 卡分为「车机 U 盘」与「归档区」两部分，右侧留白自动作为预留空间（后台内置 512 MB 防写爆保护）；F50 存储版机身内部固定锁定 8 GB 系统保留空间。',
+  usb: '车机可用的录像 U 盘容量，支持 1～128 GB 整数。存放最近 1 小时、哨兵与手动保存录像（均只读直读，不占归档空间）。调整 U 盘容量会重建镜像，未锁定、仅存在 U 盘中的录像会被删除，重要录像请先锁定；归档区内容保留。',
+  archive: '盒子归档区总容量上限（步进 0.1 GB），存放自动提取的行车记录与手动锁定的录像。空间用满时按时间从旧到新循环覆盖未锁定录像，已锁定录像永久保留不参与覆盖。'
 };
 let storageData = null, storageTimer = null, storageHelpButton = null, storageRequest = 0, storageBusyFlag = false;
 function storageHelpClose() {
@@ -10651,8 +10697,9 @@ document.querySelectorAll('.storage-help').forEach(button => button.addEventList
   tip.textContent = STORAGE_HELP[button.dataset.help] || '';
   tip.hidden = false;
   const rect = button.getBoundingClientRect();
+  const cy = rect.top + rect.height / 2;
   tip.style.left = Math.max(12, Math.min(rect.right - tip.offsetWidth, innerWidth - tip.offsetWidth - 12)) + 'px';
-  tip.style.top = Math.max(12, rect.bottom + tip.offsetHeight + 18 < innerHeight ? rect.bottom + 6 : rect.top - tip.offsetHeight - 6) + 'px';
+  tip.style.top = Math.max(12, cy + 14 + tip.offsetHeight + 12 < innerHeight ? cy + 14 : cy - 14 - tip.offsetHeight) + 'px';
   button.setAttribute('aria-expanded', 'true');
   storageHelpButton = button;
 }));
@@ -10682,8 +10729,6 @@ async function storageFetch(path, body) {
   return result;
 }
 const STORAGE_DRIVE_GB_PER_HOUR = 8.5;
-const STORAGE_SENTRY_GB_PER_EVENT = 1.1;
-const STORAGE_PRESET_RATIOS = { balanced: 0.70, drive: 0.85, sentry: 0.40 };
 
 function storageRound1(v) {
   return Math.round(Number(v) * 10) / 10;
@@ -10715,8 +10760,7 @@ function storagePoolInfo() {
 }
 function storageReadDraft() {
   const usbEl = document.getElementById('storage-usb');
-  const drvEl = document.getElementById('storage-drive');
-  const senEl = document.getElementById('storage-sentry');
+  const arcEl = document.getElementById('storage-archive');
   const parseNum = el => {
     if (!el) return NaN;
     const raw = String(el.value).trim();
@@ -10726,42 +10770,25 @@ function storageReadDraft() {
   };
   return {
     usb: parseNum(usbEl),
-    drive: parseNum(drvEl),
-    sentry: parseNum(senEl),
-    policy: {
-      archive_sentry: !!document.getElementById('policy-sentry')?.checked,
-      archive_saved: !!document.getElementById('policy-saved')?.checked,
-      archive_recent: !!document.getElementById('policy-recent')?.checked,
-    },
+    archive: parseNum(arcEl),
   };
 }
-function storageSetDraft(usb, drive, sentry) {
+function storageSetDraft(usb, archive) {
   const usbEl = document.getElementById('storage-usb');
-  const drvEl = document.getElementById('storage-drive');
-  const senEl = document.getElementById('storage-sentry');
+  const arcEl = document.getElementById('storage-archive');
   if (usbEl) usbEl.value = String(Math.round(usb));
-  if (drvEl) drvEl.value = storageFmtGb(drive);
-  if (senEl) senEl.value = storageFmtGb(sentry);
+  if (arcEl) arcEl.value = storageFmtGb(archive);
 }
-function storagePresetValues(preset) {
+function storageFillArchive() {
   const info = storagePoolInfo();
-  const ratio = STORAGE_PRESET_RATIOS[preset];
-  if (!info || !ratio) return null;
+  if (!info || storageBusyFlag) return;
   const draft = storageReadDraft();
   const curUsb = Number.isInteger(draft.usb) && draft.usb >= 1 && draft.usb <= info.maxUsb
     ? draft.usb : Math.round(storageData.usb_gib);
   const maxArchive = storageRound1(Math.max(1, info.arcBudget - (info.splitHybrid ? 0 : curUsb)));
-  const drive = storageRound1(Math.max(1, Math.min(maxArchive, Math.round(maxArchive * ratio * 2) / 2)));
-  const sentry = storageRound1(Math.max(0, maxArchive - drive));
-  return { usb: curUsb, archive: maxArchive, drive, sentry };
-}
-function storageApplyPreset(preset) {
-  const vals = storagePresetValues(preset);
-  if (!vals) return;
-  storageSetDraft(vals.usb, vals.drive, vals.sentry);
+  storageSetDraft(curUsb, maxArchive);
   storageRenderAllocation();
-  const names = { balanced: '均衡推荐', drive: '行车优先', sentry: '哨兵优先' };
-  storageMessage('已套用「' + (names[preset] || preset) + '」比例（保留当前 U 盘容量，已占满可用空间），可继续拖动微调后点「应用分配」');
+  storageMessage('已将剩余空间全部分配给归档区，点「应用分配」生效');
 }
 function storagePickUsb(gb) {
   const info = storagePoolInfo();
@@ -10769,33 +10796,20 @@ function storagePickUsb(gb) {
   if (!info || !inp || inp.disabled) return;
   const nextUsb = Math.max(1, Math.min(info.maxUsb, Math.round(gb)));
   const draft = storageReadDraft();
-  let drive = Number.isFinite(draft.drive) && draft.drive >= 1 ? storageRound1(draft.drive) : storageRound1(storageData.values.drive_gib);
-  let sentry = Number.isFinite(draft.sentry) && draft.sentry >= 0 ? storageRound1(draft.sentry) : storageRound1(Math.max(0, storageData.values.archive_gib - storageData.values.drive_gib));
+  let archive = Number.isFinite(draft.archive) && draft.archive >= 1 ? storageRound1(draft.archive) : storageRound1(storageData.values.archive_gib);
   if (!info.splitHybrid) {
     const availForArchive = storageRound1(Math.max(1, info.arcBudget - nextUsb));
-    if (drive + sentry > availForArchive + 1e-6) {
-      let over = storageRound1(drive + sentry - availForArchive);
-      const cutSentry = Math.min(sentry, over);
-      sentry = storageRound1(sentry - cutSentry);
-      over = storageRound1(over - cutSentry);
-      if (over > 0) drive = storageRound1(Math.max(1, drive - over));
-    }
+    if (archive > availForArchive + 1e-6) archive = availForArchive;
   }
-  storageSetDraft(nextUsb, drive, sentry);
+  storageSetDraft(nextUsb, archive);
   storageMessage('');
   storageRenderAllocation();
 }
 function storageResetDraft() {
   if (!storageData) return;
   const vals = storageData.values || {};
-  const pol = storageData.policy || {};
-  const drive = storageRound1(vals.drive_gib || 1);
-  const sentry = storageRound1(Math.max(0, (vals.archive_gib || drive) - drive));
-  storageSetDraft(Math.round(storageData.usb_gib), drive, sentry);
-  for (const [id, key, defVal] of [['sentry','archive_sentry',true],['saved','archive_saved',true],['recent','archive_recent',false]]) {
-    const box = document.getElementById('policy-' + id);
-    if (box) box.checked = key in pol ? !!pol[key] : defVal;
-  }
+  const archive = storageRound1(vals.archive_gib || 1);
+  storageSetDraft(Math.round(storageData.usb_gib), archive);
   storageRenderAllocation();
   storageMessage('已恢复为当前设备配置');
 }
@@ -10810,12 +10824,11 @@ function storageMoveHandle(handle, targetGb, snapEdge = false) {
   if (!info || storageBusyFlag) return;
   const draft = storageReadDraft();
   const baseUsb = Number.isInteger(draft.usb) && draft.usb >= 1 ? draft.usb : Math.round(storageData.usb_gib);
-  const baseDrive = Number.isFinite(draft.drive) && draft.drive >= 1 ? storageRound1(draft.drive) : storageRound1(storageData.values.drive_gib);
-  const baseSentry = Number.isFinite(draft.sentry) && draft.sentry >= 0 ? storageRound1(draft.sentry) : storageRound1(Math.max(0, storageData.values.archive_gib - storageData.values.drive_gib));
+  const baseArchive = Number.isFinite(draft.archive) && draft.archive >= 1 ? storageRound1(draft.archive) : storageRound1(storageData.values.archive_gib);
 
   if (handle === 'husb') {
     const nextUsb = Math.max(1, Math.min(info.maxUsb, Math.round(targetGb)));
-    storageSetDraft(nextUsb, baseDrive, baseSentry);
+    storageSetDraft(nextUsb, baseArchive);
     storageMessage('');
     storageRenderAllocation();
     return;
@@ -10824,36 +10837,22 @@ function storageMoveHandle(handle, targetGb, snapEdge = false) {
   const budget = info.arcBudget;
   const snap = v => (snapEdge && Math.abs(budget - v) <= Math.max(0.5, budget * 0.012)) ? budget : storageRound1(v);
   if (info.splitHybrid) {
-    let c2 = Math.max(1, Math.min(budget, baseDrive));
-    let c3 = Math.max(c2, Math.min(budget, storageRound1(baseDrive + baseSentry)));
-    if (handle === 'drive') {
-      c2 = Math.max(1, Math.min(budget, snap(targetGb)));
-      if (c3 < c2) c3 = c2;
-    } else if (handle === 'sentry') {
-      c3 = Math.max(1, Math.min(budget, snap(targetGb)));
-      if (c2 > c3) c2 = c3;
-    }
-    storageSetDraft(baseUsb, c2, storageRound1(Math.max(0, c3 - c2)));
+    const nextArc = Math.max(1, Math.min(budget, snap(targetGb)));
+    storageSetDraft(baseUsb, nextArc);
     storageMessage('');
     storageRenderAllocation();
     return;
   }
 
   let c1 = Math.max(1, Math.min(info.maxUsb, baseUsb));
-  let c2 = Math.max(c1 + 1, Math.min(budget, storageRound1(c1 + baseDrive)));
-  let c3 = Math.max(c2, Math.min(budget, storageRound1(c2 + baseSentry)));
+  let c2 = Math.max(c1 + 1, Math.min(budget, storageRound1(c1 + baseArchive)));
   if (handle === 'usb') {
     c1 = Math.max(1, Math.min(info.maxUsb, Math.round(targetGb)));
     if (c2 < c1 + 1) c2 = Math.min(budget, storageRound1(c1 + 1));
-    if (c3 < c2) c3 = c2;
-  } else if (handle === 'drive') {
+  } else if (handle === 'archive') {
     c2 = Math.max(c1 + 1, Math.min(budget, snap(targetGb)));
-    if (c3 < c2) c3 = c2;
-  } else if (handle === 'sentry') {
-    c3 = Math.max(c1 + 1, Math.min(budget, snap(targetGb)));
-    if (c2 > c3) c2 = c3;
   }
-  storageSetDraft(c1, storageRound1(c2 - c1), storageRound1(Math.max(0, c3 - c2)));
+  storageSetDraft(c1, storageRound1(Math.max(1, c2 - c1)));
   storageMessage('');
   storageRenderAllocation();
 }
@@ -10869,12 +10868,10 @@ function storageRenderAllocation() {
   if (!storageData) return;
 
   const info = storagePoolInfo();
-  const { disk, splitHybrid, arcPool, usbPool, arcBudget, usbBudget, maxUsb, arcOsReserve, usbOsReserve } = info;
+  const { disk, splitHybrid, arcBudget, usbBudget, maxUsb, arcOsReserve, usbOsReserve } = info;
   const draft = storageReadDraft();
   const serverUsb = Math.round(storageData.usb_gib);
-  const serverDrive = storageRound1(storageData.values.drive_gib);
-  const serverSentry = storageRound1(Math.max(0, storageData.values.archive_gib - storageData.values.drive_gib));
-  const serverPol = storageData.policy || {};
+  const serverArchive = storageRound1(storageData.values.archive_gib);
 
   const availEl = document.getElementById('storage-available');
   if (availEl) availEl.textContent = arcBudget.toFixed(1);
@@ -10887,9 +10884,9 @@ function storageRenderAllocation() {
 
   if (splitHybrid) {
     if (totalLbl) totalLbl.textContent = '双存储空间分配（归档：' + pName(disk.roles.archive) + '）';
-    if (sumLbl) sumLbl.textContent = '上方横条拖动调整车机 U 盘，下方横条拖动分配行车记录与哨兵/手动保存';
+    if (sumLbl) sumLbl.textContent = '上方横条拖动调整车机 U 盘，下方横条拖动调整归档区容量';
     if (hybSum) {
-      hybSum.textContent = '分工：车机 U 盘位于' + pName(disk.roles.img) + '，历史归档位于' + pName(disk.roles.archive) + '，缓存位于' + pName(disk.roles.cache) + '（各自独立核算容量）。';
+      hybSum.textContent = '分工：车机 U 盘位于' + pName(disk.roles.img) + '，归档区位于' + pName(disk.roles.archive) + '，缓存位于' + pName(disk.roles.cache) + '（各自独立核算容量）。';
       hybSum.hidden = false;
     }
     if (usbPoolWrap) usbPoolWrap.hidden = false;
@@ -10900,18 +10897,18 @@ function storageRenderAllocation() {
     const mm = document.getElementById('storage-main-pool-meta');
     if (ut) ut.textContent = '车机 U 盘所在存储 · ' + pName(disk.roles.img);
     if (um) um.textContent = '可分配 ' + usbBudget.toFixed(1) + ' GB' + (usbOsReserve ? '（已锁定 ' + usbOsReserve + ' GB 系统保留）' : '');
-    if (mt) mt.textContent = '录像归档所在存储 · ' + pName(disk.roles.archive);
+    if (mt) mt.textContent = '归档区所在存储 · ' + pName(disk.roles.archive);
     if (mm) mm.textContent = '可分配 ' + arcBudget.toFixed(1) + ' GB' + (arcOsReserve ? '（已锁定 ' + arcOsReserve + ' GB 系统保留）' : '');
   } else {
     if (usbPoolWrap) usbPoolWrap.hidden = true;
     if (mainPoolHead) mainPoolHead.hidden = true;
     if (totalLbl) totalLbl.textContent = disk.storage_mode === 'internal' ? '机身内部存储分配' : '外置 TF 卡空间分配';
     if (sumLbl) sumLbl.textContent = arcOsReserve
-      ? '拖动分隔滑块分配容量，右侧留白自动作为预留；最右侧 ' + arcOsReserve + ' GB 为机身系统固定保留'
-      : '直接拖动分隔滑块分配容量，右侧留白自动作为预留空间（无需额外固定预留）';
+      ? '拖动分隔滑块分配车机 U 盘与归档区，右侧留白自动预留；最右侧 ' + arcOsReserve + ' GB 为机身系统固定保留'
+      : '直接拖动分隔滑块分配车机 U 盘与归档区，右侧留白自动作为预留空间';
     if (hybSum) {
       if (disk.storage_mode === 'hybrid' && disk.roles) {
-        hybSum.textContent = '双存储分工：U 盘与归档位于' + pName(disk.roles.archive) + '，转码/缩略图缓存位于' + pName(disk.roles.cache) + '。';
+        hybSum.textContent = '双存储分工：U 盘与归档区位于' + pName(disk.roles.archive) + '，转码/缩略图缓存位于' + pName(disk.roles.cache) + '。';
         hybSum.hidden = false;
       } else {
         hybSum.hidden = true;
@@ -10946,27 +10943,23 @@ function storageRenderAllocation() {
   let errorMsg = '';
   if (!Number.isInteger(draft.usb) || draft.usb < 1 || draft.usb > 128) errorMsg = '车机 U 盘容量须为 1～128 之间的整数 GB';
   else if (draft.usb > maxUsb) errorMsg = '车机 U 盘容量超出上限（当前最高可设 ' + maxUsb + ' GB）';
-  else if (!isTenth(draft.drive) || draft.drive < 1) errorMsg = '行车记录容量须 ≥ 1 GB（最小步进 0.1 GB）';
-  else if (!isTenth(draft.sentry) || draft.sentry < 0) errorMsg = '哨兵与手动保存容量须 ≥ 0 GB（最小步进 0.1 GB）';
+  else if (!isTenth(draft.archive) || draft.archive < 1) errorMsg = '归档区容量须 ≥ 1 GB（最小步进 0.1 GB）';
   else {
-    const needed = splitHybrid ? storageRound1(draft.drive + draft.sentry) : storageRound1(draft.usb + draft.drive + draft.sentry);
+    const needed = splitHybrid ? storageRound1(draft.archive) : storageRound1(draft.usb + draft.archive);
     if (needed > arcBudget + 1e-6) errorMsg = '分配总计 ' + needed.toFixed(1) + ' GB，超出可分配容量 ' + (needed - arcBudget).toFixed(1) + ' GB';
   }
 
   const usb = Number.isInteger(draft.usb) && draft.usb >= 1 ? draft.usb : serverUsb;
-  const drive = Number.isFinite(draft.drive) && draft.drive >= 0 ? storageRound1(draft.drive) : serverDrive;
-  const sentry = Number.isFinite(draft.sentry) && draft.sentry >= 0 ? storageRound1(draft.sentry) : serverSentry;
-  const archive = storageRound1(drive + sentry);
+  const archive = Number.isFinite(draft.archive) && draft.archive >= 1 ? storageRound1(draft.archive) : serverArchive;
   const allocated = splitHybrid ? archive : storageRound1(usb + archive);
   const free = storageRound1(Math.max(0, arcBudget - allocated));
 
   // Used bytes
   const usedUsb = disk.usb_used_bytes == null ? null : disk.usb_used_bytes / 1073741824;
   const usedArchive = disk.archive_bytes == null ? null : disk.archive_bytes / 1073741824;
-  const usedDrive = disk.drive_bytes == null ? null : disk.drive_bytes / 1073741824;
-  const usedSentry = usedArchive != null && usedDrive != null ? Math.max(0, usedArchive - usedDrive) : null;
+  const usedLocked = disk.locked_bytes == null ? 0 : disk.locked_bytes / 1073741824;
 
-  const setSeg = (key, widthPct, labelText, usedVal, capVal, overWarn) => {
+  const setSeg = (key, widthPct, labelText, usedVal, capVal, overWarn, shortText = '') => {
     const seg = document.querySelector('[data-sb-seg="' + key + '"]');
     if (!seg) return;
     const vis = widthPct > 0.05;
@@ -10974,7 +10967,15 @@ function storageRenderAllocation() {
     seg.style.width = Math.max(0, widthPct).toFixed(3) + '%';
     seg.classList.toggle('is-over', !!overWarn);
     const lbl = document.querySelector('[data-sb-lbl="' + key + '"]');
-    if (lbl) lbl.textContent = widthPct >= 7.5 ? labelText : '';
+    if (lbl) {
+      const trackPx = (seg.parentElement && seg.parentElement.clientWidth) || 560;
+      const segPx = trackPx * widthPct / 100;
+      const fullNeed = Math.max(96, labelText.length * 10 + 28);
+      const shortNeed = shortText ? Math.max(42, shortText.length * 8 + 20) : 999;
+      if (segPx >= fullNeed && widthPct >= 7.5) lbl.textContent = labelText;
+      else if (shortText && segPx >= shortNeed && widthPct >= 7.5) lbl.textContent = shortText;
+      else lbl.textContent = '';
+    }
     const ubar = document.querySelector('[data-sb-used="' + key + '"]');
     if (ubar) {
       const pct = usedVal != null && capVal > 0 ? Math.min(100, usedVal / capVal * 100) : 0;
@@ -10986,19 +10987,17 @@ function storageRenderAllocation() {
 
   // Render bar segments + handle positions
   const hUsb = document.getElementById('sb-handle-usb');
-  const hDrive = document.getElementById('sb-handle-drive');
-  const hSentry = document.getElementById('sb-handle-sentry');
+  const hArchive = document.getElementById('sb-handle-archive');
   const hHusb = document.getElementById('sb-handle-husb');
   const fUsb = document.getElementById('sb-float-usb');
-  const fDrive = document.getElementById('sb-float-drive');
-  const fSentry = document.getElementById('sb-float-sentry');
+  const fArchive = document.getElementById('sb-float-archive');
   const fHusb = document.getElementById('sb-float-husb');
 
   if (splitHybrid) {
     const usbPct = usbBudget > 0 ? Math.min(100, usb / usbBudget * 100) : 0;
     const usbFree = storageRound1(Math.max(0, usbBudget - usb));
-    setSeg('h-usb', usbPct, 'U 盘 ' + usb + ' GB', usedUsb, usb, false);
-    setSeg('h-usb-free', Math.max(0, 100 - usbPct), '剩余 ' + storageFmtGb(usbFree) + ' GB', null, 0, false);
+    setSeg('h-usb', usbPct, 'U 盘 ' + usb + ' GB', usedUsb, usb, false, usb + 'G');
+    setSeg('h-usb-free', Math.max(0, 100 - usbPct), '剩余 ' + storageFmtGb(usbFree) + ' GB', null, 0, false, storageFmtGb(usbFree) + 'G');
     if (hHusb) {
       hHusb.hidden = false;
       hHusb.style.left = usbPct.toFixed(3) + '%';
@@ -11011,20 +11010,17 @@ function storageRenderAllocation() {
 
   const denom = Math.max(arcBudget, allocated, 1);
   const pUsb = splitHybrid ? 0 : (usb / denom * 100);
-  const pDrive = drive / denom * 100;
-  const pSentry = sentry / denom * 100;
-  const pFree = Math.max(0, 100 - pUsb - pDrive - pSentry);
+  const pArchive = archive / denom * 100;
+  const pFree = Math.max(0, 100 - pUsb - pArchive);
 
-  const driveOver = usedDrive != null && usedDrive > drive + 0.05;
-  const sentryOver = usedSentry != null && usedSentry > sentry + 0.05;
-  setSeg('usb', pUsb, 'U 盘 ' + usb + ' GB', usedUsb, usb, false);
-  setSeg('drive', pDrive, '行车 ' + storageFmtGb(drive) + ' GB', usedDrive, drive, driveOver);
-  setSeg('sentry', pSentry, '哨兵/手动 ' + storageFmtGb(sentry) + ' GB', usedSentry, sentry, sentryOver);
-  setSeg('free', pFree, '预留 ' + storageFmtGb(free) + ' GB', null, 0, false);
+  const archiveOver = usedArchive != null && usedArchive > archive + 0.05;
+  const lockedOver = usedLocked > archive + 0.05;
+  setSeg('usb', pUsb, 'U 盘 ' + usb + ' GB', usedUsb, usb, false, usb + 'G');
+  setSeg('archive', pArchive, '归档区 ' + storageFmtGb(archive) + ' GB', usedArchive, archive, archiveOver, storageFmtGb(archive) + 'G');
+  setSeg('free', pFree, '预留 ' + storageFmtGb(free) + ' GB', null, 0, false, storageFmtGb(free) + 'G');
 
   const pct1 = pUsb;
-  const pct2 = Math.min(100, pUsb + pDrive);
-  const pct3 = Math.min(100, pUsb + pDrive + pSentry);
+  const pct2 = Math.min(100, pUsb + pArchive);
   const setHandlePos = (el, pct, minV, maxV, nowV, hide) => {
     if (!el) return;
     el.hidden = !!hide;
@@ -11040,19 +11036,9 @@ function storageRenderAllocation() {
     setHandlePos(hHusb, usbPct, 1, maxUsb, usb, false);
   }
   setHandlePos(hUsb, pct1, 1, maxUsb, usb, splitHybrid);
-  setHandlePos(hDrive, pct2, 1, arcBudget, storageFmtGb(drive), false);
-  setHandlePos(hSentry, pct3, 1, arcBudget, storageFmtGb(archive), false);
-  // Avoid handle overlap when sentry is 0 GB or drive is very narrow
-  if (hDrive && hSentry) {
-    const close23 = Math.abs(pct3 - pct2) < 2.2;
-    hDrive.style.transform = close23 ? 'translateX(-6px)' : '';
-    hSentry.style.transform = close23 ? 'translateX(6px)' : '';
-    hDrive.style.zIndex = (close23 && pct3 >= 99.5) ? '14' : '';
-    hSentry.style.zIndex = (close23 && pct3 < 99.5) ? '14' : '';
-  }
+  setHandlePos(hArchive, pct2, 1, arcBudget, storageFmtGb(archive), false);
   if (fUsb) fUsb.textContent = 'U 盘 ' + usb + ' GB';
-  if (fDrive) fDrive.textContent = '行车 ' + storageFmtGb(drive) + ' GB';
-  if (fSentry) fSentry.textContent = '哨兵/手动 ' + storageFmtGb(sentry) + ' GB · 预留 ' + storageFmtGb(free) + ' GB';
+  if (fArchive) fArchive.textContent = '归档区 ' + storageFmtGb(archive) + ' GB · 预留 ' + storageFmtGb(free) + ' GB';
 
   const freeValEl = document.getElementById('storage-free-val');
   if (freeValEl) freeValEl.textContent = free.toFixed(1);
@@ -11066,10 +11052,9 @@ function storageRenderAllocation() {
     btn.classList.toggle('on', Number.isInteger(draft.usb) && draft.usb === gb);
   });
 
-  // Update 3 zone cards: meters, usage readouts, estimates & inline warnings
+  // Update 2 zone cards: meters, usage readouts, estimates & inline warnings
   const usbChanged = Number.isInteger(draft.usb) && draft.usb !== serverUsb;
-  const driveChanged = Number.isFinite(draft.drive) && Math.abs(draft.drive - serverDrive) > 0.01;
-  const sentryChanged = Number.isFinite(draft.sentry) && Math.abs(draft.sentry - serverSentry) > 0.01;
+  const archiveChanged = Number.isFinite(draft.archive) && Math.abs(draft.archive - serverArchive) > 0.01;
 
   const updateZone = (id, used, cap, dirty, estText, noteText, noteTone, isOver) => {
     const card = document.getElementById('sb-card-' + id);
@@ -11096,51 +11081,35 @@ function storageRenderAllocation() {
     }
   };
 
-  let usbNote = '未修改 · 调整容量将清空车机 U 盘', usbTone = '';
+  let usbNote = '直读最近1小时/哨兵/手动 · 调容将清空 U 盘', usbTone = '';
   if (usbChanged) {
     const delta = draft.usb - serverUsb;
-    usbNote = (delta > 0 ? '扩大 +' + delta : '缩小 ' + (-delta)) + ' GB（' + serverUsb + ' → ' + draft.usb + ' GB）· 应用时将清空 U 盘';
+    usbNote = (delta > 0 ? '扩大 +' + delta : '缩小 ' + (-delta)) + ' GB（' + serverUsb + ' → ' + draft.usb + ' GB）· 未锁定 U 盘录像将被删除';
     usbTone = 'warn';
   }
   updateZone('usb', usedUsb, usb, usbChanged, '原生约循环 ' + storageFmtHours(usb), usbNote, usbTone, false);
 
-  let drvNote = '循环保留最新行程 · 归档不受 U 盘调容影响', drvTone = '';
-  if (driveOver) {
-    drvNote = '已用超出配额 ' + (usedDrive - drive).toFixed(1) + ' GB · 后台将清理最旧行程';
-    drvTone = 'warn';
-  } else if (driveChanged) {
-    drvNote = storageFmtGb(serverDrive) + ' → ' + storageFmtGb(drive) + ' GB · 保存后无损更新配额';
-    drvTone = 'good';
+  let arcNote = '行车记录自动循环 · 已锁定录像永久保留', arcTone = '';
+  if (lockedOver) {
+    arcNote = '已锁定录像占 ' + usedLocked.toFixed(1) + ' GB 超过上限 · 请解锁删除或调大归档';
+    arcTone = 'warn';
+  } else if (archiveOver) {
+    arcNote = '已用超出配额 ' + (usedArchive - archive).toFixed(1) + ' GB · 后台按最旧顺序清理未锁定录像';
+    arcTone = 'warn';
+  } else if (archiveChanged) {
+    arcNote = storageFmtGb(serverArchive) + ' → ' + storageFmtGb(archive) + ' GB · 保存后无损更新配额';
+    arcTone = 'good';
   }
-  updateZone('drive', usedDrive, drive, driveChanged, '约存 ' + storageFmtHours(drive) + ' 四路录像', drvNote, drvTone, driveOver);
+  const lockedLabel = usedLocked > 0.005
+    ? '含已锁定 ' + (usedLocked < 0.1 ? Math.max(1, Math.round(usedLocked * 1024)) + ' MB' : usedLocked.toFixed(1) + ' GB')
+    : '约存 ' + storageFmtHours(archive) + ' 四路录像';
+  updateZone('archive', usedArchive, archive, archiveChanged, lockedLabel, arcNote, arcTone, archiveOver || lockedOver);
 
-  let senNote = '哨兵与手动共用配额 · 不限天数', senTone = '';
-  if (sentryOver) {
-    senNote = '已用超出配额 ' + (usedSentry - sentry).toFixed(1) + ' GB · 后台按最旧顺序清理';
-    senTone = 'warn';
-  } else if (sentry === 0) {
-    senNote = '设为 0 GB · 不占归档，直读车机 U 盘';
-    senTone = '';
-  } else if (sentryChanged) {
-    senNote = storageFmtGb(serverSentry) + ' → ' + storageFmtGb(sentry) + ' GB · 保存后无损更新配额';
-    senTone = 'good';
-  }
-  const sentryCnt = Math.floor(sentry / STORAGE_SENTRY_GB_PER_EVENT);
-  updateZone('sentry', usedSentry, sentry, sentryChanged, '约存 ' + sentryCnt + ' 条事件', senNote, senTone, sentryOver);
+  // Fill archive button highlight
+  const fillBtn = document.getElementById('storage-fill-archive');
+  if (fillBtn) fillBtn.classList.toggle('on', free < 0.05);
 
-  // Preset active highlight
-  document.querySelectorAll('#storage-presets .sb-preset').forEach(btn => {
-    const p = storagePresetValues(btn.dataset.preset);
-    btn.classList.toggle('on', !!(p && Math.abs(p.drive - drive) < 0.05 && Math.abs(p.sentry - sentry) < 0.05 && free < 0.05));
-  });
-
-  // Policy dirty check
-  const policyChanged = (
-    draft.policy.archive_sentry !== ('archive_sentry' in serverPol ? !!serverPol.archive_sentry : true) ||
-    draft.policy.archive_saved !== ('archive_saved' in serverPol ? !!serverPol.archive_saved : true) ||
-    draft.policy.archive_recent !== ('archive_recent' in serverPol ? !!serverPol.archive_recent : false)
-  );
-  const dirty = usbChanged || driveChanged || sentryChanged || policyChanged;
+  const dirty = usbChanged || archiveChanged;
 
   if (errorMsg) {
     plan.classList.add('is-invalid');
@@ -11164,21 +11133,15 @@ function storageRenderAllocation() {
       summaryEl.textContent = errorMsg;
     } else if (!dirty) {
       summaryEl.dataset.tone = '';
-      summaryEl.textContent = '当前配置未修改，拖动上方分隔滑块即可调整各区容量';
+      summaryEl.textContent = '当前未修改，拖动滑块可调整 U 盘与归档区';
     } else if (usbChanged) {
       const parts = ['U 盘 ' + serverUsb + '→' + usb + ' GB（清空）'];
-      if (driveChanged) parts.push('行车 ' + storageFmtGb(serverDrive) + '→' + storageFmtGb(drive) + ' GB');
-      if (sentryChanged) parts.push('哨兵/手动 ' + storageFmtGb(serverSentry) + '→' + storageFmtGb(sentry) + ' GB');
-      if (policyChanged) parts.push('归档策略已变');
+      if (archiveChanged) parts.push('归档区 ' + storageFmtGb(serverArchive) + '→' + storageFmtGb(archive) + ' GB');
       summaryEl.dataset.tone = 'danger';
       summaryEl.textContent = '待应用：' + parts.join(' · ');
     } else {
-      const parts = [];
-      if (driveChanged) parts.push('行车 ' + storageFmtGb(serverDrive) + '→' + storageFmtGb(drive) + ' GB');
-      if (sentryChanged) parts.push('哨兵/手动 ' + storageFmtGb(serverSentry) + '→' + storageFmtGb(sentry) + ' GB');
-      if (policyChanged) parts.push('归档策略已变');
       summaryEl.dataset.tone = 'ready';
-      summaryEl.textContent = '无损保存（不清空 U 盘）：' + parts.join(' · ');
+      summaryEl.textContent = '无损保存（不清空 U 盘）：归档区 ' + storageFmtGb(serverArchive) + '→' + storageFmtGb(archive) + ' GB';
     }
     summaryEl.title = summaryEl.textContent;
   }
@@ -11241,8 +11204,7 @@ function storageBindHandles() {
       const step = (handle === 'usb' || handle === 'husb') ? (big ? 8 : 1) : (big ? 5 : 0.5);
       let cur = 0;
       if (handle === 'usb' || handle === 'husb') cur = draft.usb;
-      else if (handle === 'drive') cur = info.splitHybrid ? draft.drive : (draft.usb + draft.drive);
-      else if (handle === 'sentry') cur = info.splitHybrid ? (draft.drive + draft.sentry) : (draft.usb + draft.drive + draft.sentry);
+      else if (handle === 'archive') cur = info.splitHybrid ? draft.archive : (draft.usb + draft.archive);
       if (ev.key === 'ArrowLeft') { ev.preventDefault(); storageMoveHandle(handle, cur - step, false); }
       else if (ev.key === 'ArrowRight') { ev.preventDefault(); storageMoveHandle(handle, cur + step, false); }
       else if (ev.key === 'Home') { ev.preventDefault(); storageMoveHandle(handle, 1, false); }
@@ -11252,11 +11214,8 @@ function storageBindHandles() {
 }
 storageBindHandles();
 
-document.querySelectorAll('#storage-usb, #storage-drive, #storage-sentry').forEach(input => {
+document.querySelectorAll('#storage-usb, #storage-archive').forEach(input => {
   input.addEventListener('input', () => { storageMessage(''); storageRenderAllocation(); });
-});
-document.querySelectorAll('#policy-sentry, #policy-saved, #policy-recent').forEach(box => {
-  box.addEventListener('change', () => { storageMessage(''); storageRenderAllocation(); });
 });
 let storageCardPresets = {};
 function storageRenderCardBar(card) {
@@ -11301,7 +11260,7 @@ function storageRenderCardBar(card) {
   if (card.size_gib) parts.push(card.size_gib + ' GB');
   parts.push(card.fstype || 'ext4');
   if (card.mountpoint) parts.push('挂载于 ' + card.mountpoint);
-  if (card.uuid) parts.push('UUID ' + String(card.uuid).slice(0, 8) + '…');
+  if (card.uuid) parts.push('UUID\u00a0' + String(card.uuid).slice(0, 8) + '…');
   txt.textContent = parts.join(' · ');
   bar.hidden = false;
 }
@@ -11312,7 +11271,7 @@ function storagePresetHtml(diskKey, alloc) {
   return '<div class="scs-presets">' + labels.map(([k, title]) => {
     const p = alloc.presets[k];
     if (!p) return '';
-    return `<button type="button" class="scs-preset${selected === k ? ' on' : ''}" onclick="storagePickCardPreset('${esc(diskKey)}','${k}',this)"><strong>${title}</strong><small>U盘 ${p.size_gb}G · 归档 ${p.archive_gb}G · 行车 ${p.drive_gb}G</small></button>`;
+    return `<button type="button" class="scs-preset${selected === k ? ' on' : ''}" onclick="storagePickCardPreset('${esc(diskKey)}','${k}',this)"><strong>${title}</strong><small>U盘 ${p.size_gb}G · 归档 ${p.archive_gb}G</small></button>`;
   }).join('') + '</div>';
 }
 function storagePickCardPreset(diskKey, preset, btn) {
@@ -11496,18 +11455,10 @@ async function storageLoad() {
     storageRenderCardSetup(data);
     document.getElementById('storage-total').textContent = (data.disk.total_bytes / 1073741824).toFixed(1);
     const maxCap = Math.max(1, Math.ceil((data.disk.budget_bytes || data.disk.total_bytes || 0) / 1073741824));
-    const drvEl = document.getElementById('storage-drive');
-    const senEl = document.getElementById('storage-sentry');
-    if (drvEl) drvEl.max = String(maxCap);
-    if (senEl) senEl.max = String(maxCap);
-    const driveVal = storageRound1(data.values.drive_gib);
-    const sentryVal = storageRound1(Math.max(0, data.values.archive_gib - data.values.drive_gib));
-    storageSetDraft(Math.round(data.usb_gib), driveVal, sentryVal);
-    const policy = data.policy || {};
-    for (const [id, key, defVal] of [['sentry','archive_sentry',true],['saved','archive_saved',true],['recent','archive_recent',false]]) {
-      const box = document.getElementById('policy-' + id);
-      if (box) box.checked = key in policy ? !!policy[key] : defVal;
-    }
+    const arcEl = document.getElementById('storage-archive');
+    if (arcEl) arcEl.max = String(maxCap);
+    const archiveVal = storageRound1(data.values.archive_gib);
+    storageSetDraft(Math.round(data.usb_gib), archiveVal);
     storageShowJob(data.job);
     storageRenderAllocation();
     if (data.legacy_notice && !['running', 'recovery'].includes(data.job.state)) {
@@ -11544,19 +11495,16 @@ async function storagePoll() {
 async function storageApplyAll() {
   if (!storageData) return;
   const draft = storageReadDraft();
-  const drive = storageRound1(draft.drive);
-  const sentry = storageRound1(draft.sentry);
-  const archive = storageRound1(drive + sentry);
+  const archive = storageRound1(draft.archive);
   const usb = Math.round(draft.usb);
   const serverUsb = Math.round(storageData.usb_gib);
   const usbChanged = usb !== serverUsb;
-  const values = { archive_gib: archive, drive_gib: drive, free_min_gib: 0, free_target_gib: 0 };
-  const policy = draft.policy;
+  const values = { archive_gib: archive, drive_gib: archive, free_min_gib: 0, free_target_gib: 0 };
 
   if (usbChanged) {
     const lines = [
-      '• 车机 U 盘：' + serverUsb + ' GB → ' + usb + ' GB（将清空车机 U 盘全部内容，无法撤销；盒子归档保留）',
-      '• 盒子归档：行车记录 ' + storageFmtGb(drive) + ' GB · 哨兵与手动保存 ' + storageFmtGb(sentry) + ' GB',
+      '• 车机 U 盘：' + serverUsb + ' GB → ' + usb + ' GB（将清空车机 U 盘全部内容，未锁定、仅存在 U 盘中的录像会被删除，重要录像请先锁定；归档区保留）',
+      '• 归档区：上限 ' + storageFmtGb(archive) + ' GB（行车记录 + 已锁定录像）',
       '• 安全窗口：自动等待车机进入 55 秒无写入干净窗（VolumeDirty=0，约 2 秒～1 分钟）后再短断重连，绝不在写盘中途强断。',
       '调整期间请保持设备供电。'
     ];
@@ -11570,7 +11518,7 @@ async function storageApplyAll() {
     storageMessage('正在监测车机 55 秒无写入安全窗…');
     try {
       const result = await storageFetch('/api/storage/resize', {
-        usb_gib: usb, values, policy, revision: storageData.revision, clear_confirmed: true
+        usb_gib: usb, values, revision: storageData.revision, clear_confirmed: true
       });
       storageShowJob(result.job);
     } catch (error) { storageMessage(error.message); storageDisable(false); }
@@ -11580,21 +11528,18 @@ async function storageApplyAll() {
   storageDisable(true);
   storageMessage('正在保存存储分配…');
   try {
-    const body = { values, policy, revision: storageData.revision };
+    const body = { values, revision: storageData.revision };
     let result = await storageFetch('/api/storage', body);
     if (result.confirm) {
       let message = result.msg;
-      const overs = [];
-      if (result.drive_over_gib > 0) overs.push('行车记录超出 ' + result.drive_over_gib + ' GB');
-      if (result.other_over_gib > 0) overs.push('哨兵与手动超出 ' + result.other_over_gib + ' GB');
-      if (overs.length) message += '\n' + overs.join('，') + '，保存后后台将按最旧顺序清理未锁定录像。';
+      if (result.archive_over_gib > 0) {
+        message += '\n归档区已用超出新上限 ' + result.archive_over_gib + ' GB，保存后后台将按时间从旧到新清理未锁定录像（已锁定录像保留）。';
+      }
       if (!await uiConfirm({ title: t('确认调整容量上限'), message, okText: t('保存设置'), danger: true })) { storageMessage('已取消'); return; }
       result = await storageFetch('/api/storage', {...body, confirmed: true});
     }
     storageData = result;
-    const savedDrive = storageRound1(result.values.drive_gib);
-    const savedSentry = storageRound1(Math.max(0, result.values.archive_gib - result.values.drive_gib));
-    storageSetDraft(Math.round(result.usb_gib), savedDrive, savedSentry);
+    storageSetDraft(Math.round(result.usb_gib), storageRound1(result.values.archive_gib));
     storageRenderAllocation();
     storageMessage('存储分配已无损保存');
     toast('✅ 存储分配已保存');
@@ -13194,12 +13139,9 @@ def list_events(category=None, event=None, durations=False, trips=False):
                         meta = {}
                 by_event[name] = {"videos": vids, "size": total, "meta": meta, "in_archive": bool(vids)}
         if cat in image_media.CATS:
-            pruned = _pruned_events() if cat in ("SentryClips", "SavedClips") else frozenset()
             img_events = IMAGE_INDEX.list_category(cat, event=event)
             for name, info in img_events.items():
                 if event is not None and name != event:
-                    continue
-                if cat in ("SentryClips", "SavedClips") and ("%s/%s" % (cat, name)) in pruned:
                     continue
                 ev = by_event.setdefault(name, {"videos": {}, "size": 0, "meta": {}, "in_archive": False})
                 for f, entry in info["videos"].items():
@@ -14247,8 +14189,6 @@ def resolve_media_source(cat, event, filename):
     if fp:
         return fp
     if cat in image_media.CATS:
-        if cat in ("SentryClips", "SavedClips") and ("%s/%s" % (cat, event)) in _pruned_events():
-            return None
         entry = IMAGE_INDEX.get_file(cat, event, filename)
         if entry is not None and IMAGE_INDEX.verify_entry(entry):
             return entry
@@ -14905,7 +14845,7 @@ def recording_locks():
             values = json.load(stream)
         if not isinstance(values, list) or not all(
                 isinstance(key, str) and len(key.split('/')) == 2
-                and key.split('/')[0] in ("SentryClips", "SavedClips", "DriveClips")
+                and key.split('/')[0] in ("SentryClips", "SavedClips", "DriveClips", "RecentClips")
                 and _fm_name(key.split('/')[1]) for key in values):
             raise ValueError()
         return set(values)
@@ -14915,12 +14855,71 @@ def recording_locks():
         raise ValueError("无法读取录像锁定状态")
 
 
+def _atomic_copy_image_event_to_archive(cat, item):
+    """Atomically materialize an image event (videos + event.json) into ARCHIVE/<cat>/<item>."""
+    img_files = IMAGE_INDEX.get_event_files(cat, item)
+    meta_entry = IMAGE_INDEX.get_event_meta_entry(cat, item)
+    cat_dir = os.path.join(ARCHIVE, cat)
+    os.makedirs(cat_dir, exist_ok=True)
+    evdir = os.path.join(cat_dir, item)
+    copied = False
+    if not os.path.isdir(evdir):
+        if not img_files and meta_entry is None:
+            return False
+        staging = tempfile.mkdtemp(dir=cat_dir, prefix=".lock-copy-")
+        try:
+            for fname, entry in img_files.items():
+                IMAGE_INDEX.copy_to_file(entry, os.path.join(staging, fname))
+                copied = True
+            if meta_entry is not None:
+                IMAGE_INDEX.copy_to_file(meta_entry, os.path.join(staging, "event.json"))
+            storage_allocation.sync_directory(staging)
+            os.rename(staging, evdir)
+            storage_allocation.sync_directory(cat_dir)
+        finally:
+            if os.path.isdir(staging):
+                shutil.rmtree(staging, ignore_errors=True)
+        return copied
+    for fname, entry in img_files.items():
+        dest = os.path.join(evdir, fname)
+        if not os.path.isfile(dest):
+            fd, tmp = tempfile.mkstemp(dir=evdir, prefix=".lock-part-")
+            os.close(fd)
+            try:
+                IMAGE_INDEX.copy_to_file(entry, tmp)
+                os.replace(tmp, dest)
+                copied = True
+            finally:
+                if os.path.exists(tmp):
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+    if meta_entry is not None:
+        mdest = os.path.join(evdir, "event.json")
+        if not os.path.isfile(mdest):
+            fd, tmp = tempfile.mkstemp(dir=evdir, prefix=".lock-meta-")
+            os.close(fd)
+            try:
+                IMAGE_INDEX.copy_to_file(meta_entry, tmp)
+                os.replace(tmp, mdest)
+            finally:
+                if os.path.exists(tmp):
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+    if copied:
+        storage_allocation.sync_directory(evdir)
+    return copied
+
+
 def recording_action(body):
     """Manage the exact event/trip the user saw, serialized with quota cleanup."""
     if not isinstance(body, dict):
         raise ValueError("参数错误")
     cat, name, action = (body.get(key) for key in ("cat", "event", "action"))
-    if cat not in ("SentryClips", "SavedClips", "DriveClips") or action not in ("lock", "delete"):
+    if cat not in ("SentryClips", "SavedClips", "DriveClips", "RecentClips") or action not in ("lock", "delete"):
         raise ValueError("此录像不支持该操作")
     if not isinstance(name, str) or not _fm_name(name):
         raise ValueError("录像无效")
@@ -14951,25 +14950,43 @@ def recording_action(body):
                 raise ValueError("锁定参数错误")
             was_in_archive = any(_has_archive_video(path) for path in paths)
             copied_from_image = False
-            if locked and cat in ("SentryClips", "SavedClips"):
-                # 锁定仍在镜像中未归档的事件时, 先落盘到归档区确保不被车机循环覆盖
+            if locked and cat in ("SentryClips", "SavedClips", "RecentClips"):
+                # 锁定仍在镜像中未归档的录像时, 先校验归档空间再原子拷贝到归档区
+                need_bytes = 0
                 for item in names:
                     evdir = os.path.join(ARCHIVE, cat, item)
                     img_files = IMAGE_INDEX.get_event_files(cat, item)
-                    meta_entry = IMAGE_INDEX.get_event_meta_entry(cat, item)
                     for fname, entry in img_files.items():
-                        dest = os.path.join(evdir, fname)
-                        if not os.path.isfile(dest):
-                            IMAGE_INDEX.copy_to_file(entry, dest)
-                            copied_from_image = True
-                    if meta_entry is not None:
-                        mdest = os.path.join(evdir, "event.json")
-                        if not os.path.isfile(mdest):
-                            IMAGE_INDEX.copy_to_file(meta_entry, mdest)
+                        if not os.path.isfile(os.path.join(evdir, fname)):
+                            need_bytes += max(0, int(getattr(entry, "size", 0) or 0))
+                    meta_entry = IMAGE_INDEX.get_event_meta_entry(cat, item)
+                    if meta_entry is not None and not os.path.isfile(os.path.join(evdir, "event.json")):
+                        need_bytes += max(0, int(getattr(meta_entry, "size", 0) or 0))
+                if need_bytes > 0:
+                    if ARCHIVE_TOTAL_GB > 0:
+                        budget = int(round(float(ARCHIVE_TOTAL_GB) * (1 << 30)))
+                        reserve = min(1 << 30, int(budget * 0.1)) if ARCHIVE_TOTAL_GB >= 2.0 else 0
+                        locked_now = storage_allocation.locked_usage(ARCHIVE, locks - keys)
+                        if locked_now + need_bytes > budget - reserve:
+                            raise ValueError("归档区已锁定空间接近上限，请先解锁删除部分录像或调大归档容量")
+                    avail_mb = free_mb(ARCHIVE)
+                    need_mb = (need_bytes + (1 << 20) - 1) // (1 << 20)
+                    if 0 <= avail_mb and avail_mb - need_mb < FREE_MIN_MB:
+                        _evict_res_cache_for_space(FREE_MIN_MB + need_mb)
+                        roll_archive_total()
+                        avail_mb = free_mb(ARCHIVE)
+                        if 0 <= avail_mb and avail_mb - need_mb < FREE_MIN_MB:
+                            raise ValueError("归档区可用空间不足，请先解锁删除部分录像或调大归档容量")
+                for item in names:
+                    if _atomic_copy_image_event_to_archive(cat, item):
+                        copied_from_image = True
+                if copied_from_image:
+                    with _ARC_SIZE_LOCK:
+                        _ARC_SIZE_CACHE["t"] = None
             locks = locks | keys if locked else locks - keys
             storage_allocation.save(sorted(locks), os.path.join(ARCHIVE, ".recording-locks.json"))
             in_archive = was_in_archive or copied_from_image or any(_has_archive_video(path) for path in paths)
-            msg = "已保存到盒子归档并锁定" if (locked and not was_in_archive and copied_from_image) else ("已锁定" if locked else "已解锁")
+            msg = "已锁定" if locked else "已解锁"
             return dict(ok=True, locked=locked, in_archive=in_archive, msg=msg)
         if locks & keys:
             raise ValueError("请先解锁录像")
@@ -14983,9 +15000,10 @@ def recording_action(body):
             done = 0
             removing = False
             try:
-                for item in names:
-                    if not _tombstone(cat, item):
-                        raise OSError("无法保存删除状态")
+                if cat == "DriveClips":
+                    for item in names:
+                        if not _tombstone(cat, item):
+                            raise OSError("无法保存删除状态")
                 removing = True
                 for path in paths:
                     if os.path.isdir(path):
@@ -14993,7 +15011,10 @@ def recording_action(body):
                     done += 1
                 if os.path.isdir(os.path.join(ARCHIVE, cat)):
                     storage_allocation.sync_directory(os.path.join(ARCHIVE, cat))
-                return dict(ok=True, done=done, msg="已删除")
+                still_in_image = (cat in image_media.CATS
+                                  and any(bool(IMAGE_INDEX.get_event_files(cat, item)) for item in names))
+                msg = "已删除归档副本（车机 U 盘原件保留）" if still_in_image else "已删除"
+                return dict(ok=True, done=done, still_in_image=still_in_image, msg=msg)
             except OSError:
                 return dict(ok=False, done=done, msg="删除未完成，请刷新后重试")
             finally:
@@ -16289,7 +16310,7 @@ def refresh_storage_settings():
     except (OSError, ValueError, TypeError):
         return
     ARCHIVE_TOTAL_GB = values['archive_gib']
-    DRIVE_MAX_GB = values['drive_gib']
+    DRIVE_MAX_GB = values['archive_gib'] if values['archive_gib'] > 0 else values['drive_gib']
     raw_min_mb = int(round(values['free_min_gib'] * 1024))
     raw_target_mb = int(round(values['free_target_gib'] * 1024))
     s_mode, s_roles = _effective_storage_layout()
@@ -16555,10 +16576,15 @@ def storage_status():
         storage_mode=snap_mode, roles=(roles if snap_mode else None),
     )
     values, legacy_notice = storage_allocation.load_for_disk(disk)
+    values = dict(values, drive_gib=values['archive_gib'])
     policy = storage_allocation.load_policy_compatible()
     disk['usb_used_bytes'] = _exfat_used(IMG)
+    try:
+        disk['locked_bytes'] = storage_allocation.locked_usage(ARCHIVE, recording_locks())
+    except ValueError:
+        disk['locked_bytes'] = 0
     return dict(ok=True, ready=True, storage_mode=mode, roles=roles, card=card, values=values, policy=policy, disk=disk,
-                revision=storage_allocation.revision(values, IMG, policy),
+                revision=storage_allocation.revision(values, IMG),
                 job=storage_job(), usb_gib=disk['usb_bytes'] / storage_allocation.GIB,
                 legacy_notice=legacy_notice)
 
@@ -16800,27 +16826,22 @@ def storage_apply(body):
         if body.get('revision') != current['revision']:
             return dict(ok=False, msg='存储配置已变化，请重新加载', conflict=True)
         values = storage_allocation.validate_values(body['values'], current['usb_gib'])
-        policy = storage_allocation.validate_policy(body['policy']) if 'policy' in body else current['policy']
+        values['drive_gib'] = values['archive_gib']
+        if 'policy' in body:
+            storage_allocation.validate_policy(body['policy'])
         storage_allocation.check_budget(values, current['usb_gib'], current['disk'])
         old = current['values']
-        old_other = max(0.0, float(old['archive_gib']) - float(old['drive_gib']))
-        new_other = max(0.0, float(values['archive_gib']) - float(values['drive_gib']))
         affects_old = (
             values['archive_gib'] < old['archive_gib']
-            or values['drive_gib'] < old['drive_gib']
-            or new_other < old_other - 1e-9
             or values['free_target_gib'] > old['free_target_gib']
             or values['free_min_gib'] > old['free_min_gib']
         )
         if affects_old and body.get('confirmed') is not True:
             over = max(0.0, current['disk']['archive_bytes'] / storage_allocation.GIB - values['archive_gib'])
-            drive_over = max(0.0, current['disk']['drive_bytes'] / storage_allocation.GIB - values['drive_gib'])
-            other_used_gib = max(0.0, (current['disk']['archive_bytes'] - current['disk']['drive_bytes']) / storage_allocation.GIB)
-            other_over = max(0.0, other_used_gib - new_other)
-            return dict(ok=False, confirm=True, msg='保存后可能按清理规则淘汰超限旧录像，是否继续？',
-                        archive_over_gib=round(over, 2), drive_over_gib=round(drive_over, 2),
-                        other_over_gib=round(other_over, 2))
-        storage_allocation.save(values, policy=policy)
+            return dict(ok=False, confirm=True, msg='保存后可能按时间从旧到新清理超出上限的未锁定录像，是否继续？',
+                        archive_over_gib=round(over, 2), drive_over_gib=round(over, 2),
+                        other_over_gib=0.0)
+        storage_allocation.save(values)
         refresh_storage_settings()
         return storage_status()
 
@@ -16856,8 +16877,9 @@ def storage_start_resize(body):
         has_new_policy = 'policy' in body and body['policy'] is not None
         target_values = (storage_allocation.validate_values(body['values'], size)
                          if has_new_values else storage_allocation.validate_values(current['values'], size))
-        target_policy = (storage_allocation.validate_policy(body['policy'])
-                         if has_new_policy else current['policy'])
+        target_values['drive_gib'] = target_values['archive_gib']
+        if has_new_policy:
+            storage_allocation.validate_policy(body['policy'])
         storage_allocation.check_budget(target_values, size, current['disk'])
         if size * storage_allocation.GIB == current['disk']['usb_bytes']:
             raise ValueError('U 盘容量未改变')
@@ -16891,7 +16913,7 @@ def storage_start_resize(body):
                             )
                             if has_new_values or has_new_policy:
                                 update('正在保存新的存储配额', 95)
-                                storage_allocation.save(target_values, policy=target_policy)
+                                storage_allocation.save(target_values)
                                 refresh_storage_settings()
                         except storage_resize.ResizeError as exc:
                             recovery = getattr(exc, 'needs_recovery', False)
@@ -17145,8 +17167,10 @@ class DriveArchive:
 
 def free_mb(p):
     try:
-        st = os.statvfs(p)
-        return st.f_bavail * st.f_frsize // 1048576
+        if hasattr(os, "statvfs"):
+            st = os.statvfs(p)
+            return st.f_bavail * st.f_frsize // 1048576
+        return shutil.disk_usage(p).free // 1048576
     except OSError:
         return -1
 
@@ -17183,16 +17207,17 @@ def roll_recent():
         anchor = img_newest
     elif len(evs) < 2:
         return 0
-    # 以"最新片段"(归档与镜像取新者)为锚点: 直读模式下历史遗留归档副本也能按窗口平滑清空
+    locks = recording_locks()
     cutoff = anchor - datetime.timedelta(minutes=RECENT_ROLL_MIN)
     n = 0
     for dt, e in evs:
         if dt < cutoff:
+            if "RecentClips/" + e in locks:
+                continue
             p = os.path.join(rd, e)
-            if _tombstone("RecentClips", e):
-                shutil.rmtree(p, ignore_errors=True)
-                if not os.path.isdir(p):
-                    n += 1
+            shutil.rmtree(p, ignore_errors=True)
+            if not os.path.isdir(p):
+                n += 1
     return n
 
 
@@ -17263,7 +17288,7 @@ def _evict_res_cache_for_space(target_free_mb):
 
 
 def roll_box():
-    """盒子侧 SentryClips / SavedClips 清理 (共享配额 + 可选旧版天数/单类上限), 只删盒子归档, 不碰车机 U 盘"""
+    """可选旧版天数/单类上限清理（仅在显式配置 TSF_BOX_KEEP_DAYS / TSF_BOX_MAX_GB 时生效）。"""
     n = 0
     locks = recording_locks()
     if BOX_KEEP_DAYS > 0 or BOX_MAX_GB > 0:
@@ -17292,10 +17317,9 @@ def roll_box():
                 cutoff = evs[-1][0] - datetime.timedelta(days=BOX_KEEP_DAYS)
                 for dt, e, p, _sz in sized:
                     if dt < cutoff and os.path.isdir(p) and cat + '/' + e not in locks:
-                        if _tombstone(cat, e):
-                            shutil.rmtree(p, ignore_errors=True)
-                            if not os.path.isdir(p):
-                                n += 1
+                        shutil.rmtree(p, ignore_errors=True)
+                        if not os.path.isdir(p):
+                            n += 1
             if BOX_MAX_GB > 0:
                 left = [(dt, e, p, sz) for dt, e, p, sz in sized if os.path.isdir(p)]
                 left.sort()
@@ -17306,97 +17330,66 @@ def roll_box():
                         break
                     if cat + '/' + e in locks:
                         continue
-                    if not _tombstone(cat, e):
-                        continue
                     shutil.rmtree(p, ignore_errors=True)
                     if not os.path.isdir(p):
                         total -= sz
                         n += 1
-
-    # Shared SentryClips + SavedClips quota = max(0, ARCHIVE_TOTAL_GB - DRIVE_MAX_GB)
-    if ARCHIVE_TOTAL_GB > 0 and DRIVE_MAX_GB > 0:
-        other_budget = max(0, int(round((float(ARCHIVE_TOTAL_GB) - float(DRIVE_MAX_GB)) * (1 << 30))))
-        combined = []
-        now = time.time()
-        for cat in ("SentryClips", "SavedClips"):
-            base = os.path.join(ARCHIVE, cat)
-            if not os.path.isdir(base):
-                continue
-            for e in os.listdir(base):
-                dt = _ev_dt(e)
-                p = os.path.join(base, e)
-                if not dt or not os.path.isdir(p):
-                    continue
-                try:
-                    if now - os.path.getmtime(p) < 300:
-                        continue
-                except OSError:
-                    continue
-                partial = False
-                sz = 0
-                for root, _, files in os.walk(p):
-                    for f in files:
-                        if f.endswith(".part"):
-                            partial = True
-                        try:
-                            sz += os.stat(os.path.join(root, f)).st_size
-                        except OSError:
-                            pass
-                if not partial:
-                    combined.append((dt, cat, e, p, sz))
-        combined.sort(key=lambda x: x[0])
-        combined_total = sum(x[4] for x in combined)
-        for _, cat, e, p, sz in combined:
-            if combined_total <= other_budget:
-                break
-            if cat + '/' + e in locks:
-                continue
-            if not _tombstone(cat, e):
-                continue
-            shutil.rmtree(p, ignore_errors=True)
-            if not os.path.isdir(p):
-                combined_total -= sz
-                n += 1
+    if n:
+        with _ARC_SIZE_LOCK:
+            _ARC_SIZE_CACHE["t"] = None
     return n
 
 
 def roll_archive_total(recent_ready=True):
-    """按所有录像分类的总量清理; 物理空间低于兜底线时先清缓存再跨分类删除最旧事件。"""
+    """统一归档区总量清理：按时间从旧到新跨全部分类淘汰未锁定录像，已锁定录像永久保留。"""
     if ARCHIVE_TOTAL_GB <= 0:
         return 0
-    rows = []
     locks = recording_locks()
-    now = time.time()
-    for cat in ("SentryClips", "SavedClips", "RecentClips"):
+    if any(key.startswith("DriveClips/") for key in locks):
+        expanded = set(locks)
+        for trip in drive_groups(list_events("DriveClips")["DriveClips"]):
+            tkeys = {"DriveClips/" + event["name"] for event in trip["events"]}
+            if tkeys & locks:
+                expanded.update(tkeys)
+        if expanded != locks:
+            storage_allocation.save(sorted(expanded), os.path.join(ARCHIVE, ".recording-locks.json"))
+            locks = expanded
+
+    rows = []
+    seen_inodes = set()
+    total = 0
+    drive_newest = None
+    for cat in ("SentryClips", "SavedClips", "RecentClips", "DriveClips"):
         base = os.path.join(ARCHIVE, cat)
         if not os.path.isdir(base):
             continue
-        for e in os.listdir(base):
+        for e in sorted(os.listdir(base)):
             dt = _ev_dt(e)
             p = os.path.join(base, e)
-            if not dt or not os.path.isdir(p):
+            if not dt or not os.path.isdir(p) or os.path.islink(p):
                 continue
-            try:
-                if now - os.path.getmtime(p) < 300:
-                    continue
-            except OSError:
-                continue
+            if cat == "DriveClips" and (drive_newest is None or dt > drive_newest[0]):
+                drive_newest = (dt, e)
             sz = 0
+            unique_sz = 0
             partial = False
             for root, _, files in os.walk(p):
                 for f in files:
-                    if f.endswith(".part"):
+                    if f.endswith(".part") or f.startswith(".lock-"):
                         partial = True
                     try:
                         st = os.stat(os.path.join(root, f))
-                        if cat != "RecentClips" or st.st_nlink == 1:
-                            sz += st.st_size
+                        inode = (st.st_dev, st.st_ino)
+                        sz += st.st_size
+                        if inode not in seen_inodes:
+                            seen_inodes.add(inode)
+                            unique_sz += st.st_size
                     except OSError:
                         pass
+            total += unique_sz
             if not partial:
                 rows.append((dt, cat, e, p, sz))
     rows.sort(key=lambda x: x[0])
-    total = sum(x[4] for x in rows) + _dir_size(os.path.join(ARCHIVE, "DriveClips"))
     budget = int(round(float(ARCHIVE_TOTAL_GB) * (1 << 30)))
     s_mode, s_roles = _effective_storage_layout()
     if s_mode == "internal" or (s_mode == "hybrid" and s_roles.get("archive") == "internal"):
@@ -17406,6 +17399,7 @@ def roll_archive_total(recent_ready=True):
     avail0 = free_mb(ARCHIVE)
     if 0 <= avail0 < eff_free_target_mb:
         _evict_res_cache_for_space(eff_free_target_mb)
+    newest_drive_name = drive_newest[1] if drive_newest else ""
     n = 0
     for _, cat, e, p, sz in rows:
         available = free_mb(ARCHIVE)
@@ -17413,15 +17407,17 @@ def roll_archive_total(recent_ready=True):
             break
         if cat + '/' + e in locks:
             continue
-        # 最近一小时独立滚动，实际可用空间不足时仍允许原有空间兜底。
-        if cat == "RecentClips" and (not recent_ready or not sz or available < 0 or available >= eff_free_target_mb):
+        if cat == "DriveClips" and e == newest_drive_name:
             continue
-        if not _tombstone(cat, e):
+        if cat == "DriveClips" and not _tombstone(cat, e):
             continue
         shutil.rmtree(p, ignore_errors=True)
         if not os.path.isdir(p):
-            total -= sz
+            total = max(0, total - sz)
             n += 1
+    if n:
+        with _ARC_SIZE_LOCK:
+            _ARC_SIZE_CACHE["t"] = None
     return n
 
 
@@ -17477,14 +17473,13 @@ def disk_guard_cycle(drive):
         try:
             drive.review()
             recent_ready = True
-            roll_recent()
         except Exception as ex:
             print("行车记录检查失败: %s" % ex, flush=True)
-        try:   # 盒子侧哨兵/手动保存归档定期清理 (方案B)
+        try:   # 可选旧版天数/单类上限清理
             roll_box()
         except Exception:
             pass
-        try:   # 所有录像分类合计的总量上限与空间兜底
+        try:   # 统一归档区总量上限与空间兜底（跨全部分类淘汰最旧未锁定录像）
             roll_archive_total(recent_ready)
         except Exception:
             pass
@@ -21799,8 +21794,7 @@ def start_export(cat, name, cams, wm=True, q="720p", files=None, segments=None,
             for f in os.listdir(evdir):
                 if f.lower().endswith(".mp4") and safe_name(f) == f:
                     avail_names.add(f)
-        if s_cat in image_media.CATS and not (
-                s_cat in ("SentryClips", "SavedClips") and ("%s/%s" % (s_cat, s_event)) in _pruned_events()):
+        if s_cat in image_media.CATS:
             avail_names.update(IMAGE_INDEX.get_event_files(s_cat, s_event).keys())
         if not avail_names:
             return None, None, "事件不存在"
@@ -23687,8 +23681,7 @@ class Handler(BaseHTTPRequestHandler):
                         name_set.add(f)
             except FileNotFoundError:
                 pass
-        if cat in image_media.CATS and not (
-                cat in ("SentryClips", "SavedClips") and ("%s/%s" % (cat, event)) in _pruned_events()):
+        if cat in image_media.CATS:
             name_set.update(IMAGE_INDEX.get_event_files(cat, event).keys())
         if not name_set:
             return self._send(404, b"" if head_only else b"not found", "text/plain")

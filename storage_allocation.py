@@ -78,16 +78,18 @@ def _env_gib(name, fallback):
 
 
 def defaults():
-    return dict(archive_gib=_env_gib('TSF_ARCHIVE_TOTAL_GB', 34),
-                drive_gib=_env_gib('TSF_DRIVE_MAX_GB', 12),
+    archive_gib = _env_gib('TSF_ARCHIVE_TOTAL_GB', 34)
+    return dict(archive_gib=archive_gib,
+                drive_gib=archive_gib,
                 free_min_gib=0,
                 free_target_gib=0)
 
 
 def policy_defaults():
-    return dict(archive_sentry=True,
-                archive_saved=True,
-                archive_recent=os.environ.get('TSF_ARCHIVE_RECENT', '0') == '1')
+    """All USB categories are direct-read by default; only DriveClips + locked clips live in archive."""
+    return dict(archive_sentry=False,
+                archive_saved=False,
+                archive_recent=False)
 
 
 def validate_policy(policy):
@@ -98,13 +100,10 @@ def validate_policy(policy):
     allowed = set(POLICY_FIELDS) | {'archive_drive'}
     if not set(policy).issubset(allowed):
         raise ValueError('归档策略参数无效')
-    result = policy_defaults()
     for name in POLICY_FIELDS:
-        if name in policy:
-            if not isinstance(policy[name], bool):
-                raise ValueError('归档开关参数须为布尔值')
-            result[name] = policy[name]
-    return result
+        if name in policy and not isinstance(policy[name], bool):
+            raise ValueError('归档开关参数须为布尔值')
+    return policy_defaults()
 
 
 def _finite_number(value):
@@ -120,7 +119,7 @@ def _is_tenth_step(value):
 
 
 def validate_values(values, usb_gib):
-    if not isinstance(values, dict) or not {'archive_gib', 'drive_gib'}.issubset(values):
+    if not isinstance(values, dict) or 'archive_gib' not in values:
         raise ValueError('存储参数不完整')
     extra = set(values) - set(FIELDS)
     if not extra.issubset(set(POLICY_FIELDS)):
@@ -133,11 +132,18 @@ def validate_values(values, usb_gib):
         raise ValueError('U 盘容量须为 1～128 的整数 GiB')
 
     cleaned = {}
-    for name in ('archive_gib', 'drive_gib'):
-        num = _finite_number(values.get(name))
-        if num is None or not 1.0 <= num <= 4096.0 or not _is_tenth_step(num):
+    arc_num = _finite_number(values.get('archive_gib'))
+    if arc_num is None or not 1.0 <= arc_num <= 4096.0 or not _is_tenth_step(arc_num):
+        raise ValueError('归档容量须为 ≥ 1 GiB 的有效数值（最小步进 0.1 GiB）')
+    cleaned['archive_gib'] = _clean_gib(arc_num)
+
+    if 'drive_gib' in values:
+        drv_num = _finite_number(values.get('drive_gib'))
+        if drv_num is None or not 1.0 <= drv_num <= 4096.0 or not _is_tenth_step(drv_num):
             raise ValueError('归档容量须为 ≥ 1 GiB 的有效数值（最小步进 0.1 GiB）')
-        cleaned[name] = _clean_gib(num)
+        cleaned['drive_gib'] = _clean_gib(drv_num)
+    else:
+        cleaned['drive_gib'] = cleaned['archive_gib']
 
     for name in ('free_min_gib', 'free_target_gib'):
         raw = values.get(name, 0)
@@ -250,12 +256,7 @@ def normalize_for_disk(saved, disk, corrupt=False):
         # Legacy 0 ('unlimited') or missing archive_gib maps to all remaining headroom.
         archive_gib = max_archive
 
-    raw_drive = _finite_number(src.get('drive_gib'))
-    if raw_drive is not None and raw_drive >= 1.0:
-        drive_gib = _clean_gib(max(1.0, min(archive_gib, round(raw_drive, 1))))
-    else:
-        suggested = _clean_gib(max(1.0, round(archive_gib * 0.7, 1)))
-        drive_gib = _clean_gib(max(1.0, min(archive_gib, max(used_drive_gib, suggested))))
+    drive_gib = archive_gib
 
     values = dict(archive_gib=archive_gib, drive_gib=drive_gib,
                   free_min_gib=free_min, free_target_gib=free_target)
@@ -327,28 +328,8 @@ def load_policy(path=None):
 
 
 def load_policy_compatible(path=None):
-    """Load archive policy without failing on malformed legacy storage.json files."""
-    try:
-        return load_policy(path)
-    except (OSError, ValueError, TypeError):
-        pass
-    result = policy_defaults()
-    try:
-        saved = json.loads(Path(path or settings_path()).read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return result
-    if not isinstance(saved, dict):
-        return result
-    for name in POLICY_FIELDS:
-        if name in saved:
-            val = saved[name]
-            if isinstance(val, bool):
-                result[name] = val
-            elif isinstance(val, (int, float)) and val in (0, 1):
-                result[name] = bool(val)
-            elif isinstance(val, str) and val.strip().lower() in ('1', 'true', 'yes', 'on', '0', 'false', 'no', 'off'):
-                result[name] = val.strip().lower() in ('1', 'true', 'yes', 'on')
-    return result
+    """Unified two-zone model: USB categories are always direct-read (no background auto-archive)."""
+    return policy_defaults()
 
 
 def revision(values, image, policy=None):
@@ -408,6 +389,24 @@ def tree_usage(path, seen=None):
             logical += info.st_size
             allocated += getattr(info, 'st_blocks', (info.st_size + 511) // 512) * 512
     return logical, allocated
+
+
+def locked_usage(archive, locks):
+    """Sum deduplicated logical bytes of locked recording directories inside archive."""
+    root = Path(archive)
+    seen = set()
+    total = 0
+    for key in locks or ():
+        if not isinstance(key, str) or '/' not in key:
+            continue
+        cat, name = key.split('/', 1)
+        if cat not in ('SentryClips', 'SavedClips', 'DriveClips', 'RecentClips') or '/' in name or name in ('', '.', '..'):
+            continue
+        folder = root / cat / name
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        total += tree_usage(folder, seen)[0]
+    return total
 
 
 def _existing_anchor(path):

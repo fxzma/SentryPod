@@ -41,22 +41,39 @@ class RecordingManagementTest(unittest.TestCase):
         return dict(cat=cat, event=event, clips=item.get('clips', [event]), action=action, locked=locked)
 
     def test_lock_persists_and_protects_against_all_cleanup_modes(self):
-        for cat in ('SentryClips', 'SavedClips', 'DriveClips'):
+        for cat in ('SentryClips', 'SavedClips', 'DriveClips', 'RecentClips'):
             old = self.clip(cat, '08-00-00')
             self.clip(cat, '09-00-00')
-            self.viewer.recording_action(self.body(cat, old.name))
+            res = self.viewer.recording_action(self.body(cat, old.name))
+            self.assertEqual(res['msg'], '已锁定')
             self.assertTrue(self.viewer.list_events(cat, trips=True)[cat][-1]['locked'])
         self.viewer.BOX_KEEP_DAYS = .001
         self.viewer.BOX_MAX_GB = .0000001
         self.viewer.ARCHIVE_TOTAL_GB = .0000001
         self.viewer.DRIVE_MAX_GB = .0000001
         self.viewer.roll_box()
+        self.viewer.roll_recent()
         self.viewer.roll_archive_total()
         drive = self.archive/'DriveClips'
         self.viewer.DriveArchive().rotate(str(drive), self.viewer._dir_size(str(drive)))
-        for cat in ('SentryClips', 'SavedClips', 'DriveClips'):
+        for cat in ('SentryClips', 'SavedClips', 'DriveClips', 'RecentClips'):
             self.assertTrue((self.archive/cat/'2026-11-20_08-00-00').is_dir())
-        self.assertEqual(len(json.loads((self.archive/'.recording-locks.json').read_text(encoding='utf-8'))), 3)
+        self.assertEqual(len(json.loads((self.archive/'.recording-locks.json').read_text(encoding='utf-8'))), 4)
+
+    def test_unlock_never_auto_deletes_and_allows_manual_delete_across_all_categories(self):
+        for cat in ('SentryClips', 'SavedClips', 'RecentClips'):
+            folder = self.clip(cat, '08-00-00')
+            body = self.body(cat, folder.name)
+            self.viewer.recording_action(body)
+            unlock_res = self.viewer.recording_action(dict(body, locked=False))
+            self.assertTrue(unlock_res['ok'])
+            self.assertFalse(unlock_res['locked'])
+            self.assertTrue(unlock_res['in_archive'])
+            self.assertTrue(folder.is_dir(), 'unlock must keep recording in archive without auto-deleting')
+            del_res = self.viewer.recording_action(dict(body, action='delete'))
+            self.assertTrue(del_res['ok'])
+            self.assertFalse(folder.exists())
+            self.assertFalse(Path(self.viewer.PRUNED_FILE).exists(), 'non-DriveClips delete must not write .pruned')
 
     def test_trip_delete_requires_unlock_and_all_confirmed_members(self):
         first = self.clip('DriveClips', '08-00-00')
@@ -80,7 +97,7 @@ class RecordingManagementTest(unittest.TestCase):
     def test_untrusted_targets_and_busy_sync_cannot_remove_files(self):
         folder = self.clip('SavedClips', '08-00-00')
         body = self.body('SavedClips', folder.name, 'delete')
-        for changes in (dict(cat='RecentClips'), dict(cat='../SavedClips'), dict(event='../'), dict(clips=['../']), dict(action='purge')):
+        for changes in (dict(cat='InvalidCat'), dict(cat='../SavedClips'), dict(event='../'), dict(clips=['../']), dict(action='purge')):
             with self.assertRaises(ValueError):
                 self.viewer.recording_action(dict(body, **changes))
         with patch.object(self.viewer, '_acquire_usb_flock', return_value=False):

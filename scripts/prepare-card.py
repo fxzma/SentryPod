@@ -398,11 +398,11 @@ def recommend_allocation(usable_bytes, total_bytes=None, free_target_gib=0, cach
             'presets': {},
         }
 
-    def clamp_preset(usb_gb, archive_gb, drive_gb):
+    def clamp_preset(usb_gb, archive_gb, drive_gb=None):
         usb_gb = max(1, min(128, int(usb_gb)))
         max_archive = max(1, pool - usb_gb)
         archive_gb = max(1, min(4096, min(int(archive_gb), max_archive)))
-        drive_gb = max(1, min(archive_gb, int(drive_gb)))
+        drive_gb = archive_gb if drive_gb is None else max(1, min(archive_gb, int(drive_gb)))
         values = dict(archive_gib=archive_gb, drive_gib=drive_gb,
                       free_min_gib=free_min_gb, free_target_gib=free_target_gb)
         storage_allocation.validate_values(values, usb_gb)
@@ -425,33 +425,26 @@ def recommend_allocation(usable_bytes, total_bytes=None, free_target_gib=0, cach
     if pool >= 360:  # 512G+
         bal_usb = 96
         bal_arch = pool - bal_usb
-        bal_drv = max(32, round(bal_arch * 0.50))
     elif pool >= 180:  # 256G
         bal_usb = 64
         bal_arch = pool - bal_usb
-        bal_drv = max(24, round(bal_arch * 0.55))
     elif pool >= 98:  # 128G
         bal_usb = 64
         bal_arch = pool - bal_usb
-        bal_drv = max(16, round(bal_arch * 0.60))
     elif pool >= 36:  # 64G
         bal_usb = min(24, pool // 2)
         bal_arch = pool - bal_usb
-        bal_drv = max(8, round(bal_arch * 0.60))
     else:  # 16G-32G
         bal_usb = max(1, pool // 2)
         bal_arch = max(1, pool - bal_usb)
-        bal_drv = max(1, round(bal_arch * 0.60))
 
     drv_usb = min(32, bal_usb) if pool < 180 else 64
     drv_arch = max(1, pool - drv_usb)
-    drv_drive = max(1, round(drv_arch * 0.80))
 
     sen_usb = min(128, max(bal_usb, min(64, pool // 2)))
     sen_arch = max(1, pool - sen_usb)
-    sen_drive = max(1, round(sen_arch * 0.30))
 
-    balanced = clamp_preset(bal_usb, bal_arch, bal_drv)
+    balanced = clamp_preset(bal_usb, bal_arch)
     return {
         'compatible': True,
         'usable_gib': usable_gib,
@@ -461,8 +454,8 @@ def recommend_allocation(usable_bytes, total_bytes=None, free_target_gib=0, cach
         'recommended': balanced,
         'presets': {
             'balanced': balanced,
-            'drive_first': clamp_preset(drv_usb, drv_arch, drv_drive),
-            'sentry_first': clamp_preset(sen_usb, sen_arch, sen_drive),
+            'drive_first': clamp_preset(drv_usb, drv_arch),
+            'sentry_first': clamp_preset(sen_usb, sen_arch),
         },
     }
 
@@ -553,10 +546,10 @@ def recommend_hybrid_allocation(internal_allocatable_bytes, card_free_bytes, rol
             'presets': {},
         }
 
-    def build_split_preset(usb_gb, drv_ratio):
+    def build_split_preset(usb_gb, drv_ratio=1.0):
         usb_gb = max(1, min(max_usb, int(usb_gb)))
         arch_gb = max(1, min(4096, max_arch))
-        drv_gb = max(1, min(arch_gb, int(round(arch_gb * drv_ratio))))
+        drv_gb = arch_gb
         vals = dict(archive_gib=arch_gb, drive_gib=drv_gb,
                     free_min_gib=free_min_gb, free_target_gib=free_target_gb)
         storage_allocation.validate_values(vals, usb_gb)

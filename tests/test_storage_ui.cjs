@@ -1,13 +1,12 @@
-// Verify direct-manipulation draggable storage bar UI:
-// 1. Unified full-width draggable bar (USB | Drive | Sentry+Saved | Natural Reserve) with 0.1 GB precision (no 400MB waste!).
-// 2. Dragging Handle 3 to 100% allocates entire 113.4 GB card (free=0.0 GB) with lossless primary Apply button.
-// 3. Dragging Handle 1 adjusts USB directly on the bar, anchoring Handle 2/3 and switching button to danger atomic Apply+Resize.
-// 4. Pushing Handle 1 past Handle 2, Handle 2 past Handle 3, or Handle 3 left past Handle 2 preserves all invariants cleanly.
-// 5. Over-quota usage displays immediate red warning state on both segment and card.
-// 6. Presets (balanced / drive / sentry) fill 100% of remaining archive space with 0.1 GB precision while preserving USB size.
-// 7. Clearing an input dims #storage-plan (.is-invalid) without hiding it and disables Apply.
-// 8. Internal 256G Storage Edition locks 8 GB OS reserve end-cap; Split Hybrid renders independent USB & Archive bars.
-// 9. TF-card standby setup states (no_card / needs_format / ready / internal / hybrid) stay intact.
+// Verify two-zone direct-manipulation draggable storage bar UI:
+// 1. Clean 2-zone draggable bar (USB | Archive | Natural Reserve) with 0.1 GB precision (no Sentry/Saved sub-split, no policy switches!).
+// 2. Dragging Handle 2 to 100% allocates entire 113.4 GB card (free=0.0 GB) with lossless primary Apply button.
+// 3. Dragging Handle 1 adjusts USB directly on the bar, anchoring Handle 2 and switching button to danger atomic Apply+Resize.
+// 4. Pushing Handle 1 right keeps Archive >= 1 GB cleanly; locked usage readout & over-quota warnings display clearly.
+// 5. Fill-archive button fills 100% of remaining space with 0.1 GB precision while preserving USB size.
+// 6. Clearing an input dims #storage-plan (.is-invalid) without hiding it and disables Apply.
+// 7. Internal 256G Storage Edition locks 8 GB OS reserve end-cap; Split Hybrid renders independent USB & Archive bars.
+// 8. TF-card standby setup states (no_card / needs_format / ready / internal / hybrid) stay intact.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -65,42 +64,35 @@ function makeHarness() {
     'storage-main-pool-head', 'storage-usb-pool-title', 'storage-usb-pool-meta',
     'storage-main-pool-title', 'storage-main-pool-meta', 'storage-os-lock',
     'storage-os-gb', 'storage-usb-os-lock', 'storage-usb-os-gb', 'storage-bar',
-    'sb-handle-usb', 'sb-handle-drive', 'sb-handle-sentry', 'sb-handle-husb',
-    'sb-float-usb', 'sb-float-drive', 'sb-float-sentry', 'sb-float-husb',
-    'storage-free-val', 'storage-used-free', 'sb-card-usb', 'sb-card-drive', 'sb-card-sentry',
-    'storage-used-usb', 'storage-used-drive', 'storage-used-sentry',
-    'storage-meter-usb', 'storage-meter-drive', 'storage-meter-sentry',
-    'storage-est-usb', 'storage-est-drive', 'storage-est-sentry',
-    'storage-usb-impact', 'storage-drive-note', 'storage-sentry-note',
+    'sb-handle-usb', 'sb-handle-archive', 'sb-handle-husb',
+    'sb-float-usb', 'sb-float-archive', 'sb-float-husb',
+    'storage-free-val', 'storage-used-free', 'sb-card-usb', 'sb-card-archive',
+    'storage-used-usb', 'storage-used-archive',
+    'storage-meter-usb', 'storage-meter-archive',
+    'storage-est-usb', 'storage-est-archive',
+    'storage-usb-impact', 'storage-archive-note',
+    'storage-fill-archive',
     'storage-change-summary', 'storage-save', 'storage-reset',
   ]) make(id);
 
   make('storage-usb', {value: '64'});
-  make('storage-drive', {value: '35'});
-  make('storage-sentry', {value: '4'});
-  make('policy-sentry', {checked: false});
-  make('policy-saved', {checked: true});
-  make('policy-recent', {checked: false});
+  make('storage-archive', {value: '39'});
 
   const segs = {}, lbls = {}, usedSegs = {};
-  for (const k of ['usb', 'drive', 'sentry', 'free', 'h-usb', 'h-usb-free']) {
+  for (const k of ['usb', 'archive', 'free', 'h-usb', 'h-usb-free']) {
     segs[k] = new FakeEl();
     lbls[k] = new FakeEl();
     usedSegs[k] = new FakeEl();
   }
-  const presetBtns = ['balanced', 'drive', 'sentry'].map(p => new FakeEl('', {dataset: {preset: p}}));
   const usbChips = [16, 32, 64, 128].map(gb => new FakeEl('', {dataset: {usbGb: String(gb)}}));
   const msgs = [];
 
   const ctx = vm.createContext({
     STORAGE_DRIVE_GB_PER_HOUR: 8.5,
-    STORAGE_SENTRY_GB_PER_EVENT: 1.1,
-    STORAGE_PRESET_RATIOS: {balanced: 0.70, drive: 0.85, sentry: 0.40},
     storageBusyFlag: false,
     storageData: {
       usb_gib: 64,
-      values: {archive_gib: 39, drive_gib: 35, free_target_gib: 10, free_min_gib: 4},
-      policy: {archive_sentry: false, archive_saved: true, archive_recent: false},
+      values: {archive_gib: 39, drive_gib: 39, free_target_gib: 0, free_min_gib: 0},
       disk: {
         storage_mode: 'card',
         os_reserve_gib: 0,
@@ -109,7 +101,8 @@ function makeHarness() {
         cache_gib: 0,
         usb_used_bytes: 7.6 * GiB,
         archive_bytes: 16.7 * GiB,
-        drive_bytes: 9.4 * GiB,
+        drive_bytes: 14.1 * GiB,
+        locked_bytes: 2.6 * GiB,
         free_bytes: 20.4 * GiB,
       },
     },
@@ -127,7 +120,6 @@ function makeHarness() {
         return null;
       },
       querySelectorAll(sel) {
-        if (sel === '#storage-presets .sb-preset') return presetBtns;
         if (sel === '#storage-usb-presets .sb-chip') return usbChips;
         return [];
       },
@@ -142,8 +134,7 @@ function makeHarness() {
     fn('storagePoolInfo'),
     fn('storageReadDraft'),
     fn('storageSetDraft'),
-    fn('storagePresetValues'),
-    fn('storageApplyPreset'),
+    fn('storageFillArchive'),
     fn('storagePickUsb'),
     fn('storageResetDraft'),
     fn('storageFmtHours'),
@@ -151,113 +142,106 @@ function makeHarness() {
     fn('storageRenderAllocation'),
   ].join('\n'), ctx);
 
-  return {ctx, byId, segs, lbls, usedSegs, presetBtns, usbChips, msgs};
+  return {ctx, byId, segs, lbls, usedSegs, usbChips, msgs};
 }
 
-// 1. Live 114.6G/113.4G TF card initial render: natural 10.4 GB right-side reserve, over-quota Sentry warning, clean Apply disabled!
+// 1. Live 114.6G/113.4G TF card initial render: 2 zones (USB + Archive + natural 10.4 GB reserve), locked readout, Apply disabled
 {
   const {ctx, byId, segs, lbls, usbChips} = makeHarness();
   ctx.storageRenderAllocation();
 
   assert.equal(byId.get('storage-available').textContent, '113.4');
-  assert.equal(byId.get('storage-free-val').textContent, '10.4', 'natural leftover = 113.4 - 64 - 35 - 4 = 10.4 GB');
+  assert.equal(byId.get('storage-free-val').textContent, '10.4', 'natural leftover = 113.4 - 64 - 39 = 10.4 GB');
   assert.equal(byId.get('storage-os-lock').hidden, true, 'TF card has NO 8 GB OS lock');
-  assert.equal(segs.sentry.classList.contains('is-over'), true, '7.3 GB used > 4 GB cap triggers over-quota warning');
-  assert.equal(byId.get('sb-card-sentry').classList.contains('is-warn'), true);
-  assert.match(byId.get('storage-sentry-note').textContent, /超出配额 3\.3 GB/);
+  assert.equal(segs.archive.classList.contains('is-over'), false);
+  assert.match(byId.get('storage-est-archive').textContent, /含已锁定 2\.6 GB/);
   assert.equal(byId.get('storage-save').disabled, true, 'Apply disabled when unchanged');
   assert.equal(byId.get('storage-reset').disabled, true, 'Reset disabled when unchanged');
   assert.equal(usbChips[2].classList.contains('on'), true, '64G chip active');
   assert.equal(usbChips[3].disabled, true, '128G chip disabled on 113.4 GB card');
   assert.match(lbls.usb.textContent, /U 盘 64 GB/);
+  assert.match(lbls.archive.textContent, /归档区 39 GB/);
 }
 
-// 2. Drag Handle 3 all the way right -> 100% allocated (14.4 GB Sentry/Saved, 0.0 GB leftover -> NO 400 MB wasted!)
-{
-  const {ctx, byId, segs} = makeHarness();
-  ctx.storageRenderAllocation();
-  ctx.storageMoveHandle('sentry', 113.0, true); // within magnetic snap to 113.4 edge!
-  assert.equal(byId.get('storage-usb').value, '64');
-  assert.equal(byId.get('storage-drive').value, '35');
-  assert.equal(byId.get('storage-sentry').value, '14.4');
-  assert.equal(byId.get('storage-free-val').textContent, '0.0', '0.4 GB (400MB) is completely usable!');
-  assert.equal(segs.sentry.classList.contains('is-over'), false, '7.3 GB <= 14.4 GB clears warning');
-  assert.equal(byId.get('storage-save').disabled, false);
-  assert.equal(byId.get('storage-save').textContent, '应用分配');
-  assert.equal(byId.get('storage-save').classList.contains('primary'), true);
-  assert.match(byId.get('storage-change-summary').textContent, /无损保存.*哨兵\/手动 4→14\.4 GB/);
-}
-
-// 3. Drag Handle 1 left (64 -> 32): Drive expands to 67 GB, Handle 2 & 3 stay anchored, Apply switches to danger atomic mode!
+// 2. Drag Handle 2 all the way right -> 100% allocated (49.4 GB Archive, 0.0 GB leftover -> NO stranded MB!)
 {
   const {ctx, byId} = makeHarness();
   ctx.storageRenderAllocation();
-  assert.equal(byId.get('storage-usb-impact').hidden, false, 'fixed note slot must stay visible to avoid vertical layout shift');
-  assert.equal(byId.get('storage-drive-note').hidden, false, 'fixed drive note slot must stay visible');
-  assert.equal(byId.get('storage-sentry-note').hidden, false, 'fixed sentry note slot must stay visible');
+  ctx.storageMoveHandle('archive', 113.0, true); // magnetic snap to 113.4 edge
+  assert.equal(byId.get('storage-usb').value, '64');
+  assert.equal(byId.get('storage-archive').value, '49.4');
+  assert.equal(byId.get('storage-free-val').textContent, '0.0', '0.4 GB is completely usable');
+  assert.equal(byId.get('storage-fill-archive').classList.contains('on'), true);
+  assert.equal(byId.get('storage-save').disabled, false);
+  assert.equal(byId.get('storage-save').textContent, '应用分配');
+  assert.equal(byId.get('storage-save').classList.contains('primary'), true);
+  assert.match(byId.get('storage-change-summary').textContent, /无损保存.*归档区 39→49\.4 GB/);
+}
+
+// 3. Drag Handle 1 left (64 -> 32): Archive expands to 71 GB (c2 anchored at 103), Apply switches to danger atomic mode!
+{
+  const {ctx, byId} = makeHarness();
+  ctx.storageRenderAllocation();
+  assert.equal(byId.get('storage-usb-impact').hidden, false, 'fixed note slot stays visible');
+  assert.equal(byId.get('storage-archive-note').hidden, false, 'fixed archive note slot stays visible');
   ctx.storageMoveHandle('usb', 32, false);
   assert.equal(byId.get('storage-usb').value, '32');
-  assert.equal(byId.get('storage-drive').value, '67');
-  assert.equal(byId.get('storage-sentry').value, '4');
+  assert.equal(byId.get('storage-archive').value, '71');
   assert.equal(byId.get('storage-free-val').textContent, '10.4');
   assert.equal(byId.get('storage-save').disabled, false);
   assert.equal(byId.get('storage-save').textContent, '清空 U 盘并应用分配');
   assert.equal(byId.get('storage-save').classList.contains('danger-solid'), true);
-  assert.equal(byId.get('storage-usb-impact').hidden, false);
-  assert.match(byId.get('storage-usb-impact').textContent, /缩小 32 GB.*清空 U 盘/);
+  assert.match(byId.get('storage-usb-impact').textContent, /缩小 32 GB.*未锁定 U 盘录像将被删除/);
 
-  // Pushing Handle 1 far right past Handle 2 keeps Drive >= 1 GB and stays valid!
+  // Pushing Handle 1 far right keeps Archive >= 1 GB and stays valid
   ctx.storageMoveHandle('usb', 110, false);
   assert.equal(byId.get('storage-usb').value, '110');
-  assert.equal(byId.get('storage-drive').value, '1');
-  assert.equal(byId.get('storage-sentry').value, '0');
+  assert.equal(byId.get('storage-archive').value, '1');
   assert.equal(byId.get('storage-budget').dataset.error, 'false');
 
   // Reset restores server state cleanly
   ctx.storageResetDraft();
   assert.equal(byId.get('storage-usb').value, '64');
-  assert.equal(byId.get('storage-drive').value, '35');
-  assert.equal(byId.get('storage-sentry').value, '4');
+  assert.equal(byId.get('storage-archive').value, '39');
   assert.equal(byId.get('storage-save').disabled, true);
 }
 
-// 4. Drag Handle 2 past Handle 3 (expands Drive, collapses Sentry to 0); drag Handle 3 left past Handle 2 (carves reserve)
+// 4. Shrinking Archive below actual usage triggers over-quota red warning; shrinking below locked_bytes warns specifically
 {
-  const {ctx, byId} = makeHarness();
+  const {ctx, byId, segs} = makeHarness();
   ctx.storageRenderAllocation();
-  ctx.storageMoveHandle('drive', 108.4, false); // c2 = 108.4 > c3 (103) -> c3 pushed to 108.4
-  assert.equal(byId.get('storage-drive').value, '44.4');
-  assert.equal(byId.get('storage-sentry').value, '0');
-  assert.equal(byId.get('storage-free-val').textContent, '5.0');
+  ctx.storageMoveHandle('archive', 74, false); // archive = 10 GB < 16.7 GB used
+  assert.equal(byId.get('storage-archive').value, '10');
+  assert.equal(segs.archive.classList.contains('is-over'), true);
+  assert.equal(byId.get('sb-card-archive').classList.contains('is-warn'), true);
+  assert.match(byId.get('storage-archive-note').textContent, /已用超出配额 6\.7 GB/);
 
-  ctx.storageMoveHandle('sentry', 90.0, false); // c3 = 90 < c2 (108.4) -> pushes c2 to 90!
-  assert.equal(byId.get('storage-drive').value, '26');
-  assert.equal(byId.get('storage-sentry').value, '0');
-  assert.equal(byId.get('storage-free-val').textContent, '23.4');
+  ctx.storageMoveHandle('archive', 66, false); // archive = 2 GB < 2.6 GB locked
+  assert.equal(byId.get('storage-archive').value, '2');
+  assert.match(byId.get('storage-archive-note').textContent, /已锁定录像占 2\.6 GB 超过上限/);
 }
 
-// 5. Presets fill 100% of remaining archive space with 0.1 GB precision without touching USB; USB chip trims gracefully
+// 5. Fill-archive button fills 100% of remaining space; USB chip trims overflow cleanly
 {
-  const {ctx, byId, presetBtns} = makeHarness();
-  ctx.storageApplyPreset('balanced'); // 49.4 archive * 0.70 -> drive 34.5, sentry 14.9
+  const {ctx, byId} = makeHarness();
+  ctx.storageFillArchive();
   assert.equal(byId.get('storage-usb').value, '64');
-  assert.equal(byId.get('storage-drive').value, '34.5');
-  assert.equal(byId.get('storage-sentry').value, '14.9');
+  assert.equal(byId.get('storage-archive').value, '49.4');
   assert.equal(byId.get('storage-free-val').textContent, '0.0');
-  assert.equal(presetBtns[0].classList.contains('on'), true);
 
-  // Clicking 32G chip frees 32G; clicking 64G after expanding archive trims overflow cleanly without error
   ctx.storagePickUsb(32);
-  ctx.storageApplyPreset('drive');
+  ctx.storageFillArchive();
+  assert.equal(byId.get('storage-archive').value, '81.4');
   ctx.storagePickUsb(64);
   assert.equal(byId.get('storage-budget').dataset.error, 'false');
   assert.equal(byId.get('storage-usb').value, '64');
+  assert.equal(byId.get('storage-archive').value, '49.4');
 }
 
 // 6. Clearing an input dims #storage-plan (.is-invalid) WITHOUT hiding it and disables Apply
 {
   const {ctx, byId} = makeHarness();
-  byId.get('storage-drive').value = '';
+  byId.get('storage-archive').value = '';
   ctx.storageRenderAllocation();
   assert.equal(byId.get('storage-plan').hidden, false);
   assert.equal(byId.get('storage-plan').classList.contains('is-invalid'), true);
@@ -270,15 +254,14 @@ function makeHarness() {
   const {ctx, byId, usbChips} = makeHarness();
   ctx.storageData = {
     usb_gib: 64,
-    values: {archive_gib: 128, drive_gib: 80, free_target_gib: 0, free_min_gib: 0},
-    policy: {archive_sentry: true, archive_saved: true, archive_recent: false},
+    values: {archive_gib: 128, drive_gib: 128, free_target_gib: 0, free_min_gib: 0},
     disk: {
       storage_mode: 'internal', os_reserve_gib: 8,
       total_bytes: 207 * GiB, budget_bytes: 192 * GiB,
-      usb_used_bytes: 10 * GiB, archive_bytes: 20 * GiB, drive_bytes: 10 * GiB, free_bytes: 170 * GiB,
+      usb_used_bytes: 10 * GiB, archive_bytes: 20 * GiB, drive_bytes: 10 * GiB, locked_bytes: 0, free_bytes: 170 * GiB,
     },
   };
-  ctx.storageSetDraft(64, 80, 48);
+  ctx.storageSetDraft(64, 128);
   ctx.storageRenderAllocation();
   assert.equal(byId.get('storage-os-lock').hidden, false, 'internal eMMC must display locked 8 GB OS reserve');
   assert.equal(byId.get('storage-os-gb').textContent, '8');
@@ -287,22 +270,21 @@ function makeHarness() {
   // Split hybrid: USB on internal (192G + 8G OS lock), Archive on TF card (118.4G, no OS lock)
   ctx.storageData = {
     usb_gib: 64,
-    values: {archive_gib: 100, drive_gib: 60, free_target_gib: 0, free_min_gib: 0},
-    policy: {archive_sentry: true, archive_saved: true, archive_recent: false},
+    values: {archive_gib: 100, drive_gib: 100, free_target_gib: 0, free_min_gib: 0},
     disk: {
       storage_mode: 'hybrid',
       roles: {img: 'internal', archive: 'card', cache: 'internal'},
       split_img_archive: true,
       os_reserve_gib: 8,
       total_bytes: 120 * GiB, budget_bytes: Math.round(118.4 * GiB),
-      usb_used_bytes: 10 * GiB, archive_bytes: 20 * GiB, drive_bytes: 10 * GiB, free_bytes: 98 * GiB,
+      usb_used_bytes: 10 * GiB, archive_bytes: 20 * GiB, drive_bytes: 10 * GiB, locked_bytes: 0, free_bytes: 98 * GiB,
       pools: {
         internal: {budget_bytes: 192 * GiB, os_reserve_gib: 8, cache_gib: 0},
         card: {budget_bytes: Math.round(118.4 * GiB), os_reserve_gib: 0, cache_gib: 0},
       },
     },
   };
-  ctx.storageSetDraft(128, 60, 58.4);
+  ctx.storageSetDraft(128, 118.4);
   ctx.storageRenderAllocation();
   assert.equal(byId.get('storage-usb-pool-wrap').hidden, false, 'split hybrid shows independent USB bar');
   assert.equal(byId.get('storage-usb-os-lock').hidden, false, 'internal USB pool shows 8 GB OS lock');
@@ -311,7 +293,7 @@ function makeHarness() {
   assert.equal(byId.get('storage-budget').dataset.error, 'false');
   ctx.storageMoveHandle('husb', 96, false);
   assert.equal(byId.get('storage-usb').value, '96');
-  assert.equal(byId.get('storage-drive').value, '60', 'moving independent USB handle does not disturb archive bar');
+  assert.equal(byId.get('storage-archive').value, '118.4', 'moving independent USB handle does not disturb archive bar');
 }
 
 // 8. TF-card standby & multi-storage card bar states stay intact
@@ -351,13 +333,28 @@ function makeHarness() {
   assert.match(byId.get('storage-card-bar-text').textContent, /系统保留 8 GB/);
 }
 
-// 9. Zero-layout-shift CSS guardrails: hidden flex headers stay hidden, note/budget/message slots keep fixed single-line height
+// 9. Zero-layout-shift & mobile layout guardrails (iPhone 17 Pro 402px) + legacy removal
 {
   assert.match(source, /\.sb-pool-label\[hidden\][^{]*\{[^}]*display:none/);
   assert.match(source, /\.sb-zone-note\s*\{[^}]*height:20px/);
   assert.match(source, /\.sb-budget-row\s*\{[^}]*height:20px/);
   assert.match(source, /\.sb-change-summary\s*\{[^}]*height:20px/);
   assert.match(source, /\.sb-action-info #storage-msg\s*\{[^}]*height:18px/);
+  assert.match(source, /\.storage-help\s*\{[^}]*display:inline-flex/);
+  assert.match(source, /\.sb-action-info\s*\{[^}]*flex:none;[^}]*width:100%/);
+  assert.match(source, /\.sb-scale-row\s*\{[^}]*display:grid;[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.equal(source.includes('id="storage-policy"'), false, 'legacy policy switches must be removed');
+  assert.equal(source.includes('id="sb-card-sentry"'), false, 'legacy sentry storage zone card must be removed');
+  assert.equal(source.includes('data-sb-seg="sentry"'), false, 'legacy sentry bar segment must be removed');
+
+  // Narrow mobile track (352px): 16G renders compact "16G" instead of truncating "U ...", tiny 3.4G reserve hides cleanly
+  const {ctx, segs, lbls} = makeHarness();
+  for (const s of Object.values(segs)) s.parentElement = {clientWidth: 352};
+  ctx.storageSetDraft(16, 94);
+  ctx.storageRenderAllocation();
+  assert.equal(lbls.usb.textContent, '16G', '16G on 352px track uses compact non-truncating label');
+  assert.equal(lbls.archive.textContent, '归档区 94 GB', 'wide archive segment keeps full label');
+  assert.equal(lbls.free.textContent, '', 'narrow 3.4G reserve strip stays empty instead of colliding with handle');
 }
 
-console.log('PASS: direct-manipulation draggable bar, 0.1 GB precision, handle physics, presets, atomic USB apply, internal 8G OS lock, split hybrid, zero-layout-shift slots, and card standby');
+console.log('PASS: two-zone draggable bar, 0.1 GB precision, locked usage readout, handle physics, fill-archive, atomic USB apply, internal 8G OS lock, split hybrid, zero-layout-shift slots, and policy removal');

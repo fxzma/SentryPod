@@ -616,52 +616,65 @@ class ImageMediaTest(unittest.TestCase):
         self.assertEqual(cleaned, 1)
         self.assertFalse(legacy.exists())
 
-    def test_lock_and_delete_on_image_only_sentry_event(self):
+    def test_lock_unlock_and_delete_on_image_only_sentry_and_recent_events(self):
         payloads = make_teslacam_image(self.img_path, layout="mbr")
         self.viewer.IMAGE_INDEX.invalidate()
-        ev = "2026-11-26_08-30-00"
-        archive_ev = self.archive / "SentryClips" / ev
-        self.assertFalse(archive_ev.exists())
-        listed = self.viewer.list_events("SentryClips")["SentryClips"]
-        self.assertEqual(len(listed), 1)
-        self.assertFalse(listed[0]["in_archive"])
+        for cat, ev, sample_file in [
+            ("SentryClips", "2026-11-26_08-30-00", "2026-11-26_08-30-00-front.mp4"),
+            ("RecentClips", "2026-11-26_09-00-00", "2026-11-26_09-00-00-front.mp4"),
+        ]:
+            with self.subTest(cat=cat):
+                archive_ev = self.archive / cat / ev
+                self.assertFalse(archive_ev.exists())
+                listed = [e for e in self.viewer.list_events(cat)[cat] if e["name"] == ev]
+                self.assertEqual(len(listed), 1)
+                self.assertFalse(listed[0]["in_archive"])
 
-        # Deleting a pure image-only Sentry event is refused (Scheme A) without writing .pruned
-        with self.assertRaisesRegex(ValueError, "该录像为只读 U 盘直读，无法直接删除"):
-            self.viewer.recording_action({
-                "cat": "SentryClips", "event": ev, "action": "delete", "clips": [ev],
-            })
-        self.assertFalse(Path(self.viewer.PRUNED_FILE).exists())
-        self.assertEqual(len(self.viewer.list_events("SentryClips")["SentryClips"]), 1)
+                # Deleting a pure image-only event is refused without writing .pruned
+                with self.assertRaisesRegex(ValueError, "该录像为只读 U 盘直读，无法直接删除"):
+                    self.viewer.recording_action({
+                        "cat": cat, "event": ev, "action": "delete", "clips": [ev],
+                    })
+                self.assertFalse(Path(self.viewer.PRUNED_FILE).exists())
 
-        # Locking an image-only Sentry event materializes it into archive first
-        res = self.viewer.recording_action({
-            "cat": "SentryClips", "event": ev, "action": "lock", "locked": True, "clips": [ev],
-        })
-        self.assertTrue(res["ok"])
-        self.assertTrue(res["in_archive"])
-        self.assertEqual(res["msg"], "已保存到盒子归档并锁定")
-        self.assertTrue((archive_ev / "event.json").is_file())
-        self.assertEqual(
-            (archive_ev / "2026-11-26_08-30-00-front.mp4").read_bytes(),
-            payloads[("SentryClips", ev, "2026-11-26_08-30-00-front.mp4")],
-        )
-        self.assertTrue(self.viewer.list_events("SentryClips")["SentryClips"][0]["in_archive"])
+                # Locking atomically copies from USB image into archive and returns clean "已锁定"
+                res = self.viewer.recording_action({
+                    "cat": cat, "event": ev, "action": "lock", "locked": True, "clips": [ev],
+                })
+                self.assertTrue(res["ok"])
+                self.assertTrue(res["in_archive"])
+                self.assertTrue(res["locked"])
+                self.assertEqual(res["msg"], "已锁定")
+                if cat == "SentryClips":
+                    self.assertTrue((archive_ev / "event.json").is_file())
+                self.assertEqual((archive_ev / sample_file).read_bytes(), payloads[(cat, ev, sample_file)])
+                ev_after = next(e for e in self.viewer.list_events(cat)[cat] if e["name"] == ev)
+                self.assertTrue(ev_after["in_archive"])
+                self.assertTrue(ev_after["locked"])
 
-        # Unlock then delete -> removes archive copy AND hides image copy via .pruned
-        self.viewer.recording_action({
-            "cat": "SentryClips", "event": ev, "action": "lock", "locked": False, "clips": [ev],
-        })
-        res = self.viewer.recording_action({
-            "cat": "SentryClips", "event": ev, "action": "delete", "clips": [ev],
-        })
-        self.assertTrue(res["ok"])
-        self.assertFalse(archive_ev.exists())
-        self.assertEqual(self.viewer.list_events("SentryClips")["SentryClips"], [])
-        self.assertIsNone(self.viewer.resolve_media_source("SentryClips", ev, "2026-11-26_08-30-00-front.mp4"))
+                # Unlocking ONLY clears lock flag and keeps files in archive (never auto-deletes)
+                unres = self.viewer.recording_action({
+                    "cat": cat, "event": ev, "action": "lock", "locked": False, "clips": [ev],
+                })
+                self.assertTrue(unres["ok"])
+                self.assertFalse(unres["locked"])
+                self.assertTrue(unres["in_archive"])
+                self.assertTrue(archive_ev.is_dir())
 
-    def test_sync_mode_b_skips_recent_copy_notifies_live_ready_and_archives_sentry(self):
-        payloads = make_teslacam_image(self.img_path, layout="mbr")
+                # Manual delete removes archive copy while USB image original stays readable (no .pruned hiding)
+                dres = self.viewer.recording_action({
+                    "cat": cat, "event": ev, "action": "delete", "clips": [ev],
+                })
+                self.assertTrue(dres["ok"])
+                self.assertTrue(dres["still_in_image"])
+                self.assertFalse(archive_ev.exists())
+                self.assertFalse(Path(self.viewer.PRUNED_FILE).exists())
+                ev_restored = next(e for e in self.viewer.list_events(cat)[cat] if e["name"] == ev)
+                self.assertFalse(ev_restored["in_archive"])
+                self.assertIsNotNone(self.viewer.resolve_media_source(cat, ev, sample_file))
+
+    def test_sync_direct_read_notifies_live_ready_without_copying_any_category(self):
+        make_teslacam_image(self.img_path, layout="mbr")
         exfat = self.sync.ExFat(str(self.img_path))
         self.addCleanup(exfat.close)
         state = {}
@@ -676,23 +689,16 @@ class ImageMediaTest(unittest.TestCase):
         clock = [10.0]
         with patch.object(recent, "_send_live_ready", side_effect=fake_send), \
                 patch.object(self.sync.time, "monotonic", side_effect=lambda: clock[0]):
-            # Round 1: discovers SentryClips (pending) + first observe of RecentClips
             n1, _ = self.sync.do_sync(exfat, state, quiet=True, recent=recent)
             self.assertEqual(n1, 0)
             self.assertEqual(sent_groups, [])
 
-            # Round 2 (+2s >= RECENT_DIRECT_STABLE_SECONDS=1s):
-            # - RecentClips is NOT copied to archive, but live_ready IS fired!
-            # - SentryClips IS copied to archive!
             clock[0] = 12.0
             n2, _ = self.sync.do_sync(exfat, state, quiet=True, recent=recent)
-            self.assertGreaterEqual(n2, 3)
+            self.assertEqual(n2, 0)
             self.assertEqual(sent_groups, ["2026-11-26_09-10-00"])
             self.assertFalse((self.archive / "RecentClips").exists())
-            self.assertEqual(
-                (self.archive / "SentryClips" / "2026-11-26_08-30-00" / "2026-11-26_08-30-00-front.mp4").read_bytes(),
-                payloads[("SentryClips", "2026-11-26_08-30-00", "2026-11-26_08-30-00-front.mp4")],
-            )
+            self.assertFalse((self.archive / "SentryClips").exists())
 
     def test_sync_honors_per_category_archive_policy(self):
         make_teslacam_image(self.img_path, layout="mbr")

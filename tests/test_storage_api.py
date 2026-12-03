@@ -34,20 +34,19 @@ class StorageIntegrationTest(unittest.TestCase):
         current = self.viewer.storage_status()
         return dict(values=dict(current['values'], **changes), revision=current['revision'])
 
-    def test_save_updates_limits_tenth_gib_precision_and_sync_uses_512m_floor(self):
-        # Allocate 100% of 113.4 GiB TF card (64 USB + 27.4 Drive + 22 Sentry/Saved = 113.4 GiB, 0 forced reserve!)
-        body = self.body(archive_gib=49.4, drive_gib=27.4, free_min_gib=0, free_target_gib=0)
-        body['policy'] = dict(archive_sentry=False, archive_saved=True, archive_recent=True)
+    def test_save_updates_limits_tenth_gib_precision_and_sync_stays_direct_read(self):
+        # Allocate 100% of 113.4 GiB TF card (64 USB + 49.4 unified Archive = 113.4 GiB, 0 forced reserve!)
+        body = self.body(archive_gib=49.4, drive_gib=49.4, free_min_gib=0, free_target_gib=0)
         result = self.viewer.storage_apply(body)
         self.assertTrue(result['ok'])
         self.assertEqual(self.viewer.ARCHIVE_TOTAL_GB, 49.4)
-        self.assertEqual(self.viewer.DRIVE_MAX_GB, 27.4)
+        self.assertEqual(self.viewer.DRIVE_MAX_GB, 49.4)
         self.assertEqual(self.viewer.FREE_MIN_MB, 512)
         self.assertEqual(self.viewer.FREE_TARGET_MB, 512)
-        # Hidden legacy 12 GB / 14-day caps must be disabled when explicit bar quota is active
         self.assertEqual(self.viewer.BOX_MAX_GB, 0)
         self.assertEqual(self.viewer.BOX_KEEP_DAYS, 0)
-        self.assertEqual(result['policy'], dict(archive_sentry=False, archive_saved=True, archive_recent=True))
+        self.assertEqual(result['policy'], dict(archive_sentry=False, archive_saved=False, archive_recent=False))
+        self.assertIn('locked_bytes', result['disk'])
 
         spec = importlib.util.spec_from_file_location('storage_sync', REPO / 'tesla-live-sync.py')
         sync = importlib.util.module_from_spec(spec)
@@ -56,35 +55,47 @@ class StorageIntegrationTest(unittest.TestCase):
         sync.refresh_storage_settings()
         self.assertEqual(sync.FREE_MIN_MB, 512)
         self.assertFalse(sync.ARCHIVE_SENTRY)
-        self.assertTrue(sync.ARCHIVE_SAVED)
-        self.assertTrue(sync.ARCHIVE_RECENT)
+        self.assertFalse(sync.ARCHIVE_SAVED)
+        self.assertFalse(sync.ARCHIVE_RECENT)
         with self.assertRaisesRegex(ValueError, '行车记录'):
             bad = self.body()
             bad['policy'] = dict(archive_drive=False)
             self.viewer.storage_apply(bad)
 
-    def test_roll_box_enforces_shared_sentry_and_saved_quota_without_12g_cap(self):
-        # Create old SentryClips + SavedClips events; verify combined budget (archive - drive) trims oldest unlocked
+    def test_roll_archive_total_unifies_all_four_categories_fifo_and_protects_locks(self):
+        # Create events across all 4 categories; lock oldest RecentClips + old SentryClips
         arc = self.root / 'archive'
         for cat, name, size in [
-            ('SentryClips', '2026-11-20_08-00-00', 1024),
-            ('SavedClips', '2026-11-20_09-00-00', 1024),
-            ('SentryClips', '2026-11-20_10-00-00', 1024),
+            ('RecentClips', '2026-11-20_07-00-00', 1024),   # locked -> MUST survive
+            ('SentryClips', '2026-11-20_08-00-00', 1024),   # unlocked oldest -> evicted 1st
+            ('SavedClips', '2026-11-20_08-30-00', 1024),    # locked -> MUST survive
+            ('DriveClips', '2026-11-20_09-00-00', 1024),    # unlocked -> evicted 2nd (with DriveClips tombstone)
+            ('RecentClips', '2026-11-20_09-30-00', 1024),   # unlocked -> evicted 3rd (no tombstone)
+            ('DriveClips', '2026-11-20_10-00-00', 1024),    # newest DriveClips -> MUST survive
         ]:
             ev = arc / cat / name
             ev.mkdir(parents=True, exist_ok=True)
             (ev / (name + '-front.mp4')).write_bytes(b'x' * size)
             os.utime(ev, (1, 1))
-        self.viewer.BOX_MAX_GB = 0
-        self.viewer.BOX_KEEP_DAYS = 0
-        # Set shared Sentry+Saved quota to ~1500 bytes (archive - drive = 1500 / 2^30)
-        self.viewer.DRIVE_MAX_GB = 10.0
-        self.viewer.ARCHIVE_TOTAL_GB = 10.0 + (1500 / (1 << 30))
-        removed = self.viewer.roll_box()
-        self.assertEqual(removed, 2)
+        self.viewer.storage_allocation.save(
+            ['RecentClips/2026-11-20_07-00-00', 'SavedClips/2026-11-20_08-30-00'],
+            str(arc / '.recording-locks.json'),
+        )
+        # Budget = 3500 bytes (fits 3 of the 6 clips -> evicts all 3 unlocked non-newest clips!)
+        self.viewer.ARCHIVE_TOTAL_GB = 3500 / (1 << 30)
+        with patch.object(self.viewer, 'free_mb', return_value=99999):
+            removed = self.viewer.roll_archive_total()
+        self.assertEqual(removed, 3)
+        self.assertTrue((arc / 'RecentClips/2026-11-20_07-00-00').is_dir())
+        self.assertTrue((arc / 'SavedClips/2026-11-20_08-30-00').is_dir())
+        self.assertTrue((arc / 'DriveClips/2026-11-20_10-00-00').is_dir())
         self.assertFalse((arc / 'SentryClips/2026-11-20_08-00-00').exists())
-        self.assertFalse((arc / 'SavedClips/2026-11-20_09-00-00').exists())
-        self.assertTrue((arc / 'SentryClips/2026-11-20_10-00-00').is_dir())
+        self.assertFalse((arc / 'DriveClips/2026-11-20_09-00-00').exists())
+        self.assertFalse((arc / 'RecentClips/2026-11-20_09-30-00').exists())
+        pruned_txt = Path(self.viewer.PRUNED_FILE).read_text(encoding='utf-8')
+        self.assertIn('DriveClips/2026-11-20_09-00-00', pruned_txt)
+        self.assertNotIn('SentryClips/', pruned_txt)
+        self.assertNotIn('RecentClips/', pruned_txt)
 
     def test_storage_usage_uses_usb_filesystem_and_keeps_unknown_usage_unknown(self):
         for amount in (3 << 30, None):
@@ -100,21 +111,17 @@ class StorageIntegrationTest(unittest.TestCase):
             cleanup.assert_not_called()
         self.assertEqual(self.viewer.storage_status()['values']['archive_gib'], 34)
 
-    def test_reduction_requires_confirmation_including_sentry_reduction(self):
-        # Lowering total archive triggers confirm
-        body = self.body(archive_gib=12, drive_gib=8)
+    def test_archive_reduction_requires_confirmation_and_reports_overage(self):
+        # Lowering total archive below used 16 GiB triggers confirm with archive_over_gib
+        body = self.body(archive_gib=12, drive_gib=12)
         result = self.viewer.storage_apply(body)
         self.assertTrue(result['confirm'])
         self.assertEqual(result['archive_over_gib'], 4.0)
-        self.assertEqual(result['other_over_gib'], 3.0)  # 7 GiB used vs 4 GiB new sentry/saved
         self.assertFalse((self.root / 'storage.json').exists())
         self.assertTrue(self.viewer.storage_apply(dict(body, confirmed=True))['ok'])
-
-        # Keeping archive=12 same while raising drive 8 -> 11 shrinks sentry 4 -> 1 -> MUST also ask confirm!
-        body2 = self.body(archive_gib=12, drive_gib=11)
-        res2 = self.viewer.storage_apply(body2)
-        self.assertTrue(res2['confirm'])
-        self.assertEqual(res2['other_over_gib'], 6.0)
+        saved = json.loads((self.root / 'storage.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['archive_gib'], 12)
+        self.assertEqual(saved['drive_gib'], 12)
 
     def test_stale_revision_cannot_overwrite_other_clients(self):
         body = self.body(archive_gib=35)
@@ -191,17 +198,18 @@ class StorageIntegrationTest(unittest.TestCase):
             self.assertEqual(do_resize.call_args.kwargs.get('wait_clean'), False)
         saved = json.loads((self.root / 'storage.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['archive_gib'], 33.4)
-        self.assertEqual(saved['drive_gib'], 20)
-        self.assertEqual(saved['archive_saved'], False)
+        self.assertEqual(saved['drive_gib'], 33.4)
+        self.assertNotIn('archive_saved', saved)
         self.assertEqual(self.viewer.ARCHIVE_TOTAL_GB, 33.4)
-        self.assertEqual(self.viewer.DRIVE_MAX_GB, 20)
+        self.assertEqual(self.viewer.DRIVE_MAX_GB, 33.4)
 
-    def test_storage_bar_uses_direct_manipulation_draggable_handles(self):
+    def test_storage_bar_uses_two_zone_direct_manipulation_draggable_handles(self):
         html = self.viewer.HTML
         self.assertIn('class="sb-track" id="storage-bar"', html)
         self.assertIn('data-handle="usb"', html)
-        self.assertIn('data-handle="drive"', html)
-        self.assertIn('data-handle="sentry"', html)
+        self.assertIn('data-handle="archive"', html)
+        self.assertNotIn('data-handle="sentry"', html)
+        self.assertNotIn('id="storage-policy"', html)
         self.assertIn('id="storage-os-lock"', html)
         self.assertIn('function storageMoveHandle(', html)
         self.assertIn('function storageApplyAll(', html)
@@ -224,7 +232,7 @@ class StorageIntegrationTest(unittest.TestCase):
         status = self.viewer.storage_status()
         self.assertTrue(status['ok'])
         self.assertEqual(status['values']['archive_gib'], 37.4)  # 113.4 - 64 - 12
-        self.assertEqual(status['values']['drive_gib'], round(37.4 * 0.7, 1))
+        self.assertEqual(status['values']['drive_gib'], 37.4)
         self.assertEqual(status['values']['free_min_gib'], 4)
         self.assertEqual(status['values']['free_target_gib'], 12)
         self.assertIn('archive_gib=0', status['legacy_notice'])

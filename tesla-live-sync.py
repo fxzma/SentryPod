@@ -68,10 +68,10 @@ RECENT_FAST_AFTER = 8
 RECENT_STABLE_SECONDS = 3
 RECENT_DIRECT_STABLE_SECONDS = 1
 RECENT_CAMERAS = ("front", "back", "left_repeater", "right_repeater")
-# 各类录像归档策略 (由 storage.json 实时控制; 行车记录 DriveClips 由查看器强制保留)
-ARCHIVE_SENTRY = True
-ARCHIVE_SAVED = True
-ARCHIVE_RECENT = os.environ.get("TSF_ARCHIVE_RECENT", "0") == "1"
+# 两区模型下 U 盘镜像全部只读直读，后台不再自动拷贝哨兵/手动保存/最近 1 小时到归档区
+ARCHIVE_SENTRY = False
+ARCHIVE_SAVED = False
+ARCHIVE_RECENT = False
 _LAST_POLICY = None
 LIVE_READY_SOCKET = "/root/.tesla-live-ready.sock"
 # 与网页 U盘管理 / 定时归档 / U盘自愈共用的跨进程锁 (那边持排他, 这里持共享)
@@ -102,21 +102,9 @@ def refresh_storage_settings():
             FREE_MIN_MB = max(FREE_MIN_MB, storage_allocation.INTERNAL_OS_RESERVE_GIB * 1024)
         else:
             FREE_MIN_MB = max(FREE_MIN_MB, storage_allocation.DEFAULT_CARD_FREE_MIN_MIB)
-    try:
-        policy = storage_allocation.load_policy_compatible()
-        ARCHIVE_SENTRY = policy['archive_sentry']
-        ARCHIVE_SAVED = policy['archive_saved']
-        ARCHIVE_RECENT = policy['archive_recent']
-        cur = (ARCHIVE_SENTRY, ARCHIVE_SAVED, ARCHIVE_RECENT)
-        if _LAST_POLICY is not None and cur != _LAST_POLICY:
-            log("归档策略已更新: 哨兵=%s 手动保存=%s 最近1小时=%s" % (
-                "归档" if ARCHIVE_SENTRY else "直读镜像",
-                "归档" if ARCHIVE_SAVED else "直读镜像",
-                "归档" if ARCHIVE_RECENT else "直读镜像",
-            ))
-        _LAST_POLICY = cur
-    except (OSError, ValueError, TypeError):
-        pass
+    ARCHIVE_SENTRY = False
+    ARCHIVE_SAVED = False
+    ARCHIVE_RECENT = False
 
 
 refresh_storage_settings()
@@ -859,16 +847,12 @@ def main():
             exfat.close()
         return 0
 
-    log("在线同步启动: 最近1小时=%s(%d秒/窗口1秒)，哨兵=%s，手动保存=%s(%d秒)" % (
-        "归档" if ARCHIVE_RECENT else "直读镜像", RECENT_INTERVAL,
-        "归档" if ARCHIVE_SENTRY else "直读镜像",
-        "归档" if ARCHIVE_SAVED else "直读镜像", args.interval,
-    ))
+    log("在线监听启动: U 盘只读直读模式（最近1小时实时检查 %d秒/窗口1秒，零自动归档拷贝）" % RECENT_INTERVAL)
     monitor = VolumeMonitor(IMG)
     volume_log_at = 0
     lock_miss = 0
     free_log_at = 0
-    intervals = {"RecentClips": RECENT_INTERVAL, "SentryClips": args.interval, "SavedClips": args.interval}
+    intervals = {"RecentClips": RECENT_INTERVAL}
     next_scan = dict.fromkeys(intervals, 0)
     recent = RecentSchedule()
     while True:

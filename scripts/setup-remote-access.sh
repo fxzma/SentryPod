@@ -300,14 +300,12 @@ if [ "$STORAGE_POLICY_ENABLED" = "1" ] && [ -d /opt/tesla-sentry ]; then
 import json, os
 def b(name, default):
     return os.environ.get(name, default).strip().lower() in ('1', 'true', 'yes', 'on')
+arch_gib = int(os.environ.get('STORAGE_ARCHIVE_GIB', '34'))
 cfg = {
-    'archive_gib': int(os.environ.get('STORAGE_ARCHIVE_GIB', '34')),
-    'drive_gib': int(os.environ.get('STORAGE_DRIVE_GIB', '12')),
-    'free_min_gib': int(os.environ.get('STORAGE_FREE_MIN_GIB', '4')),
-    'free_target_gib': int(os.environ.get('STORAGE_FREE_TARGET_GIB', '10')),
-    'archive_sentry': b('STORAGE_ARCHIVE_SENTRY', 'false'),
-    'archive_saved': b('STORAGE_ARCHIVE_SAVED', 'true'),
-    'archive_recent': b('STORAGE_ARCHIVE_RECENT', 'false'),
+    'archive_gib': arch_gib,
+    'drive_gib': int(os.environ.get('STORAGE_DRIVE_GIB', str(arch_gib))),
+    'free_min_gib': int(os.environ.get('STORAGE_FREE_MIN_GIB', '0')),
+    'free_target_gib': int(os.environ.get('STORAGE_FREE_TARGET_GIB', '0')),
 }
 with open('/opt/tesla-sentry/storage.json', 'w', encoding='utf-8') as f:
     json.dump(cfg, f, indent=2)
