@@ -227,7 +227,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.3.0"
+APP_VERSION = "26.3.1"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "fxzma/SentryPod")
 _OTA_DEFAULT = ",".join([
@@ -246,6 +246,15 @@ OTA_SRC_PREF = os.path.join(os.path.dirname(OTA_STATE) or ".", "ota-src.json")  
 OTA_HISTORY_LIMIT = 8  # 更新页默认展示的近期版本条数上限
 # 远端 version.json 尚无 history 字段（或离线检查失败）时的兜底近期历史
 _LOCAL_OTA_HISTORY = (
+    {
+        "version": "26.3.1",
+        "date": "2026-12-03",
+        "notes": [
+            "设置页「视频编解码」细分为性能最强 / 均衡推荐 / 温度最低 / 纯软解四档，默认均衡模式兼顾流畅起播与更低发热",
+            "显著减少在线回看对 TF 存储卡的反复擦写并自动清理旧临时文件，延长卡寿命并释放可用空间",
+            "进一步加快点开录像、切换画质与跨段跳转的起播响应，回看更跟手",
+        ],
+    },
     {
         "version": "26.3.0",
         "date": "2026-12-03",
@@ -299,11 +308,6 @@ _LOCAL_OTA_HISTORY = (
         "version": "26.0.54",
         "date": "2026-11-30",
         "notes": ["消除开机阶段虚拟 U 盘重复挂载与多次重枚举问题"],
-    },
-    {
-        "version": "26.0.53",
-        "date": "2026-11-30",
-        "notes": ["统一标准存储与挂载路径，首次部署及覆盖安装自动整理归位"],
     },
 )
 _OTA_CACHE = {"t": 0.0, "data": None}
@@ -1502,6 +1506,7 @@ def load_settings():
     d = {
         "auto_update": True, "ui_style": "default", "brand_name": "", "brand_logo": "",
         "video_decode_mode": vpu_codec.DEFAULT_DECODE_MODE,
+        "video_power_profile": vpu_codec.DEFAULT_POWER_PROFILE,
         "video_codec": vpu_codec.DEFAULT_VIDEO_CODEC,
     }
     try:
@@ -1524,6 +1529,8 @@ def load_settings():
                 d["brand_logo"] = lg
             if "video_decode_mode" in j:
                 d["video_decode_mode"] = vpu_codec.normalize_decode_mode(j.get("video_decode_mode"))
+            if "video_power_profile" in j:
+                d["video_power_profile"] = vpu_codec.normalize_power_profile(j.get("video_power_profile"))
             if "video_codec" in j:
                 d["video_codec"] = vpu_codec.normalize_video_codec(j.get("video_codec"))
     except (OSError, ValueError):
@@ -1540,30 +1547,50 @@ def video_codec_prefs():
     )
 
 
+def video_power_profile():
+    """Return persisted HW power/thermal profile: 'performance' | 'balanced' | 'cool'."""
+    return vpu_codec.normalize_power_profile(load_settings().get("video_power_profile"))
+
+
 def video_codec_status(auto_load=False):
     return vpu_codec.get_codec_status(load_settings(), auto_load=auto_load)
 
 
-def video_codec_set(mode=None, codec=None):
+_POWER_PROFILE_LABELS = {
+    "performance": "性能最强",
+    "balanced": "均衡模式",
+    "cool": "温度最低",
+}
+
+
+def video_codec_set(mode=None, codec=None, profile=None):
     patch = {}
     if mode is not None:
         raw_m = str(mode).strip().lower()
         if raw_m not in vpu_codec.DECODE_MODES:
             return False, "无效的解码引擎参数（仅支持 hw 或 sw）", video_codec_status(), 400
         patch["video_decode_mode"] = raw_m
+    if profile is not None:
+        raw_p = str(profile).strip().lower()
+        if raw_p not in vpu_codec.POWER_PROFILES:
+            return False, "无效的性能模式参数（仅支持 performance、balanced 或 cool）", video_codec_status(), 400
+        patch["video_power_profile"] = raw_p
+        if mode is None:
+            patch["video_decode_mode"] = "hw"
     if codec is not None:
         raw_c = str(codec).strip().lower()
         if raw_c not in ("h264", "h265", "avc", "hevc"):
             return False, "无效的编码格式参数（仅支持 h264 或 h265）", video_codec_status(), 400
         patch["video_codec"] = vpu_codec.normalize_video_codec(raw_c)
     if not patch:
-        return False, "未提供 mode 或 codec 参数", video_codec_status(), 400
+        return False, "未提供 mode、profile 或 codec 参数", video_codec_status(), 400
     save_settings(patch)
     _clear_hw_preview_failed()
     if patch.get("video_decode_mode") == "hw":
         vpu_codec.ensure_vpu_ready(force=True)
     st = video_codec_status(auto_load=False)
-    m_lbl = "硬件加速 (VPU)" if st["mode"] == "hw" else "CPU 软解 (FFmpeg)"
+    p_lbl = _POWER_PROFILE_LABELS.get(st.get("profile"), "均衡模式")
+    m_lbl = ("硬件加速·%s" % p_lbl) if st["mode"] == "hw" else "纯软解 (CPU)"
     c_lbl = "H.265 (HEVC)" if st["codec"] == "h265" else "H.264 (AVC)"
     if st["fallback_active"]:
         msg = "已保存（%s · %s），当前设备硬解未就绪将自动回退软解" % (m_lbl, c_lbl)
@@ -3167,7 +3194,17 @@ html[data-theme="dark"] .scs-badge.warn { color:#eab308; }
 .vc-badge { min-width:74px; text-align:center; font-size:11.5px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); background:var(--panel2); color:var(--muted); white-space:nowrap; }
 .vc-badge.ok { color:var(--success-text, #1a7f37); border-color:rgba(26,127,55,.35); background:rgba(26,127,55,.10); }
 .vc-badge.warn { color:var(--warn-text, #b45309); border-color:rgba(180,83,9,.35); background:rgba(180,83,9,.10); }
-.vc-desc { font-size:12px; color:var(--muted); line-height:1.45; min-height:35px; }
+.vc-desc { font-size:12px; color:var(--muted); line-height:19px; min-height:38px; }
+#vc-mode-desc { height:38px; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+@media (max-width:480px){
+  #vc-mode-seg { display:grid; grid-template-columns:1fr 1fr; }
+  #vc-mode-seg button { margin-left:0; border-radius:0; }
+  #vc-mode-seg button:nth-child(1) { border-radius:var(--control-radius) 0 0 0; }
+  #vc-mode-seg button:nth-child(2) { margin-left:-1px; border-radius:0 var(--control-radius) 0 0; }
+  #vc-mode-seg button:nth-child(3) { margin-top:-1px; border-radius:0 0 0 var(--control-radius); }
+  #vc-mode-seg button:nth-child(4) { margin-left:-1px; margin-top:-1px; border-radius:0 0 var(--control-radius) 0; }
+  #vc-mode-desc { height:57px; min-height:57px; -webkit-line-clamp:3; }
+}
 .vc-status { margin-top:10px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--panel2); display:flex; flex-direction:column; gap:4px; min-height:78px; box-sizing:border-box; }
 .vc-st-line { font-size:12px; color:var(--muted); line-height:20px; height:20px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .vc-st-line b { color:var(--text); font-weight:600; }
@@ -4438,18 +4475,20 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
     <div class="updbtns" style="margin-top:16px"><button type="button" class="mini logout" onclick="doLogout()">退出登录</button></div>
   </div>
   <div id="tab-video" style="display:none">
-    <div class="hint">控制设备端清晰度转码、实时预览分片、四宫格导出与推送视频所使用的解码/编码引擎及视频格式（写入 <code>settings.json</code>，立即生效）。</div>
+    <div class="hint">控制设备端清晰度转码、实时预览分片、四宫格导出与推送视频所使用的解码性能模式及视频格式（写入 <code>settings.json</code>，立即生效）。</div>
     <div class="storage-policy" id="vc-card">
       <div class="vc-row">
         <div class="vc-row-head">
-          <strong>解码与转码引擎</strong>
+          <strong>解码与性能模式</strong>
           <span class="vc-badge" id="vc-mode-badge">读取中…</span>
         </div>
-        <div class="exp-seg" id="vc-mode-seg" role="group" aria-label="解码与转码引擎">
-          <button type="button" id="vc-mode-hw" onclick="vcSave({mode:'hw'})">硬件加速（VPU 硬解/硬编）</button>
-          <button type="button" id="vc-mode-sw" onclick="vcSave({mode:'sw'})">CPU 软解（FFmpeg）</button>
+        <div class="exp-seg" id="vc-mode-seg" role="group" aria-label="解码与性能模式">
+          <button type="button" id="vc-mode-perf" onclick="vcSave({mode:'hw',profile:'performance'})">性能最强</button>
+          <button type="button" id="vc-mode-bal" onclick="vcSave({mode:'hw',profile:'balanced'})">均衡（推荐）</button>
+          <button type="button" id="vc-mode-cool" onclick="vcSave({mode:'hw',profile:'cool'})">温度最低</button>
+          <button type="button" id="vc-mode-sw" onclick="vcSave({mode:'sw'})">纯软解</button>
         </div>
-        <div class="vc-desc" id="vc-mode-desc">展锐 T760 VPU 硬解硬编 + 硬件 1/2 缩放，大幅降低 CPU 占用与发热量；硬件不可用时自动优雅回退 CPU 软解。</div>
+        <div class="vc-desc" id="vc-mode-desc">默认推荐：兼顾流畅出画与低发热，同时为系统保留充裕余量，高温时自动降载保护。</div>
       </div>
       <div class="vc-row">
         <div class="vc-row-head">
@@ -4460,7 +4499,7 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
           <button type="button" id="vc-codec-h265" onclick="vcSave({codec:'h265'})">H.265 (HEVC)</button>
           <button type="button" id="vc-codec-h264" onclick="vcSave({codec:'h264'})">H.264 (AVC)</button>
         </div>
-        <div class="vc-desc" id="vc-codec-desc">默认 H.265 同画质更省体积且 VPU 首片与吞吐更快（不支持 HEVC 的浏览器预览自动回落 H.264）；H.264 全平台、浏览器与微信导出兼容性最佳。</div>
+        <div class="vc-desc" id="vc-codec-desc">默认 H.265 同码率画质更好、体积更小且温升略低（不支持 HEVC 的浏览器预览自动兼容 H.264）；H.264 全平台、浏览器与微信导出兼容性最佳。</div>
       </div>
     </div>
     <div class="vc-status" id="vc-status">
@@ -11797,44 +11836,72 @@ async function pwSave() {
   } catch (e) { m.textContent = t('修改失败') + ': ' + e; m.style.color = 'var(--danger-text)'; }
 }
 
-/* ---------- 视频编解码设置 (硬解/软解 + H.264/H.265) ---------- */
+/* ---------- 视频编解码设置 (性能模式 + 硬解/软解 + H.264/H.265) ---------- */
 let vcState = null;
 let vcBusy = false;
+const VC_MODE_DESC = {
+  performance: '极速出画，适合快速回看与频繁拖拽；持续播放温升较高（高温时自动切回低温硬解）。',
+  balanced: '默认推荐：兼顾流畅出画与低发热，同时为系统保留充裕余量，高温时自动降载保护。',
+  cool: '全硬件低功耗运行，整机温升最低、最安静；四路同时起播速度略慢，适合高温长播。',
+  sw: '纯 CPU 软件转码，不依赖硬解驱动；发热较高且并发较慢，仅建议排查问题时使用。'
+};
+const VC_PROFILE_META = {
+  performance: { badge: '性能最强', label: '性能最强' },
+  balanced: { badge: '均衡推荐', label: '均衡模式' },
+  cool: { badge: '温度最低', label: '温度最低' }
+};
 function vcRender(j) {
   vcState = j || null;
-  const hwBtn = document.getElementById('vc-mode-hw');
+  const perfBtn = document.getElementById('vc-mode-perf');
+  const balBtn = document.getElementById('vc-mode-bal');
+  const coolBtn = document.getElementById('vc-mode-cool');
   const swBtn = document.getElementById('vc-mode-sw');
   const h264Btn = document.getElementById('vc-codec-h264');
   const h265Btn = document.getElementById('vc-codec-h265');
   const mBadge = document.getElementById('vc-mode-badge');
+  const mDesc = document.getElementById('vc-mode-desc');
   const cBadge = document.getElementById('vc-codec-badge');
   const stEff = document.getElementById('vc-st-eff');
   const stHw = document.getElementById('vc-st-hw');
   const stBr = document.getElementById('vc-st-browser');
-  if (!hwBtn || !swBtn || !h264Btn || !h265Btn) return;
+  if (!perfBtn || !balBtn || !coolBtn || !swBtn || !h264Btn || !h265Btn) return;
 
   const mode = (j && j.mode === 'sw') ? 'sw' : 'hw';
+  const prof = (j && VC_PROFILE_META[j.profile]) ? j.profile : 'balanced';
+  const activeKey = (mode === 'sw') ? 'sw' : prof;
   const codec = (j && j.codec === 'h264') ? 'h264' : 'h265';
   const eff = (j && j.effective_mode === 'hw') ? 'hw' : 'sw';
   const hwAvail = !!(j && j.hw_available);
 
-  hwBtn.classList.toggle('on', mode === 'hw');
-  swBtn.classList.toggle('on', mode === 'sw');
-  hwBtn.setAttribute('aria-pressed', String(mode === 'hw'));
-  swBtn.setAttribute('aria-pressed', String(mode === 'sw'));
+  const modeBtns = [
+    [perfBtn, 'performance'],
+    [balBtn, 'balanced'],
+    [coolBtn, 'cool'],
+    [swBtn, 'sw']
+  ];
+  modeBtns.forEach(([btn, key]) => {
+    const on = activeKey === key;
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', String(on));
+  });
 
   h264Btn.classList.toggle('on', codec === 'h264');
   h265Btn.classList.toggle('on', codec === 'h265');
   h264Btn.setAttribute('aria-pressed', String(codec === 'h264'));
   h265Btn.setAttribute('aria-pressed', String(codec === 'h265'));
 
+  if (mDesc) {
+    const dTxt = VC_MODE_DESC[activeKey] || VC_MODE_DESC.balanced;
+    mDesc.textContent = dTxt;
+    mDesc.title = dTxt;
+  }
   if (mBadge) {
     if (mode === 'sw') {
       mBadge.className = 'vc-badge';
-      mBadge.textContent = 'CPU 软解';
+      mBadge.textContent = '纯软解';
     } else if (hwAvail) {
       mBadge.className = 'vc-badge ok';
-      mBadge.textContent = 'VPU 硬解';
+      mBadge.textContent = VC_PROFILE_META[prof].badge;
     } else {
       mBadge.className = 'vc-badge warn';
       mBadge.textContent = '回退软解';
@@ -11845,8 +11912,10 @@ function vcRender(j) {
     cBadge.textContent = codec === 'h265' ? 'H.265' : 'H.264';
   }
   if (stEff) {
-    const effTxt = (eff === 'hw' ? '展锐 T760 VPU 硬解/硬编' : 'FFmpeg CPU 软解/软编') +
-      ' · ' + (codec === 'h265' ? 'H.265 (HEVC / hvc1)' : 'H.264 (AVC / avc1)');
+    const effHead = (eff === 'hw')
+      ? ('硬件加速 · ' + VC_PROFILE_META[prof].label)
+      : ((j && j.fallback_active) ? '硬件未就绪，已回退 CPU 软解' : 'CPU 软解');
+    const effTxt = effHead + ' · ' + (codec === 'h265' ? 'H.265 (HEVC / hvc1)' : 'H.264 (AVC / avc1)');
     stEff.innerHTML = '当前生效：<b>' + esc(effTxt) + '</b>';
     stEff.title = '当前生效：' + effTxt;
   }
@@ -11871,7 +11940,7 @@ function vcRender(j) {
 }
 function vcSetDisabled(disabled) {
   vcBusy = !!disabled;
-  ['vc-mode-hw', 'vc-mode-sw', 'vc-codec-h264', 'vc-codec-h265', 'vc-refresh'].forEach(id => {
+  ['vc-mode-perf', 'vc-mode-bal', 'vc-mode-cool', 'vc-mode-sw', 'vc-codec-h264', 'vc-codec-h265', 'vc-refresh'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.disabled = !!disabled;
   });
@@ -19245,15 +19314,73 @@ class SentryPreviewJobs:
         return True
 
 
+_LITTLE_CORES_CACHE = None
+
+
+def _little_cores():
+    """Return sorted CPU IDs of the low-power (little) cluster on heterogeneous SoCs, or [] otherwise."""
+    global _LITTLE_CORES_CACHE
+    if _LITTLE_CORES_CACHE is not None:
+        return list(_LITTLE_CORES_CACHE)
+    if os.name != "posix":
+        _LITTLE_CORES_CACHE = ()
+        return []
+    caps = {}
+    base = "/sys/devices/system/cpu"
+    try:
+        entries = os.listdir(base)
+    except OSError:
+        entries = ()
+    for name in entries:
+        if not name.startswith("cpu") or not name[3:].isdigit():
+            continue
+        cid = int(name[3:])
+        try:
+            with open(os.path.join(base, name, "cpu_capacity"), "r", encoding="utf-8") as f:
+                cap = int(f.read().strip())
+            if cap > 0:
+                caps[cid] = cap
+        except (OSError, ValueError):
+            continue
+    if len(caps) >= 2:
+        min_cap = min(caps.values())
+        max_cap = max(caps.values())
+        if min_cap < max_cap * 0.75:
+            threshold = (min_cap + max_cap) * 0.5
+            _LITTLE_CORES_CACHE = tuple(sorted(c for c, v in caps.items() if v < threshold))
+            return list(_LITTLE_CORES_CACHE)
+    _LITTLE_CORES_CACHE = ()
+    return []
+
+
+def _hw_preview_affinity(quality, profile, hetero_hybrid=False, hyb_slot=None):
+    """Return (threads_override, hw_affinity_list) for HW preview/variant pipelines."""
+    prof = vpu_codec.normalize_power_profile(profile)
+    little = _little_cores()
+    if hetero_hybrid:
+        if prof == "balanced" and len(little) >= 2:
+            if len(little) >= 4:
+                slot = 0 if (hyb_slot is None or (int(hyb_slot) & 1) == 0) else 1
+                return "2", list(little[:2] if slot == 0 else little[2:4])
+            return "2", list(little)
+        return "1", None
+    if quality in ("360p", "480p") and prof in ("balanced", "cool") and little:
+        return None, list(little)
+    return None, None
+
+
 def run_variant(cmd, wanted, jobs=None, key=None, preferred=None, hd_preview=False, startup_boost=False,
-                on_poll=None, poll_interval=0.45, hw_pipeline=False):
+                on_poll=None, poll_interval=0.45, hw_pipeline=False, hw_affinity=None):
     count = hw_thermal_tier() if hw_pipeline else preview_cores()
     if wanted is not None and (not count or not wanted()):
         return False
     available = sorted(os.sched_getaffinity(0))
     target = [n for n in (preferred or (4, 5, 6, 7)) if n in available] or available
+    hw_target = [n for n in hw_affinity if n in available] if hw_affinity else None
     def cpu_mask(core_count):
         if hw_pipeline:
+            if hw_target:
+                return hw_target
             # HW / hybrid pipelines run up to 4 concurrent multi-process chains (demux/dec/enc/mux);
             # let Linux EAS schedule across all available big+little cores instead of cramming
             # 12-20 processes onto 4 cores (saves ~260ms on 4th-camera cold seek).
@@ -19285,7 +19412,7 @@ def run_variant(cmd, wanted, jobs=None, key=None, preferred=None, hd_preview=Fal
                         % os.getpid()) + launcher
         cpu_list = ','.join(map(str, mask))
         pin = [sys.executable, '-c', launcher, cpu_list]
-        if preferred and not jobs and shutil.which('taskset'):
+        if (preferred or hw_target) and not jobs and shutil.which('taskset'):
             pin = ['taskset', '-c', cpu_list]
         popen_kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if os.name == "posix":
@@ -19365,7 +19492,9 @@ def get_variant(fp, qv, slot=True, wanted=None, jobs=None):
         )
         try:
             # Never SIGSTOP-park hardware VPU pipelines (pausing mid-session can hold VPU locks).
-            ok = run_variant(cmd, wanted, (None if used_hw else jobs), (fp, qv), hw_pipeline=used_hw)
+            _, var_hw_aff = _hw_preview_affinity(qv, video_power_profile(), hetero_hybrid=False) if used_hw else (None, None)
+            ok = run_variant(cmd, wanted, (None if used_hw else jobs), (fp, qv),
+                             hw_pipeline=used_hw, hw_affinity=var_hw_aff)
             if used_hw and not (ok and os.path.isfile(tmp) and os.path.getsize(tmp) > 0) and (wanted is None or wanted()):
                 try:
                     os.unlink(tmp)
@@ -19687,9 +19816,12 @@ def _preview_batch_size(quality, ahead, warm, startup_boost, cache_only=False, h
     return min(sw_cap, max(1, int(remaining))) if remaining is not None else sw_cap
 
 
-def _should_use_hybrid_pulse(fp, quality, eff_mode, transport, ahead, cache_only):
-    """Return True if this urgent cold-start request should run a 4s hybrid (A76 sw_dec + VPU hw_enc) burst."""
+def _should_use_hybrid_pulse(fp, quality, eff_mode, transport, ahead, cache_only, profile=None):
+    """Return True if this urgent cold-start request should run a 4s hybrid (CPU sw_dec + VPU hw_enc) burst."""
     if eff_mode != "hw" or transport != "m4s" or ahead or cache_only:
+        return False
+    prof = vpu_codec.normalize_power_profile(profile) if profile is not None else video_power_profile()
+    if prof == "cool":
         return False
     if vpu_codec.has_vpu_transcode():
         return False
@@ -19707,14 +19839,17 @@ def _should_use_hybrid_pulse(fp, quality, eff_mode, transport, ahead, cache_only
     return vpu_codec.can_hybrid_sw_dec(si, inp)
 
 
-def _can_hetero_hybrid_offload(fp, quality, eff_mode, transport, cache_only):
-    """Return True when slots 3-4 of 4-cam 360p/480p HW playback may offload H.264 decode to A76-1T.
+def _can_hetero_hybrid_offload(fp, quality, eff_mode, transport, cache_only, profile=None):
+    """Return True when slots 3-4 of 4-cam 360p/480p HW playback may offload H.264 decode to CPU hybrid.
 
-    Keeps 1-2 cam playback 100% pure vpu_transcode (~15% CPU), while in 3-4 cam playback pairs
-    2 vpu_transcode HW-dec streams with 2 single-thread A76-dec + VPU-enc streams (~3.15x-4.15x RT,
-    p0 ~0.40s) and automatically falls back to pure 4x HW when SoC >= 65°C (hysteresis < 62°C).
+    - cool:        always False (pure 4x vpu_transcode on little cores, lowest temperature).
+    - balanced:    2 vpu_transcode (little cores) + 2 A55 little-core 2T hybrid (0-1 / 2-3), auto-fallback >=65°C.
+    - performance: 2 vpu_transcode + 2 A76-1T floating hybrid, auto-fallback >=65°C.
     """
     if eff_mode != "hw" or transport != "m4s" or cache_only:
+        return False
+    prof = vpu_codec.normalize_power_profile(profile) if profile is not None else video_power_profile()
+    if prof == "cool":
         return False
     if not vpu_codec.has_vpu_transcode():
         return False
@@ -19930,7 +20065,19 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
         stream_meta["end"] = index + count
     length = duration - index * seconds if index + count == end else count * seconds
     width, height, bitrate = RES_SCALE[quality]
-    threads = "1" if hetero_hybrid else ("3" if cores >= 3 else "2")
+    prof = vpu_codec.normalize_power_profile(
+        stream_meta.get("profile") if (stream_meta and stream_meta.get("profile")) else video_power_profile()
+    )
+    hyb_slot = (stream_meta or {}).get("hyb_slot")
+    if hetero_hybrid and hyb_slot is None:
+        cam_slot = cam_of(_media_basename(fp))
+        hyb_slot = (CAM_ORDER6.index(cam_slot) if cam_slot in CAM_ORDER6 else 0) & 1
+    hw_threads, hw_affinity = (
+        _hw_preview_affinity(quality, prof, hetero_hybrid=hetero_hybrid, hyb_slot=hyb_slot)
+        if (eff_mode == "hw" and (hetero_hybrid or not hybrid_burst))
+        else (None, None)
+    )
+    threads = hw_threads if hw_threads is not None else ("3" if cores >= 3 else "2")
     use_ultrafast = fast_hd or cores <= 2
     try:
         inp = ffmpeg_input_for(fp)
@@ -20115,7 +20262,7 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
         preferred = rot_pool[(index + camera_index) % len(rot_pool)]
         complete = run_variant(cmd, connected, preferred=preferred, hd_preview=fast_hd,
                                startup_boost=fast_hd and startup_boost, on_poll=publish, poll_interval=0.04,
-                               hw_pipeline=used_hw)
+                               hw_pipeline=used_hw, hw_affinity=(hw_affinity if used_hw else None))
         publish(complete)
         cancelled = bool(stream_meta and stream_meta.get("cancelled"))
         if used_hw and not published and not cancelled and connected() and hw_thermal_tier():
@@ -20393,16 +20540,17 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                                           and hw_avail)
             hw_mode = max_slots > 1
             total_parts = total_parts_all
+            prof = video_power_profile()
             use_hybrid = (
                 max_parts is None
                 and _encode_preview_parts is _ORIGINAL_ENCODE_PREVIEW_PARTS
-                and _should_use_hybrid_pulse(fp, quality, eff_mode_now, transport, ahead, cache_only)
+                and _should_use_hybrid_pulse(fp, quality, eff_mode_now, transport, ahead, cache_only, profile=prof)
             )
             hetero_eligible = (
                 max_parts is None
                 and not use_hybrid
                 and _encode_preview_parts is _ORIGINAL_ENCODE_PREVIEW_PARTS
-                and _can_hetero_hybrid_offload(fp, quality, eff_mode_now, transport, cache_only)
+                and _can_hetero_hybrid_offload(fp, quality, eff_mode_now, transport, cache_only, profile=prof)
             )
             pulse_parts = max(1, HYBRID_PULSE_SECONDS // PREVIEW_PART_SECONDS)
 
@@ -20428,6 +20576,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                 "priority": priority, "done": False, "cancelled": False, "yielded": False,
                 "hw": hw_mode, "watch": watch, "gen": gen, "published_count": 0,
                 "hw_fallback": False, "hybrid": use_hybrid, "hetero_hybrid": False,
+                "profile": prof, "hyb_slot": None,
                 "claimed": (not is_prestart), "prestart_deadline": prestart_deadline,
                 "last_touch": now_stream,
             }
@@ -20461,6 +20610,10 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                                     1 for s in _active_streams
                                     if s.get("hw") and not s.get("hybrid") and not s.get("done") and not s.get("cancelled")
                                 )
+                                used_hyb_slots = {
+                                    s.get("hyb_slot") for s in _active_streams
+                                    if s.get("hw") and s.get("hybrid") and not s.get("done") and not s.get("cancelled")
+                                }
                                 hyb_active = sum(
                                     1 for s in _active_streams
                                     if s.get("hw") and s.get("hybrid") and not s.get("done") and not s.get("cancelled")
@@ -20468,6 +20621,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                                 if hw_dec_active >= 2 and hyb_active < 2:
                                     stream["hybrid"] = True
                                     stream["hetero_hybrid"] = True
+                                    stream["hyb_slot"] = 0 if 0 not in used_hyb_slots else 1
                                     stream["end"] = calc_batch_end(hw_mode, is_pulse=False)
                             _active_streams.append(stream)
                             _active_stream = _active_streams[0]
@@ -23938,6 +24092,7 @@ class Handler(BaseHTTPRequestHandler):
                         "brand_logo": st_s.get("brand_logo", ""),
                         "brand_logo_v": brand_logo_ver(),
                         "video_decode_mode": st_s.get("video_decode_mode", vpu_codec.DEFAULT_DECODE_MODE),
+                        "video_power_profile": st_s.get("video_power_profile", vpu_codec.DEFAULT_POWER_PROFILE),
                         "video_codec": st_s.get("video_codec", vpu_codec.DEFAULT_VIDEO_CODEC),
                         "auto_checked": AUTO_UPD["last_check"], "auto_msg": AUTO_UPD["last_result"]})
         elif path == "/api/video-codec":
@@ -24853,6 +25008,7 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg, st, code = video_codec_set(
                 mode=body.get("mode") if "mode" in body else None,
                 codec=body.get("codec") if "codec" in body else None,
+                profile=body.get("profile") if "profile" in body else None,
             )
             st["ok"] = ok
             st["msg"] = msg

@@ -25,6 +25,8 @@ import time
 
 DECODE_MODES = ("hw", "sw")
 DEFAULT_DECODE_MODE = "hw"
+POWER_PROFILES = ("performance", "balanced", "cool")
+DEFAULT_POWER_PROFILE = "balanced"
 VIDEO_CODECS = ("h264", "h265")
 DEFAULT_VIDEO_CODEC = "h265"
 
@@ -60,6 +62,17 @@ _KF_CACHE_MAX = 256
 def normalize_decode_mode(val, default=DEFAULT_DECODE_MODE):
     s = str(val or "").strip().lower()
     if s in DECODE_MODES:
+        return s
+    return default
+
+
+def normalize_power_profile(val, default=DEFAULT_POWER_PROFILE):
+    s = str(val or "").strip().lower()
+    if s in ("perf", "max", "turbo", "fast"):
+        return "performance"
+    if s in ("eco", "quiet", "low", "cold"):
+        return "cool"
+    if s in POWER_PROFILES:
         return s
     return default
 
@@ -257,12 +270,14 @@ def probe_vpu_status(auto_load=False, android_root=None):
 def get_codec_status(settings_dict, auto_load=False, android_root=None):
     """Build full API payload for /api/video-codec and UI rendering."""
     mode = normalize_decode_mode((settings_dict or {}).get("video_decode_mode"))
+    profile = normalize_power_profile((settings_dict or {}).get("video_power_profile"))
     codec = normalize_video_codec((settings_dict or {}).get("video_codec"))
     probe = probe_vpu_status(auto_load=(auto_load and mode == "hw"), android_root=android_root)
     eff_mode = "hw" if (mode == "hw" and probe["hw_available"]) else "sw"
     return {
         "ok": True,
         "mode": mode,
+        "profile": profile,
         "codec": codec,
         "effective_mode": eff_mode,
         "hw_available": probe["hw_available"],

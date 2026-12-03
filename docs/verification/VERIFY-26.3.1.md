@@ -1,8 +1,8 @@
-# 版本验收记录：未发布（自 26.3.0 起）
+# 版本验收记录：26.3.1
 
 - **日期**：2026-12-03
-- **变更主题**：在线预览切片缓存冷热分层改造——瞬时 1s 切片移入内存 `tmpfs`（`/tmp/tsf-preview-cache`）+ O(1) 内存 `OrderedDict` LRU + 零冗余硬解 `init.mp4` + 启动温和清理 TF 卡遗留预览碎片
-- **交付模式**：日常内部迭代（本地提交断点，不占正式版本号、不推送 GitHub、不打 `.run` 安装包）
+- **变更主题**：在线预览切片内存 `tmpfs` 冷热分层与 O(1) LRU + `/api/timeline` 预热规格直达与状态轮询让路 + 视频性能与温控四档模式（A55 小核亲和调度 + 方案 A 设置页）
+- **交付模式**：正式对外发布（`v26.3.1` tag + GitHub Release + `dist/sentrypod-26.3.1.run`）
 
 ## 1. 问题背景与实测定位
 - 实机审计 F50（`10.10.1.240`）`/mnt/mmc/tesla-sentry/cache/res-cache` 共堆积 **29,411** 个文件（总计约 `1.7 GB`）：其中 1s 预览切片 `.m4s` 约 2.6 万余个（均值 ~60 KB）、冗余单片段 `sentry-6-<clip>-init.mp4` 约 1,600 个，而真正需要跨重启保留的持久大文件仅 **35 个**（9 个全局共享硬解 `sentry-6-init-hw-*.mp4` + 26 个整片预热 MP4，共 `71.71 MB`）。
@@ -60,3 +60,34 @@
   - `/api/playback-preview/init.mp4`：全程仅 1 次（`18.8 ms`），其余浏览器本地永久缓存 `0 ms` 命中；
   - `/api/live/demand`：中位由 `24.7 ms` 降至 **`4.3 ms`**；`/api/system-status` 在 36 次四路起播爆发中仅 5 次落入 `0.05~0.8s` 窗口；
   - 内存预览缓存峰值承接 **2,145 片（`130.0 MB`）**，TF 卡 `res-cache` 全程锁定 **35 个文件（`0` 新增）**、`iowait = 0.0%`，剩余可用内存 `671 MB`。
+
+---
+
+## 5. 视频性能与温控四档模式及大小核亲和调度（方案 A）
+
+### 5.1 工程改动清单（[vpu_codec.py](../../vpu_codec.py)、[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_video_codec.py](../../tests/test_video_codec.py)）
+- **多档配置与向后兼容接口**：
+  - `vpu_codec.py` 新增 `POWER_PROFILES = ("performance", "balanced", "cool")`、`DEFAULT_POWER_PROFILE = "balanced"` 与 `normalize_power_profile()`，`get_codec_status()` 增补 `"profile"` 字段，保持既有 `mode` / `codec` / `effective_mode` 100% 向后兼容；
+  - `sentry-viewer.py` 在 `load_settings()`、`/api/settings` 与 `video_codec_set(mode=None, codec=None, profile=None)`（`POST /api/video-codec`）中支持 `video_power_profile` 持久化与 400 非法参数拦截（仅传 `profile` 时自动隐含 `mode="hw"`）。
+- **动态大小核拓扑识别与亲和调度**：
+  - 新增 `_little_cores()`（缓存读取 `/sys/devices/system/cpu/cpu*/cpu_capacity`，在展锐 T760 识别 `[0, 1, 2, 3]`，对称多核或非 Linux 平台自动返回 `[]` 回退全核调度）；
+  - 新增 `_hw_preview_affinity(quality, profile, hetero_hybrid, hyb_slot)` 与 `run_variant(..., hw_affinity=None)`；在 `preview_part()` 中记录 `stream["profile"]` 与去重分配的 `stream["hyb_slot"]`（0/1）：
+    - `cool`（温度最低）：`_can_hetero_hybrid_offload()` 与 `_should_use_hybrid_pulse()` 返回 `False`，4 路全走纯 `vpu_transcode` 且 `360p/480p` 固定小核 `0-3`；
+    - `balanced`（均衡推荐，默认）：2 路 `vpu_transcode` 固定小核 `0-3`，2 路混合解码使用 `threads="2"` 分绑互斥小核对 `0-1` 与 `2-3`，4 颗 A76 大核（`4-7`）全程零唤醒；
+    - `performance`（性能最强）：2 路 `vpu_transcode` + 2 路 `threads="1"` 全核浮点混合调度（`0-7`）；`balanced` / `performance` 在 SoC ≥65°C（回滞 <62°C）时自动回退纯 4 路硬解；
+    - `get_variant()` 后台整片硬解预热同样遵循 `_hw_preview_affinity()`，在 `balanced`/`cool` 下锁定小核。
+- **设置页方案 A 四档分段控件与 Zero Layout Shift**：
+  - `#tab-video` 将原两档「解码与转码引擎」升级为单行四档分段按钮（`性能最强` / `均衡（推荐）` / `温度最低` / `纯软解`，`≤480px` 窄屏自动 2×2 网格不裁字）；
+  - `#vc-mode-desc` 锁定定高槽位（`height: 38px; line-height: 19px`，窄屏 `57px`），切换四档动态刷新说明、状态徽章与生效引擎信息时下方卡片 0px 跳动。
+- **单元测试补充**：
+  - [tests/test_video_codec.py](../../tests/test_video_codec.py) 新增 `test_video_power_profile_api_and_ui_layout` 与 `test_power_profile_scheduler_and_little_core_affinity`，覆盖 API 持久化与 400 校验、UI 四按钮断言、三档调度与 `cpu_capacity` 拓扑解析及 `run_variant` `taskset` 传参。
+
+### 5.2 本地回归与 F50 真机验收（`10.10.1.240`）
+- **本地回归**：`py_compile` 通过；5 段内嵌 `<script>` `node --check` 通过；Python 单测 **90/90** 通过；Node 单测 **13/13** 全绿。
+- **F50 真机三档实测（四路 480P H.265 冷起播 6 秒，`_little_cores() == [0, 1, 2, 3]`）**：
+  - `cool`：4× `vpu_transcode`（`Cpus_allowed_list = 0-3`）、0× `ffmpeg`，`p0_max = 917 ms`、`6s_max = 4,055 ms`，温度 `47.0 → 51.8°C`（`+4.8°C`）；
+  - `balanced`（默认）：2× `vpu_transcode`（`0-3`）+ 2 路混合（`('0-1', -threads 2)` & `('2-3', -threads 2)`，A76 大核零占用），`p0_max = 834 ms`、`6s_max = 3,224 ms`，温度 `46.6 → 54.9°C`（`+8.3°C`）；
+  - `performance`：2× `vpu_transcode`（`0-7`）+ 2 路混合（`('0-7', -threads 1)`），`p0_max = 612 ms`、`6s_max = 2,326 ms`，温度 `51.3 → 67.3°C`（`+16.0°C`）。
+- **真机桌面浏览器冒烟（`http://10.10.1.240:8080`，独立新标签页原分辨率）**：
+  - 设置页默认激活 `均衡（推荐）` / 徽章 `均衡推荐`，四档依次切换正常落盘并还原，下方 `#vc-codec-seg` / `#vc-status` / `#vc-refresh` **0px 垂直偏移**；
+  - 默认均衡模式下打开最新哨兵事件并切至四路全览，前/后/左/右四画面正常出画并流畅推进（机身 `47.8°C`、CPU `3.3%`），SentryPod 控制台报错 **0**。

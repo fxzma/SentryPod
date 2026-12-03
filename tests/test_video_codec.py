@@ -1778,6 +1778,158 @@ class VideoCodecApiTest(unittest.TestCase):
             except OSError:
                 pass
 
+    def test_video_power_profile_api_and_ui_layout(self):
+        fake_probe = {
+            "hw_available": True, "hw_reason": "", "kernel": "5.4.254-gb50db5b6224c",
+            "expected_kernel": "5.4.254-gb50db5b6224c", "chroot_bin": "/usr/sbin/chroot",
+            "android_root": "/opt/mu300/android", "chroot_dir": "/opt/sentrypod-vpu",
+            "loader_present": True, "devices": {"vsp": True, "enc0": True, "ion": True},
+            "binaries": {"h264_dec": True, "h265_dec": True, "h264_enc": True, "h265_enc": True},
+            "libs_ok": True,
+        }
+        with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value=fake_probe), \
+             patch.object(self.viewer.vpu_codec, "ensure_vpu_ready", return_value=True):
+            # Default profile is balanced
+            st, d0 = self.req("GET", "/api/video-codec")
+            self.assertEqual(st, 200)
+            self.assertEqual(d0["profile"], "balanced")
+            self.assertEqual(d0["mode"], "hw")
+
+            # Switch to performance
+            st, d1 = self.req("POST", "/api/video-codec", {"mode": "hw", "profile": "performance"})
+            self.assertEqual(st, 200)
+            self.assertTrue(d1["ok"])
+            self.assertEqual((d1["mode"], d1["profile"]), ("hw", "performance"))
+
+            # Profile-only switch implies hw mode
+            st, d2 = self.req("POST", "/api/video-codec", {"mode": "sw"})
+            self.assertEqual(st, 200)
+            self.assertEqual((d2["mode"], d2["profile"]), ("sw", "performance"))
+            st, d3 = self.req("POST", "/api/video-codec", {"profile": "cool"})
+            self.assertEqual(st, 200)
+            self.assertEqual((d3["mode"], d3["profile"]), ("hw", "cool"))
+
+            # Reflected in /api/settings
+            st_s, s_data = self.req("GET", "/api/settings")
+            self.assertEqual(st_s, 200)
+            self.assertEqual(s_data["video_power_profile"], "cool")
+
+            # Reject invalid profile
+            st_bad, bad = self.req("POST", "/api/video-codec", {"profile": "ludicrous"})
+            self.assertEqual(st_bad, 400)
+            self.assertFalse(bad["ok"])
+
+            # Restore default balanced
+            st_r, dr = self.req("POST", "/api/video-codec", {"mode": "hw", "profile": "balanced"})
+            self.assertEqual(st_r, 200)
+            self.assertEqual(dr["profile"], "balanced")
+
+        # UI contains Layout A 4-mode segmented controls and zero legacy vc-mode-hw button
+        html = self.viewer.HTML
+        for btn_id in ("vc-mode-perf", "vc-mode-bal", "vc-mode-cool", "vc-mode-sw"):
+            self.assertIn(f'id="{btn_id}"', html)
+        self.assertNotIn('id="vc-mode-hw"', html)
+
+    def test_power_profile_scheduler_and_little_core_affinity(self):
+        fake_probe_xcd = {
+            "hw_available": True, "hw_reason": "", "kernel": "5.4.254-gb50db5b6224c",
+            "expected_kernel": "5.4.254-gb50db5b6224c", "chroot_bin": "/usr/sbin/chroot",
+            "android_root": "/opt/mu300/android", "chroot_dir": "/opt/sentrypod-vpu",
+            "loader_present": True, "devices": {"vsp": True, "enc0": True, "ion": True},
+            "binaries": {"h264_dec": True, "h265_dec": True, "h264_enc": True, "h265_enc": True, "transcode": True},
+            "libs_ok": True,
+        }
+        si_264 = {"codec": "h264", "width": 1280, "height": 960, "fps": 36.0, "duration": 60.0}
+
+        # 1. cool disables hetero hybrid offload and legacy hybrid pulse; balanced/performance enable it
+        with patch.object(vpu_codec, "probe_vpu_status", return_value=fake_probe_xcd), \
+             patch.object(vpu_codec, "probe_mp4_stream_fast", return_value=si_264), \
+             patch.object(self.viewer, "ffmpeg_input_for", return_value="/mnt/mmc/a.mp4"), \
+             patch.object(self.viewer, "hybrid_burst_allowed", return_value=True):
+            self.assertFalse(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "480p", "hw", "m4s", False, profile="cool"))
+            self.assertTrue(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "480p", "hw", "m4s", False, profile="balanced"))
+            self.assertTrue(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "480p", "hw", "m4s", False, profile="performance"))
+            with patch.object(vpu_codec, "has_vpu_transcode", return_value=False):
+                self.assertFalse(self.viewer._should_use_hybrid_pulse("/mnt/mmc/a.mp4", "480p", "hw", "m4s", False, False, profile="cool"))
+                self.assertTrue(self.viewer._should_use_hybrid_pulse("/mnt/mmc/a.mp4", "480p", "hw", "m4s", False, False, profile="balanced"))
+
+        # 2. _hw_preview_affinity core pinning matrix on heterogeneous T760 ([0,1,2,3] little)
+        with patch.object(self.viewer, "_little_cores", return_value=[0, 1, 2, 3]):
+            self.assertEqual(self.viewer._hw_preview_affinity("480p", "balanced", hetero_hybrid=True, hyb_slot=0), ("2", [0, 1]))
+            self.assertEqual(self.viewer._hw_preview_affinity("480p", "balanced", hetero_hybrid=True, hyb_slot=1), ("2", [2, 3]))
+            self.assertEqual(self.viewer._hw_preview_affinity("480p", "balanced", hetero_hybrid=False), (None, [0, 1, 2, 3]))
+            self.assertEqual(self.viewer._hw_preview_affinity("360p", "cool", hetero_hybrid=False), (None, [0, 1, 2, 3]))
+            self.assertEqual(self.viewer._hw_preview_affinity("720p", "balanced", hetero_hybrid=False), (None, None))
+            self.assertEqual(self.viewer._hw_preview_affinity("480p", "performance", hetero_hybrid=True, hyb_slot=0), ("1", None))
+            self.assertEqual(self.viewer._hw_preview_affinity("480p", "performance", hetero_hybrid=False), (None, None))
+
+        # 3. Non-heterogeneous CPU (_little_cores() == []) degrades cleanly to all cores
+        with patch.object(self.viewer, "_little_cores", return_value=[]):
+            self.assertEqual(self.viewer._hw_preview_affinity("480p", "balanced", hetero_hybrid=True, hyb_slot=0), ("1", None))
+            self.assertEqual(self.viewer._hw_preview_affinity("480p", "cool", hetero_hybrid=False), (None, None))
+
+        # 4. _little_cores() sysfs cpu_capacity parser handles T760 topology and symmetric CPUs
+        fake_sys = self.root / "fake_sys_cpu"
+        caps_t760 = {0: 363, 1: 363, 2: 363, 3: 363, 4: 1024, 5: 1024, 6: 1024, 7: 985}
+        for cid, cap in caps_t760.items():
+            d = fake_sys / f"cpu{cid}"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "cpu_capacity").write_text(str(cap), encoding="utf-8")
+        real_open = open
+        real_listdir = os.listdir
+
+        def _fake_listdir(p):
+            return real_listdir(fake_sys) if p == "/sys/devices/system/cpu" else real_listdir(p)
+
+        def _fake_open(p, *a, **kw):
+            sp = str(p).replace("\\", "/")
+            if sp.startswith("/sys/devices/system/cpu/"):
+                rel = sp[len("/sys/devices/system/cpu/"):]
+                return real_open(fake_sys / rel, *a, **kw)
+            return real_open(p, *a, **kw)
+
+        saved_cache = self.viewer._LITTLE_CORES_CACHE
+        try:
+            self.viewer._LITTLE_CORES_CACHE = None
+            with patch.object(self.viewer.os, "name", "posix"), \
+                 patch.object(self.viewer.os, "listdir", side_effect=_fake_listdir), \
+                 patch("builtins.open", side_effect=_fake_open):
+                self.assertEqual(self.viewer._little_cores(), [0, 1, 2, 3])
+            # Symmetric CPUs -> []
+            for cid in range(4):
+                (fake_sys / f"cpu{cid}" / "cpu_capacity").write_text("1024", encoding="utf-8")
+            self.viewer._LITTLE_CORES_CACHE = None
+            with patch.object(self.viewer.os, "name", "posix"), \
+                 patch.object(self.viewer.os, "listdir", side_effect=_fake_listdir), \
+                 patch("builtins.open", side_effect=_fake_open):
+                self.assertEqual(self.viewer._little_cores(), [])
+        finally:
+            self.viewer._LITTLE_CORES_CACHE = saved_cache
+
+        # 5. run_variant applies hw_affinity mask via taskset when hw_pipeline=True
+        captured_cmds = []
+
+        class _FakeProc:
+            pid = 99999
+            def wait(self, timeout=None):
+                return 0
+            def poll(self):
+                return 0
+
+        def _fake_popen(argv, **kwargs):
+            captured_cmds.append(list(argv))
+            return _FakeProc()
+
+        with patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
+             patch.object(self.viewer.os, "sched_getaffinity", create=True, return_value={0, 1, 2, 3, 4, 5, 6, 7}), \
+             patch.object(self.viewer.shutil, "which", return_value="/usr/bin/taskset"), \
+             patch.object(self.viewer.subprocess, "Popen", side_effect=_fake_popen):
+            ok1 = self.viewer.run_variant(["echo", "ok"], lambda: True, preferred=(4, 5, 6, 7), hw_pipeline=True, hw_affinity=[0, 1])
+            ok2 = self.viewer.run_variant(["echo", "ok"], lambda: True, preferred=(4, 5, 6, 7), hw_pipeline=True, hw_affinity=None)
+        self.assertTrue(ok1 and ok2)
+        self.assertEqual(captured_cmds[0][:3], ["taskset", "-c", "0,1"])
+        self.assertEqual(captured_cmds[1][:3], ["taskset", "-c", "0,1,2,3,4,5,6,7"])
+
 
 if __name__ == "__main__":
     unittest.main()
