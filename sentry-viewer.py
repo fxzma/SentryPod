@@ -227,7 +227,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.4.0"
+APP_VERSION = "26.4.1"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "fxzma/SentryPod")
 _OTA_DEFAULT = ",".join([
@@ -246,6 +246,15 @@ OTA_SRC_PREF = os.path.join(os.path.dirname(OTA_STATE) or ".", "ota-src.json")  
 OTA_HISTORY_LIMIT = 8  # 更新页默认展示的近期版本条数上限
 # 远端 version.json 尚无 history 字段（或离线检查失败）时的兜底近期历史
 _LOCAL_OTA_HISTORY = (
+    {
+        "version": "26.4.1",
+        "date": "2026-12-04",
+        "notes": [
+            "修复待机期间通知状态反复写入机身存储的问题，并恢复同步状态的实时显示",
+            "修复未锁定哨兵录像的飞书视频推送与手动分享异常，以及单摄与四路切换后的播放控制问题",
+            "修复存储卡格式化、慢速插卡自动补挂与旧版迁移异常，并增强异常断电自愈、锁定上限保护及在线升级校验回滚",
+        ],
+    },
     {
         "version": "26.4.0",
         "date": "2026-12-04",
