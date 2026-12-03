@@ -244,5 +244,34 @@ function makeHarness(overrides = {}) {
   await ctx.liveTick(false);
   assert.equal(fetchedUrls[0], '/api/live/status?fresh=1', 'waiting at live edge must pass fresh=1');
   assert.deepEqual(advanced, ['0->1'], 'liveTick must auto-advance as soon as newer clip arrives');
-  console.log('PASS: live preview auto-follow, wait-poll, manual-play resume, and fresh liveTick');
+
+  // 10. syncLiveStream() holds SSE only when liveMode && followLatest, releasing socket when viewing history
+  const esOpened = [];
+  const esClosed = [];
+  class FakeEventSource {
+    constructor(url) { this.url = url; this.readyState = 1; esOpened.push(url); }
+    addEventListener() {}
+    close() { this.readyState = 2; esClosed.push(this.url); }
+  }
+  const sCtx = vm.createContext({
+    liveMode: true,
+    followLatest: true,
+    liveStream: null,
+    window: { EventSource: FakeEventSource },
+    EventSource: FakeEventSource,
+    liveTick() {},
+  });
+  vm.runInContext(fn('syncLiveStream'), sCtx);
+  sCtx.syncLiveStream();
+  assert.equal(esOpened.length, 1, 'opens SSE when liveMode && followLatest');
+  assert.equal(esClosed.length, 0);
+  sCtx.followLatest = false;
+  sCtx.syncLiveStream();
+  assert.equal(esClosed.length, 1, 'closes SSE when leaving live edge (!followLatest)');
+  assert.equal(sCtx.liveStream, null);
+  sCtx.followLatest = true;
+  sCtx.syncLiveStream();
+  assert.equal(esOpened.length, 2, 'reopens SSE when returning to live edge');
+
+  console.log('PASS: live preview auto-follow, wait-poll, manual-play resume, SSE lifecycle, and fresh liveTick');
 })();

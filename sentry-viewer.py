@@ -3,10 +3,12 @@
 功能: 多路播放器(4路/6路自适应) / 时间线 / 皮肤上传 / 锁车语音上传(经归档同步写入车机U盘)
 访问: http://<f50-ip>:8080
 """
+import array
 import base64
 import glob
 import gzip
 import datetime
+import email.utils
 import json
 import os
 import re
@@ -5131,7 +5133,8 @@ document.addEventListener('visibilitychange', () => {
   else {
     refreshSystemStatus();
     if (liveMode) {
-      if (!liveStream || liveStream.readyState === 2) liveRestart();
+      if (followLatest && (!liveStream || liveStream.readyState === 2)) liveRestart();
+      else if (typeof syncLiveStream === 'function') syncLiveStream();
       liveTick(true);
     }
     if (curClips.length && wantedPlay && !atEnd) {
@@ -5764,6 +5767,9 @@ function scheduleGapEvidence(minDelay = 1200, maxWait = 4500) {
   const signature = files.map(file => file.url + '|' + file.revision).join();
   if (!files.length || signature === gapSignature) return;
   const ticket = sessionId;
+  const origOverview = curQ === 'orig' && camSel === 'all';
+  const effMin = origOverview ? Math.max(minDelay, 2500) : minDelay;
+  const effMax = origOverview ? Math.max(maxWait, 8000) : maxWait;
   const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const check = () => {
     gapTimer = null;
@@ -5773,14 +5779,21 @@ function scheduleGapEvidence(minDelay = 1200, maxWait = 4500) {
     const vids = typeof activeVideos === 'function'
       ? activeVideos().filter(v => !v.ended && !v.dataset.outside && !v.error && !v.dataset.loadFailed)
       : [];
-    const startupDone = !vids.length || vids.every(v => !v.dataset.positioning && v.readyState >= 2);
-    if ((startupDone && elapsed >= minDelay) || elapsed >= maxWait) {
+    const startupDone = !vids.length || vids.every(v => {
+      if (v.dataset.positioning || v.seeking || v.readyState < 2) return false;
+      if (!origOverview || v.dataset.mse) return true;
+      if (v.readyState >= 3) return true;
+      const lead = typeof nativeBufferedLead === 'function' ? nativeBufferedLead(v) : 0;
+      const atEndBuf = typeof nativeBufferedToEnd === 'function' && nativeBufferedToEnd(v);
+      return atEndBuf || lead >= 2.0;
+    });
+    if ((startupDone && elapsed >= effMin) || elapsed >= effMax) {
       loadGapEvidence();
     } else {
       gapTimer = setTimeout(check, 400);
     }
   };
-  gapTimer = setTimeout(check, minDelay);
+  gapTimer = setTimeout(check, effMin);
 }
 
 async function loadGapEvidence(attempt = 0) {
@@ -5797,11 +5810,13 @@ async function loadGapEvidence(attempt = 0) {
     const response = await fetch('/api/timeline?' + query, {signal:request.signal, cache:'no-store'});
     if (ticket !== sessionId || request.signal.aborted) return;
     if (!response.ok || response.status === 202) {
-      if (attempt < 2) setTimeout(() => {
+      const maxAttempts = response.status === 202 ? 6 : 2;
+      const retryDelay = response.status === 202 ? 2500 : 1500;
+      if (attempt < maxAttempts) setTimeout(() => {
         if (!request.signal.aborted && ticket === sessionId && gapRequest === request) {
           gapSignature = ''; loadGapEvidence(attempt + 1);
         }
-      }, 1500);
+      }, retryDelay);
       return;
     }
     const events = await response.json();
@@ -6591,6 +6606,162 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
   return url;
 }
 
+function origHlsStream(video, file, offset, signal, failed) {
+  const directUrl = file.url + '?watch=' + watchId;
+  const targetVal = Number(video.dataset.seekTarget);
+  const startPos = Number.isFinite(targetVal) && targetVal >= 0 ? targetVal : (offset || 0);
+  const params = new URLSearchParams({file: file.url, watch: watchId});
+  if (startPos > 0) params.set('at', String(startPos));
+  if (typeof seekGen === 'number' && seekGen > 0) params.set('g', String(seekGen));
+  const m3u8Url = '/api/orig-hls/index.m3u8?' + params;
+  const HlsCtor = typeof window !== 'undefined' ? window.Hls : (typeof Hls !== 'undefined' ? Hls : null);
+  const hasStdMse = typeof window !== 'undefined' ? !!window.MediaSource : typeof MediaSource !== 'undefined';
+  const hasManagedMse = typeof window !== 'undefined' ? !!window.ManagedMediaSource : typeof ManagedMediaSource !== 'undefined';
+  const canHlsJs = !!(HlsCtor && typeof HlsCtor.isSupported === 'function' && HlsCtor.isSupported() && (hasStdMse || hasManagedMse));
+
+  let curHls = null, stopped = false, fellBack = false, metaFired = false, netRecover = 0, mediaRecover = 0;
+  video.addEventListener('loadedmetadata', () => { metaFired = true; }, {once: true});
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    const active = curHls;
+    curHls = null;
+    if (active && video._hls === active) video._hls = null;
+    if (active) { try { active.destroy(); } catch (e) {} }
+  };
+  signal.addEventListener('abort', stop, {once: true});
+
+  const fallbackDirect = () => {
+    if (fellBack || signal.aborted) return;
+    fellBack = true;
+    const prevErr = video.onerror;
+    video.onerror = null;
+    stop();
+    delete video.dataset.hls;
+    delete video.dataset.mse;
+    delete video.dataset.origHls;
+    delete video.dataset.startBuffer;
+    video.dataset.positioning = '1';
+    const posVal = Number(video.dataset.seekTarget);
+    const resumeAt = Number.isFinite(posVal) && posVal >= 0 ? posVal : startPos;
+    if (metaFired) {
+      video.addEventListener('loadedmetadata', () => {
+        if (signal.aborted) return;
+        const dur = videoDuration(video);
+        const pos = dur ? Math.min(resumeAt, Math.max(0, dur - 0.001)) : resumeAt;
+        if (Math.abs(video.currentTime - pos) > 0.05) setVideoTime(video, pos);
+        delete video.dataset.positioning;
+        video.playbackRate = baseRate;
+        if (wantedPlay) {
+          if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(activeVideos());
+          else tryPlay(video);
+        }
+      }, {once: true});
+    }
+    video.onerror = failed || prevErr;
+    video.src = directUrl;
+    try { video.load(); } catch (e) {}
+  };
+
+  if (canHlsJs) {
+    // Apple WebKit ManagedMediaSource (iOS 17.1+) requires disableRemotePlayback before attaching.
+    if (!hasStdMse && hasManagedMse) {
+      video.disableRemotePlayback = true;
+      if (video.setAttribute) video.setAttribute('disableRemotePlayback', '');
+    }
+    video.dataset.hls = '1';
+    video.dataset.mse = '1';
+    video.dataset.origHls = '1';
+    video.dataset.startBuffer = '1';
+    video.dataset.previewLead = String(PREVIEW_START_SECONDS);
+    const isOverview = camSel === 'all';
+    const hls = new HlsCtor({
+      startPosition: startPos,
+      autoStartLoad: true,
+      maxBufferLength: isOverview ? 8 : 16,
+      maxMaxBufferLength: isOverview ? 14 : 28,
+      maxBufferSize: isOverview ? 16 * 1000 * 1000 : 32 * 1000 * 1000,
+      backBufferLength: 4,
+      maxBufferHole: 0.5,
+      nudgeOffset: 0.05,
+      nudgeMaxRetry: 8,
+      fragLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 15000,
+          maxLoadTimeMs: 25000,
+          timeoutRetry: {maxNumRetry: 2, retryDelayMs: 300, maxRetryDelayMs: 1500},
+          errorRetry: {maxNumRetry: 3, retryDelayMs: 400, maxRetryDelayMs: 2000, backoff: 'linear'},
+        },
+      },
+      manifestLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 10000,
+          maxLoadTimeMs: 15000,
+          timeoutRetry: {maxNumRetry: 2, retryDelayMs: 300, maxRetryDelayMs: 1500},
+          errorRetry: {maxNumRetry: 2, retryDelayMs: 300, maxRetryDelayMs: 1500},
+        },
+      },
+    });
+    hls.on(HlsCtor.Events.FRAG_BUFFERED, () => {
+      if (stopped || signal.aborted || curHls !== hls) return;
+      updateBufferedTimeline();
+      if (wantedPlay && camSel === 'all' && typeof syncOverview === 'function') {
+        syncOverview(activeVideos());
+      } else if (wantedPlay && video.dataset.startBuffer && typeof tryPlay === 'function') {
+        tryPlay(video);
+      } else if (!wantedPlay && video.dataset.startBuffer && hasPreviewLead(video)) {
+        delete video.dataset.startBuffer;
+        const st = video.parentElement?.querySelector?.('.cload');
+        if (st && !video.dataset.outside && !video.dataset.loadFailed && !video.error) st.hidden = true;
+        if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
+      }
+    });
+    hls.on(HlsCtor.Events.ERROR, (_ev, data) => {
+      if (stopped || signal.aborted || curHls !== hls || !data) return;
+      const status = data.response?.code || data.networkDetails?.status || 0;
+      if (status === 415) {
+        fallbackDirect();
+        return;
+      }
+      if (status === 404) {
+        stop();
+        if (typeof failed === 'function') failed();
+        return;
+      }
+      if (!data.fatal) return;
+      if (data.type === HlsCtor.ErrorTypes.NETWORK_ERROR && netRecover < 2) {
+        netRecover += 1;
+        try { hls.startLoad(); return; } catch (e) {}
+      }
+      if (data.type === HlsCtor.ErrorTypes.MEDIA_ERROR && mediaRecover < 2) {
+        mediaRecover += 1;
+        try { hls.recoverMediaError(); return; } catch (e) {}
+      }
+      fallbackDirect();
+    });
+    curHls = hls;
+    video._hls = hls;
+    hls.loadSource(m3u8Url);
+    hls.attachMedia(video);
+    return '__hls__';
+  }
+
+  if (typeof hlsPreview !== 'undefined' && hlsPreview) {
+    video.dataset.hls = '1';
+    video.dataset.origHls = '1';
+    video.onerror = () => {
+      if (!fellBack && !signal.aborted) {
+        fallbackDirect();
+        return;
+      }
+      if (typeof failed === 'function') failed();
+    };
+    return m3u8Url;
+  }
+
+  return directUrl;
+}
+
 function setVideoTime(v, target) {
   v.dataset.seekTarget = String(target);
   v.dataset.appSeek = String(target);
@@ -6703,6 +6874,7 @@ async function prepareNext() {
     runWarm();
     return;
   }
+  if (curQ === 'orig' && typeof IS_IOS !== 'undefined' && IS_IOS) return;
   const remaining = currentClip().length - clipOffset;
   if (remaining >= Math.max(curQ === 'orig' ? 15 : 20, baseRate * 6)) return;
   if (curQ === 'orig' && typeof activeVideos === 'function' && typeof nativeBufferedToEnd === 'function') {
@@ -6834,6 +7006,10 @@ function nativeBufferedToEnd(v, at = v ? v.currentTime : 0) {
 }
 
 function recoverNativeStall(v, now = (typeof performance !== 'undefined' ? performance.now() : Date.now()), allowPaused = false) {
+  if (typeof IS_IOS !== 'undefined' && IS_IOS) {
+    if (v) v._nativeStallAt = 0;
+    return false;
+  }
   if (!v || v.dataset.mse || !wantedPlay || v.ended || v.error || v.dataset.loadFailed ||
       v.seeking || v.dataset.positioning || (!allowPaused && v.paused)) {
     if (v) v._nativeStallAt = 0;
@@ -6995,6 +7171,9 @@ function syncOverview(videos) {
     }
     if (v.readyState < 2) return false;
     if (Number.isFinite(v.duration) && v.duration - v.currentTime <= .08) return true;
+    // iOS Safari: match pre-VPU 54ca5a3 behavior (strict readyState >= 3) so seeking never
+    // starts prematurely on a partial peek buffer and loops back-and-forth via holdOverview().
+    if (typeof IS_IOS !== 'undefined' && IS_IOS) return false;
     const lead = typeof nativeBufferedLead === 'function' ? nativeBufferedLead(v) : 0;
     const atEndBuf = typeof nativeBufferedToEnd === 'function' && nativeBufferedToEnd(v);
     if (v._nativeFresh) {
@@ -7005,8 +7184,7 @@ function syncOverview(videos) {
         return true;
       }
     }
-    // Let recoverNativeStall() nudge a stuck Chrome rs=2 video into rs>=3 while paused first;
-    // if a browser (e.g. iOS Safari) keeps paused <video> at rs=2 even after nudging with ample buffer, allow resume.
+    // Let recoverNativeStall() nudge a stuck Chrome rs=2 video into rs>=3 while paused first.
     const nudged = !!(v._nativeNudgeAt && now - v._nativeNudgeAt >= 800);
     if (nudged && atEndBuf) return true;
     return nudged && lead >= 2.5;
@@ -7039,7 +7217,7 @@ function syncOverview(videos) {
   if (typeof revealOverviewCurtain === 'function') revealOverviewCurtain();
   resetPlaybackClock();
   playing.forEach(v => {
-    if (!v.dataset.mse && v.readyState === 2) {
+    if (!v.dataset.mse && v.readyState === 2 && !(typeof IS_IOS !== 'undefined' && IS_IOS)) {
       if (v._nativeFresh) {
         if (!v._nativeFreshUntil) v._nativeFreshUntil = now + 2000;
       } else if (!v._nativeNudgeAt || now - v._nativeNudgeAt >= 1500) {
@@ -7339,6 +7517,10 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     v.addEventListener('seeked', () => {
       delete v.dataset.appSeek;
       if (generation !== renderId) return;
+      if (v.dataset.origHls && wantedPlay) {
+        if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(activeVideos());
+        else if (v.dataset.startBuffer && typeof tryPlay === 'function') tryPlay(v);
+      }
       if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
       if (!v.webkitDisplayingFullscreen || camSel === 'all') return;
       clipOffset = Math.max(0, v.currentTime);
@@ -7478,17 +7660,28 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     if (v.readyState >= 1) { v.removeEventListener('loadedmetadata', position); position(); }
     status.hidden = v.readyState >= 2;
   } else if (curQ === 'orig') {
-    v._nativeFresh = true;
-    v._nativeFreshUntil = 0;
-    status.hidden = true;
-    v._bufShowTimer = setTimeout(() => {
-      v._bufShowTimer = null;
-      if (generation === renderId && !v.dataset.outside && !v.dataset.loadFailed && !v.error && v.readyState < 2) {
-        status.hidden = false;
+    if (typeof IS_IOS !== 'undefined' && IS_IOS && typeof origHlsStream === 'function') {
+      const streamFailed = () => { if (v._onStreamFail) v._onStreamFail(); };
+      const url = origHlsStream(v, file, offset, signal, streamFailed);
+      if (url === '__hls__') {
+        setTimeout(armSourceStart, 0);
+      } else if (url) {
+        v.src = url;
+        setTimeout(armSourceStart, 0);
       }
-    }, 800);
-    v.src = file.url + '?watch=' + watchId;
-    setTimeout(armSourceStart, 0);
+    } else {
+      v._nativeFresh = true;
+      v._nativeFreshUntil = 0;
+      status.hidden = true;
+      v._bufShowTimer = setTimeout(() => {
+        v._bufShowTimer = null;
+        if (generation === renderId && !v.dataset.outside && !v.dataset.loadFailed && !v.error && v.readyState < 2) {
+          status.hidden = false;
+        }
+      }, 800);
+      v.src = file.url + '?watch=' + watchId;
+      setTimeout(armSourceStart, 0);
+    }
   } else {
     const streamFailed = () => { if (v._onStreamFail) v._onStreamFail(); };
     const resolve = async () => {
@@ -7509,6 +7702,12 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
 function showClip(ix, offset, continuous = false, seekStartup = false, reuseExisting = false) {
   if (clipRequest) clipRequest.abort();
   clipRequest = new AbortController();
+  if (curQ === 'orig' && typeof gapRequest !== 'undefined' && gapRequest) {
+    gapRequest.abort();
+    gapRequest = null;
+    if (typeof gapSignature !== 'undefined') gapSignature = '';
+    if (typeof scheduleGapEvidence === 'function') scheduleGapEvidence(2500, 8000);
+  }
   const generation = ++renderId;
   if (typeof seekGen === 'number') seekGen += 1;
   const previousIx = curClipIx;
@@ -8693,6 +8892,7 @@ function startLivePreview() {
 function backToLatest() {
   if (!curClips.length) { liveTick(); return; }
   followLatest = true; wantedPlay = true;
+  if (typeof syncLiveStream === 'function') syncLiveStream();
   showClip(curClips.length - 1, 0);
 }
 
@@ -8809,15 +9009,15 @@ async function liveTick(force = true) {
   }
 }
 
-function liveRestart() {
-  clearInterval(liveTimer);
-  stopLiveWaitPoll();
-  if (liveStream) liveStream.close();
-  liveStream = null;
-  if (!liveMode) return;
-  // 优先依赖服务端 SSE 1 秒窗口主动推送；每 10 秒静默兜底检查防断连漏推
-  liveTimer = setInterval(() => liveTick(false), 10000);
-  if (window.EventSource) {
+function syncLiveStream() {
+  const wantStream = !!(liveMode && followLatest);
+  if (!wantStream) {
+    if (liveStream) { liveStream.close(); liveStream = null; }
+    return;
+  }
+  if (liveStream && liveStream.readyState !== 2) return;
+  if (liveStream) { liveStream.close(); liveStream = null; }
+  if (typeof window !== 'undefined' && window.EventSource) {
     let openedOnce = false;
     const stream = liveStream = new EventSource('/api/live/ready');
     stream.onopen = () => {
@@ -8828,6 +9028,17 @@ function liveRestart() {
     };
     stream.addEventListener('recent', () => { if (stream === liveStream) liveTick(); });
   }
+}
+
+function liveRestart() {
+  clearInterval(liveTimer);
+  stopLiveWaitPoll();
+  if (liveStream) liveStream.close();
+  liveStream = null;
+  if (!liveMode) return;
+  // 优先依赖服务端 SSE 1 秒窗口主动推送（仅在跟随实时末尾时保持长连接，回看历史片段释放连接槽）；每 10 秒静默兜底检查
+  liveTimer = setInterval(() => liveTick(false), 10000);
+  syncLiveStream();
   if (atEnd && followLatest) scheduleLiveWaitPoll();
 }
 
@@ -9542,6 +9753,7 @@ function seekWall(target, direction = 1) {
   if (!curClips.length) return;
   if (liveMode) {
     followLatest = false;
+    if (typeof syncLiveStream === 'function') syncLiveStream();
     if (typeof stopLiveWaitPoll === 'function') stopLiveWaitPoll();
   }
   let {ix, offset} = locateWall(target);
@@ -9599,7 +9811,12 @@ function seekWall(target, direction = 1) {
     videos.forEach(v => {
       v.dataset.seekRevision = String((Number(v.dataset.seekRevision) || 0) + 1);
       v.dataset.seekTarget = String(offset);
-      if (v.readyState < 1 || v.dataset.positioning) return;
+      if (v.readyState < 1 || v.dataset.positioning) {
+        if (v.dataset.origHls && v._hls) {
+          try { v._hls.startLoad(offset); } catch (e) {}
+        }
+        return;
+      }
       const status = v.parentElement.querySelector('.cload');
       if (v.dataset.mse && !hasPreviewLead(v, offset)) {
         v.dataset.startBuffer = '1';
@@ -9608,7 +9825,7 @@ function seekWall(target, direction = 1) {
         status.textContent = '缓冲中…';
       } else {
         delete v.dataset.startBuffer;
-        if (!v.dataset.mse) {
+        if (!v.dataset.mse && !(typeof IS_IOS !== 'undefined' && IS_IOS)) {
           v._nativeFresh = true;
           v._nativeFreshUntil = 0;
         }
@@ -9645,6 +9862,7 @@ function advanceClip() {
     // 以便新片段一刷新立刻自动续播，并立即检查一次远端最新片段。
     if (liveMode && wantedPlay) followLatest = true;
     if (!(liveMode && followLatest)) wantedPlay = false;
+    if (typeof syncLiveStream === 'function') syncLiveStream();
     updateControls();
     if (liveMode && followLatest) {
       if (typeof scheduleLiveWaitPoll === 'function') scheduleLiveWaitPoll();
@@ -9652,7 +9870,10 @@ function advanceClip() {
     }
     return;
   }
-  if (liveMode && wantedPlay && nextIx === curClips.length - 1) followLatest = true;
+  if (liveMode && wantedPlay && nextIx === curClips.length - 1) {
+    followLatest = true;
+    if (typeof syncLiveStream === 'function') syncLiveStream();
+  }
   showClip(nextIx, 0, true);
 }
 
@@ -9734,6 +9955,7 @@ function playAll() {
   if (atEnd) {
     if (liveMode) {
       followLatest = true;
+      if (typeof syncLiveStream === 'function') syncLiveStream();
       const nextIx = typeof findPlayableClip === 'function'
         ? findPlayableClip(curClipIx + 1, 1)
         : (curClipIx + 1 < curClips.length ? curClipIx + 1 : -1);
@@ -9749,14 +9971,17 @@ function playAll() {
     showClip(0, 0);
     return;
   }
-  if (liveMode && curClipIx === curClips.length - 1) followLatest = true;
+  if (liveMode && curClipIx === curClips.length - 1) {
+    followLatest = true;
+    if (typeof syncLiveStream === 'function') syncLiveStream();
+  }
   const videos = activeVideos();
   videos.forEach(v => {
     if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
     delete v.dataset.wxRetried;
     if (v.readyState === 0 && !v.dataset.mse && v.getAttribute('src')) {
       try { v.load(); } catch (e) {}
-    } else if (!v.dataset.mse && v.readyState === 2 && !v.seeking && !v.dataset.positioning &&
+    } else if (!v.dataset.mse && !(typeof IS_IOS !== 'undefined' && IS_IOS) && v.readyState === 2 && !v.seeking && !v.dataset.positioning &&
         typeof nativeBufferedLead === 'function' && (nativeBufferedLead(v) >= 0.5 || nativeBufferedToEnd(v))) {
       const dur = videoDuration(v);
       const nudge = dur ? Math.min(Math.max(0, dur - 0.02), v.currentTime + 0.005) : v.currentTime + 0.005;
@@ -9784,6 +10009,7 @@ function pauseAll(keepFollow = false) {
   updateDemand();
   if (liveMode && !keepFollow) {
     followLatest = false;
+    if (typeof syncLiveStream === 'function') syncLiveStream();
     if (typeof stopLiveWaitPoll === 'function') stopLiveWaitPoll();
   }
   activeVideos().forEach(v => {
@@ -12863,12 +13089,15 @@ def recording_gap(before, after, interval, duration):
 TIMELINE_GAP_LOCK = threading.Lock()
 
 
-def annotate_timeline_gaps(events, connected=lambda: True):
+def annotate_timeline_gaps(events, connected=lambda: True, deadline=None, yield_every=0):
     previous = {}
     videos = sorted((video for event in events for video in event["videos"]), key=lambda video: video["f"])
+    slow_reads = 0
     for video in videos:
         if not connected():
-            return
+            return False
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
         key = video["f"][:19]
         start = _ev_dt(key)
         if not start:
@@ -12876,6 +13105,7 @@ def annotate_timeline_gaps(events, connected=lambda: True):
         info = None
         src = resolve_media_url(video["url"])
         if src:
+            t0 = time.monotonic() if (yield_every > 0 or deadline is not None) else 0.0
             try:
                 if _is_img(src):
                     info = clip_continuity(src, src.size, src.mtime_ns)
@@ -12884,12 +13114,17 @@ def annotate_timeline_gaps(events, connected=lambda: True):
                     info = clip_continuity(src, st.st_size, st.st_mtime_ns)
             except OSError:
                 pass
+            if yield_every > 0 and (time.monotonic() - t0) >= 0.003:
+                slow_reads += 1
+                if slow_reads % yield_every == 0:
+                    time.sleep(0.015)
         prior = previous.get(video["cam"])
         if prior:
             prior_video, prior_start, prior_info = prior
             gap = recording_gap(prior_info, info, (start - prior_start).total_seconds(), prior_video.get("duration"))
             video["gap_before"] = dict(gap, previous=prior_video["f"][:19])
         previous[video["cam"]] = (video, start, info)
+    return True
 
 
 def _map_archive(p):
@@ -13246,6 +13481,552 @@ def _open_media_faststart(src, size=None):
         return _FastStartStream(raw, plan)
     raw.seek(0)
     return raw
+
+
+_ORIG_HLS_CACHE = OrderedDict()
+_ORIG_HLS_LOCK = threading.Lock()
+_ORIG_HLS_CACHE_MAX = 64
+ORIG_HLS_TARGET_SEC = max(0.5, min(6.0, float(os.environ.get("TSF_ORIG_HLS_SEC", "1.5"))))
+_MP4_IDENTITY_MATRIX = struct.pack(">9I", 0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000)
+
+
+def _mp4_box(box_type, payload):
+    return struct.pack(">I4s", 8 + len(payload), box_type) + payload
+
+
+def _mp4_iter_boxes(buf, start, end):
+    pos = start
+    while pos + 8 <= end:
+        ln, typ = struct.unpack_from(">I4s", buf, pos)
+        hdr = 8
+        if ln == 1:
+            if pos + 16 > end:
+                return
+            ln = struct.unpack_from(">Q", buf, pos + 8)[0]
+            hdr = 16
+        elif ln == 0:
+            ln = end - pos
+        if ln < hdr or pos + ln > end:
+            return
+        yield typ, pos + hdr, pos + ln, pos, pos + ln
+        pos += ln
+
+
+class _OrigHlsIndex:
+    """纯 Python 无损原画 fMP4 HLS 切片索引（零转码、零落盘，供 iOS Safari MSE 原画秒播/秒跳）。"""
+    __slots__ = (
+        "rev", "timescale", "total_ticks", "duration", "codec", "init_bytes",
+        "sizes", "durs", "offsets", "cto", "sync_set", "segments", "target_duration",
+    )
+
+    def __init__(self, rev, timescale, total_ticks, codec, init_bytes,
+                 sizes, durs, offsets, cto, sync_set, segments):
+        self.rev = rev
+        self.timescale = timescale
+        self.total_ticks = total_ticks
+        self.duration = total_ticks / float(timescale)
+        self.codec = codec
+        self.init_bytes = init_bytes
+        self.sizes = sizes
+        self.durs = durs
+        self.offsets = offsets
+        self.cto = cto
+        self.sync_set = sync_set
+        self.segments = tuple(segments)
+        max_dur = max((seg[3] / float(timescale) for seg in segments), default=1.0)
+        self.target_duration = max(1, int(math.ceil(max_dur)))
+
+
+def _build_orig_hls_index(raw_stream, size, rev):
+    """解析常规 MP4 的 moov 元数据，生成 CMAF init.mp4 与按关键帧对齐的 ~1.5s 无损分片表。"""
+    if size < 64:
+        return None
+    pos = 0
+    moov_start = None
+    moov_end = None
+    boxes_seen = 0
+    while pos + 8 <= size and boxes_seen < 64:
+        raw_stream.seek(pos)
+        hdr = raw_stream.read(16)
+        if len(hdr) < 8:
+            return None
+        ln, typ = struct.unpack_from(">I4s", hdr, 0)
+        hdr_len = 8
+        if ln == 1:
+            if len(hdr) < 16:
+                return None
+            ln = struct.unpack_from(">Q", hdr, 8)[0]
+            hdr_len = 16
+        elif ln == 0:
+            ln = size - pos
+        if ln < hdr_len or pos + ln > size:
+            return None
+        if typ == b"moof":
+            return None  # 已是分片 MP4
+        if typ == b"moov":
+            if moov_start is not None:
+                return None
+            moov_start = pos
+            moov_end = pos + ln
+        pos += ln
+        boxes_seen += 1
+    if moov_start is None:
+        return None
+    moov_size = moov_end - moov_start
+    if moov_size <= 16 or moov_size > 4 * 1024 * 1024:
+        return None
+    raw_stream.seek(moov_start)
+    moov_buf = raw_stream.read(moov_size)
+    if len(moov_buf) != moov_size:
+        return None
+    # 找到第一个视频轨道 (hdlr == 'vide')
+    moov_body_start = 16 if struct.unpack_from(">I", moov_buf, 0)[0] == 1 else 8
+    video_trak = None
+    for typ, bs, be, _, _ in _mp4_iter_boxes(moov_buf, moov_body_start, moov_size):
+        if typ != b"trak":
+            continue
+        is_vide = False
+        for t2, bs2, be2, _, _ in _mp4_iter_boxes(moov_buf, bs, be):
+            if t2 == b"mdia":
+                for t3, bs3, be3, _, _ in _mp4_iter_boxes(moov_buf, bs2, be2):
+                    if t3 == b"hdlr" and be3 - bs3 >= 12 and moov_buf[bs3 + 8:bs3 + 12] == b"vide":
+                        is_vide = True
+                        break
+                break
+        if is_vide:
+            video_trak = (bs, be)
+            break
+    if video_trak is None:
+        return None
+
+    tkhd_matrix = _MP4_IDENTITY_MATRIX
+    width_fp = 0
+    height_fp = 0
+    timescale = 0
+    stbl_span = None
+    for typ, bs, be, _, _ in _mp4_iter_boxes(moov_buf, video_trak[0], video_trak[1]):
+        if typ == b"tkhd" and be - bs >= 84:
+            ver = moov_buf[bs]
+            if ver == 0 and be - bs >= 84:
+                tkhd_matrix = moov_buf[bs + 36:bs + 72]
+                width_fp, height_fp = struct.unpack_from(">II", moov_buf, bs + 76)
+            elif ver == 1 and be - bs >= 96:
+                tkhd_matrix = moov_buf[bs + 48:bs + 84]
+                width_fp, height_fp = struct.unpack_from(">II", moov_buf, bs + 88)
+        elif typ == b"mdia":
+            for t2, bs2, be2, _, _ in _mp4_iter_boxes(moov_buf, bs, be):
+                if t2 == b"mdhd" and be2 - bs2 >= 20:
+                    ver = moov_buf[bs2]
+                    if ver == 0 and be2 - bs2 >= 20:
+                        timescale = struct.unpack_from(">I", moov_buf, bs2 + 12)[0]
+                    elif ver == 1 and be2 - bs2 >= 32:
+                        timescale = struct.unpack_from(">I", moov_buf, bs2 + 20)[0]
+                elif t2 == b"minf":
+                    for t3, bs3, be3, _, _ in _mp4_iter_boxes(moov_buf, bs2, be2):
+                        if t3 == b"stbl":
+                            stbl_span = (bs3, be3)
+                            break
+    if not (0 < timescale <= 10000000) or stbl_span is None:
+        return None
+
+    stbl_boxes = {}
+    for typ, bs, be, _, _ in _mp4_iter_boxes(moov_buf, stbl_span[0], stbl_span[1]):
+        if typ not in stbl_boxes:
+            stbl_boxes[typ] = (bs, be)
+    for req in (b"stsd", b"stsz", b"stts", b"stsc"):
+        if req not in stbl_boxes:
+            return None
+    if b"stco" not in stbl_boxes and b"co64" not in stbl_boxes:
+        return None
+
+    # 1) stsd: 校验编码并保留首条视频描述（HW4 hev1 改写为 iOS 兼容的 hvc1）
+    s_bs, s_be = stbl_boxes[b"stsd"]
+    if s_be - s_bs < 16:
+        return None
+    stsd_cnt = struct.unpack_from(">I", moov_buf, s_bs + 4)[0]
+    if stsd_cnt < 1:
+        return None
+    e_len, e_typ = struct.unpack_from(">I4s", moov_buf, s_bs + 8)
+    if e_len < 86 or s_bs + 8 + e_len > s_be:
+        return None
+    if e_typ not in (b"avc1", b"avc3", b"hvc1", b"hev1"):
+        return None
+    entry_bytes = bytearray(moov_buf[s_bs + 8:s_bs + 8 + e_len])
+    want_cfg = b"avcC" if e_typ in (b"avc1", b"avc3") else b"hvcC"
+    cfg_payload = None
+    for c_typ, c_bs, c_be, _, _ in _mp4_iter_boxes(entry_bytes, 86, len(entry_bytes)):
+        if c_typ == want_cfg:
+            cfg_payload = bytes(entry_bytes[c_bs:c_be])
+            break
+    if not cfg_payload:
+        return None
+    if e_typ == b"hev1":
+        entry_bytes[4:8] = b"hvc1"
+        e_typ = b"hvc1"
+    if want_cfg == b"avcC" and len(cfg_payload) >= 4:
+        codec_str = "avc1.%02x%02x%02x" % (cfg_payload[1], cfg_payload[2], cfg_payload[3])
+    else:
+        codec_str = e_typ.decode("ascii", "ignore")
+    if width_fp == 0 or height_fp == 0:
+        w16, h16 = struct.unpack_from(">HH", entry_bytes, 32)
+        if w16 > 0 and h16 > 0:
+            width_fp, height_fp = w16 << 16, h16 << 16
+    stsd_box = _mp4_box(b"stsd", struct.pack(">II", 0, 1) + bytes(entry_bytes))
+
+    # 2) stsz: 帧大小表
+    z_bs, z_be = stbl_boxes[b"stsz"]
+    if z_be - z_bs < 12:
+        return None
+    uniform_sz, sample_count = struct.unpack_from(">II", moov_buf, z_bs + 4)
+    if sample_count < 1 or sample_count > 300000:
+        return None
+    if uniform_sz != 0:
+        sizes = array.array("I", [uniform_sz]) * sample_count
+    else:
+        if z_bs + 12 + sample_count * 4 > z_be:
+            return None
+        sizes = array.array("I", struct.unpack_from(">%dI" % sample_count, moov_buf, z_bs + 12))
+
+    # 3) stts: 解码时长表
+    t_bs, t_be = stbl_boxes[b"stts"]
+    if t_be - t_bs < 8:
+        return None
+    t_cnt = struct.unpack_from(">I", moov_buf, t_bs + 4)[0]
+    if t_bs + 8 + t_cnt * 8 > t_be:
+        return None
+    durs = array.array("I")
+    for i in range(t_cnt):
+        cnt, delta = struct.unpack_from(">II", moov_buf, t_bs + 8 + i * 8)
+        rem = sample_count - len(durs)
+        if rem <= 0:
+            break
+        if cnt > rem:
+            cnt = rem
+        if cnt > 0:
+            durs.extend([delta] * cnt)
+    if len(durs) != sample_count:
+        return None
+    # 特斯拉原片末帧 stts delta 常为 0；CMAF / iOS ManagedMediaSource 要求帧时长 > 0，
+    # 末帧按前一非零帧时长补齐（异常中间 0 帧保底 1 tick），确保 DTS 严格递增。
+    last_nz = 0
+    for i in range(sample_count):
+        dv = durs[i]
+        if dv > 0:
+            last_nz = dv
+        else:
+            durs[i] = last_nz if (i == sample_count - 1 and last_nz > 0) else 1
+
+    # 4) ctts (可选): 渲染偏移表 (B 帧视频)
+    cto = None
+    if b"ctts" in stbl_boxes:
+        c_bs, c_be = stbl_boxes[b"ctts"]
+        if c_be - c_bs < 8:
+            return None
+        c_ver = moov_buf[c_bs]
+        c_cnt = struct.unpack_from(">I", moov_buf, c_bs + 4)[0]
+        if c_bs + 8 + c_cnt * 8 > c_be:
+            return None
+        c_fmt = ">Ii" if c_ver == 1 else ">II"
+        cto_arr = array.array("i")
+        has_nonzero = False
+        for i in range(c_cnt):
+            cnt, val = struct.unpack_from(c_fmt, moov_buf, c_bs + 8 + i * 8)
+            if val > 0x7FFFFFFF or val < -0x80000000:
+                return None
+            rem = sample_count - len(cto_arr)
+            if rem <= 0:
+                break
+            if cnt > rem:
+                cnt = rem
+            if cnt > 0:
+                if val != 0:
+                    has_nonzero = True
+                cto_arr.extend([val] * cnt)
+        if len(cto_arr) != sample_count:
+            return None
+        if has_nonzero:
+            cto = cto_arr
+
+    # 5) stco / co64 + stsc: 每帧精确文件偏移
+    if b"co64" in stbl_boxes:
+        o_bs, o_be = stbl_boxes[b"co64"]
+        if o_be - o_bs < 8:
+            return None
+        o_cnt = struct.unpack_from(">I", moov_buf, o_bs + 4)[0]
+        if o_cnt < 1 or o_bs + 8 + o_cnt * 8 > o_be:
+            return None
+        chunk_offsets = struct.unpack_from(">%dQ" % o_cnt, moov_buf, o_bs + 8)
+    else:
+        o_bs, o_be = stbl_boxes[b"stco"]
+        if o_be - o_bs < 8:
+            return None
+        o_cnt = struct.unpack_from(">I", moov_buf, o_bs + 4)[0]
+        if o_cnt < 1 or o_bs + 8 + o_cnt * 4 > o_be:
+            return None
+        chunk_offsets = struct.unpack_from(">%dI" % o_cnt, moov_buf, o_bs + 8)
+
+    sc_bs, sc_be = stbl_boxes[b"stsc"]
+    if sc_be - sc_bs < 8:
+        return None
+    sc_cnt = struct.unpack_from(">I", moov_buf, sc_bs + 4)[0]
+    if sc_cnt < 1 or sc_bs + 8 + sc_cnt * 12 > sc_be:
+        return None
+    stsc_entries = [
+        struct.unpack_from(">III", moov_buf, sc_bs + 8 + i * 12)
+        for i in range(sc_cnt)
+    ]
+    offsets = array.array("Q", [0]) * sample_count
+    s_idx = 0
+    n_chunks = len(chunk_offsets)
+    for k, (first_c, spc, _sdi) in enumerate(stsc_entries):
+        if first_c < 1 or spc < 1:
+            return None
+        c_start = first_c - 1
+        c_end = (stsc_entries[k + 1][0] - 1) if (k + 1 < sc_cnt) else n_chunks
+        if c_start > c_end or c_end > n_chunks:
+            return None
+        for ci in range(c_start, c_end):
+            off = chunk_offsets[ci]
+            for _ in range(spc):
+                if s_idx >= sample_count:
+                    break
+                sz = sizes[s_idx]
+                if off + sz > size:
+                    return None
+                offsets[s_idx] = off
+                off += sz
+                s_idx += 1
+            if s_idx >= sample_count:
+                break
+        if s_idx >= sample_count:
+            break
+    if s_idx != sample_count:
+        return None
+
+    # 6) stss: 关键帧表 (无 stss 代表全关键帧)
+    if b"stss" in stbl_boxes:
+        k_bs, k_be = stbl_boxes[b"stss"]
+        if k_be - k_bs < 8:
+            return None
+        k_cnt = struct.unpack_from(">I", moov_buf, k_bs + 4)[0]
+        if k_cnt < 1 or k_bs + 8 + k_cnt * 4 > k_be:
+            return None
+        raw_sync = struct.unpack_from(">%dI" % k_cnt, moov_buf, k_bs + 8)
+        sync_indices = sorted({s - 1 for s in raw_sync if 1 <= s <= sample_count})
+        if not sync_indices or sync_indices[0] != 0:
+            return None
+        sync_set = frozenset(sync_indices)
+    else:
+        sync_indices = list(range(sample_count))
+        sync_set = None
+
+    # 7) 按关键帧边界聚合 ~ORIG_HLS_TARGET_SEC (默认 1.5s) 切片，尾部 <0.35s 并入前片
+    gops = []
+    dts = 0
+    n_gops = len(sync_indices)
+    for gi in range(n_gops):
+        g0 = sync_indices[gi]
+        g1 = sync_indices[gi + 1] if (gi + 1 < n_gops) else sample_count
+        gdur = 0
+        for si in range(g0, g1):
+            gdur += durs[si]
+        gops.append((g0, g1, dts, gdur))
+        dts += gdur
+    total_ticks = dts
+    if total_ticks <= 0:
+        return None
+    target_ticks = max(1, int(round(ORIG_HLS_TARGET_SEC * timescale)))
+    min_tail_ticks = max(1, int(round(0.35 * timescale)))
+    segments = []
+    seg_s0, seg_s1, seg_dts, seg_dur = gops[0]
+    for g0, g1, _gdts, gdur in gops[1:]:
+        if seg_dur >= target_ticks:
+            segments.append((seg_s0, seg_s1, seg_dts, seg_dur))
+            seg_s0, seg_s1, seg_dts, seg_dur = g0, g1, _gdts, gdur
+        else:
+            seg_s1 = g1
+            seg_dur += gdur
+    if segments and seg_dur < min_tail_ticks:
+        p0, _p1, pdts, pdur = segments[-1]
+        segments[-1] = (p0, seg_s1, pdts, pdur + seg_dur)
+    else:
+        segments.append((seg_s0, seg_s1, seg_dts, seg_dur))
+
+    # 8) 预构造 CMAF init.mp4 (ftyp + empty moov + mvex/trex)
+    ftyp = _mp4_box(b"ftyp", b"isom" + struct.pack(">I", 512) + b"isomiso5iso6mp41cmfc")
+    mvhd = _mp4_box(
+        b"mvhd",
+        struct.pack(">IIIIIIH10s", 0, 0, 0, timescale, 0, 0x00010000, 0x0100, b"\x00" * 10)
+        + _MP4_IDENTITY_MATRIX
+        + b"\x00" * 24
+        + struct.pack(">I", 2),
+    )
+    tkhd = _mp4_box(
+        b"tkhd",
+        struct.pack(">IIIIII8sHHHH", 3, 0, 0, 1, 0, 0, b"\x00" * 8, 0, 0, 0, 0)
+        + tkhd_matrix
+        + struct.pack(">II", width_fp, height_fp),
+    )
+    mdhd = _mp4_box(b"mdhd", struct.pack(">IIIIIHH", 0, 0, 0, timescale, 0, 0x55C4, 0))
+    hdlr = _mp4_box(b"hdlr", struct.pack(">II4s12s", 0, 0, b"vide", b"\x00" * 12) + b"VideoHandler\x00")
+    vmhd = _mp4_box(b"vmhd", struct.pack(">IHHHH", 1, 0, 0, 0, 0))
+    dinf = _mp4_box(b"dinf", _mp4_box(b"dref", struct.pack(">II", 0, 1) + _mp4_box(b"url ", struct.pack(">I", 1))))
+    stbl = _mp4_box(
+        b"stbl",
+        stsd_box
+        + _mp4_box(b"stts", struct.pack(">II", 0, 0))
+        + _mp4_box(b"stsc", struct.pack(">II", 0, 0))
+        + _mp4_box(b"stsz", struct.pack(">III", 0, 0, 0))
+        + _mp4_box(b"stco", struct.pack(">II", 0, 0)),
+    )
+    minf = _mp4_box(b"minf", vmhd + dinf + stbl)
+    mdia = _mp4_box(b"mdia", mdhd + hdlr + minf)
+    trak = _mp4_box(b"trak", tkhd + mdia)
+    mvex = _mp4_box(b"mvex", _mp4_box(b"trex", struct.pack(">IIIIII", 0, 1, 1, 0, 0, 0)))
+    init_bytes = ftyp + _mp4_box(b"moov", mvhd + trak + mvex)
+
+    return _OrigHlsIndex(
+        rev, timescale, total_ticks, codec_str, init_bytes,
+        sizes, durs, offsets, cto, sync_set, segments,
+    )
+
+
+def _get_orig_hls_index(src):
+    """带 LRU 缓存获取指定 MP4 的无损原画 HLS 切片索引（不可切片时缓存 None）。"""
+    ident, sz, mtime_ns, _ = _media_stat_key(src)
+    ckey = (ident, sz, mtime_ns)
+    with _ORIG_HLS_LOCK:
+        hit = ckey in _ORIG_HLS_CACHE
+        idx = _ORIG_HLS_CACHE.get(ckey)
+        if hit:
+            _ORIG_HLS_CACHE.move_to_end(ckey)
+    if hit:
+        return idx
+    rev = hashlib.sha1(("%s|%d|%d" % (ident, sz, mtime_ns)).encode("utf-8", "ignore")).hexdigest()[:16]
+    idx = None
+    raw = None
+    try:
+        raw = _open_media(src)
+        idx = _build_orig_hls_index(raw, sz, rev)
+    except Exception:
+        idx = None
+    finally:
+        if raw is not None:
+            try:
+                raw.close()
+            except Exception:
+                pass
+    with _ORIG_HLS_LOCK:
+        _ORIG_HLS_CACHE[ckey] = idx
+        if len(_ORIG_HLS_CACHE) > _ORIG_HLS_CACHE_MAX:
+            _ORIG_HLS_CACHE.popitem(last=False)
+    return idx
+
+
+def _build_orig_hls_segment(raw_stream, idx, seg_idx):
+    """按切片索引直读原片 mdat 对应字节，零转码封装为标准 CMAF styp+moof+mdat 分片。"""
+    start_idx, end_idx, base_dts, _dur_ticks = idx.segments[seg_idx]
+    count = end_idx - start_idx
+    sizes = idx.sizes
+    durs = idx.durs
+    offsets = idx.offsets
+    cto = idx.cto
+    sync_set = idx.sync_set
+
+    has_cto = False
+    cto_signed = False
+    if cto is not None:
+        for i in range(start_idx, end_idx):
+            cv = cto[i]
+            if cv != 0:
+                has_cto = True
+                if cv < 0:
+                    cto_signed = True
+                    break
+
+    styp = _mp4_box(b"styp", b"msdh" + struct.pack(">I", 0) + b"msdhmsixcmfc")
+    mfhd = _mp4_box(b"mfhd", struct.pack(">II", 0, seg_idx + 1))
+    tfhd = _mp4_box(b"tfhd", struct.pack(">II", 0x020000, 1))
+    tfdt = _mp4_box(b"tfdt", struct.pack(">IQ", 0x01000000, base_dts))
+
+    trun_flags = 0x000001 | 0x000100 | 0x000200 | 0x000400 | (0x000800 if has_cto else 0)
+    trun_ver = 1 if cto_signed else 0
+    entry_size = 16 if has_cto else 12
+    trun_box_len = 20 + count * entry_size
+    traf_box_len = 8 + len(tfhd) + len(tfdt) + trun_box_len
+    moof_box_len = 8 + len(mfhd) + traf_box_len
+    data_offset = moof_box_len + 8
+
+    trun_buf = bytearray(trun_box_len)
+    struct.pack_into(">I4sIIi", trun_buf, 0, trun_box_len, b"trun", (trun_ver << 24) | trun_flags, count, data_offset)
+    pos = 20
+    if has_cto:
+        efmt = ">IIIi" if cto_signed else ">IIII"
+        for i in range(start_idx, end_idx):
+            sflags = 0x02000000 if (sync_set is None or i in sync_set) else 0x01010000
+            struct.pack_into(efmt, trun_buf, pos, durs[i], sizes[i], sflags, cto[i])
+            pos += 16
+    else:
+        for i in range(start_idx, end_idx):
+            sflags = 0x02000000 if (sync_set is None or i in sync_set) else 0x01010000
+            struct.pack_into(">III", trun_buf, pos, durs[i], sizes[i], sflags)
+            pos += 12
+
+    moof = _mp4_box(b"moof", mfhd + _mp4_box(b"traf", tfhd + tfdt + bytes(trun_buf)))
+
+    # 合并连续字节区间: TeslaCam stco_cnt=1 时整个分片合并为 1 次 seek + 1 次顺序 read
+    runs = []
+    total_payload = 0
+    cur_off = -1
+    cur_len = 0
+    for i in range(start_idx, end_idx):
+        off = offsets[i]
+        sz = sizes[i]
+        total_payload += sz
+        if cur_len > 0 and off == cur_off + cur_len:
+            cur_len += sz
+        else:
+            if cur_len > 0:
+                runs.append((cur_off, cur_len))
+            cur_off = off
+            cur_len = sz
+    if cur_len > 0:
+        runs.append((cur_off, cur_len))
+
+    chunks = [styp, moof, struct.pack(">I4s", 8 + total_payload, b"mdat")]
+    for run_off, run_len in runs:
+        raw_stream.seek(run_off)
+        buf = raw_stream.read(run_len)
+        if len(buf) != run_len:
+            raise OSError("short read building orig-hls segment")
+        chunks.append(buf)
+    return b"".join(chunks)
+
+
+def _orig_hls_playlist(idx, file_url, watch="", at=0.0):
+    fields = {"file": file_url, "rev": idx.rev}
+    if watch:
+        fields["watch"] = watch
+    base_q = urllib.parse.urlencode(fields)
+    lines = [
+        "#EXTM3U",
+        "#EXT-X-VERSION:7",
+        "#EXT-X-PLAYLIST-TYPE:VOD",
+        "#EXT-X-TARGETDURATION:%d" % idx.target_duration,
+        "#EXT-X-MEDIA-SEQUENCE:0",
+        "#EXT-X-INDEPENDENT-SEGMENTS",
+    ]
+    if at and at > 0.0:
+        clamped = max(0.0, min(float(at), max(0.0, idx.duration - 0.01)))
+        if clamped > 0.0:
+            lines.append("#EXT-X-START:TIME-OFFSET=%.4f,PRECISE=YES" % clamped)
+    lines.append('#EXT-X-MAP:URI="init.mp4?%s"' % base_q)
+    ts = float(idx.timescale)
+    for seg_i, (_s0, _s1, _dts, dur_ticks) in enumerate(idx.segments):
+        lines.append("#EXTINF:%.6f," % (dur_ticks / ts))
+        lines.append("part.m4s?%s&seg=%d" % (base_q, seg_i))
+    lines.append("#EXT-X-ENDLIST")
+    return ("\n".join(lines) + "\n").encode("utf-8")
 
 
 def ffmpeg_input_for(src):
@@ -14745,6 +15526,28 @@ STITCH_LOCK = threading.Lock()
 # 视频流并发上限: 事件多的时候浏览器会一口气请求上百个预览, 不限流会拖死设备
 MEDIA_SEM = threading.BoundedSemaphore(int(os.environ.get("TSF_MEDIA_CONN", "16")))  # 媒体流并发上限: 4路视频+封面+接口要同时走, 太小会让新请求排队
 MEDIA_ACTIVE = [0]        # 正在推送的视频流数量: 自动升级要等它归零, 别打断正在看的人
+# 限制单路流媒体 socket 发送缓冲 (Linux 内核会翻倍到 ~256KB): 防止 4 路并发原画把 txQ 顶到 5MB+ 造成 bufferbloat 与切段废读
+MEDIA_SNDBUF = int(os.environ.get("TSF_MEDIA_SNDBUF", str(131072)))
+
+
+def _if_range_matches(header_val, etag, last_mod, mtime_sec):
+    """RFC 9110 §13.1.5 If-Range 校验: 强匹配 ETag 或 HTTP-date 匹配 Last-Modified。"""
+    val = (header_val or "").strip()
+    if not val:
+        return True
+    if val.startswith('"') or val.startswith("W/"):
+        return not val.startswith("W/") and val == etag
+    if val == last_mod:
+        return True
+    try:
+        dt = email.utils.parsedate_to_datetime(val)
+        if dt is not None:
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            return int(dt.timestamp()) >= int(mtime_sec)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return False
 THUMB_DIR = os.environ.get("TSF_CACHE", "/opt/mu300") + "/thumbs"
 THUMB_SEM = threading.BoundedSemaphore(2)
 THUMB_W = 400
@@ -21580,6 +22383,182 @@ class Handler(BaseHTTPRequestHandler):
                    watch=watch, cache="private, max-age=600",
                    extra_headers={"X-TSF-Source": src_tag})
 
+    def _orig_hls(self, path):
+        """纯 Python 无损原画 fMP4 HLS 服务（零转码、零落盘，彻底解决 iOS Safari 渐进 MP4 顺序补全与回跳循环）。"""
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        url = query.get("file", [""])[0]
+        if not playback_media_parts(url):
+            return self._send(400, b"invalid orig-hls", "text/plain")
+        fp = resolve_media_url(url)
+        if not fp:
+            return self._send(404, b"missing", "text/plain")
+        src_tag = _source_tag(fp)
+        watch = playback_watch(query)
+        try:
+            gen = int(query.get("g", ["0"])[0] or 0)
+        except ValueError:
+            gen = 0
+        if watch and path.endswith("/index.m3u8"):
+            if gen > 0:
+                _record_watch_gen(watch, gen)
+            _cancel_watch_streams(watch, gen=gen, permanent=False)
+        try:
+            idx = _get_orig_hls_index(fp)
+        except OSError:
+            return self._send(404, b"missing", "text/plain")
+        if idx is None:
+            return self._send(415, b"orig hls unsupported", "text/plain", cache="no-store",
+                              extra_headers={"X-TSF-Source": src_tag})
+
+        if path.endswith("/index.m3u8"):
+            try:
+                at = max(0.0, float(query.get("at", ["0"])[0] or 0.0))
+            except ValueError:
+                at = 0.0
+            body = _orig_hls_playlist(idx, url, watch=watch, at=at)
+            return self._send(
+                200, body, "application/vnd.apple.mpegurl", cache="no-store",
+                extra_headers={"X-TSF-Source": src_tag, "X-TSF-Orig-HLS": "1", "X-TSF-Codec": idx.codec},
+            )
+
+        def _send_bytes_range(data, etag, cache_ctrl, extra_hdrs):
+            size = len(data)
+            rng = self.headers.get("Range")
+            if not rng:
+                inm = ",".join(self.headers.get_all("If-None-Match", [])).split(",")
+                if any(v.strip() in (etag, "*") for v in inm):
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", cache_ctrl)
+                    self.end_headers()
+                    return
+                start, end = 0, size - 1
+            else:
+                mm = re.match(r"bytes=(\d*)-(\d*)$", rng.strip())
+                if not mm:
+                    self._send(416, b"bad range", "text/plain")
+                    return
+                s1, s2 = mm.group(1), mm.group(2)
+                if s1 == "":
+                    n = int(s2 or 0)
+                    start, end = max(0, size - n), size - 1
+                else:
+                    start = int(s1)
+                    end = int(s2) if s2 else size - 1
+                if start >= size:
+                    self.send_response(416)
+                    self.send_header("Content-Range", "bytes */%d" % size)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                end = min(end, size - 1)
+                if end < start:
+                    end = size - 1
+            length = end - start + 1
+            if MEDIA_SNDBUF > 0 and length > 65536:
+                try:
+                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, MEDIA_SNDBUF)
+                except OSError:
+                    pass
+            self.send_response(206 if rng else 200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_ctrl)
+            for hk, hv in extra_hdrs.items():
+                self.send_header(hk, hv)
+            if rng:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+            self.end_headers()
+            view = memoryview(data)[start:end + 1]
+            off = 0
+            try:
+                self.connection.settimeout(2)
+            except OSError:
+                pass
+            deadline = time.monotonic() + 60
+            last_write = time.monotonic()
+            while off < length:
+                chunk = view[off:off + 65536]
+                sent = 0
+                while sent < len(chunk):
+                    try:
+                        r, w, _ = select.select([self.connection], [self.connection], [], 1.0)
+                        if r:
+                            if not self.connection.recv(1, socket.MSG_PEEK):
+                                self.close_connection = True
+                                return
+                    except (ConnectionResetError, OSError):
+                        self.close_connection = True
+                        return
+                    if not w:
+                        now = time.monotonic()
+                        if now - last_write >= 15 or now >= deadline:
+                            self.close_connection = True
+                            return
+                        continue
+                    try:
+                        n = self.connection.send(chunk[sent:])
+                    except (BrokenPipeError, ConnectionResetError, TimeoutError, socket.timeout, OSError):
+                        self.close_connection = True
+                        return
+                    if not n:
+                        self.close_connection = True
+                        return
+                    sent += n
+                    last_write = time.monotonic()
+                    if watch:
+                        playback_bytes(watch, n)
+                off += len(chunk)
+
+        if path.endswith("/init.mp4"):
+            etag = '"oh-i-%s"' % idx.rev
+            _send_bytes_range(
+                idx.init_bytes, etag, "private, max-age=3600",
+                {"X-TSF-Source": src_tag, "X-TSF-Orig-HLS": "1", "X-TSF-Codec": idx.codec},
+            )
+            return
+
+        seg_raw = query.get("seg", [""])[0]
+        if not re.fullmatch(r"[0-9]{1,4}", seg_raw):
+            return self._send(400, b"invalid seg", "text/plain")
+        seg_i = int(seg_raw)
+        if seg_i >= len(idx.segments):
+            return self._send(404, b"seg out of range", "text/plain")
+        etag = '"oh-s-%s-%d"' % (idx.rev, seg_i)
+        if not self.headers.get("Range"):
+            inm = ",".join(self.headers.get_all("If-None-Match", [])).split(",")
+            if any(v.strip() in (etag, "*") for v in inm):
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "private, max-age=600")
+                self.end_headers()
+                return
+        if not MEDIA_SEM.acquire(timeout=15):
+            return self._send(503, b"busy", "text/plain")
+        MEDIA_ACTIVE[0] += 1
+        try:
+            raw = None
+            try:
+                raw = _open_media(fp)
+                seg_bytes = _build_orig_hls_segment(raw, idx, seg_i)
+            except OSError:
+                return self._send(404, b"missing", "text/plain")
+            finally:
+                if raw is not None:
+                    try:
+                        raw.close()
+                    except Exception:
+                        pass
+            _send_bytes_range(
+                seg_bytes, etag, "private, max-age=600",
+                {"X-TSF-Source": src_tag, "X-TSF-Orig-HLS": "1"},
+            )
+        finally:
+            MEDIA_ACTIVE[0] -= 1
+            MEDIA_SEM.release()
+
     # ---- 认证 ----
     def _cookie(self, name):
         for part in (self.headers.get("Cookie") or "").split(";"):
@@ -22311,6 +23290,9 @@ class Handler(BaseHTTPRequestHandler):
                 events = ([dict(member, trip=selected["events"][0]["name"]) for member in selected["events"]]
                           if selected else [])
             if query.get("gaps", ["1"])[0] != "0":
+                if MEDIA_ACTIVE[0] >= 3:
+                    self._json({"pending": True}, 202)
+                    return
                 if not TIMELINE_GAP_LOCK.acquire(blocking=False):
                     self._json({"pending": True}, 202)
                     return
@@ -22321,15 +23303,30 @@ class Handler(BaseHTTPRequestHandler):
                     except OSError:
                         return False
                 try:
-                    annotate_timeline_gaps(events, connected)
+                    busy = MEDIA_ACTIVE[0] > 0
+                    budget = 1.6 if busy else 6.0
+                    complete = annotate_timeline_gaps(
+                        events,
+                        connected,
+                        deadline=time.monotonic() + budget,
+                        yield_every=3 if busy else 0,
+                    )
                 finally:
                     TIMELINE_GAP_LOCK.release()
+                if not complete:
+                    self._json({"pending": True}, 202)
+                    return
             self._json(events)
         elif re.fullmatch(r"/api/(?:playback-preview|sentry-preview)/(?:init\.mp4|part\.m4s|part\.mp4|part\.ts|index\.m3u8|warm-next)", path):
             try:
                 self._playback_preview(path)
             except ConnectionError:
                 self.close_connection = True  # A seek or camera change cancels the obsolete HTTP response.
+        elif re.fullmatch(r"/api/orig-hls/(?:index\.m3u8|init\.mp4|part\.m4s)", path):
+            try:
+                self._orig_hls(path)
+            except ConnectionError:
+                self.close_connection = True
         elif path == "/api/playback-source":
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             url = query.get("file", [""])[0]
@@ -22586,7 +23583,7 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         variant_note = "orig"      # 一档都没有, 才回退原画
             try:
-                size = _media_size(fp)
+                media_ident, size, media_mtime_ns, media_mtime = _media_stat_key(fp)
             except OSError:
                 self._send(404, b"not found")
                 return
@@ -22630,17 +23627,42 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     self._send(404, b"not found")
                     return
+                fs_flag = "fs1" if getattr(stream, "faststart", False) else "raw"
+                media_etag = '"m-%s"' % hashlib.sha1(
+                    ("%s|%d|%d|%s" % (media_ident, size, media_mtime_ns, fs_flag)).encode("utf-8", "ignore")
+                ).hexdigest()[:20]
+                last_mod = self.date_time_string(media_mtime)
+                cache_ctrl = "no-store" if (variant_note or "livefile" in params) else "private, max-age=600"
+                if not rng:
+                    inm = ",".join(self.headers.get_all("If-None-Match", [])).split(",")
+                    if any(v.strip() in (media_etag, "*") for v in inm):
+                        self.send_response(304)
+                        self.send_header("ETag", media_etag)
+                        self.send_header("Last-Modified", last_mod)
+                        self.send_header("Cache-Control", cache_ctrl)
+                        self.end_headers()
+                        return
+                else:
+                    if_range = self.headers.get("If-Range")
+                    if if_range and not _if_range_matches(if_range, media_etag, last_mod, media_mtime):
+                        rng = None
+                        start, end = 0, size - 1
+                        length = size
+                if MEDIA_SNDBUF > 0 and length > 65536:
+                    try:
+                        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, MEDIA_SNDBUF)
+                    except OSError:
+                        pass
                 self.send_response(206 if rng else 200)
                 self.send_header("Content-Type", "video/mp4")
                 self.send_header("Content-Length", str(length))
                 self.send_header("Accept-Ranges", "bytes")
+                self.send_header("ETag", media_etag)
+                self.send_header("Last-Modified", last_mod)
                 self.send_header("X-TSF-Source", src_tag)
                 if getattr(stream, "faststart", False):
                     self.send_header("X-TSF-FastStart", "1")
-                if variant_note or "livefile" in params:
-                    self.send_header("Cache-Control", "no-store")
-                else:
-                    self.send_header("Cache-Control", "private, max-age=600")
+                self.send_header("Cache-Control", cache_ctrl)
                 if variant_note:
                     self.send_header("X-TSF-Variant", variant_note)   # 本次暂用替代档/原画, 后台正在转目标档
                 if rng:

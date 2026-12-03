@@ -161,3 +161,30 @@
   - 白天 `DriveClips`（`08:00–08:23`）4 路 `480P` 全览及 2 次未缓存中段拖动（`450s`、`1020s`）：视觉核对四路物理车辆跨视角精准对齐、1.0× 正常播放速度、缓存条快速领先、零卡顿；
   - 夜间 `RecentClips`（`U盘直读`）4 路 `480P` 全览 + 拖动（`1800s`）：四路同步流畅推进（`part=48..58`）；
   - Network 核验 `part.m4s` 全部 `200` + `HTTP/1.1 keep-alive`（`max=74/83`），**`0` 次** `5xx`/`409`/`MEDIA_ERR`，SentryPod 应用侧控制台报错 **`0`** 条。
+
+---
+
+## 7. iPhone 原画无损 fMP4 HLS 切片与流媒体连接优化改动与实机验收
+
+### 7.1 改动清单（[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_orig_faststart.py](../../tests/test_orig_faststart.py)、[tests/test_live_follow.cjs](../../tests/test_live_follow.cjs)、[AGENTS.md](../../AGENTS.md)）
+- **后端纯 Python 零转码无损原画 fMP4 HLS 切片器（`/api/orig-hls/`）**：
+  - 新增 `_OrigHlsIndex`、`_build_orig_hls_index()`、`_get_orig_hls_index()`（64 项 LRU 缓存）、`_build_orig_hls_segment()` 与 `_orig_hls_playlist()`，直接解析 MP4 `moov`（同时支持归档文件与 U 盘镜像 `ImageStream`，兼容 H.264 及 HW4 H.265 `hev1 -> hvc1` 改写、可选 `ctts` B 帧偏移，并自动将特斯拉原片末帧 `stts delta=0` 补齐为前一非零帧时长以满足 CMAF/iOS `ManagedMediaSource` 严格单调要求），按 `stss` 关键帧聚合为 `~1.5s` 独立分片；
+  - 新增 `Handler._orig_hls()` 提供 `/api/orig-hls/index.m3u8`、`init.mp4`、`part.m4s`，支持 `ETag`/`304`、`Range 206`、`MEDIA_SEM`/`MEDIA_ACTIVE` 限流、`MEDIA_SNDBUF` 控缓冲与 `select` 断开即时中止；不可切片文件返回 `415` 供前端自动回退直连 `/media/`；
+  - `/media/` 补充 `ETag`、`Last-Modified`、`If-Range`、`If-None-Match 304` 与 `MEDIA_SNDBUF = 131072`（Linux 内核生效 256 KB，实测 `txQ` 峰值由 `5.18 MB` 压至 `~0.8 MB`）；`/api/timeline?gaps=1` 在 `MEDIA_ACTIVE >= 3` 时立即让路返回 `202` 并增加忙态扫描预算与让出。
+- **前端仅针对 `IS_IOS` 原画接入 `origHlsStream()`（桌面端原画路径保持不变）**：
+  - 新增 `origHlsStream()`：`IS_IOS` 下原画（全览与单路）通过 `hls.js + ManagedMediaSource`（显式设置 `disableRemotePlayback = true`）直拉 `/api/orig-hls/index.m3u8`，彻底绕开 iOS `AppleCoreMedia` 渐进 MP4 强行补下载 `0..目标位置` 几十~上百 MB 导致的慢播与反复回跳；4 路缓冲上限 `8s / 16 MB`、后缓冲 `4s` 防止 iPhone 内存压力；快速连点进度条时即时调用 `v._hls.startLoad(offset)` 重定向；遇到 `415` 或不可恢复错误自动无感回退直连 MP4；
+  - `IS_IOS` 禁用面向 Chromium 的 `+5ms` 轻推与原画隐藏 `<video>` 预加载；`syncLiveStream()` 仅在 `liveMode && followLatest` 时保持 `/api/live/ready` SSE 连接，历史回看时释放 1 条 HTTP/1.1 并发槽；
+  - 同步补充 `AGENTS.md` 更新日志编写与提交/打包/发布前确认规范。
+
+### 7.2 本地回归测试
+- `py_compile`（`sentry-viewer.py`）与内嵌 `<script>` 语法检查通过；
+- [tests/test_orig_faststart.py](../../tests/test_orig_faststart.py) 扩展覆盖 H.264/H.265(`hev1->hvc1`)/`ctts` 无损切片帧字节逐位还原、HTTP `/api/orig-hls/`（200/206/304/404/415）、`/media/` `ETag`/`If-Range`/`304`、`gaps=1` 忙态 `202` 与前端 `origHlsStream()`/`IS_IOS` 同步 Node 用例（6/6 通过）；
+- 核心 Python 单测（49/49：`test_orig_faststart`、`test_http_keepalive`、`test_clip_continuity`、`test_homepage_perf`、`test_video_codec`）与全部 Node 前端单测（13/13，含 `test_live_follow.cjs` 新增 SSE 按需开关用例）全部通过。
+
+### 7.3 F50 真机实片解码验证与 iPhone 18.7 WireGuard 实测抓包（`10.10.1.240`）
+- **部署状态**：`/opt/tesla-sentry/sentry-viewer.py`（SHA-256 `6d4f091f87dd8f1e`，运行 `PID 12702`）。
+- **真机实片无损解码自检**：对真实 `SentryClips` / `RecentClips` U 盘镜像 4 路原片执行索引解析（`~9 ms`）、`seg[25]` 分片构建（`6.3–6.5 ms`），4 路中后段跳点总分片仅 `2.79–4.10 MB`（较此前 `~110 MB` 降幅 `27–39×`）；`ffprobe` + `ffmpeg -v error` 校验 `seg0`、`seg25`、`seg25+26` 拼接与 `seg_last` 全部 **100% 帧数一致、首帧关键帧、DTS 严格单调递增、0 解码错误**。
+- **真机 iPhone iOS 18.7 Safari（经 WireGuard）175 秒全程被动抓包验收**：
+  - 连续覆盖 `RecentClips` / `SentryClips` / `DriveClips` 共 **25 次**原画打开、1↔4 路切换与中后段点跳（`18s–57s`），**523 次** `part.m4s` **100%** 走 `/api/orig-hls/`、**`0` 次**回退 `/media/`、**`0` 次**回跳循环；
+  - 4 路任意中后段点跳首片到位耗时：`SentryClips` **`0.72–1.07 s`**、`RecentClips` **`1.03–1.66 s`**、单路 **`0.52 s`**（优化前 `6–10 s` 且反复来回跳动）；
+  - F50 服务端稳态 CPU 仅 **`2%–4%`**，`VmRSS` 稳定 `85–90 MB`，峰值 `txQ` `808 KB`（较此前 `5.18 MB` 降 `-85%`），活跃 TCP 连接稳定 `≤ 6`（全程内核 `OutRsts = 6`）。
