@@ -5105,9 +5105,28 @@ async function refreshLive() {
   } catch (e) {}
 }
 
-let watchId = '', trafficSample = null, systemTimer, systemRequest;
+let watchId = '', trafficSample = null, systemTimer, systemRequest, _sysDeferSince = 0;
+function isPlaybackStartupBusy() {
+  if (typeof curClips === 'undefined' || !curClips.length || typeof wantedPlay === 'undefined' || !wantedPlay) return false;
+  if (typeof overviewPosition !== 'undefined' && overviewPosition !== null) return true;
+  if (typeof activeVideos !== 'function') return false;
+  return activeVideos().some(v =>
+    !v.ended && !v.dataset.outside && !v.error && !v.dataset.loadFailed &&
+    (v.dataset.positioning || v.dataset.startBuffer || v.readyState < 2)
+  );
+}
 async function refreshSystemStatus() {
   if (document.hidden || systemRequest) return;
+  const nowCheck = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (isPlaybackStartupBusy()) {
+    if (!_sysDeferSince) _sysDeferSince = nowCheck;
+    if (nowCheck - _sysDeferSince < 2500) {
+      clearTimeout(systemTimer);
+      systemTimer = setTimeout(refreshSystemStatus, 600);
+      return;
+    }
+  }
+  _sysDeferSince = 0;
   const watch = watchId;
   const request = systemRequest = new AbortController();
   const timeout = setTimeout(() => request.abort(), 6000);
@@ -5138,6 +5157,7 @@ async function refreshSystemStatus() {
 }
 document.addEventListener('visibilitychange', () => {
   clearTimeout(systemTimer);
+  _sysDeferSince = 0;
   trafficSample = null;
   if (document.hidden) { if (systemRequest) systemRequest.abort(); }
   else {
@@ -5760,9 +5780,26 @@ function showLibrary(ev) {
 
 async function fetchTimeline(category, name, signal) {
   const query = new URLSearchParams({cat: category, event: name || '', gaps: '0'});
+  const wantHevc = typeof supportsHevcMse === 'function' && supportsHevcMse();
+  if (wantHevc) query.set('hevc', '1');
   const response = await fetch('/api/timeline?' + query, {signal, cache: 'no-store'});
   if (!response.ok) throw Error('timeline');
-  return timelineOf(await response.json());
+  const events = await response.json();
+  if (Array.isArray(events) && events.length && events[0] && events[0].preview_spec &&
+      typeof _partsSpecCache !== 'undefined') {
+    const sp = events[0].preview_spec;
+    const mimes = sp.mimes || {};
+    _partsSpecCache = {
+      quality: '',
+      hevc: wantHevc,
+      seconds: Number(sp.seconds) || 1,
+      codec: sp.codec || '',
+      mimes,
+      mime: (typeof curQ === 'string' && mimes[curQ]) || '',
+      at: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+    };
+  }
+  return timelineOf(events);
 }
 
 function cancelGapEvidenceTimer() {
@@ -6093,15 +6130,24 @@ async function readySource(file, quality, signal, openParts) {
   const gPart = (typeof seekGen === 'number' && seekGen > 0) ? '&g=' + seekGen : '';
   const wantHevc = !!(openParts && typeof supportsHevcMse === 'function' && supportsHevcMse());
   // DriveClips/RecentClips never pre-encode whole-file variants; SentryClips/SavedClips only
-  // prewarm 480p whole-file variants in prewarm_loop(), so non-480p qualities (e.g. 360p) can
-  // safely reuse the recent parts descriptor and skip 4x /api/playback-source RTTs on seeks.
-  const canSkipSourceProbe = /^\/media\/(DriveClips|RecentClips)\//.test(file.url || '') ||
-    (quality !== '480p' && /^\/media\/(SentryClips|SavedClips)\//.test(file.url || ''));
-  if (openParts && typeof _partsSpecCache !== 'undefined' && _partsSpecCache &&
-      _partsSpecCache.quality === quality && _partsSpecCache.hevc === wantHevc &&
-      performance.now() - _partsSpecCache.at < 180000 && canSkipSourceProbe) {
+  // prewarm 480p whole-file variants in prewarm_loop(), and /api/timeline?gaps=0 tags each
+  // clip's prewarm status + preview_spec so readySource can skip all 4x /api/playback-source RTTs.
+  const hasPrewarmHint = Array.isArray(file && file.prewarm);
+  const cachedMime = (typeof _partsSpecCache !== 'undefined' && _partsSpecCache &&
+      _partsSpecCache.hevc === wantHevc && performance.now() - _partsSpecCache.at < 180000)
+    ? (_partsSpecCache.quality === quality ? _partsSpecCache.mime
+      : (_partsSpecCache.mimes && _partsSpecCache.mimes[quality]) || '')
+    : '';
+  if (hasPrewarmHint && cachedMime && file.prewarm.includes(quality)) {
     if (signal.aborted) return null;
-    return openParts(_partsSpecCache.seconds, quality, _partsSpecCache.codec, _partsSpecCache.mime);
+    return file.url + '?q=' + quality + '&exact=1&watch=' + watchId + gPart;
+  }
+  const canSkipSourceProbe = /^\/media\/(DriveClips|RecentClips)\//.test(file.url || '') ||
+    (quality !== '480p' && /^\/media\/(SentryClips|SavedClips)\//.test(file.url || '')) ||
+    hasPrewarmHint;
+  if (openParts && cachedMime && canSkipSourceProbe) {
+    if (signal.aborted) return null;
+    return openParts(_partsSpecCache.seconds, quality, _partsSpecCache.codec, cachedMime);
   }
   // Deduplicate concurrent cold-start /api/playback-source probes across all 4 cameras so
   // only 1 HTTP request is sent instead of 4 competing for Chrome's 6-connection pool.
@@ -6857,7 +6903,8 @@ async function prepareNext() {
     prefetch = slot;
     const runWarm = async () => {
       try {
-        const codec = (typeof _partsSpecCache !== 'undefined' && _partsSpecCache && _partsSpecCache.quality === slot.quality)
+        const codec = (typeof _partsSpecCache !== 'undefined' && _partsSpecCache &&
+          (_partsSpecCache.quality === slot.quality || (_partsSpecCache.mimes && _partsSpecCache.mimes[slot.quality])))
           ? (_partsSpecCache.codec || '') : '';
         for (const secTarget of [4, 10]) {
           if (slot !== prefetch || !wantedPlay || controller.signal.aborted) return;
@@ -19471,6 +19518,72 @@ def playback_variant_state(fp, qv, codec=None, mode=None):
     return "pending" if preview_cores() else "cooling"
 
 
+def _attach_timeline_preview_hints(events, cat, client_hevc=False):
+    """Attach preview_spec (and prewarmed-480p tags for SentryClips/SavedClips) to /api/timeline?gaps=0.
+
+    Eliminates 4x serial /api/playback-source RTTs on event open, clip switches, and quality changes
+    while keeping prewarmed whole-file 480p variants zero-probe instant hits.
+    """
+    if not events or not os.access(FFMPEG_BIN, os.X_OK):
+        return
+    mode, pref_codec = video_codec_prefs()
+    eff_hw = (mode == "hw" and vpu_codec.probe_vpu_status(auto_load=False)["hw_available"])
+    eff_mode = "hw" if eff_hw else "sw"
+    if not (hw_thermal_tier() if eff_hw else preview_cores()):
+        return
+    prev_codec = "h265" if (pref_codec == "h265" and client_hevc) else "h264"
+    events[0]["preview_spec"] = {
+        "seconds": PREVIEW_PART_SECONDS,
+        "codec": prev_codec,
+        "engine": eff_mode,
+        "hevc": bool(client_hevc),
+        "mimes": {q: vpu_codec.preview_mime(q, prev_codec, hw=eff_hw) for q in RES_SCALE},
+    }
+    if cat not in ("SentryClips", "SavedClips"):
+        return
+    res_mp4s = set()
+    if prev_codec == pref_codec and os.path.isdir(RES_DIR):
+        try:
+            with os.scandir(RES_DIR) as it:
+                for entry in it:
+                    nm = entry.name
+                    if nm.endswith(".mp4") and not nm.startswith(("sentry-", "push-")):
+                        try:
+                            if entry.stat(follow_symlinks=False).st_size > 0:
+                                res_mp4s.add(nm)
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+    for ev in events:
+        ev_name = ev.get("name") or ""
+        img_vids = None
+        arc_dir = os.path.join(ARCHIVE, cat, ev_name) if ev_name else ""
+        for item in (ev.get("videos") or ()):
+            pw = []
+            if res_mp4s:
+                fp = None
+                fname = item.get("f") or ""
+                src_kind = item.get("source") or ""
+                if src_kind == "image" and ev_name and fname:
+                    if img_vids is None:
+                        img_ev = IMAGE_INDEX.list_category(cat, event=ev_name).get(ev_name) or {}
+                        img_vids = img_ev.get("videos") or {}
+                    fp = img_vids.get(fname)
+                elif src_kind == "archive" and arc_dir and fname:
+                    cand = os.path.join(arc_dir, fname)
+                    if os.path.isfile(cand):
+                        fp = os.path.realpath(cand)
+                else:
+                    url = item.get("url") or ""
+                    fp = resolve_media_url(url) if url else None
+                if fp:
+                    vp = _variant_path(fp, PREWARM_Q, codec=prev_codec, mode=eff_mode)
+                    if vp and os.path.basename(vp) in res_mp4s:
+                        pw.append(PREWARM_Q)
+            item["prewarm"] = pw
+
+
 PREVIEW_PART_SECONDS = 1
 HYBRID_PULSE_SECONDS = 4
 PREVIEW_YIELDED_IDLE_SEC = 8.0
@@ -23701,7 +23814,9 @@ class Handler(BaseHTTPRequestHandler):
                                  if any(member["name"] == event for member in group["events"])), None)
                 events = ([dict(member, trip=selected["events"][0]["name"]) for member in selected["events"]]
                           if selected else [])
-            if query.get("gaps", ["1"])[0] != "0":
+            if query.get("gaps", ["1"])[0] == "0":
+                _attach_timeline_preview_hints(events, cat, client_hevc=(query.get("hevc", ["0"])[0] == "1"))
+            else:
                 active_play = MEDIA_ACTIVE[0] + max(USER_TRANS[0], _part_running)
                 if MEDIA_ACTIVE[0] >= 3 or USER_TRANS[0] >= 2 or _part_running >= 2 or active_play >= 3:
                     self._json({"pending": True}, 202)

@@ -1719,6 +1719,65 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertEqual(freed, len(legacy_names) * 4)
         self.assertEqual(sorted(p.name for p in purge_dir.iterdir()), sorted(keep_names))
 
+    def test_timeline_preview_spec_and_prewarm_hints(self):
+        # Verify /api/timeline?gaps=0 returns preview_spec + accurate per-video prewarm flags
+        # while guarding against codec mismatches (hevc=0 vs h265 prewarm) and skipping gaps=1.
+        ev_dir = self.archive / "SentryClips" / "2026-12-01_06-00-00"
+        front_clip = ev_dir / "2026-12-01_06-00-00-front.mp4"
+        back_clip = ev_dir / "2026-12-01_06-00-00-back.mp4"
+        back_clip.write_bytes(front_clip.read_bytes())
+
+        hw_probe = {"hw_available": True, "dec_h264": True, "dec_h265": True, "enc_h264": True, "enc_h265": True, "vpu_transcode": "/opt/vpu_transcode"}
+        # Pre-populate a 480p HW H.265 whole-file variant ONLY for front_clip (leave back_clip un-prewarmed).
+        vp_front = Path(self.viewer._variant_path(str(front_clip), "480p", codec="h265", mode="hw"))
+        vp_front.parent.mkdir(parents=True, exist_ok=True)
+        vp_front.write_bytes(b"ftypmp42" + b"\x00" * 64)
+
+        conn = HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        try:
+            with patch.object(self.viewer, "video_codec_prefs", return_value=("hw", "h265")), \
+                 patch.object(vpu_codec, "probe_vpu_status", return_value=hw_probe), \
+                 patch.object(self.viewer.os, "access", return_value=True), \
+                 patch.object(self.viewer, "hw_thermal_tier", return_value=3):
+                # 1) HEVC-capable client (hevc=1): preview_spec has h265 + 3 qualities, front prewarm=["480p"], back=[]
+                conn.request("GET", "/api/timeline?cat=SentryClips&event=2026-12-01_06-00-00&gaps=0&hevc=1")
+                r = conn.getresponse()
+                body = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(r.status, 200)
+                self.assertEqual(len(body), 1)
+                sp = body[0].get("preview_spec")
+                self.assertIsNotNone(sp)
+                self.assertEqual(sp["codec"], "h265")
+                self.assertEqual(sp["engine"], "hw")
+                self.assertEqual(set(sp["mimes"].keys()), {"360p", "480p", "720p"})
+                by_cam = {v["cam"]: v for v in body[0]["videos"]}
+                self.assertEqual(by_cam["front"].get("prewarm"), ["480p"])
+                self.assertEqual(by_cam["back"].get("prewarm"), [])
+
+                # 2) Non-HEVC client (hevc=0): must NOT advertise H.265 prewarmed file as prewarm=["480p"]!
+                conn.request("GET", "/api/timeline?cat=SentryClips&event=2026-12-01_06-00-00&gaps=0&hevc=0")
+                r = conn.getresponse()
+                body2 = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(r.status, 200)
+                self.assertEqual(body2[0]["preview_spec"]["codec"], "h264")
+                by_cam2 = {v["cam"]: v for v in body2[0]["videos"]}
+                self.assertEqual(by_cam2["front"].get("prewarm"), [])
+                self.assertEqual(by_cam2["back"].get("prewarm"), [])
+
+                # 3) gaps=1 must NOT spend work attaching preview_spec or prewarm flags
+                conn.request("GET", "/api/timeline?cat=SentryClips&event=2026-12-01_06-00-00&gaps=1&hevc=1")
+                r = conn.getresponse()
+                body3 = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(r.status, 200)
+                self.assertNotIn("preview_spec", body3[0])
+                self.assertNotIn("prewarm", body3[0]["videos"][0])
+        finally:
+            conn.close()
+            try:
+                vp_front.unlink()
+            except OSError:
+                pass
+
 
 if __name__ == "__main__":
     unittest.main()

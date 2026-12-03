@@ -992,3 +992,122 @@ function makeVideoStub(cam, opts = {}) {
   assert.equal(status.hidden, false, 'real buffer underrun must show buffering badge');
   assert.equal(mountedV._nativeFresh, false);
 }
+
+// 16. Timeline preview_spec + prewarm hints eliminate 4x /api/playback-source probes on SentryClips/SavedClips
+//     480p (both non-prewarmed -> HLS parts and prewarmed -> exact=1) and across quality switches.
+{
+  const fetches = [];
+  const opened = [];
+  const ctx = vm.createContext({
+    AbortController, URLSearchParams, performance: {now: () => 5000},
+    watchId: 'w_tl', curQ: '480p', seekGen: 3,
+    _partsSpecCache: null, _partsSpecInflight: null,
+    supportsHevcMse: () => true,
+    timelineOf: evs => evs,
+    setTimeout, clearTimeout,
+    fetch: async url => {
+      fetches.push(url);
+      if (url.startsWith('/api/timeline?')) {
+        return {
+          status: 200, ok: true,
+          json: async () => [{
+            name: 'ev1',
+            preview_spec: {
+              seconds: 1, codec: 'h265', engine: 'hw', hevc: true,
+              mimes: {
+                '360p': 'video/mp4; codecs="hvc1.1.6.L120.B0"',
+                '480p': 'video/mp4; codecs="hvc1.1.6.L120.B0"',
+                '720p': 'video/mp4; codecs="hvc1.1.6.L120.B0"',
+              },
+            },
+            videos: [
+              {url: '/media/SentryClips/ev1/a-front.mp4', prewarm: []},
+              {url: '/media/SentryClips/ev1/b-front.mp4', prewarm: ['480p']},
+            ],
+          }],
+        };
+      }
+      return {status: 200, ok: true, json: async () => ({state: 'parts', seconds: 1, codec: 'h264', mime: 'video/mp4; codecs="avc1.42C01E"'})};
+    },
+    console,
+  });
+  vm.runInContext([fn('fetchTimeline'), fn('readySource')].join('\n'), ctx);
+  ctx._open = (s, q, c, m) => { opened.push([s, q, c, m]); return '__hls__'; };
+  ctx._sig = new AbortController().signal;
+  (async () => {
+    const evs = await ctx.fetchTimeline('SentryClips', 'ev1', ctx._sig);
+    assert.equal(fetches.length, 1);
+    assert.ok(fetches[0].includes('hevc=1'), 'fetchTimeline must advertise hevc=1 when HEVC MSE supported');
+    assert.ok(ctx._partsSpecCache && ctx._partsSpecCache.mimes['720p'], 'fetchTimeline must hydrate multi-quality _partsSpecCache');
+
+    // Non-prewarmed SentryClips 480p -> 0 /api/playback-source probes, straight to HLS parts!
+    const rUnwarmed = await ctx.readySource(evs[0].videos[0], '480p', ctx._sig, ctx._open);
+    assert.equal(rUnwarmed, '__hls__');
+    assert.equal(fetches.length, 1, 'non-prewarmed SentryClips 480p with timeline hint must skip /api/playback-source');
+
+    // Prewarmed SentryClips 480p -> 0 /api/playback-source probes, straight to exact=1 whole-file MP4!
+    const rWarmed = await ctx.readySource(evs[0].videos[1], '480p', ctx._sig, ctx._open);
+    assert.ok(rWarmed.includes('q=480p&exact=1'), 'prewarmed SentryClips 480p must jump straight to exact=1');
+    assert.equal(fetches.length, 1, 'prewarmed SentryClips 480p must skip /api/playback-source');
+
+    // Quality switch to 720p -> 0 /api/playback-source probes via multi-quality mimes map!
+    const r720 = await ctx.readySource(evs[0].videos[1], '720p', ctx._sig, ctx._open);
+    assert.equal(r720, '__hls__');
+    assert.equal(fetches.length, 1, 'quality switch to 720p must skip /api/playback-source via mimes cache');
+
+    // After settings change clears _partsSpecCache = null -> safely falls back to probing /api/playback-source!
+    ctx._partsSpecCache = null;
+    const rAfterReset = await ctx.readySource(evs[0].videos[1], '480p', ctx._sig, ctx._open);
+    assert.equal(rAfterReset, '__hls__');
+    assert.equal(fetches.length, 2, 'cleared _partsSpecCache must re-probe /api/playback-source instead of trusting stale prewarm');
+  })();
+}
+
+// 17. refreshSystemStatus() yields during playback cold-start/sync window (<=2.5s cap) so all 6 browser
+//     HTTP/1.1 connection slots serve video first-frames, then resumes normally once startup finishes.
+{
+  let now = 1000;
+  const fetches = [];
+  const scheduled = [];
+  const ctx = vm.createContext({
+    AbortController,
+    document: {hidden: false},
+    performance: {now: () => now},
+    watchId: 'w_sys', trafficSample: null, systemTimer: null, systemRequest: null, _sysDeferSince: 0,
+    curClips: [{key: 'c0'}], wantedPlay: true, overviewPosition: 0,
+    activeVideos: () => [{ended: false, dataset: {startBuffer: '1'}, error: null, readyState: 1}],
+    updateSystemStatus() {}, setTrafficValue() {},
+    setTimeout: (_cb, ms) => { scheduled.push(ms); return scheduled.length; },
+    clearTimeout() {},
+    fetch: async url => {
+      fetches.push(url);
+      return {ok: true, json: async () => ({sys: {}, video_bytes: 123})};
+    },
+    console,
+  });
+  vm.runInContext([fn('isPlaybackStartupBusy'), fn('refreshSystemStatus')].join('\n'), ctx);
+  (async () => {
+    // During startup (t=1000ms): must defer 600ms without fetching /api/system-status
+    await ctx.refreshSystemStatus();
+    assert.equal(fetches.length, 0, 'must not fetch /api/system-status while overviewPosition is held');
+    assert.equal(scheduled[scheduled.length - 1], 600, 'startup yield must reschedule in 600ms');
+
+    // Still busy at t=2200ms (<2500ms cap): still defers
+    now = 2200;
+    await ctx.refreshSystemStatus();
+    assert.equal(fetches.length, 0, 'still within 2.5s startup yield window');
+
+    // Past 2.5s safety cap (t=3600ms): MUST run so header status never freezes on slow networks
+    now = 3600;
+    await ctx.refreshSystemStatus();
+    assert.equal(fetches.length, 1, 'must resume after 2.5s safety cap');
+    assert.equal(ctx._sysDeferSince, 0, 'defer timestamp resets after running');
+
+    // Startup completes (overviewPosition=null & video readyState=3, no startBuffer): runs immediately
+    now = 6000;
+    ctx.overviewPosition = null;
+    ctx.activeVideos = () => [{ended: false, dataset: {}, error: null, readyState: 3}];
+    await ctx.refreshSystemStatus();
+    assert.equal(fetches.length, 2, 'must run normally once startup finishes');
+  })();
+}

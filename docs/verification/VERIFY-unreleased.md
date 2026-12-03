@@ -34,3 +34,29 @@
   - **旧碎片迁移清理**：`/mnt/mmc/tesla-sentry/cache/res-cache` 在 12 秒温和节流扫描内由 **29,411** 文件降至 **35** 文件（`71.71 MB`：`shared_init=9`、`whole_mp4=26`、`legacy_m4s=0`、`clip_init=0`），`/mnt/mmc` 可用空间由 **`16.7G` 升至 `18.4G`（释放 `1.7 GB`）**；
   - **真机硬解与缓存路由验证**：`preview_cache_dir() == "/tmp/tsf-preview-cache"`、`budget_mb == 160.0`；实机回放（含真实用户四路播放）写入 `/tmp/tsf-preview-cache` 共 **213** 个 `.m4s`（`12.99 MB`，`clip_init=0`），TF 卡 `RES_DIR` 新增文件为 **`0`**；`preview_init` 耗时 `4.16 ms`（719 B），冷切片 `vpu_transcode` 耗时 `234.4 ms`（69,396 B），内存热命中 **`1.15 ms`**；`_PREVIEW_LRU` 账本（`213` 项、`13,303,754 B`）与目录实际占用精确一致；
   - **系统内存余量**：验证后 `MemAvailable = 843,172 kB`（`823 MB`），`/tmp` 占用仅 `11%`（剩余 `653.7M`）。
+
+---
+
+## 4. 全链路协同优化：`/api/timeline` 预热与规格直达 + 起播窗口状态轮询让路
+
+### 4.1 工程改动清单（[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_video_codec.py](../../tests/test_video_codec.py)、[tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs)）
+- **机制 1：`/api/timeline?gaps=0` 顺带下发多画质 `preview_spec` 与 `prewarm` 预热标记**
+  - 实机审计发现全量 `SentryClips + SavedClips` 868 个文件中仅 5 个（`0.6%`）有整片 `480p` 预热缓存，其余 `99.4%` 每次打开/切换片段均会触发 4 次串行 `/api/playback-source`（白等 `100~350 ms` 并占用 4/6 浏览器连接槽）。
+  - 后端新增 `_attach_timeline_preview_hints(events, cat, client_hevc)`，仅在 `gaps=0` 时单次扫描 `RES_DIR`（35 文件）并直接复用 `IMAGE_INDEX.list_category()` 内存目录项（避免对镜像内 44 个文件重复触发 `verify_entry()` 磁盘校验，将 `SentryClips` 标记耗时由 `173.9 ms` 降至 **`4.74 ms`**），同时仅在 `prev_codec == pref_codec` 时下发 `prewarm=["480p"]`，杜绝对非 HEVC 浏览器误推 H.265 整片。
+  - 前端 `fetchTimeline()` 携带 `hevc=1` 并以返回的多画质 `mimes` 预填 `_partsSpecCache`；`readySource()` 命中 `file.prewarm` + 有效 `_partsSpecCache` 时直接走 `?q=480p&exact=1`（已预热）或直启 `index.m3u8` 切片流（未预热），实现零 `/api/playback-source` 探针，并在设置页切换编解码清空 `_partsSpecCache` 后自动回退探针保证一致；`prepareNext()` 的 `warm-next` 同步兼容多画质 `_partsSpecCache`。
+- **机制 2：起播/跳转窗口 `/api/system-status` 轮询让路**
+  - 新增 `isPlaybackStartupBusy()`，在 `refreshSystemStatus()` 检测到 `overviewPosition !== null` 或活跃健康视频处于 `positioning / startBuffer / readyState < 2` 时延后 `600 ms`（设置 `2500 ms` 最长保底上限防状态栏停更），确保起播瞬间 6 条浏览器连接优先服务视频首帧。
+- **单元测试补充**：
+  - [tests/test_video_codec.py](../../tests/test_video_codec.py) 新增 `test_timeline_preview_spec_and_prewarm_hints`（覆盖 `hevc=1` 预热命中/未命中、`hevc=0` 防 H.265 误推与 `gaps=1` 跳过）；
+  - [tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs) 新增第 16、17 组用例（覆盖 `fetchTimeline` + `readySource` 零探针、多画质切换、清缓存回退与 `refreshSystemStatus` 600ms 避让及 2.5s 保底上限）。
+
+### 4.2 本地回归与 F50 真机改前/改后实测（`10.10.1.240`，`PID 14640`）
+- **本地回归**：4 块内嵌 `<script>` `node --check` 通过；Python 回归 **88/88** 通过；前端 Node 回归 **13/13** 全部通过。
+- **F50 单事件标记实测**：`SavedClips`（44 文件，3 路预热）`hints = 11.12 ms`、`SentryClips`（44 文件镜像直读）`hints = 4.74 ms`、`RecentClips` `hints = 0.56 ms`。
+- **F50 真实连续操作被动抓包对比（1,749 请求 / 170.4s，覆盖 7 次事件打开、1,020 片 `480P` + 145 片原画）**：
+  - `/api/playback-source`：**69 次 → `0` 次（-100%）**；7/7 次 `/api/timeline?gaps=0&hevc=1` 中位 `41.7 ms`（max `85.2 ms`）；
+  - `/api/playback-preview/index.m3u8`：143/143 全 `200`，p95 `328 ms`、max `387 ms`（改前 max `1,590 ms`）；
+  - `/api/playback-preview/part.m4s`：1,019/1,020 成功（`99.9%`），`503` 从 12 次降至仅 1 次，中位 `204.9 ms`；
+  - `/api/playback-preview/init.mp4`：全程仅 1 次（`18.8 ms`），其余浏览器本地永久缓存 `0 ms` 命中；
+  - `/api/live/demand`：中位由 `24.7 ms` 降至 **`4.3 ms`**；`/api/system-status` 在 36 次四路起播爆发中仅 5 次落入 `0.05~0.8s` 窗口；
+  - 内存预览缓存峰值承接 **2,145 片（`130.0 MB`）**，TF 卡 `res-cache` 全程锁定 **35 个文件（`0` 新增）**、`iowait = 0.0%`，剩余可用内存 `671 MB`。
