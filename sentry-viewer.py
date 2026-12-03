@@ -227,7 +227,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.3.1"
+APP_VERSION = "26.3.2"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "fxzma/SentryPod")
 _OTA_DEFAULT = ",".join([
@@ -246,6 +246,14 @@ OTA_SRC_PREF = os.path.join(os.path.dirname(OTA_STATE) or ".", "ota-src.json")  
 OTA_HISTORY_LIMIT = 8  # 更新页默认展示的近期版本条数上限
 # 远端 version.json 尚无 history 字段（或离线检查失败）时的兜底近期历史
 _LOCAL_OTA_HISTORY = (
+    {
+        "version": "26.3.2",
+        "date": "2026-12-03",
+        "notes": [
+            "修复从 480P 等画质反复跳转后切回原画偶发长时间缓冲或卡住的问题，改善桌面端与 iPhone 原画衔接稳定性",
+            "首次安装及安装向导未自定义密码时，默认登录密码统一设为 admin（建议登录后修改）",
+        ],
+    },
     {
         "version": "26.3.1",
         "date": "2026-12-03",
@@ -303,11 +311,6 @@ _LOCAL_OTA_HISTORY = (
         "version": "26.0.55",
         "date": "2026-11-30",
         "notes": ["优化开机 USB 启动流程，插车机一次出盘，减少反复断连重连"],
-    },
-    {
-        "version": "26.0.54",
-        "date": "2026-11-30",
-        "notes": ["消除开机阶段虚拟 U 盘重复挂载与多次重枚举问题"],
     },
 )
 _OTA_CACHE = {"t": 0.0, "data": None}
