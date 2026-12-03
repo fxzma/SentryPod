@@ -1,5 +1,6 @@
 """Read-only zero-copy exFAT media index and stream reader over teslacam.img."""
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -14,6 +15,7 @@ TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-")
 O_BINARY = getattr(os, "O_BINARY", 0)
 _READY_CACHE_MAX = 4096
 _META_CACHE_MAX = 512
+_DIR_CACHE_MAX = 512
 
 
 def dos_time(raw):
@@ -274,9 +276,11 @@ class ImageStream:
 class _ExFatScanner:
     """Short-lived read-only scanner over an already-opened image fd."""
 
-    def __init__(self, fd, volume):
+    def __init__(self, fd, volume, dir_cache=None):
         self.fd = fd
         self.volume = volume
+        self.vol_id = volume.get("identity", "")
+        self._dir_cache = dir_cache
         self.bps = volume["bps"]
         self.csz = self.bps * volume["spc"]
         self.cl_cnt = volume["cl_cnt"]
@@ -374,6 +378,12 @@ class _ExFatScanner:
         else:
             clusters = self._chain(cluster, 256)
         data = b"".join(self._read_cluster(c) for c in clusters)
+        dkey = None
+        if self._dir_cache is not None:
+            dkey = (self.vol_id, cluster, len(data), hashlib.blake2b(data, digest_size=16).digest())
+            cached_dir = self._dir_cache.get(dkey)
+            if cached_dir is not None:
+                return cached_dir
         entries = []
         i = 0
         total = len(data)
@@ -412,7 +422,10 @@ class _ExFatScanner:
                 continue
             entries.append((name, bool(attrs & 0x10), first, size_, vdl, mtime, no_chain, ok))
             i = set_end
-        return entries
+        out = tuple(entries)
+        if dkey is not None:
+            self._dir_cache[dkey] = out
+        return out
 
     @staticmethod
     def find(entries, name):
@@ -443,6 +456,7 @@ class ImageIndex:
         self._cats = {c: {} for c in CATS}
         self._ready_cache = {}
         self._meta_cache = {}
+        self._dir_cache = {}
 
     def invalidate(self):
         with self._lock:
@@ -462,6 +476,9 @@ class ImageIndex:
         if len(self._meta_cache) > _META_CACHE_MAX:
             for k in list(self._meta_cache.keys())[:len(self._meta_cache) - _META_CACHE_MAX // 2]:
                 self._meta_cache.pop(k, None)
+        if len(self._dir_cache) > _DIR_CACHE_MAX:
+            for k in list(self._dir_cache.keys())[:len(self._dir_cache) - _DIR_CACHE_MAX // 2]:
+                self._dir_cache.pop(k, None)
 
     def refresh(self, force=False):
         if self._busy_fn() or self._mounted_fn():
@@ -502,6 +519,7 @@ class ImageIndex:
             self._refreshing = True
             ready_cache = dict(self._ready_cache)
             meta_cache = dict(self._meta_cache)
+            dir_cache = dict(self._dir_cache)
 
         fd = -1
         ok = False
@@ -510,7 +528,7 @@ class ImageIndex:
             fst = os.fstat(fd)
             volume = exfat_volume.detect_volume(fd)
             vol_id = volume["identity"]
-            scanner = _ExFatScanner(fd, volume)
+            scanner = _ExFatScanner(fd, volume, dir_cache=dir_cache)
             root = scanner.list_dir(scanner.root_cl)
             cam = scanner.find(root, "TeslaCam")
             new_cats = {c: {} for c in CATS}
@@ -622,6 +640,7 @@ class ImageIndex:
                     self._checked_at = time.monotonic()
                     self._ready_cache.update(ready_cache)
                     self._meta_cache.update(meta_cache)
+                    self._dir_cache.update(dir_cache)
                     self._trim_caches_locked()
                     ok = True
         except (OSError, ValueError):
@@ -751,14 +770,15 @@ class ImageIndex:
             fd = os.open(img_path, os.O_RDONLY | O_BINARY)
             volume = exfat_volume.detect_volume(fd)
             vol_id = volume["identity"]
-            scanner = _ExFatScanner(fd, volume)
+            with self._lock:
+                meta_cache = dict(self._meta_cache)
+                dir_cache = dict(self._dir_cache)
+            scanner = _ExFatScanner(fd, volume, dir_cache=dir_cache)
             root = scanner.list_dir(scanner.root_cl)
             cam = scanner.find(root, "TeslaCam")
             if not cam or not cam[1]:
                 return result
             cat_list = scanner.list_dir(cam[2], cam[3], cam[6])
-            with self._lock:
-                meta_cache = dict(self._meta_cache)
             new_meta_cache = {}
             for cat in result:
                 cdir = scanner.find(cat_list, cat)
@@ -809,9 +829,11 @@ class ImageIndex:
                             "video_count": video_count,
                             "has_thumb": has_thumb,
                         }
-            if new_meta_cache:
+            if new_meta_cache or dir_cache:
                 with self._lock:
-                    self._meta_cache.update(new_meta_cache)
+                    if new_meta_cache:
+                        self._meta_cache.update(new_meta_cache)
+                    self._dir_cache.update(dir_cache)
                     self._trim_caches_locked()
             return result
         except (OSError, ValueError):
@@ -832,8 +854,11 @@ class ImageIndex:
                 try:
                     st = os.stat(img_path)
                     sig = (img_path, st.st_ino, st.st_size, st.st_mtime_ns)
+                    now = time.monotonic()
                     with self._lock:
-                        if self._vol_id and sig == self._img_sig and time.monotonic() - self._checked_at < 60.0:
+                        same_img = self._img_sig is not None and self._img_sig[:3] == sig[:3]
+                        hit_ttl = 60.0 if (sig == self._img_sig or cat != "RecentClips") else 15.0
+                        if self._vol_id and same_img and now - self._checked_at < hit_ttl:
                             ev = (self._cats.get(cat) or {}).get(event)
                             found = ev["videos"].get(filename) if ev else None
                             if found is not None:

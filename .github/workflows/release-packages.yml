@@ -7,7 +7,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-run:
@@ -45,3 +45,41 @@ jobs:
         with:
           name: sentrypod-openwrt-apk
           path: dist/*.apk*
+
+  publish-release:
+    needs: [build-run, build-openwrt-apk]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          ver = os.environ["TAG"].lstrip("v")
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=\n---|\n## \[|\Z)", text, re.S | re.M)
+          body = m.group(1).strip() if m else f"SentryPod {os.environ['TAG']}"
+          # Strip internal verification archive link from public release notes
+          body = re.sub(r"\n*>\s*工程改动与真机验收：[^\n]*", "", body).strip()
+          pathlib.Path("/tmp/release-notes.md").write_text(body + "\n", encoding="utf-8")
+          PY
+          cat /tmp/release-notes.md
+      - name: Create or update GitHub Release with installers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -lh release-assets/
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --title "SentryPod $TAG" --notes-file /tmp/release-notes.md
+          else
+            gh release create "$TAG" release-assets/* --title "SentryPod $TAG" --notes-file /tmp/release-notes.md
+          fi

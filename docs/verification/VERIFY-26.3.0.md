@@ -1,8 +1,8 @@
-# 版本验收记录：未发布
+# 版本验收记录：26.3.0
 
-- **日期**：2026-12-02
-- **变更主题**：升级四路全览「2 路硬解 + 2 路 A76 协同解码」异构调度（缓存速度翻倍 + 温控回落纯硬解）；缩短四路全览拖动起播与消除 `/api/telemetry` 读盘争抢；全面启用服务端 HTTP/1.1 Keep-Alive 长连接复用与 `TCP_NODELAY`；升级单进程零拷贝硬件转码引擎（`vpu_transcode`）；优化原画四路全览起播速度与跨会话停流
-- **交付模式**：日常内部迭代（F50 真机接口自检 + 真实页面冒烟均已通过，仅本地 `git commit` 保存断点，暂不占用正式版本号、不推送 GitHub、不打 `.run` 包）
+- **日期**：2026-12-03
+- **变更主题**：升级单进程零拷贝硬转引擎（`vpu_transcode`）与 2-HW+2-A76 四路异构调度；全面启用 HTTP/1.1 Keep-Alive + `TCP_NODELAY`；缩短遥测与冷拖动延迟；新增 iPhone 原画无损 fMP4 HLS 切片（`/api/orig-hls/`）；消除 `ImageIndex` 每秒全量重扫、`gaps=1` 抢占转码与缓存目录清理引起的偶发卡顿
+- **交付模式**：正式封版发布 `26.3.0`（推送 `fxzma/SentryPod` `main` + 标签 `v26.3.0`，本地与 GitHub Release 同步产出安装包）
 
 ## 1. 改动清单（[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs)、[tests/test_video_codec.py](../../tests/test_video_codec.py)）
 
@@ -188,3 +188,28 @@
   - 连续覆盖 `RecentClips` / `SentryClips` / `DriveClips` 共 **25 次**原画打开、1↔4 路切换与中后段点跳（`18s–57s`），**523 次** `part.m4s` **100%** 走 `/api/orig-hls/`、**`0` 次**回退 `/media/`、**`0` 次**回跳循环；
   - 4 路任意中后段点跳首片到位耗时：`SentryClips` **`0.72–1.07 s`**、`RecentClips` **`1.03–1.66 s`**、单路 **`0.52 s`**（优化前 `6–10 s` 且反复来回跳动）；
   - F50 服务端稳态 CPU 仅 **`2%–4%`**，`VmRSS` 稳定 `85–90 MB`，峰值 `txQ` `808 KB`（较此前 `5.18 MB` 降 `-85%`），活跃 TCP 连接稳定 `≤ 6`（全程内核 `OutRsts = 6`）。
+
+---
+
+## 8. 消除偶发播放卡顿的 3 项服务端底层优化与前后对照验收
+
+### 8.1 改动清单（[image_media.py](../../image_media.py)、[sentry-viewer.py](../../sentry-viewer.py)、[tests/test_orig_faststart.py](../../tests/test_orig_faststart.py)）
+- **U 盘镜像索引加速与已索引文件直返（[image_media.py](../../image_media.py)）**：
+  - `_ExFatScanner` 新增基于原始目录簇字节 `blake2b(digest_size=16)` 的内容哈希缓存（`dir_cache`，上限 `512` 项），未变更目录跳过逐字节校验和、`dos_time` `mktime` 与 UTF-16 解码，在 `refresh()` 与 `scan_event_metas()` 复用，F50 实测热刷新由 `144 ms → 27 ms`（**5.3×**）；
+  - `ImageIndex.get_file()` 对已存在于内存索引且同一镜像 inode/size 的文件在有效窗口内（非 `RecentClips` 60s、`RecentClips` 15s）直接返回，不再因车机每秒写盘触发的 `mtime` 变动反复阻塞全盘扫描（新文件未命中仍即时刷新）；
+  - [sentry-viewer.py](../../sentry-viewer.py) 将 `IMAGE_INDEX` 默认 `ttl` 由 `1.0s` 放宽至 `5.0s`（可通过 `TSF_IMG_INDEX_TTL` 覆写，实时预览 `force=True` 与写操作 `invalidate()` 不受影响）。
+- **时间轴缺录扫描避让全画质播放与转码（[sentry-viewer.py](../../sentry-viewer.py)）**：
+  - `/api/timeline?gaps=1` 将 `USER_TRANS[0]` 与 `_part_running` 纳入忙态判断，4 路转码或原画高并发期间直接 `202` 礼让，并在 `connected()` 回调内实时检测新起的播放/转码负载即时中断让路。
+- **缓存目录清理避让活跃播放（[sentry-viewer.py](../../sentry-viewer.py)）**：
+  - `schedule_res_cleanup()` 冷却期由 `30s` 放宽至空闲 `120s` / 播放或转码活跃期 `300s`，避免播放中途扫描 2.7 万+ 缓存分片文件造成磁盘与 GIL 抖动。
+
+### 8.2 本地回归测试与 F50 真机双向抓包对照（`10.10.1.240`）
+- 本地 `py_compile` + 核心 Python 单测（49/49 + `ImageIndex` 2/2）+ 全量 Node 单测（13/13）全部通过；
+- F50 真机 `151 秒` 手机 `480P`（415 片）+ `原画`（332 片）混合实测前后对照：
+  - `/api/timeline?gaps=1`：P50 `2,303 ms → 153 ms`（**-93%**），峰值 `7,067 ms → 1,281 ms`（**-82%**）；
+  - `/api/playback-source`：P50 `235 ms → 27 ms`，峰值 `1,124 ms → 27 ms`（**-97.6%**）；
+  - `/api/playback-preview/index.m3u8`：P50 `114 ms → 62 ms`，峰值 `470 ms → 256 ms`（**-46%**）；
+  - `/api/telemetry`：P50 `239 ms → 63 ms`（**-74%**）；`/api/live`：峰值 `1,023 ms → 658 ms`；
+  - `480P part.m4s`：峰值 `2,066 ms → 1,553 ms`，`503` 错误 `2 → 0`；
+  - `原画 /api/orig-hls/part.m4s`（332 片，单片 ~1.1 MB）：P50 **`28 ms`** / P95 **`132 ms`**，持续 `25–30 MB/s` 零重传、零回退；
+  - 服务端 Python CPU 中位数 **`19.9%`**（彻底消除空载 `100%–119%` 1 秒周期尖峰）。

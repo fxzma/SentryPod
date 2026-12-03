@@ -259,19 +259,29 @@ class VirtualFastStartTest(unittest.TestCase):
             self.assertEqual(rc_body[mdat_start + 4:mdat_start + 8], b"moov")
             conn.close()
 
-            # 4) /api/timeline?gaps=1 returns 202 immediately when MEDIA_ACTIVE >= 3
+            # 4) /api/timeline?gaps=1 returns 202 immediately when MEDIA_ACTIVE >= 3 or USER_TRANS >= 2
             prev_active = self.viewer.MEDIA_ACTIVE[0]
+            prev_trans = self.viewer.USER_TRANS[0]
             self.viewer.MEDIA_ACTIVE[0] = 4
             try:
                 conn = HTTPConnection("127.0.0.1", port, timeout=5)
                 conn.request("GET", "/api/timeline?cat=SentryClips&event=2026-12-01_12-00-00&gaps=1")
                 rg = conn.getresponse()
                 body_g = rg.read()
-                conn.close()
                 self.assertEqual(rg.status, 202)
                 self.assertIn(b"pending", body_g)
+
+                self.viewer.MEDIA_ACTIVE[0] = 0
+                self.viewer.USER_TRANS[0] = 2
+                conn.request("GET", "/api/timeline?cat=SentryClips&event=2026-12-01_12-00-00&gaps=1")
+                rg2 = conn.getresponse()
+                body_g2 = rg2.read()
+                conn.close()
+                self.assertEqual(rg2.status, 202)
+                self.assertIn(b"pending", body_g2)
             finally:
                 self.viewer.MEDIA_ACTIVE[0] = prev_active
+                self.viewer.USER_TRANS[0] = prev_trans
         finally:
             server.shutdown()
             server.server_close()

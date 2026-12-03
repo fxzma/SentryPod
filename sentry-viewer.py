@@ -226,7 +226,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.2.1"
+APP_VERSION = "26.3.0"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "fxzma/SentryPod")
 _OTA_DEFAULT = ",".join([
@@ -245,6 +245,15 @@ OTA_SRC_PREF = os.path.join(os.path.dirname(OTA_STATE) or ".", "ota-src.json")  
 OTA_HISTORY_LIMIT = 8  # 更新页默认展示的近期版本条数上限
 # 远端 version.json 尚无 history 字段（或离线检查失败）时的兜底近期历史
 _LOCAL_OTA_HISTORY = (
+    {
+        "version": "26.3.0",
+        "date": "2026-12-03",
+        "notes": [
+            "大幅提升在线回看、拖动进度条与切换响应速度，长时间观看机身发热显著降低",
+            "优化原画打开与切换视角体验，远程及局域网访问更跟手",
+            "修复 iPhone 原画加载慢、点跳进度条等待久及画面反复跳动的问题",
+        ],
+    },
     {
         "version": "26.2.1",
         "date": "2026-12-02",
@@ -13185,6 +13194,7 @@ IMAGE_INDEX = image_media.ImageIndex(
     lambda: IMG,
     busy_fn=lambda: storage_busy(),
     mounted_fn=lambda: usb_attached or os.path.ismount(MNT),
+    ttl=float(os.environ.get("TSF_IMG_INDEX_TTL", "5.0")),
 )
 _PRUNED_CACHE = {"mtime_ns": -1, "size": -1, "data": frozenset()}
 _PRUNED_CACHE_LOCK = threading.Lock()
@@ -15694,7 +15704,11 @@ def schedule_res_cleanup():
     global _res_cleanup_running, _res_cleanup_last
     now = time.monotonic()
     with _res_cleanup_lock:
-        if _res_cleanup_running or now - _res_cleanup_last < 30:
+        if _res_cleanup_running:
+            return
+        active_play = MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0 or _part_running > 0
+        cooldown = 300.0 if active_play else 120.0
+        if now - _res_cleanup_last < cooldown:
             return
         _res_cleanup_running = True
         _res_cleanup_last = now
@@ -23290,26 +23304,29 @@ class Handler(BaseHTTPRequestHandler):
                 events = ([dict(member, trip=selected["events"][0]["name"]) for member in selected["events"]]
                           if selected else [])
             if query.get("gaps", ["1"])[0] != "0":
-                if MEDIA_ACTIVE[0] >= 3:
+                active_play = MEDIA_ACTIVE[0] + max(USER_TRANS[0], _part_running)
+                if MEDIA_ACTIVE[0] >= 3 or USER_TRANS[0] >= 2 or _part_running >= 2 or active_play >= 3:
                     self._json({"pending": True}, 202)
                     return
                 if not TIMELINE_GAP_LOCK.acquire(blocking=False):
                     self._json({"pending": True}, 202)
                     return
                 def connected():
+                    if MEDIA_ACTIVE[0] >= 3 or USER_TRANS[0] >= 2 or _part_running >= 2:
+                        return False
                     try:
                         readable = select.select([self.connection], [], [], 0)[0]
                         return not readable or bool(self.connection.recv(1, socket.MSG_PEEK))
                     except OSError:
                         return False
                 try:
-                    busy = MEDIA_ACTIVE[0] > 0
-                    budget = 1.6 if busy else 6.0
+                    busy = active_play > 0
+                    budget = 1.2 if busy else 4.0
                     complete = annotate_timeline_gaps(
                         events,
                         connected,
                         deadline=time.monotonic() + budget,
-                        yield_every=3 if busy else 0,
+                        yield_every=2 if busy else 4,
                     )
                 finally:
                     TIMELINE_GAP_LOCK.release()
