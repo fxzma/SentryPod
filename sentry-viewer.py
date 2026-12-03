@@ -9,6 +9,7 @@ import glob
 import gzip
 import datetime
 import email.utils
+import errno
 import json
 import os
 import re
@@ -15724,6 +15725,352 @@ def schedule_res_cleanup():
     threading.Thread(target=_run, daemon=True).start()
 
 
+# ---------- 预览切片冷热分层: 瞬时 1s 切片进内存 tmpfs + O(1) 内存 LRU ----------
+# 1s 预览切片 (.m4s/.ts/单文件 init.mp4) 属于瞬时消费数据, 放 TF 卡会累积数万个 ~60KB 小文件,
+# 既损耗闪存又拖慢 scandir 清理。在具备 >=256MB tmpfs /tmp 的设备上将其隔离至 RAM 目录,
+# 由内存 OrderedDict LRU 按 O(1) 淘汰并随 MemAvailable 自适应收缩; 持久化大文件(整片预热
+# MP4 / 推送 MP4 / 水印字幕 / 全局共享 HW init.mp4)继续保留在 RES_DIR。
+PREVIEW_CACHE_DIR = os.environ.get("TSF_PREVIEW_CACHE_DIR", "").strip()
+PREVIEW_CACHE_MAX_MB = max(32, min(512, int(os.environ.get("TSF_PREVIEW_RAM_MB", "160"))))
+PREVIEW_CACHE_LOW_MB = max(24, min(64, PREVIEW_CACHE_MAX_MB // 3))
+PREVIEW_CACHE_MAX_BYTES = 0  # 可选精确字节上限(主要用于单测)
+_PREVIEW_TMPFS_DEFAULT = "/tmp/tsf-preview-cache"
+_PREVIEW_TMPFS_INFO = {"checked": False, "ok": False, "total_mb": 0}
+_PREVIEW_LRU_LOCK = threading.Lock()
+_PREVIEW_LRU = OrderedDict()  # path -> size_bytes (最旧在前, 最新在后)
+_PREVIEW_LRU_BYTES = [0]
+_PREVIEW_LRU_DIR = [""]
+_PREVIEW_LRU_MIN_KEEP = 16
+_PREVIEW_BUDGET_CACHE = {"t": 0.0, "key": None, "val": 0}
+_LEGACY_PURGE_LOCK = threading.Lock()
+_LEGACY_PURGE_RUNNING = [False]
+_LEGACY_PURGE_DONE_DIRS = set()
+
+
+def _tmpfs_preview_eligible():
+    """Return True when /tmp is a writable tmpfs mount with >= 256 MB total capacity."""
+    if _PREVIEW_TMPFS_INFO["checked"]:
+        return _PREVIEW_TMPFS_INFO["ok"]
+    ok = False
+    total_mb = 0
+    if os.name == "posix" and os.path.isdir("/tmp") and os.access("/tmp", os.W_OK | os.X_OK):
+        is_tmpfs = False
+        try:
+            with open("/proc/mounts", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) >= 3 and parts[1] == "/tmp" and parts[2] == "tmpfs":
+                        is_tmpfs = True
+                        break
+        except OSError:
+            pass
+        if is_tmpfs and hasattr(os, "statvfs"):
+            try:
+                st = os.statvfs("/tmp")
+                total_mb = int((st.f_blocks * st.f_frsize) // (1024 * 1024))
+                ok = total_mb >= 256
+            except OSError:
+                pass
+    _PREVIEW_TMPFS_INFO.update({"checked": True, "ok": ok, "total_mb": total_mb})
+    return ok
+
+
+def preview_cache_dir():
+    """Return directory for transient 1s preview segments (.m4s/.ts/per-clip init).
+
+    Uses RAM tmpfs (/tmp/tsf-preview-cache) on real Linux/OpenWrt devices when RES_DIR lives
+    on persistent storage, and falls back to RES_DIR on Windows or tempdir-based unit tests
+    unless PREVIEW_CACHE_DIR is explicitly configured.
+    """
+    if PREVIEW_CACHE_DIR:
+        return os.path.abspath(PREVIEW_CACHE_DIR)
+    if (os.name == "posix" and RES_DIR and not _path_under(RES_DIR, "/tmp")
+            and not _path_under(RES_DIR, "/var/tmp") and _tmpfs_preview_eligible()):
+        return _PREVIEW_TMPFS_DEFAULT
+    return RES_DIR
+
+
+def _preview_using_ram(pdir=None):
+    target = pdir if pdir is not None else preview_cache_dir()
+    if not target or not RES_DIR:
+        return False
+    return os.path.abspath(target) != os.path.abspath(RES_DIR)
+
+
+def _preview_cache_budget_bytes(pdir=None):
+    """Compute adaptive RAM cache byte cap (cached 2s to avoid per-part /proc & statvfs I/O)."""
+    target = pdir if pdir is not None else preview_cache_dir()
+    if not _preview_using_ram(target):
+        return RES_MAX
+    if PREVIEW_CACHE_MAX_BYTES > 0:
+        return int(PREVIEW_CACHE_MAX_BYTES)
+    now = time.monotonic()
+    key = (os.path.abspath(target), PREVIEW_CACHE_MAX_MB, PREVIEW_CACHE_LOW_MB)
+    if _PREVIEW_BUDGET_CACHE["key"] == key and now - _PREVIEW_BUDGET_CACHE["t"] < 2.0 and _PREVIEW_BUDGET_CACHE["val"] > 0:
+        return _PREVIEW_BUDGET_CACHE["val"]
+    max_mb = max(24, int(PREVIEW_CACHE_MAX_MB))
+    low_mb = max(24, min(max_mb, int(PREVIEW_CACHE_LOW_MB)))
+    cap_mb = max_mb
+    if os.name == "posix":
+        avail_mb = _mem_available_kb() // 1024
+        tmp_free_mb = 9999
+        if hasattr(os, "statvfs"):
+            try:
+                st = os.statvfs(target if os.path.isdir(target) else os.path.dirname(target) or "/tmp")
+                tmp_total_mb = int((st.f_blocks * st.f_frsize) // (1024 * 1024))
+                tmp_free_mb = int((st.f_bavail * st.f_frsize) // (1024 * 1024))
+                if tmp_total_mb > 0:
+                    cap_mb = min(cap_mb, max(low_mb, int(tmp_total_mb * 0.30)))
+            except OSError:
+                pass
+        if avail_mb < 260 or tmp_free_mb < 96:
+            cap_mb = min(cap_mb, 24)
+        elif avail_mb < 380 or tmp_free_mb < 140:
+            cap_mb = min(cap_mb, low_mb)
+        elif avail_mb < 520:
+            cap_mb = min(cap_mb, 96)
+    val = max(24, cap_mb) * 1024 * 1024
+    _PREVIEW_BUDGET_CACHE.update({"t": now, "key": key, "val": val})
+    return val
+
+
+def _preview_lru_trim(pdir=None, max_bytes=None):
+    """Evict oldest RAM preview segments until total bytes <= budget; unlinks outside the lock."""
+    target = pdir if pdir is not None else preview_cache_dir()
+    if not _preview_using_ram(target):
+        return 0
+    budget = int(max_bytes) if max_bytes is not None else _preview_cache_budget_bytes(target)
+    min_keep = 1 if (PREVIEW_CACHE_MAX_BYTES > 0 or max_bytes is not None) else _PREVIEW_LRU_MIN_KEEP
+    victims = []
+    with _PREVIEW_LRU_LOCK:
+        while _PREVIEW_LRU_BYTES[0] > budget and len(_PREVIEW_LRU) > min_keep:
+            v_path, v_sz = _PREVIEW_LRU.popitem(last=False)
+            _PREVIEW_LRU_BYTES[0] = max(0, _PREVIEW_LRU_BYTES[0] - v_sz)
+            victims.append(v_path)
+    for vp in victims:
+        try:
+            os.unlink(vp)
+        except OSError:
+            pass
+    return len(victims)
+
+
+def _preview_lru_evict_fraction(frac=0.5):
+    """Emergency eviction (e.g. on ENOSPC) dropping the oldest fraction of RAM preview segments."""
+    victims = []
+    with _PREVIEW_LRU_LOCK:
+        drop_n = max(1, int(len(_PREVIEW_LRU) * frac))
+        while drop_n > 0 and len(_PREVIEW_LRU) > 4:
+            v_path, v_sz = _PREVIEW_LRU.popitem(last=False)
+            _PREVIEW_LRU_BYTES[0] = max(0, _PREVIEW_LRU_BYTES[0] - v_sz)
+            victims.append(v_path)
+            drop_n -= 1
+    for vp in victims:
+        try:
+            os.unlink(vp)
+        except OSError:
+            pass
+    return len(victims)
+
+
+def _preview_lru_seed(pdir):
+    """One-time scan of RAM preview dir on startup/dir switch to hydrate the O(1) LRU ledger."""
+    norm_dir = os.path.abspath(pdir)
+    now = time.time()
+    entries = []
+    try:
+        with os.scandir(norm_dir) as it:
+            for entry in it:
+                name = entry.name
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if name.endswith(".tmp") or ".pub-" in name or name.endswith(".m3u8"):
+                    if now - st.st_mtime > 60:
+                        try:
+                            os.unlink(entry.path)
+                        except OSError:
+                            pass
+                    continue
+                if name.startswith("sentry-") and not name.startswith("sentry-6-init-hw-"):
+                    entries.append((st.st_mtime, st.st_size, os.path.abspath(entry.path)))
+    except OSError:
+        return
+    entries.sort(key=lambda item: item[0])
+    with _PREVIEW_LRU_LOCK:
+        if _PREVIEW_LRU_DIR[0] != norm_dir:
+            _PREVIEW_LRU.clear()
+            _PREVIEW_LRU_BYTES[0] = 0
+            _PREVIEW_LRU_DIR[0] = norm_dir
+        for _mtime, sz, path in entries:
+            if path not in _PREVIEW_LRU:
+                _PREVIEW_LRU[path] = sz
+                _PREVIEW_LRU_BYTES[0] += sz
+    _preview_lru_trim(norm_dir)
+
+
+def _ensure_preview_cache_dir():
+    """Return active preview cache dir, creating it and seeding the RAM LRU ledger once if needed."""
+    pdir = preview_cache_dir()
+    if not pdir:
+        return RES_DIR
+    norm_dir = os.path.abspath(pdir)
+    need_seed = False
+    if _preview_using_ram(norm_dir):
+        with _PREVIEW_LRU_LOCK:
+            need_seed = (_PREVIEW_LRU_DIR[0] != norm_dir)
+    if need_seed or not os.path.isdir(norm_dir):
+        try:
+            os.makedirs(norm_dir, exist_ok=True)
+        except OSError:
+            return RES_DIR
+    if need_seed:
+        _preview_lru_seed(norm_dir)
+    return norm_dir if _preview_using_ram(norm_dir) else pdir
+
+
+def _preview_lru_record(path, size, pdir=None):
+    """O(1) record of a newly published RAM preview segment and immediate LRU cap enforcement."""
+    ap = os.path.abspath(path)
+    target_dir = os.path.abspath(pdir) if pdir is not None else os.path.dirname(ap)
+    if not _preview_using_ram(target_dir):
+        return
+    sz = max(0, int(size or 0))
+    with _PREVIEW_LRU_LOCK:
+        if _PREVIEW_LRU_DIR[0] != target_dir:
+            _PREVIEW_LRU.clear()
+            _PREVIEW_LRU_BYTES[0] = 0
+            _PREVIEW_LRU_DIR[0] = target_dir
+        old = _PREVIEW_LRU.get(ap)
+        if old is not None:
+            _PREVIEW_LRU_BYTES[0] = max(0, _PREVIEW_LRU_BYTES[0] - old)
+        _PREVIEW_LRU[ap] = sz
+        _PREVIEW_LRU.move_to_end(ap)
+        _PREVIEW_LRU_BYTES[0] += sz
+    _preview_lru_trim(target_dir)
+
+
+def _preview_lru_touch(path, size=0, pdir=None):
+    """O(1) MRU refresh on cache hit so actively played/scrubbed segments stay warm."""
+    ap = os.path.abspath(path)
+    target_dir = os.path.abspath(pdir) if pdir is not None else os.path.dirname(ap)
+    if not _preview_using_ram(target_dir):
+        return
+    with _PREVIEW_LRU_LOCK:
+        if _PREVIEW_LRU_DIR[0] != target_dir:
+            return
+        if ap in _PREVIEW_LRU:
+            _PREVIEW_LRU.move_to_end(ap)
+        elif size > 0:
+            _PREVIEW_LRU[ap] = int(size)
+            _PREVIEW_LRU_BYTES[0] += int(size)
+
+
+def _preview_lru_remove(path, pdir=None):
+    """O(1) removal from RAM LRU ledger when a corrupt segment is unlinked."""
+    ap = os.path.abspath(path)
+    target_dir = os.path.abspath(pdir) if pdir is not None else os.path.dirname(ap)
+    if not _preview_using_ram(target_dir):
+        return
+    with _PREVIEW_LRU_LOCK:
+        old = _PREVIEW_LRU.pop(ap, None)
+        if old is not None:
+            _PREVIEW_LRU_BYTES[0] = max(0, _PREVIEW_LRU_BYTES[0] - old)
+
+
+def _is_legacy_preview_disk_file(name):
+    """True for transient preview fragments left in RES_DIR before RAM tmpfs tiering.
+
+    Strictly preserves global shared HW init (sentry-6-init-hw-*.mp4), prewarmed whole-file
+    MP4s (<md5>.mp4), push videos (push-*.mp4), and watermark subtitles (wm-*.ass).
+    """
+    if not name.startswith("sentry-"):
+        return False
+    if name.startswith("sentry-6-init-hw-"):
+        return False
+    return (
+        name.endswith(".m4s")
+        or name.endswith(".ts")
+        or name.endswith("-init.mp4")
+        or name.endswith(".m3u8")
+        or name.endswith(".tmp")
+        or ".pub-" in name
+        or name.startswith(("sentry-3-", "sentry-4-", "sentry-5-", "sentry-6-init-"))
+        or (name.startswith("sentry-6-") and name.endswith(".mp4"))
+    )
+
+
+def _purge_legacy_disk_preview_parts(target_dir=None, throttle=True, initial_delay=0.0):
+    """Gently remove legacy transient preview fragments from persistent RES_DIR after RAM migration."""
+    d = target_dir if target_dir is not None else RES_DIR
+    if not d or not os.path.isdir(d):
+        return 0, 0
+    if initial_delay > 0:
+        time.sleep(initial_delay)
+    removed = 0
+    freed = 0
+    batch = 0
+    try:
+        with os.scandir(d) as it:
+            for entry in it:
+                name = entry.name
+                if not _is_legacy_preview_disk_file(name):
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if throttle:
+                    while MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0 or _part_running > 0:
+                        time.sleep(0.5)
+                try:
+                    os.unlink(entry.path)
+                    removed += 1
+                    freed += st.st_size
+                    batch += 1
+                except OSError:
+                    pass
+                if throttle and batch >= 32:
+                    batch = 0
+                    time.sleep(0.015)
+    except Exception:
+        pass
+    if removed > 0:
+        print("preview cache migration: purged %d legacy preview fragments (%.1f MB) from %s"
+              % (removed, freed / 1048576.0, d))
+    return removed, freed
+
+
+def _start_legacy_preview_purge(initial_delay=8.0):
+    """Launch gentle one-time background purge of legacy disk preview parts when RAM tmpfs is active."""
+    if not _preview_using_ram():
+        return False
+    target_dir = os.path.abspath(RES_DIR) if RES_DIR else ""
+    if not target_dir or not os.path.isdir(target_dir):
+        return False
+    with _LEGACY_PURGE_LOCK:
+        if _LEGACY_PURGE_RUNNING[0] or target_dir in _LEGACY_PURGE_DONE_DIRS:
+            return False
+        _LEGACY_PURGE_RUNNING[0] = True
+
+    def _worker():
+        try:
+            _purge_legacy_disk_preview_parts(target_dir=target_dir, throttle=True, initial_delay=initial_delay)
+            with _LEGACY_PURGE_LOCK:
+                _LEGACY_PURGE_DONE_DIRS.add(target_dir)
+        finally:
+            with _LEGACY_PURGE_LOCK:
+                _LEGACY_PURGE_RUNNING[0] = False
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return True
+
+
 # ---------- 归档滚动窗口 + 磁盘空间兜底 ----------
 # 车机 U 盘里的 RecentClips 本身就是"滚动缓冲": 只留最近约 1 小时, 更旧的由车机自己覆盖。
 # 但盒子这边过去是每来一段就抄一份、永久留着, 而哨兵开着时车整夜不睡, 4 路约 140MB/分钟
@@ -15965,6 +16312,7 @@ def _apply_runtime_card_paths(uuid, data_mount, img_path, arc_path, cache_path, 
         except OSError:
             pass
     refresh_storage_settings()
+    _start_legacy_preview_purge(initial_delay=5.0)
 
 
 def _resolve_mkexfat_script():
@@ -16719,7 +17067,9 @@ def _evict_res_cache_for_space(target_free_mb):
                     st = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
-                if stat.S_ISREG(st.st_mode) and (entry.name.endswith(".mp4") or entry.name.endswith(".ts")):
+                if (stat.S_ISREG(st.st_mode)
+                        and not entry.name.startswith("sentry-6-init-hw-")
+                        and entry.name.endswith((".mp4", ".ts", ".m4s"))):
                     files.append((st.st_mtime, st.st_size, entry.path))
         files.sort(key=lambda item: item[0])
         freed = 0
@@ -18791,7 +19141,15 @@ def preview_memory_available():
         with open("/proc/meminfo") as info:
             for line in info:
                 if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) >= 180000
+                    avail_kb = int(line.split()[1])
+                    if avail_kb < 220000 and _PREVIEW_LRU_BYTES[0] > 16 * 1024 * 1024:
+                        _preview_lru_trim(max_bytes=16 * 1024 * 1024)
+                        with open("/proc/meminfo") as info2:
+                            for line2 in info2:
+                                if line2.startswith("MemAvailable:"):
+                                    avail_kb = int(line2.split()[1])
+                                    break
+                    return avail_kb >= 180000
     except (OSError, ValueError):
         pass
     return True
@@ -19523,21 +19881,36 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
                 if vpu_codec.is_valid_fmp4_init(ib):
                     init_state["timescale"] = vpu_codec.parse_fmp4_init_timescale(ib)
                     if not init_state["published"]:
-                        if init_state["used_hw"] and (init_state["used_xcd"] or not _get_shared_init(quality, out_codec, "hw")):
-                            _save_shared_init(quality, out_codec, "hw", ib)
-                        need_write = not _valid_preview_part(init_final, "init")
-                        if need_write:
-                            pub_tmp = "%s.pub-%s" % (init_final, run_tag)
-                            try:
-                                with open(pub_tmp, "wb") as wf:
-                                    wf.write(ib)
-                                os.replace(pub_tmp, init_final)
-                                moved = True
-                            except OSError:
-                                try:
-                                    os.unlink(pub_tmp)
-                                except OSError:
-                                    pass
+                        shared_ok = False
+                        if init_state["used_hw"]:
+                            if init_state["used_xcd"] or not _get_shared_init(quality, out_codec, "hw"):
+                                shared_ok = _save_shared_init(quality, out_codec, "hw", ib)
+                            else:
+                                shared_ok = True
+                        if shared_ok:
+                            # Global shared HW init.mp4 in RES_DIR serves all clips of this
+                            # (codec, quality); skip writing redundant per-clip init.mp4 files.
+                            moved = True
+                        else:
+                            need_write = not _valid_preview_part(init_final, "init")
+                            if need_write:
+                                pub_tmp = "%s.pub-%s" % (init_final, run_tag)
+                                for attempt in range(2):
+                                    try:
+                                        with open(pub_tmp, "wb") as wf:
+                                            wf.write(ib)
+                                        os.replace(pub_tmp, init_final)
+                                        _preview_lru_record(init_final, len(ib))
+                                        moved = True
+                                        break
+                                    except OSError as ex:
+                                        try:
+                                            os.unlink(pub_tmp)
+                                        except OSError:
+                                            pass
+                                        if attempt == 0 and ex.errno == errno.ENOSPC and _preview_lru_evict_fraction(0.5):
+                                            continue
+                                        break
                         init_state["published"] = True
             if init_state["timescale"] > 0:
                 ts = init_state["timescale"]
@@ -19573,23 +19946,29 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
                     )
                     final_path = "%s%d.m4s" % (prefix, part)
                     pub_tmp = "%s.pub-%s" % (final_path, run_tag)
-                    try:
-                        with open(pub_tmp, "wb") as wf:
-                            wf.write(rebased)
-                        os.replace(pub_tmp, final_path)
-                        published.add(part)
-                        if stream_meta is not None:
-                            stream_meta["published_count"] = len(published)
-                        moved = True
+                    for attempt in range(2):
                         try:
-                            os.unlink(part_tmp)
-                        except OSError:
-                            pass
-                    except OSError:
-                        try:
-                            os.unlink(pub_tmp)
-                        except OSError:
-                            pass
+                            with open(pub_tmp, "wb") as wf:
+                                wf.write(rebased)
+                            os.replace(pub_tmp, final_path)
+                            _preview_lru_record(final_path, len(rebased))
+                            published.add(part)
+                            if stream_meta is not None:
+                                stream_meta["published_count"] = len(published)
+                            moved = True
+                            try:
+                                os.unlink(part_tmp)
+                            except OSError:
+                                pass
+                            break
+                        except OSError as ex:
+                            try:
+                                os.unlink(pub_tmp)
+                            except OSError:
+                                pass
+                            if attempt == 0 and ex.errno == errno.ENOSPC and _preview_lru_evict_fraction(0.5):
+                                continue
+                            break
         else:
             for part in range(index, index + count):
                 if part in published:
@@ -19600,7 +19979,10 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
                 if ((finished or os.path.exists(tmp % (part + 1)))
                         and os.path.isfile(part_tmp) and _valid_preview_part(part_tmp, transport)):
                     try:
-                        os.replace(part_tmp, "%s%d.%s" % (prefix, part, transport))
+                        final_path = "%s%d.%s" % (prefix, part, transport)
+                        part_sz = os.path.getsize(part_tmp)
+                        os.replace(part_tmp, final_path)
+                        _preview_lru_record(final_path, part_sz)
                         published.add(part)
                         if stream_meta is not None:
                             stream_meta["published_count"] = len(published)
@@ -19687,8 +20069,13 @@ def _hw_preview_slots(mode, quality=None, priority=2):
         tier = hw_thermal_tier()
         if tier <= 0:
             return 0
-        if quality in ("360p", "480p") and tier >= 3 and _mem_available_kb() >= 320000:
-            return 4
+        if quality in ("360p", "480p") and tier >= 3:
+            avail_kb = _mem_available_kb()
+            if avail_kb < 320000 and _PREVIEW_LRU_BYTES[0] > 32 * 1024 * 1024:
+                _preview_lru_trim(max_bytes=32 * 1024 * 1024)
+                avail_kb = _mem_available_kb()
+            if avail_kb >= 320000:
+                return 4
         if tier >= 2:
             return 2
     return 1
@@ -19715,7 +20102,8 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
     key = os.path.basename(_variant_path(fp, quality, codec=out_codec, mode=eff_mode_now))
     if not key:
         return None
-    prefix = os.path.join(RES_DIR, "sentry-6-%s-" % key[:-4])
+    pdir = _ensure_preview_cache_dir()
+    prefix = os.path.join(pdir, "sentry-6-%s-" % key[:-4])
     init_target = prefix + "init.mp4"
     target = init_target if want_init else ("%s%d.%s" % (prefix, index, transport))
     check_transport = "init" if want_init else transport
@@ -19762,7 +20150,9 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                     os.unlink(target)
                 except OSError:
                     pass
+                _preview_lru_remove(target, pdir=pdir)
             return None
+        _preview_lru_touch(target, len(raw), pdir=pdir)
         return raw
 
     data = cached(allow_unlink=(_part_running == 0))
@@ -20142,7 +20532,8 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                             stream["yielded"] = True
                             stream["last_touch"] = time.monotonic()
                             _part_ready_changed.notify_all()
-                        schedule_res_cleanup()
+                        if not _preview_using_ram(pdir):
+                            schedule_res_cleanup()
                         return data
                 with _part_ready_changed:
                     if stream["done"]:
@@ -20150,7 +20541,8 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                     _part_ready_changed.wait(0.05)
             data = cached()
             if data:
-                schedule_res_cleanup()
+                if not _preview_using_ram(pdir):
+                    schedule_res_cleanup()
                 return data
             if stream.get("hw_fallback") and not stream["cancelled"]:
                 raise PreviewHwFallbackError("hw preview failed, fallback to sw")
@@ -20185,7 +20577,7 @@ def _kick_preview_prestart(fp, quality, at_part, duration, codec, watch, gen, cl
     key = os.path.basename(_variant_path(fp, quality, codec=out_codec, mode="hw"))
     if not key:
         return False
-    prefix = os.path.join(RES_DIR, "sentry-6-%s-" % key[:-4])
+    prefix = os.path.join(_ensure_preview_cache_dir(), "sentry-6-%s-" % key[:-4])
     total = max(1, math.ceil((duration - .08) / PREVIEW_PART_SECONDS))
     min_f = _min_m4s_frames(at_part, total, duration, PREVIEW_PART_SECONDS)
     min_d = _min_m4s_dur_ticks(at_part, total, duration, PREVIEW_PART_SECONDS)
@@ -20605,6 +20997,9 @@ def start_stitch(cat, name, cams):
         if any(j.get("state") == "running" for j in STITCH_JOBS.values()):
             return None, busy_message
     avail = mem_available_mb()
+    if 0 < avail < 340 and _PREVIEW_LRU_BYTES[0] > 16 * 1024 * 1024:
+        _preview_lru_trim(max_bytes=16 * 1024 * 1024)
+        avail = mem_available_mb()
     if 0 < avail < 300:
         return None, "设备可用内存不足(%dMB), 暂停合成以免影响录像同步" % avail
     now = time.time()
@@ -21162,6 +21557,9 @@ def start_export(cat, name, cams, wm=True, q="720p", files=None, segments=None,
         if any(j.get("state") == "running" for j in STITCH_JOBS.values()):
             return None, busy_message
     avail = mem_available_mb()
+    if 0 < avail < 300 and _PREVIEW_LRU_BYTES[0] > 16 * 1024 * 1024:
+        _preview_lru_trim(max_bytes=16 * 1024 * 1024)
+        avail = mem_available_mb()
     if 0 < avail < 260:
         return None, "设备可用内存不足(%dMB), 稍后再试" % avail
     os.makedirs(STITCH_DIR, exist_ok=True)
@@ -22190,7 +22588,7 @@ class Handler(BaseHTTPRequestHandler):
                 k_name = os.path.basename(_variant_path(fpi, quality, codec=eff_codec, mode=m_use))
                 if not k_name:
                     return 0, cap, tot
-                pfx = os.path.join(RES_DIR, "sentry-6-%s-" % k_name[:-4])
+                pfx = os.path.join(_ensure_preview_cache_dir(), "sentry-6-%s-" % k_name[:-4])
                 done = 0
                 while done < cap:
                     mf = _min_m4s_frames(done, tot, duri, seconds)
@@ -24600,6 +24998,9 @@ if __name__ == "__main__":
         except Exception as ex:
             print("hls boot init skip:", ex)
 
+    if _preview_using_ram():
+        _ensure_preview_cache_dir()
+        _start_legacy_preview_purge(initial_delay=8.0)
     threading.Thread(target=_vpu_boot_init, daemon=True).start()
     threading.Thread(target=_hls_boot_init, daemon=True).start()
     threading.Thread(target=disk_guard, daemon=True).start()

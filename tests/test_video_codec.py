@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -1543,6 +1544,180 @@ class VideoCodecApiTest(unittest.TestCase):
             with patch.object(self.viewer, "hybrid_burst_allowed", return_value=False):
                 self.assertFalse(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "480p", "hw", "m4s", False))
         self.assertEqual(self.viewer.RES_ENC_VER, "4")
+
+    def test_preview_ram_cache_tiering_lru_and_legacy_purge(self):
+        # 1. tmpfs auto-detection resolves to /tmp/tsf-preview-cache only on POSIX persistent RES_DIR,
+        #    while tempdir RES_DIR under /tmp stays in RES_DIR for unit-test isolation.
+        with patch.object(self.viewer.os, "name", "posix"), \
+             patch.object(self.viewer, "PREVIEW_CACHE_DIR", ""), \
+             patch.object(self.viewer, "_tmpfs_preview_eligible", return_value=True), \
+             patch.object(self.viewer, "RES_DIR", "/mnt/mmc/tesla-sentry/cache/res-cache"):
+            self.assertEqual(self.viewer.preview_cache_dir(), "/tmp/tsf-preview-cache")
+            self.assertTrue(self.viewer._preview_using_ram())
+        with patch.object(self.viewer.os, "name", "posix"), \
+             patch.object(self.viewer, "PREVIEW_CACHE_DIR", ""), \
+             patch.object(self.viewer, "_tmpfs_preview_eligible", return_value=True), \
+             patch.object(self.viewer, "RES_DIR", "/tmp/pytest-isolated/res"):
+            self.assertEqual(self.viewer.preview_cache_dir(), "/tmp/pytest-isolated/res")
+            self.assertFalse(self.viewer._preview_using_ram())
+
+        # 2. HW preview writes .m4s ONLY to RAM preview dir (zero .m4s in RES_DIR),
+        #    persists global shared HW init in RES_DIR without redundant per-clip init.mp4,
+        #    and skips schedule_res_cleanup() in RAM mode.
+        ram_dir = self.root / "ram_preview"
+        disk_res = self.root / "disk_res"
+        disk_res.mkdir(exist_ok=True)
+        clip = self.archive / "SentryClips" / "2026-12-01_06-00-00" / "2026-12-01_06-00-00-front.mp4"
+
+        def _box(btype, payload):
+            return struct.pack(">I4s", 8 + len(payload), btype) + payload
+
+        init_seg = (
+            _box(b"ftyp", b"isom\x00\x00\x02\x00isomiso5")
+            + _box(b"moov", _box(b"mvhd", b"\x00" * 16) + _box(b"trak", _box(b"mdia", _box(b"mdhd", struct.pack(">4sIIIIHH", b"\x00\x00\x00\x00", 0, 0, 90000, 0, 0, 0)))) + _box(b"mvex", _box(b"trex", b"\x00" * 24)))
+        )
+        trun_pay = struct.pack(">IIi", 0x00000701, 24, 0) + (struct.pack(">III", 3750, 1000, 0x01010000) * 24)
+        seg_90k = (
+            _box(b"styp", b"msdh\x00\x00\x00\x00msdhmsix")
+            + _box(b"moof", _box(b"mfhd", struct.pack(">II", 0, 1))
+                   + _box(b"traf", _box(b"tfdt", struct.pack(">IQ", 0x01000000, 0))
+                          + _box(b"trun", trun_pay)))
+            + _box(b"mdat", b"\x00" * 32)
+        )
+        hw_probe = {"hw_available": True, "dec_h264": True, "dec_h265": True, "enc_h264": True, "enc_h265": True, "vpu_transcode": "/opt/vpu_transcode"}
+        self.viewer._SHARED_INIT_MEM.clear()
+        with self.viewer._PREVIEW_LRU_LOCK:
+            self.viewer._PREVIEW_LRU.clear()
+            self.viewer._PREVIEW_LRU_BYTES[0] = 0
+            self.viewer._PREVIEW_LRU_DIR[0] = ""
+
+        def _fake_build(fp, inp, tmp, index, count, *args, init_path=None, **kwargs):
+            return (["fake_xcd", tmp, init_path, str(index), "/opt/vpu_transcode"], True)
+
+        def _fake_run(cmd, connected, on_poll=None, **kwargs):
+            tmp_pat, init_p, idx_s = cmd[1], cmd[2], int(cmd[3])
+            Path(init_p).write_bytes(init_seg)
+            Path(tmp_pat % idx_s).write_bytes(seg_90k)
+            if on_poll:
+                on_poll()
+            return True
+
+        with patch.object(self.viewer, "RES_DIR", str(disk_res)), \
+             patch.object(self.viewer, "PREVIEW_CACHE_DIR", str(ram_dir)), \
+             patch.object(self.viewer, "video_codec_prefs", return_value=("hw", "h265")), \
+             patch.object(vpu_codec, "probe_vpu_status", return_value=hw_probe), \
+             patch.object(self.viewer, "preview_cores", return_value=3), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
+             patch.object(self.viewer, "preview_memory_available", return_value=True), \
+             patch.object(vpu_codec, "build_preview_parts_cmd", side_effect=_fake_build), \
+             patch.object(self.viewer, "run_variant", side_effect=_fake_run), \
+             patch.object(self.viewer, "schedule_res_cleanup") as mock_cleanup:
+            got = self.viewer.preview_part(str(clip), "480p", 0, 10.0, "m4s", False, lambda: True, codec="h265", mode="hw")
+            self.assertEqual(got, seg_90k)
+            mock_cleanup.assert_not_called()
+
+            # RAM dir has the .m4s part and ZERO per-clip init.mp4; disk_res has ONLY global shared HW init.mp4.
+            ram_files = sorted(p.name for p in ram_dir.iterdir())
+            disk_files = sorted(p.name for p in disk_res.iterdir())
+            self.assertEqual(len(ram_files), 1)
+            self.assertTrue(ram_files[0].endswith("-0.m4s"))
+            self.assertEqual(len(disk_files), 1)
+            self.assertTrue(disk_files[0].startswith("sentry-6-init-hw-h265-480p-"))
+            self.assertEqual(self.viewer._PREVIEW_LRU_BYTES[0], len(seg_90k))
+
+            # Serving HW init.mp4 hits global shared init cleanly with zero per-clip init file.
+            got_init = self.viewer.preview_init(str(clip), "480p", 0, 10.0, lambda: True, codec="h265", mode="hw")
+            self.assertEqual(got_init, init_seg)
+
+            # SW mode writes per-clip init.mp4 into RAM dir (not disk_res) and tracks it in LRU.
+            def _fake_build_sw(fp, inp, tmp, index, count, *args, init_path=None, **kwargs):
+                return (["fake_sw", tmp, init_path, str(index)], False)
+
+            with patch.object(vpu_codec, "build_preview_parts_cmd", side_effect=_fake_build_sw):
+                got_sw = self.viewer.preview_part(str(clip), "480p", 0, 10.0, "m4s", False, lambda: True, codec="h265", mode="sw")
+                self.assertTrue(vpu_codec.is_valid_fmp4_segment(got_sw, min_frames=22))
+            self.assertTrue(any(p.name.endswith("-init.mp4") for p in ram_dir.iterdir()))
+            self.assertFalse(any(p.name.endswith(".m4s") or p.name.endswith("-init.mp4") for p in disk_res.iterdir()))
+
+        # 3. O(1) LRU ordering, MRU touch protection, and startup re-seeding with stale tmp cleanup.
+        lru_dir = self.root / "lru_ram"
+        lru_dir.mkdir(exist_ok=True)
+        with patch.object(self.viewer, "RES_DIR", str(disk_res)), \
+             patch.object(self.viewer, "PREVIEW_CACHE_DIR", str(lru_dir)), \
+             patch.object(self.viewer, "PREVIEW_CACHE_MAX_BYTES", 240):
+            with self.viewer._PREVIEW_LRU_LOCK:
+                self.viewer._PREVIEW_LRU.clear()
+                self.viewer._PREVIEW_LRU_BYTES[0] = 0
+                self.viewer._PREVIEW_LRU_DIR[0] = ""
+            self.viewer._ensure_preview_cache_dir()
+            pa = lru_dir / "sentry-6-clip-0.m4s"
+            pb = lru_dir / "sentry-6-clip-1.m4s"
+            pc = lru_dir / "sentry-6-clip-2.m4s"
+            pd = lru_dir / "sentry-6-clip-3.m4s"
+            for p in (pa, pb, pc):
+                p.write_bytes(b"x" * 100)
+                self.viewer._preview_lru_record(str(p), 100)
+            self.assertFalse(pa.exists())
+            self.assertTrue(pb.exists() and pc.exists())
+            self.assertEqual(self.viewer._PREVIEW_LRU_BYTES[0], 200)
+
+            # Touch pb so pc becomes LRU; adding pd evicts pc while keeping pb and pd.
+            self.viewer._preview_lru_touch(str(pb), 100)
+            pd.write_bytes(b"y" * 100)
+            self.viewer._preview_lru_record(str(pd), 100)
+            self.assertFalse(pc.exists())
+            self.assertTrue(pb.exists() and pd.exists())
+
+            # Simulate restart: stale .tmp is pruned and remaining .m4s files are re-seeded.
+            stale_tmp = lru_dir / "sentry-6-clip-99.tmp"
+            stale_tmp.write_bytes(b"partial")
+            old_t = time.time() - 120
+            os.utime(stale_tmp, (old_t, old_t))
+            with self.viewer._PREVIEW_LRU_LOCK:
+                self.viewer._PREVIEW_LRU.clear()
+                self.viewer._PREVIEW_LRU_BYTES[0] = 0
+                self.viewer._PREVIEW_LRU_DIR[0] = ""
+            self.viewer._ensure_preview_cache_dir()
+            self.assertFalse(stale_tmp.exists())
+            self.assertEqual(self.viewer._PREVIEW_LRU_BYTES[0], 200)
+
+        # 4. Adaptive RAM budget shrinks smoothly under memory pressure.
+        fake_svfs = types.SimpleNamespace(f_blocks=737 * 256, f_bavail=650 * 256, f_frsize=4096)
+        with patch.object(self.viewer.os, "name", "posix"), \
+             patch.object(self.viewer, "RES_DIR", str(disk_res)), \
+             patch.object(self.viewer, "PREVIEW_CACHE_DIR", str(lru_dir)), \
+             patch.object(self.viewer, "PREVIEW_CACHE_MAX_BYTES", 0), \
+             patch.object(self.viewer, "PREVIEW_CACHE_MAX_MB", 160), \
+             patch.object(self.viewer, "PREVIEW_CACHE_LOW_MB", 53), \
+             patch.object(self.viewer.os, "statvfs", return_value=fake_svfs, create=True):
+            for avail_mb, expected_mb in ((700, 160), (450, 96), (320, 53), (220, 24)):
+                self.viewer._PREVIEW_BUDGET_CACHE["t"] = 0.0
+                with patch.object(self.viewer, "_mem_available_kb", return_value=avail_mb * 1024):
+                    self.assertEqual(self.viewer._preview_cache_budget_bytes(), expected_mb * 1024 * 1024)
+
+        # 5. Legacy disk purge deletes old preview fragments while preserving persistent artifacts.
+        purge_dir = self.root / "legacy_res"
+        purge_dir.mkdir(exist_ok=True)
+        legacy_names = [
+            "sentry-6-abc123-0.m4s",
+            "sentry-6-abc123-init.mp4",
+            "sentry-6-abc123-1.ts",
+            "sentry-5-old-0.mp4",
+            "sentry-6-abc123-12-34.tmp",
+            "sentry-6-abc123-12-34.m3u8",
+        ]
+        keep_names = [
+            "sentry-6-init-hw-h265-480p-640x480-500k-v4.mp4",
+            "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4.mp4",
+            "push-abcdef.mp4",
+            "wm-abcdef.ass",
+        ]
+        for nm in legacy_names + keep_names:
+            (purge_dir / nm).write_bytes(b"data")
+        removed, freed = self.viewer._purge_legacy_disk_preview_parts(target_dir=str(purge_dir), throttle=False)
+        self.assertEqual(removed, len(legacy_names))
+        self.assertEqual(freed, len(legacy_names) * 4)
+        self.assertEqual(sorted(p.name for p in purge_dir.iterdir()), sorted(keep_names))
 
 
 if __name__ == "__main__":
