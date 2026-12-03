@@ -7114,9 +7114,10 @@ function recoverNativeStall(v, now = (typeof performance !== 'undefined' ? perfo
   const lead = nativeBufferedLead(v);
   const atEndBuf = nativeBufferedToEnd(v);
   // Chromium progressive MP4 DEMUXER_UNDERFLOW deadlock: after a brief underrun on a high-bitrate
-  // orig MP4, readyState can stay stuck at 2 (HAVE_CURRENT_DATA) forever even with 3-14+ MB buffered
-  // ahead. A 5ms currentTime nudge cleanly resets the demuxer/renderer buffering state.
-  if (v.readyState === 2 && (lead >= 2.2 || atEndBuf)) {
+  // orig MP4, readyState can stay stuck at 2 (HAVE_CURRENT_DATA) forever while Chromium caps paused
+  // preload around ~1.0-2.1s. A 5ms currentTime nudge cleanly resets the demuxer/renderer state.
+  const minLead = allowPaused ? 0.8 : 1.5;
+  if (v.readyState === 2 && (lead >= minLead || atEndBuf)) {
     if (!v._nativeStallAt) v._nativeStallAt = now;
     if (now - v._nativeStallAt >= 700 && (!v._nativeNudgeAt || now - v._nativeNudgeAt >= 2200)) {
       v._nativeStallAt = 0;
@@ -7151,6 +7152,31 @@ function holdOverview() {
 
 let overviewCurtainSince = 0;
 
+function snapshotHoldCanvas(srcVideo, scope = 'overview') {
+  if (!srcVideo || !srcVideo.videoWidth || !srcVideo.videoHeight ||
+      typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+  try {
+    const still = document.createElement('canvas');
+    still.className = 'hold';
+    if (still.dataset) still.dataset.holdScope = scope;
+    still.width = Math.min(640, srcVideo.videoWidth);
+    still.height = Math.round(still.width * srcVideo.videoHeight / srcVideo.videoWidth);
+    still.getContext('2d').drawImage(srcVideo, 0, 0, still.width, still.height);
+    return still;
+  } catch (e) {
+    return null;
+  }
+}
+
+function attachHoldCanvas(cell, still) {
+  if (!cell || !still) return null;
+  if (cell.querySelector && cell.querySelector('canvas.hold')) return null;
+  const v = cell.querySelector ? cell.querySelector('video') : null;
+  if (v && typeof v.after === 'function') v.after(still);
+  else if (typeof cell.append === 'function') cell.append(still);
+  return still;
+}
+
 function captureHoldCanvas(cell, srcVideo, scope = 'overview') {
   if (!cell || !srcVideo || !srcVideo.videoWidth || !srcVideo.videoHeight ||
       typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
@@ -7171,8 +7197,8 @@ function captureHoldCanvas(cell, srcVideo, scope = 'overview') {
   }
 }
 
-function armSingleHold(cell, srcVideo, targetVideo) {
-  const still = captureHoldCanvas(cell, srcVideo, 'single');
+function armSingleHold(cell, srcVideo, targetVideo, preCanvas = null) {
+  const still = preCanvas ? attachHoldCanvas(cell, preCanvas) : captureHoldCanvas(cell, srcVideo, 'single');
   if (!still || !targetVideo) return still;
   let cleared = false;
   let timer = null;
@@ -7283,7 +7309,7 @@ function syncOverview(videos) {
     // Let recoverNativeStall() nudge a stuck Chrome rs=2 video into rs>=3 while paused first.
     const nudged = !!(v._nativeNudgeAt && now - v._nativeNudgeAt >= 800);
     if (nudged && atEndBuf) return true;
-    return nudged && lead >= 2.5;
+    return nudged && lead >= 1.0;
   };
   const needsHold = v => v.paused || v.seeking || v.dataset.positioning || v.dataset.startBuffer ||
     (v.dataset.mse ? (v.readyState < 2 || (v.readyState < 3 && !hasPreviewLead(v)))
@@ -7740,6 +7766,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
       if (v.dataset.mse && v.dataset.startBuffer) return;
       if (v.readyState < 2 && v.paused && v.networkState !== 2 && !v.dataset.playPending) {
         if (camSel === 'all') {
+          if (overviewPosition !== null && !v.dataset.mse && v.readyState >= 1) return;
           if (typeof showAutoplayFallback === 'function') showAutoplayFallback();
         } else {
           tryPlay(v);
@@ -7820,26 +7847,29 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   if (typeof stopLiveWaitPoll === 'function') stopLiveWaitPoll();
   resetPlaybackClock();
   overviewPosition = camSel === 'all' ? offset : null;
-  updateDemand();
   lastTick = performance.now();
   const grid = byId('vgrid');
   const channels = camSel === 'all' ? allCameras : [camSel];
   const old = activeVideos();
   const previous = new Map(old.map(v => [v.dataset.cam, v]));
+  const reusedByCam = new Map();
   const reusedVideos = new Set();
-  const cells = channels.map(cam => {
+  const preparedByCam = new Map();
+  const preStills = new Map();
+  const holdScope = (camSel !== 'all' || curQ === 'orig') ? 'single' : 'overview';
+  for (const cam of channels) {
     const file = group.vids.find(v => v.cam === cam);
     const last = previous.get(cam);
-    let reused = null;
     if (reuseExisting && ix === previousIx && file && last && !last.error && !last.dataset.loadFailed &&
         !last.dataset.positioning && last.readyState >= 1 &&
         last.dataset.fileUrl === file.url && last.dataset.quality === curQ &&
         (!file.duration || offset < file.duration)) {
-      reused = last;
+      reusedByCam.set(cam, last);
       reusedVideos.add(last);
+      continue;
     }
     let prepared = null;
-    if (!reused && file && prefetch?.quality === curQ) {
+    if (file && prefetch?.quality === curQ) {
       if (prefetch.videos?.has(file.url)) {
         prepared = prefetch.videos.get(file.url);
         prefetch.videos.delete(file.url);
@@ -7849,13 +7879,34 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
         prefetch.video = null;
       }
     }
+    if (prepared) preparedByCam.set(cam, prepared);
+    if ((continuous || seekStartup) && last && last.videoWidth && (!prepared || prepared.readyState < 2) &&
+        typeof snapshotHoldCanvas === 'function') {
+      const still = snapshotHoldCanvas(last, holdScope);
+      if (still) preStills.set(cam, still);
+    }
+  }
+  // Release old non-reused streams (480P hls.js XHRs & unused prefetch <video> sockets) BEFORE
+  // updateDemand() and mountCell() so Chrome's 6-connection pool is immediately free for new orig/480P loads.
+  if (!continuous || prefetch?.nextKey !== group.key || prefetch.done || prefetch?.videos || prefetch?.warmedSec !== undefined) dropPrefetch();
+  old.forEach(v => {
+    if (reusedVideos.has(v)) return;
+    v.onerror = v.onended = null;
+    releaseVideo(v);
+  });
+  updateDemand();
+  const cells = channels.map(cam => {
+    const file = group.vids.find(v => v.cam === cam);
+    const reused = reusedByCam.get(cam) || null;
+    const prepared = preparedByCam.get(cam) || null;
     const cell = mountCell(cam, file, prepared, offset, generation, seekStartup, reused);
     const incoming = cell.querySelector('video');
-    if ((continuous || seekStartup) && !reused && last && last.videoWidth && incoming && incoming.readyState < 2) {
-      if ((camSel !== 'all' || curQ === 'orig') && typeof armSingleHold === 'function') {
-        armSingleHold(cell, last, incoming);
-      } else {
-        const still = typeof captureHoldCanvas === 'function' ? captureHoldCanvas(cell, last, 'overview') : null;
+    const preStill = preStills.get(cam) || null;
+    if (preStill && !reused && incoming && incoming.readyState < 2) {
+      if (holdScope === 'single' && typeof armSingleHold === 'function') {
+        armSingleHold(cell, null, incoming, preStill);
+      } else if (typeof attachHoldCanvas === 'function') {
+        const still = attachHoldCanvas(cell, preStill);
         if (still) {
           if (camSel !== 'all') incoming.addEventListener('loadeddata', () => still.remove(), {once:true});
           incoming.addEventListener('error', () => still.remove(), {once:true});
@@ -7863,12 +7914,6 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
       }
     }
     return cell;
-  });
-  if (!continuous || prefetch?.nextKey !== group.key || prefetch.done || prefetch?.videos || prefetch?.warmedSec !== undefined) dropPrefetch();
-  old.forEach(v => {
-    if (reusedVideos.has(v)) return;
-    v.onerror = v.onended = null;
-    releaseVideo(v);
   });
   grid.replaceChildren(...cells);
   grid.classList.remove('loading');
@@ -13940,8 +13985,19 @@ def _build_orig_hls_index(raw_stream, size, rev):
             return None
         raw_sync = struct.unpack_from(">%dI" % k_cnt, moov_buf, k_bs + 8)
         sync_indices = sorted({s - 1 for s in raw_sync if 1 <= s <= sample_count})
-        if not sync_indices or sync_indices[0] != 0:
+        if not sync_indices:
             return None
+        if sync_indices[0] > 0:
+            # 特斯拉车机偶发在 GOP 中间切分 1 分钟文件（如 stss[0]=18，片头带 ~0.5s 无参考帧的孤儿 P 帧）。
+            # 跳过片头不可解码的孤儿 P 帧并将其时长并入首个真实关键帧，确保首片从 tfdt=0 合法 IDR 起播无空洞，
+            # 同时后续所有帧与其余三路镜头保持精确时间轴对齐，不再误退 415 整文件直读。
+            first_sync = sync_indices[0]
+            lead_ticks = 0
+            for si in range(first_sync):
+                lead_ticks += durs[si]
+            if lead_ticks > int(round(5.0 * timescale)) or durs[first_sync] + lead_ticks > 0xFFFFFFFF:
+                return None
+            durs[first_sync] += lead_ticks
         sync_set = frozenset(sync_indices)
     else:
         sync_indices = list(range(sample_count))
@@ -19727,15 +19783,22 @@ _part_running = 0
 _PRESTART_INFLIGHT = set()
 _watch_gens_lock = threading.Lock()
 _watch_gens = {}
+_watch_preview_gens = {}
 _BIG_CORE_ROTATIONS = ((4, 5, 6, 7), (5, 6, 7, 4), (6, 7, 4, 5), (7, 4, 5, 6))
 _BIG_CORE_ROTATIONS_2 = ((4, 5, 6, 7), (6, 7, 4, 5), (4, 6, 5, 7), (5, 7, 4, 6))
 
 
-def _record_watch_gen(watch, gen):
+def _record_watch_gen(watch, gen, is_preview=False):
     if not watch or not gen or gen <= 0:
         return
     changed = False
     with _watch_gens_lock:
+        if is_preview and gen > _watch_preview_gens.get(watch, 0):
+            _watch_preview_gens[watch] = gen
+            if len(_watch_preview_gens) > 128:
+                for old_k in list(_watch_preview_gens.keys())[:64]:
+                    if old_k != watch:
+                        _watch_preview_gens.pop(old_k, None)
         prev = _watch_gens.get(watch, 0)
         if gen > prev:
             _watch_gens[watch] = gen
@@ -19762,9 +19825,10 @@ def _cancel_watch_streams(watch, gen=0, permanent=False):
     """Immediately cancel active/queued preview streams for `watch` (HW and SW).
     When `permanent=True` (player closed / switched to a new watchId), also advance
     `_watch_gens[watch]` past any in-flight prestart so no late thread can spin up.
-    When `permanent=False` (same watchId switched to orig), only advance `_watch_gens`
-    up to `max(gen, max_uncancelled_stream_gen + 1)` so parallel `/media/` requests
-    never over-bump past a future `orig -> 480p` seekGen.
+    When `permanent=False` (same watchId switched to orig), idempotently advance
+    `_watch_gens` to `max(gen, max_active_gen + 1, last_preview_gen + 1)` so even
+    if `_active_streams` is momentarily empty during a rapid jump gap, late 480P
+    requests are blocked while parallel `/media/?watch=` calls never over-bump.
     """
     if not watch:
         return
@@ -19782,10 +19846,12 @@ def _cancel_watch_streams(watch, gen=0, permanent=False):
     gen_changed = False
     with _watch_gens_lock:
         prev = _watch_gens.get(watch, 0)
+        last_prev = _watch_preview_gens.get(watch, 0)
+        eff_bump = max(bump, last_prev + 1 if last_prev > 0 else 0)
         if permanent:
-            target = max(prev + 1, bump, 10 ** 9)
+            target = max(prev + 1, eff_bump, 10 ** 9)
         else:
-            target = max(prev, bump) if bump > 0 else prev
+            target = max(prev, eff_bump) if eff_bump > 0 else prev
         if target > prev:
             _watch_gens[watch] = target
             gen_changed = True
@@ -20346,7 +20412,7 @@ def preview_part(fp, quality, index, duration, transport, ahead, connected, warm
                  max_parts=None, prestart_claim_sec=0.0):
     """Encode the requested time window in the same thermal and CPU slot as full previews."""
     global _active_stream, _part_running
-    _record_watch_gen(watch, gen)
+    _record_watch_gen(watch, gen, is_preview=True)
     pref_mode, pref_codec = video_codec_prefs()
     out_codec = vpu_codec.normalize_video_codec(codec if codec is not None else pref_codec)
     hw_avail = bool(vpu_codec.probe_vpu_status(auto_load=False)["hw_available"])

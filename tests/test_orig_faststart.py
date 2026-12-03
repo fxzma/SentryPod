@@ -41,7 +41,7 @@ def _make_moov_at_end_mp4(mdat_payload=b"ABCD" * 512, trailing_free=b""):
     return ftyp + free + mdat + moov + tail, mdat_start, len(moov), (orig_off1, orig_off2)
 
 
-def _make_slicable_mp4(codec=b"avc1", n_frames=108, gop=18, fps=36, timescale=10000, moov_at_end=True, with_ctts=False):
+def _make_slicable_mp4(codec=b"avc1", n_frames=108, gop=18, fps=36, timescale=10000, moov_at_end=True, with_ctts=False, first_sync=1):
     """Build a complete synthetic MP4 with full video track tables suitable for _build_orig_hls_index."""
     ftyp = _box(b"ftyp", b"isom\x00\x00\x02\x00isomavc1")
     frame_payloads = [
@@ -70,7 +70,7 @@ def _make_slicable_mp4(codec=b"avc1", n_frames=108, gop=18, fps=36, timescale=10
         ctts_box = _box(b"ctts", struct.pack(">II", 0x01000000, n_frames) + entries)
     stsz = _box(b"stsz", struct.pack(">III", 0, 0, n_frames) + struct.pack(f">{n_frames}I", *[len(p) for p in frame_payloads]))
     stsc = _box(b"stsc", struct.pack(">IIIII", 0, 1, 1, n_frames, 1))
-    sync_1based = list(range(1, n_frames + 1, gop))
+    sync_1based = list(range(first_sync, n_frames + 1, gop))
     stss = _box(b"stss", struct.pack(">II", 0, len(sync_1based)) + struct.pack(f">{len(sync_1based)}I", *sync_1based))
 
     def _build_moov(mdat_data_offset):
@@ -518,6 +518,23 @@ console.log('IOS_ORIG_SYNC_OK');
         self.assertIn(b"trun", seg_h)
         self.assertIn(frames_hevc[0], seg_h)
         self.assertIn(frames_hevc[-1], seg_h)
+
+        # 2b) Mid-GOP TeslaCam clip (stss[0]=18, 17 leading orphan P-frames ~0.47s before first IDR):
+        #     must slice cleanly (NOT 415!), starting Seg 0 at sample 17 with tfdt=0 while preserving
+        #     exact total duration and exact wall-clock sync for all subsequent frames/segments!
+        raw_mid, frames_mid = _make_slicable_mp4(codec=b"avc1", n_frames=108, gop=18, fps=36, timescale=36000, first_sync=18)
+        idx_mid = self.viewer._build_orig_hls_index(io.BytesIO(raw_mid), len(raw_mid), "rev_mid")
+        self.assertIsNotNone(idx_mid)
+        self.assertEqual(idx_mid.segments[0][0], 17)
+        self.assertEqual(idx_mid.segments[0][2], 0)
+        self.assertEqual(idx_mid.total_ticks, 108 * 1000)
+        self.assertEqual(idx_mid.durs[17], 18 * 1000)  # 17 orphan P-frames + IDR frame 17
+        seg_mid0 = self.viewer._build_orig_hls_segment(io.BytesIO(raw_mid), idx_mid, 0)
+        self.assertNotIn(frames_mid[0], seg_mid0)
+        self.assertIn(frames_mid[17], seg_mid0)
+        # Excessive leading gap (>5s before first IDR) is still rejected as unslicable (415)
+        raw_late, _ = _make_slicable_mp4(codec=b"avc1", n_frames=216, gop=18, fps=36, timescale=36000, first_sync=200)
+        self.assertIsNone(self.viewer._build_orig_hls_index(io.BytesIO(raw_late), len(raw_late), "rev_late"))
 
         # 3) HTTP end-to-end test: index.m3u8, init.mp4 (+ 304 + 206), part.m4s (+ 304 + 206 + 404), and 415 fallback
         ev_dir = self.archive / "SentryClips" / "2026-12-01_12-00-00"

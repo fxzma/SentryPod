@@ -1930,6 +1930,55 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertEqual(captured_cmds[0][:3], ["taskset", "-c", "0,1"])
         self.assertEqual(captured_cmds[1][:3], ["taskset", "-c", "0,1,2,3,4,5,6,7"])
 
+    def test_kill_proc_tree_waits_for_group_orphans_and_cancel_blocks_gap_race(self):
+        # 1. When sh leader exits immediately on SIGTERM (poll() != None) while pipeline children
+        #    in the same pgid are still alive (killpg(pgid, 0) succeeds), kill_proc_tree MUST keep
+        #    waiting until grace expires and escalate SIGKILL to the whole process group.
+        calls = []
+        group_alive = [True]
+
+        class _EarlyLeaderProc:
+            pid = 300
+            def poll(self):
+                return -15  # sh exited immediately
+
+        expected_kill = getattr(vpu_codec.signal, "SIGKILL", vpu_codec.signal.SIGTERM)
+        non_zero_kills = [0]
+
+        def _fake_killpg(pgid, sig):
+            calls.append((pgid, sig))
+            if sig == 0:
+                if not group_alive[0]:
+                    raise ProcessLookupError()
+                return
+            non_zero_kills[0] += 1
+            if sig == expected_kill and non_zero_kills[0] >= 2:
+                group_alive[0] = False
+
+        fake_os = types.SimpleNamespace(
+            name="posix",
+            killpg=_fake_killpg,
+            getpgid=lambda pid: 7777,
+            getpgrp=lambda: 4242,
+        )
+        with patch.object(vpu_codec, "os", fake_os):
+            vpu_codec.kill_proc_tree(_EarlyLeaderProc(), grace=0.04)
+        sigs = [sig for pg, sig in calls if pg == 7777 and sig != 0]
+        self.assertEqual(sigs, [vpu_codec.signal.SIGTERM, expected_kill])
+        self.assertFalse(group_alive[0], "orphan pipeline children in pgid must receive SIGKILL")
+
+        # 2. Clean orig /media/?watch=<id> (gen=0) arriving during a rapid 480P jump gap
+        #    (when _active_streams is momentarily empty) must idempotently advance _watch_gens
+        #    to last_preview_gen + 1 without over-bumping across parallel requests.
+        w_gap = "gap_race_" + "a" * 20
+        self.viewer._record_watch_gen(w_gap, 10, is_preview=True)
+        for _ in range(4):
+            self.viewer._cancel_watch_streams(w_gap, gen=0, permanent=False)
+        self.assertTrue(self.viewer._is_watch_gen_obsolete(w_gap, 10),
+                        "stale 480P g=10 must be blocked even if _active_streams was empty")
+        self.assertFalse(self.viewer._is_watch_gen_obsolete(w_gap, 12),
+                         "repeated clean orig requests must not over-bump past next orig->480P seekGen")
+
 
 if __name__ == "__main__":
     unittest.main()

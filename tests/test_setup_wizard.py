@@ -307,10 +307,16 @@ class SetupWizardWebApiTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(raw)['ok'])
 
-        # Step 4 & 5: install + poll to completion + post-completion lock (410)
+        # Step 4 & 5: blank password defaults to 'admin' (no random 24-char password); short custom password rejected
+        status_bad, _, _ = self._req('POST', '/api/setup/install', {
+            'mode': 'apply', 'size_gb': 64, 'archive_gb': 34, 'drive_gb': 12,
+            'port': 8080, 'auto_password': False, 'password': '123', 'install_font': True,
+        })
+        self.assertEqual(status_bad, 400)
+
         status, _, _ = self._req('POST', '/api/setup/install', {
             'mode': 'apply', 'size_gb': 64, 'archive_gb': 34, 'drive_gb': 12,
-            'port': 8080, 'auto_password': True, 'install_font': True,
+            'port': 8080, 'auto_password': False, 'password': '', 'install_font': True,
         })
         self.assertEqual(status, 202)
         deadline = time.monotonic() + 8
@@ -323,6 +329,8 @@ class SetupWizardWebApiTest(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual(snap['state'], 'done')
         self.assertTrue(snap['completed'])
+        self.assertIn('admin', snap['result']['password_display'])
+        self.assertFalse(snap['result']['password_generated'])
 
         # After completion, mutating endpoints must be locked with 410 Gone
         status, _, _ = self._req('POST', '/api/setup/install', {'mode': 'apply'})

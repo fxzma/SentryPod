@@ -319,24 +319,43 @@ def kill_proc_tree(proc, sig=None, grace=0.6):
         except OSError:
             own_pgid = None
         if pgid is not None and pgid != own_pgid:
+            def _pgid_alive(g):
+                try:
+                    os.killpg(g, 0)
+                    return True
+                except ProcessLookupError:
+                    return False
+                except PermissionError:
+                    return True
+                except OSError:
+                    return False
+
             if sig is None:
                 try:
                     os.killpg(pgid, signal.SIGTERM)
                 except (OSError, ProcessLookupError, PermissionError):
                     pass
                 deadline = time.monotonic() + max(0.0, float(grace or 0.0))
+                leader_done = False
                 while time.monotonic() < deadline:
                     try:
-                        if proc.poll() is not None:
-                            return
+                        leader_done = proc.poll() is not None
                     except OSError:
+                        leader_done = True
+                    # Wait for the ENTIRE process group, not just the sh leader: otherwise
+                    # pipeline children (ffmpeg / vpu_h265_enc) survive as orphans after sh exits.
+                    if leader_done and not _pgid_alive(pgid):
                         return
                     time.sleep(0.015)
                 try:
                     os.killpg(pgid, getattr(signal, "SIGKILL", signal.SIGTERM))
-                    return
                 except (OSError, ProcessLookupError, PermissionError):
                     pass
+                if leader_done:
+                    kill_deadline = time.monotonic() + 0.12
+                    while time.monotonic() < kill_deadline and _pgid_alive(pgid):
+                        time.sleep(0.01)
+                return
             else:
                 try:
                     os.killpg(pgid, sig)

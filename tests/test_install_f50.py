@@ -178,6 +178,7 @@ class InstallTest(unittest.TestCase):
         app = self.installer.path(self.module.APP)
         auth = (app / 'auth.conf').read_bytes()
         self.assertIn(b'user=admin', auth)
+        self.assertIn(b'pass=admin\n', auth)
         self.assertFalse(json.loads((app / 'settings.json').read_text())['auto_update'])
         video = self.installer.path(self.installer.data_home) / 'archive/keep.mp4'
         video.write_bytes(b'original video')

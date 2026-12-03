@@ -106,7 +106,7 @@ apk add --allow-untrusted /tmp/sentrypod-<版本>-r1.apk
 
 </details>
 
-部署完成后访问 **`http://<设备IP>:8080`** 进入网页界面（默认用户名 `admin`，密码为向导中自设密码）。更多部署参数与排障说明见 [安装与运维指南](docs/INSTALL-F50.md)。
+部署完成后访问 **`http://<设备IP>:8080`** 进入网页界面（默认用户名 `admin`，未自定义密码时默认密码为 `admin`，可在设置页修改）。更多部署参数与排障说明见 [安装与运维指南](docs/INSTALL-F50.md)。
 
 ---
 

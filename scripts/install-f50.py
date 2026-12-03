@@ -1056,7 +1056,7 @@ class Installer:
                         raise InstallError('自定义管理员密码须为 6～128 位单行字符')
                     password = raw_pw
                 if not password:
-                    password = secrets.token_urlsafe(18)
+                    password = 'admin'
                 write(auth_file, 'user=admin\npass=%s\nsecret=%s\nttl=2592000\n' %
                       (password, secrets.token_hex(32)), 0o600)
             settings_file = app_dir / 'settings.json'
@@ -1340,7 +1340,7 @@ class Installer:
                     raise InstallError('自定义管理员密码须为 6～128 位单行字符')
                 password = raw_pw
             if not password:
-                password = secrets.token_urlsafe(18)
+                password = 'admin'
             write(app_stage / 'auth.conf', 'user=admin\npass=%s\nsecret=%s\nttl=2592000\n' %
                   (password, secrets.token_hex(32)), 0o600)
             write(app_stage / 'settings.json', '{"auto_update": false}\n', 0o600)
@@ -1421,7 +1421,7 @@ class Installer:
                 if path.exists():
                     shutil.rmtree(path)
             lock.rmdir()
-        print('安装完成。账号 admin；密码保存在 /opt/tesla-sentry/auth.conf。')
+        print('安装完成。账号 admin；未自定义密码时默认密码 admin（凭据保存在 /opt/tesla-sentry/auth.conf）。')
         print('启动命令：/etc/init.d/tsf-mount start；网页端口：%s' % self.args.port)
         return True
 

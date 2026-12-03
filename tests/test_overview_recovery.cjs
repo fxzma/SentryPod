@@ -1111,3 +1111,94 @@ function makeVideoStub(cam, opts = {}) {
     assert.equal(fetches.length, 2, 'must run normally once startup finishes');
   })();
 }
+
+// 18. Desktop 4-cam orig Chromium DEMUXER_UNDERFLOW recovery: after onwaiting pauses all 4 cams,
+//     Chromium often caps paused progressive preload at 1.0-2.1s with readyState=2.
+//     recoverNativeStall() + nativeReady() must nudge at 700ms and unlock playback within 1.6s (never deadlock).
+{
+  let now = 10000;
+  let nudges = 0, playCalls = 0;
+  const mkBuf = (s, e) => ({length: 1, start: () => s, end: () => e});
+  const ctx = vm.createContext({
+    IS_IOS: false,
+    camSel: 'all',
+    wantedPlay: true,
+    overviewPosition: 35.0,
+    clipOffset: 35.0,
+    baseRate: 1,
+    performance: {now: () => now},
+    document: {hidden: false},
+    resetPlaybackClock() {},
+    revealOverviewCurtain() {},
+    maybeRevealOverview() {},
+    clearPlayWatch() {},
+    bufferedPosition: (_v, t) => t,
+    videoDuration: v => v.duration,
+    setVideoTime(v, t) { v.currentTime = t; nudges += 1; },
+    tryPlay(v) { v.paused = false; playCalls += 1; },
+    console,
+  });
+  vm.runInContext([
+    fn('nativeBufferedLead'), fn('nativeBufferedToEnd'), fn('recoverNativeStall'),
+    fn('holdOverview'), fn('syncOverview'),
+  ].join('\n'), ctx);
+  const mkV = (cam, rs, lead) => ({
+    dataset: {cam}, readyState: rs, paused: true, seeking: false, ended: false, error: null,
+    currentTime: 35.0, duration: 60.0, _nativeFresh: false, _nativeFreshUntil: 0,
+    buffered: mkBuf(35.0, 35.0 + lead), pause() { this.paused = true; },
+  });
+  const vids = [mkV('front', 3, 6), mkV('back', 3, 6), mkV('left', 3, 6), mkV('right', 2, 1.4)];
+  ctx.activeVideos = () => vids;
+  let unlockedAt = null;
+  for (let step = 0; step < 30; step++) {
+    now += 100;
+    if (ctx.syncOverview(vids)) { unlockedAt = step * 100; break; }
+  }
+  assert.notEqual(unlockedAt, null, '4-cam orig at rs=2 with 1.4s paused buffer must recover instead of deadlocking');
+  assert(unlockedAt <= 2000, 'recovery must unlock within 2s, got ' + unlockedAt + 'ms');
+  assert.equal(nudges, 1, 'must perform one 5ms nudge to wake Chromium decoder');
+  assert.equal(playCalls, 4, 'must resume all 4 overview cameras once recovered');
+}
+
+// 19. showClip() must release old non-reused streams & unused prefetch BEFORE updateDemand() and mountCell()
+//     so rapid 480P -> orig switches free all 6 browser HTTP/1.1 sockets before new orig requests queue.
+{
+  const order = [];
+  const oldV = {
+    dataset: {cam: 'front', fileUrl: '/media/ev/a.mp4', quality: '480p'},
+    readyState: 3, videoWidth: 640, videoHeight: 480,
+    onerror: null, onended: null,
+  };
+  const gridEl = {
+    children: [],
+    classList: {remove() {}, toggle() {}, add() {}},
+    replaceChildren(...els) { this.children = els; },
+  };
+  const ctx = vm.createContext({
+    AbortController,
+    clipRequest: null, renderId: 1, seekGen: 5, curClipIx: 0, curQ: 'orig', camSel: 'all',
+    allCameras: ['front'], liveMode: false, cur: null, clipOffset: 0, atEnd: false,
+    overviewPosition: null, lastTick: 0, prefetch: {quality: '480p', nextKey: 'k1', done: false},
+    curClips: [{key: 'k0', length: 60, event: {name: 'ev0', meta: {}}, vids: [{cam: 'front', url: '/media/ev/a.mp4', duration: 60}]}],
+    performance: {now: () => 1000},
+    byId: id => id === 'vgrid' ? gridEl : {querySelectorAll: () => [], classList: {remove() {}}},
+    activeVideos: () => [oldV],
+    resetPlaybackClock() {},
+    dropPrefetch() { order.push('dropPrefetch'); ctx.prefetch = null; },
+    releaseVideo() { order.push('releaseVideo'); },
+    updateDemand() { order.push('updateDemand'); },
+    mountCell(cam) { order.push('mountCell:' + cam); return {querySelector: () => ({dataset: {cam}, readyState: 0})}; },
+    layoutPlayer() {}, cameraBar() {}, renderInfo() {}, drawTimeline() {}, updateControls() {},
+    scheduleTelemetry() {}, revealOverviewCurtain() {},
+    console,
+  });
+  vm.runInContext(fn('showClip'), ctx);
+  ctx.showClip(0, 20.0);
+  const iDrop = order.indexOf('dropPrefetch');
+  const iRel = order.indexOf('releaseVideo');
+  const iDem = order.indexOf('updateDemand');
+  const iMnt = order.indexOf('mountCell:front');
+  assert(iDrop >= 0 && iRel >= 0 && iDem >= 0 && iMnt >= 0, 'all lifecycle steps must run: ' + JSON.stringify(order));
+  assert(iDrop < iDem && iRel < iDem && iDem < iMnt,
+    'dropPrefetch & releaseVideo must run BEFORE updateDemand & mountCell: ' + JSON.stringify(order));
+}

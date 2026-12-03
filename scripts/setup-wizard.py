@@ -585,10 +585,10 @@ class WizardState:
                     raise ValueError('监听端口须在 1～65535 之间')
                 if port == self.wizard_port:
                     raise ValueError(f'目标端口不能与当前向导端口 {self.wizard_port} 相同，请保留 8080 或其他空闲端口')
-                if not payload.get('auto_password', False):
-                    pw = str(payload.get('password', ''))
-                    if not 6 <= len(pw) <= 128 or '\n' in pw or '\r' in pw:
-                        raise ValueError('管理员密码须为 6～128 位单行字符')
+                raw_pw = '' if payload.get('auto_password', False) else str(payload.get('password', ''))
+                if raw_pw:
+                    if not 6 <= len(raw_pw) <= 128 or '\n' in raw_pw or '\r' in raw_pw:
+                        raise ValueError('自定义管理员密码须为 6～128 位单行字符')
 
             self.install_state = 'running'
             self.install_error = ''
@@ -735,10 +735,10 @@ class WizardState:
                     self._log(f'模拟执行：{step["label"]}')
                     time.sleep(0.35)
                     self._set_step(step['id'], 'done', '已完成')
-                gen_pw = secrets.token_urlsafe(12) if (mode == 'apply' and payload.get('auto_password')) else ''
+                use_default_pw = (mode == 'apply' and (payload.get('auto_password') or not str(payload.get('password', ''))))
                 pw_display = (
                     '（保留原有登录密码）' if mode in ('upgrade', 'overwrite')
-                    else (gen_pw or '（已使用你设置的密码）')
+                    else ('admin（默认密码，建议登录后修改）' if use_default_pw else '（已使用你设置的密码）')
                 )
                 with self.lock:
                     self.install_state = 'done'
@@ -748,7 +748,7 @@ class WizardState:
                         'port': port,
                         'user': 'admin',
                         'password_display': pw_display,
-                        'password_generated': bool(gen_pw),
+                        'password_generated': False,
                         'storage_mode': payload.get('storage_mode', 'card'),
                         'roles': payload.get('roles') or {'img': 'card', 'archive': 'card', 'cache': 'card'},
                         'demo': True,
@@ -884,9 +884,9 @@ class WizardState:
                 inst_cmd += ['--existing', 'clean', '--confirm-clean']
             if not (self.source / 'media/manifest.json').is_file():
                 inst_cmd.append('--allow-system-ffmpeg')
-            custom_pw = ''
-            if not payload.get('auto_password', False):
-                custom_pw = str(payload.get('password', ''))
+            use_default_pw = bool(payload.get('auto_password', False)) or not str(payload.get('password', ''))
+            custom_pw = '' if use_default_pw else str(payload.get('password', ''))
+            if custom_pw:
                 fd, pw_tmp = tempfile.mkstemp(prefix='.tsf-pw-', dir='/tmp')
                 os.chmod(pw_tmp, 0o600)
                 with os.fdopen(fd, 'w', encoding='utf-8') as f:
@@ -907,7 +907,7 @@ class WizardState:
             self._set_step('extras', 'done', '附加配置完成')
 
             self._set_step('health', 'running', '确认服务运行状态...')
-            # Read generated password if auto_password was chosen
+            # Read default password if custom password was left empty
             final_pw = custom_pw
             if not final_pw:
                 auth_file = self.root / 'opt/tesla-sentry/auth.conf'
@@ -916,6 +916,8 @@ class WizardState:
                         if line.startswith('pass='):
                             final_pw = line.split('=', 1)[1].strip()
                             break
+                if not final_pw:
+                    final_pw = 'admin'
             self._disable_setup_service()
             self._set_step('health', 'done', f'端口 {port} 运行正常')
             with self.lock:
@@ -925,8 +927,8 @@ class WizardState:
                     'mode': 'apply',
                     'port': port,
                     'user': 'admin',
-                    'password_display': final_pw if payload.get('auto_password') else '（已使用你设置的密码）',
-                    'password_generated': bool(payload.get('auto_password')),
+                    'password_display': (final_pw + '（默认密码，建议登录后修改）') if use_default_pw else '（已使用你设置的密码）',
+                    'password_generated': False,
                     'storage_mode': s_mode,
                     'roles': s_roles,
                 }
@@ -1337,21 +1339,17 @@ details.opt[open] summary::before{transform:rotate(90deg)}
   <!-- Step 4: Account & Options -->
   <section class="panel hidden" id="sec-4">
     <h2>4. 设置管理员密码与服务端口</h2>
-    <p class="sub">设置 Web 查看器的 <code class="mono">admin</code> 登录密码（保存在本机 <code class="mono">0600</code> 权限文件中），可选顺手配置推送通知。</p>
+    <p class="sub">设置 Web 查看器的 <code class="mono">admin</code> 登录密码（留空则使用默认密码 <code class="mono">admin</code>，安装后可在网页设置页随时修改），可选顺手配置推送通知。</p>
     <div id="cfg-err" class="banner err hidden"></div>
     <form id="cfg-form" onsubmit="return false">
-    <label class="check-line">
-      <input id="chk-autopw" type="checkbox">
-      <span>自动生成随机强密码（安装完成后在结果页展示）</span>
-    </label>
     <div id="pw-fields" class="grid2">
       <div class="field">
-        <label for="in-pw">管理员密码（6～128 位）</label>
-        <input id="in-pw" class="text-input" type="password" autocomplete="new-password" placeholder="请输入登录密码">
+        <label for="in-pw">管理员密码（可选，留空默认 admin）</label>
+        <input id="in-pw" class="text-input" type="password" autocomplete="new-password" placeholder="留空默认 admin；自定义需 6～128 位">
       </div>
       <div class="field">
-        <label for="in-pw2">确认密码</label>
-        <input id="in-pw2" class="text-input" type="password" autocomplete="new-password" placeholder="再次输入密码">
+        <label for="in-pw2">确认密码（自定义时填写）</label>
+        <input id="in-pw2" class="text-input" type="password" autocomplete="new-password" placeholder="留空则跳过">
       </div>
     </div>
     <div class="grid2">
@@ -1881,10 +1879,6 @@ document.querySelectorAll('.preset-btn').forEach(b => b.onclick = () => applyPre
   $(inp).oninput = e => onChg(e.target.value);
 });
 
-$('chk-autopw').onchange = () => {
-  $('cfg-err').classList.add('hidden');
-  $('pw-fields').classList.toggle('hidden', $('chk-autopw').checked);
-};
 ['in-pw','in-pw2','in-port'].forEach(id => {
   $(id).addEventListener('input', () => $('cfg-err').classList.add('hidden'));
 });
@@ -1894,11 +1888,11 @@ async function startInstall(mode){
   cfgErr.classList.add('hidden');
   let body = {mode, port: Number($('in-port').value) || S.targetPort};
   if(mode === 'apply'){
-    const autoPw = $('chk-autopw').checked;
     const pw = $('in-pw').value;
     const pw2 = $('in-pw2').value;
-    if(!autoPw){
-      if(pw.length < 6){ cfgErr.textContent = '管理员密码至少需要 6 位字符。'; cfgErr.classList.remove('hidden'); return; }
+    const useDefaultPw = (pw === '' && pw2 === '');
+    if(!useDefaultPw){
+      if(pw.length < 6){ cfgErr.textContent = '自定义管理员密码至少需要 6 位字符（留空则使用默认密码 admin）。'; cfgErr.classList.remove('hidden'); return; }
       if(pw !== pw2){ cfgErr.textContent = '两次输入的密码不一致。'; cfgErr.classList.remove('hidden'); return; }
     }
     const eff = effectiveStorageSelection();
@@ -1906,7 +1900,7 @@ async function startInstall(mode){
       ...body,
       storage_mode: eff.mode, roles: eff.roles,
       size_gb: S.size_gb, archive_gb: S.archive_gb, drive_gb: S.drive_gb,
-      auto_password: autoPw, password: pw,
+      auto_password: useDefaultPw, password: pw,
       install_font: $('chk-font').checked,
       notify: {
         pushplus_token: $('nt-pp').value.trim(),
@@ -2316,7 +2310,7 @@ def run_cli_wizard(state):
     drive_gb = int(input(f'行车记录上限 GiB [默认 {rec["drive_gb"]}]: ').strip() or rec['drive_gb'])
     port = int(input(f'Web 监听端口 [默认 {state.target_port}]: ').strip() or state.target_port)
 
-    pw = getpass.getpass('设置 admin 登录密码（至少 6 位，直接回车自动生成随机强密码）: ')
+    pw = getpass.getpass('设置 admin 登录密码（留空直接回车使用默认密码 admin；自定义需至少 6 位）: ')
     auto_pw = (pw == '')
     if not auto_pw:
         pw2 = getpass.getpass('再次确认密码: ')
