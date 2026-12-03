@@ -1616,10 +1616,15 @@ class VideoCodecApiTest(unittest.TestCase):
             self.assertEqual(got, seg_90k)
             mock_cleanup.assert_not_called()
 
+            # Wait for background run_stream finally: cleanup_temps() to unlink temporary init_tmp before inspecting dir.
+            deadline = time.monotonic() + 2.0
+            while self.viewer._part_running > 0 and time.monotonic() < deadline:
+                time.sleep(0.01)
+
             # RAM dir has the .m4s part and ZERO per-clip init.mp4; disk_res has ONLY global shared HW init.mp4.
             ram_files = sorted(p.name for p in ram_dir.iterdir())
             disk_files = sorted(p.name for p in disk_res.iterdir())
-            self.assertEqual(len(ram_files), 1)
+            self.assertEqual(len(ram_files), 1, ram_files)
             self.assertTrue(ram_files[0].endswith("-0.m4s"))
             self.assertEqual(len(disk_files), 1)
             self.assertTrue(disk_files[0].startswith("sentry-6-init-hw-h265-480p-"))
@@ -1636,6 +1641,9 @@ class VideoCodecApiTest(unittest.TestCase):
             with patch.object(vpu_codec, "build_preview_parts_cmd", side_effect=_fake_build_sw):
                 got_sw = self.viewer.preview_part(str(clip), "480p", 0, 10.0, "m4s", False, lambda: True, codec="h265", mode="sw")
                 self.assertTrue(vpu_codec.is_valid_fmp4_segment(got_sw, min_frames=22))
+            deadline = time.monotonic() + 2.0
+            while self.viewer._part_running > 0 and time.monotonic() < deadline:
+                time.sleep(0.01)
             self.assertTrue(any(p.name.endswith("-init.mp4") for p in ram_dir.iterdir()))
             self.assertFalse(any(p.name.endswith(".m4s") or p.name.endswith("-init.mp4") for p in disk_res.iterdir()))
 
