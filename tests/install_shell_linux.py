@@ -223,6 +223,13 @@ esac
         self.assertEqual(res.returncode, 0, res.stderr)
         calls = (self.root / 'tmp/calls').read_text().splitlines()
         self.assertTrue(any(c.startswith('mount:') and '/dev/card' in c and '/mnt/mmc' in c for c in calls), calls)
+
+    def test_maintenance_usb_reaches_selfheal_when_card_not_mounted_yet(self):
+        # Card unmounted (e.g. boot timeout) -> tsf-maintenance.sh usb must NOT bail before usb-selfheal.sh!
+        self.put('proc/mounts', '/dev/loop0 / ext4 rw,noatime 0 0\n')
+        res = self.shell('sh /opt/tesla-sentry/tsf-maintenance.sh usb')
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((self.root / 'tmp/calls').read_text().splitlines(), ['usb'])
         self.assertIn('/opt/tesla-sentry/tesla-live-sync.py', calls)
         self.assertIn('gadget-on', calls)
 

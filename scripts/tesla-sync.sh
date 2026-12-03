@@ -73,13 +73,6 @@ elif command -v losetup >/dev/null 2>&1; then BB=$(command -v losetup)
 elif [ -x /opt/mu300/busybox-bin/losetup ]; then BB=/opt/mu300/busybox-bin/losetup
 else BB="busybox losetup"; fi
 
-restore() {
-    [ -n "$UDC" ] || return 0
-    echo "$UDC" > "$GADGET/UDC"
-    sleep 2
-    log "export restored, state=$(cat /sys/class/udc/$UDC/state 2>/dev/null)"
-}
-
 # 1. 网页 U 盘管理模式占用中则跳过 (锁之外的第二道保险)
 if grep -qs " $MNT " /proc/mounts; then
     log "skip: mirror mounted by viewer usb-manage"
@@ -117,8 +110,94 @@ fi
 
 log "=== sync start (idle ${age}s, audio=$(ls "$AUDIO_Q" 2>/dev/null | wc -l)) ==="
 
-# 3. 短暂停止导出
+LUN="$GADGET/functions/mass_storage.0/lun.0/file"
+PLAT_LOCK="${MU300_USB_LOCK:-/run/mu300-usb-rebind.lock}"
+PLAT_LOCK_HELD=0
+LUN_CLEARED=0
+LB=""
+
+release_plat_lock() {
+    if [ "$PLAT_LOCK_HELD" = "1" ]; then
+        rm -f "$PLAT_LOCK/pid" 2>/dev/null
+        rmdir "$PLAT_LOCK" 2>/dev/null || :
+        PLAT_LOCK_HELD=0
+    fi
+}
+
+acquire_plat_lock() {
+    plat_parent=$(dirname "$PLAT_LOCK")
+    [ -d "$plat_parent" ] && [ -w "$plat_parent" ] || return 0
+    lw=0
+    while ! mkdir "$PLAT_LOCK" 2>/dev/null; do
+        lpid=$(cat "$PLAT_LOCK/pid" 2>/dev/null || true)
+        if [ -n "$lpid" ] && ! kill -0 "$lpid" 2>/dev/null; then
+            rm -f "$PLAT_LOCK/pid" 2>/dev/null
+            rmdir "$PLAT_LOCK" 2>/dev/null && continue
+        fi
+        [ "$lw" -lt 30 ] || { log "ERROR: wait platform USB lock timeout"; return 1; }
+        sleep 1
+        lw=$((lw + 1))
+    done
+    PLAT_LOCK_HELD=1
+    echo $$ > "$PLAT_LOCK/pid" 2>/dev/null || :
+    return 0
+}
+
+restore() {
+    [ -n "$UDC" ] || return 0
+    if grep -qs " $MNT " /proc/mounts; then
+        log "ERROR: $MNT still mounted, refusing to re-export $IMG to prevent exFAT corruption"
+        return 1
+    fi
+    if acquire_plat_lock; then
+        echo "" > "$GADGET/UDC" 2>/dev/null || true
+        sleep 1
+        [ -f "$LUN" ] && echo "$IMG" > "$LUN" 2>/dev/null || true
+        echo "$UDC" > "$GADGET/UDC" 2>/dev/null || true
+        release_plat_lock
+        LUN_CLEARED=0
+        sleep 2
+        log "export restored, state=$(cat /sys/class/udc/$UDC/state 2>/dev/null)"
+    fi
+}
+
+cleanup_sync() {
+    if grep -qs " $MNT " /proc/mounts; then
+        sync 2>/dev/null || true
+        umount "$MNT" 2>>"$LOG" || true
+    fi
+    if [ -n "$LB" ]; then
+        $BB -d "$LB" 2>/dev/null || true
+        LB=""
+    fi
+    if [ "$LUN_CLEARED" = "1" ]; then
+        restore || true
+    fi
+    release_plat_lock
+}
+trap cleanup_sync EXIT
+trap 'exit 1' HUP INT TERM
+
+# 3. 持平台锁清空 lun.0/file 并重绑 UDC（防止 watchdog 重绑造成车机与本机双写 exFAT，同时保持 NCM/ADB 在线）
+if ! acquire_plat_lock; then
+    echo "SKIP-PLAT-LOCK"
+    exit 0
+fi
 echo "" > "$GADGET/UDC"
+sleep 1
+if [ -f "$LUN" ]; then
+    echo "" > "$LUN" 2>/dev/null || {
+        echo "$UDC" > "$GADGET/UDC" 2>/dev/null || true
+        release_plat_lock
+        log "ERROR: cannot clear LUN $LUN"
+        exit 1
+    }
+    LUN_CLEARED=1
+    echo "$UDC" > "$GADGET/UDC" 2>/dev/null || true
+else
+    LUN_CLEARED=1
+fi
+release_plat_lock
 sleep 1
 
 # 4. 显式 losetup + 读写挂载 (音频要写)
@@ -161,9 +240,16 @@ done
 sync
 log "pushed $pushed audio -> USB root"
 
-# 7. 卸载并恢复导出
-umount "$MNT" 2>>"$LOG"
+# 7. 卸载并恢复导出（严禁 umount 失败时恢复 LUN 导出）
+if ! umount "$MNT" 2>>"$LOG"; then
+    sleep 2
+    if ! umount "$MNT" 2>>"$LOG"; then
+        log "ERROR: umount $MNT failed (EBUSY), keeping LUN detached for safety"
+        exit 1
+    fi
+fi
 $BB -d "$LB" 2>/dev/null
+LB=""
 sleep 1
-restore
+restore || exit 1
 echo "SYNC-DONE audio=$pushed"

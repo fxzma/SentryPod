@@ -31,19 +31,21 @@ def probe_exfat_clean_state(image, now=None):
     image = Path(image)
     st = image.stat()
     now_wall = time.time() if now is None else float(now)
-    age = max(0.0, now_wall - st.st_mtime)
+    raw_age = now_wall - st.st_mtime
+    age = max(0.0, raw_age)
+    clock_skew = raw_age < -1.0
     fd = os.open(str(image), os.O_RDONLY | getattr(os, 'O_BINARY', 0))
     try:
         try:
             vol = exfat_volume.detect_volume(fd)
         except ValueError:
             return dict(valid_exfat=False, dirty=False, flags=0, vol_offset=0,
-                        mtime_ns=st.st_mtime_ns, age=age, size=st.st_size)
+                        mtime_ns=st.st_mtime_ns, age=age, clock_skew=clock_skew, size=st.st_size)
         raw_flags = exfat_volume.read_volume(fd, vol, 2, 106)
         flags = struct.unpack('<H', raw_flags)[0]
         return dict(valid_exfat=True, dirty=bool(flags & EXFAT_VOLUME_DIRTY_BIT),
                     flags=flags, vol_offset=vol['offset'],
-                    mtime_ns=st.st_mtime_ns, age=age, size=st.st_size)
+                    mtime_ns=st.st_mtime_ns, age=age, clock_skew=clock_skew, size=st.st_size)
     finally:
         os.close(fd)
 
@@ -78,6 +80,9 @@ def wait_for_clean_window(
     confirm_since = None
     confirm_mtime = None
     saw_dirty = False
+    last_mtime_ns = None
+    unchanged_since = start
+    observed_write_at = None
 
     while True:
         state = probe_exfat_clean_state(image, now=wall())
@@ -88,8 +93,22 @@ def wait_for_clean_window(
         elapsed = max(0.0, now_m - start)
         pct = min(18, 2 + int(elapsed / max(1.0, float(timeout)) * 16))
         dirty = state['dirty']
-        age = state['age']
         mtime_ns = state['mtime_ns']
+        if last_mtime_ns is None:
+            last_mtime_ns = mtime_ns
+            unchanged_since = now_m
+        elif mtime_ns != last_mtime_ns:
+            last_mtime_ns = mtime_ns
+            unchanged_since = now_m
+            observed_write_at = now_m
+        # Monotonic guard against pre-NTP clock lag (clock_skew) and mid-wait NTP forward steps:
+        # once a write is observed, rely on monotonic elapsed since that write rather than wall clock.
+        if observed_write_at is not None:
+            age = max(0.0, now_m - observed_write_at)
+        elif state.get('clock_skew'):
+            age = max(0.0, now_m - unchanged_since)
+        else:
+            age = state['age']
 
         if dirty:
             saw_dirty = True
@@ -264,6 +283,27 @@ def _platform_usb_rebind_lock(gadget, timeout=30.0):
                 pass
             break
         except FileExistsError:
+            # Reclaim stale lock directory left behind by a crashed/killed script (matches tesla-gadget.sh).
+            if os.name == 'posix':
+                try:
+                    raw_pid = (lock_dir / 'pid').read_text(encoding='ascii').strip()
+                    if raw_pid.isdigit():
+                        try:
+                            os.kill(int(raw_pid), 0)
+                        except ProcessLookupError:
+                            try:
+                                (lock_dir / 'pid').unlink()
+                            except OSError:
+                                pass
+                            try:
+                                lock_dir.rmdir()
+                                continue
+                            except OSError:
+                                pass
+                        except PermissionError:
+                            pass
+                except OSError:
+                    pass
             if time.monotonic() >= deadline:
                 raise ResizeError('平台 USB 重绑锁繁忙，请稍后重试')
             time.sleep(0.5)
@@ -286,6 +326,103 @@ def _platform_usb_rebind_lock(gadget, timeout=30.0):
 def _settle(gadget):
     if _is_real_configfs(gadget):
         time.sleep(0.25)
+
+
+def _is_valid_exfat_file(path):
+    """Return True if path exists as a regular non-symlink file with a valid exFAT volume header."""
+    p = Path(path)
+    if p.is_symlink() or not p.is_file():
+        return False
+    fd = -1
+    try:
+        fd = os.open(str(p), os.O_RDONLY | getattr(os, 'O_BINARY', 0))
+        exfat_volume.detect_volume(fd)
+        return True
+    except (OSError, ValueError):
+        return False
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def recover_interrupted_resize(image, gadget=None, udc=None):
+    """Safely recover durable .resize-* artifacts left by an abrupt power cut during resize().
+
+    Recovery rules (strictly non-destructive):
+    - Pre-publish power loss (backup missing, or backup shares inode with image): verify image is valid
+      exFAT, then remove incomplete .resize-new / duplicate .resize-backup / .resize-state.
+    - Mid-publish power loss (backup has a distinct inode and is valid exFAT): restore backup -> image
+      so the image stays consistent with storage.json and old recordings are preserved.
+    - Post-backup-unlink power loss (backup gone, image valid exFAT): clean .resize-state.
+    - If neither image nor backup is valid exFAT: keep markers untouched and report manual_required.
+    """
+    image = Path(image)
+    if not pending_recovery(image):
+        return dict(recovered=False, pending=False, action='none')
+    temporary = image.with_name(image.name + '.resize-new')
+    backup = image.with_name(image.name + '.resize-backup')
+    marker = image.with_name(image.name + '.resize-state')
+
+    def _unlink_if_exists(p):
+        try:
+            if p.exists() or p.is_symlink():
+                p.unlink()
+        except OSError:
+            pass
+
+    def _do_recover():
+        img_ok = _is_valid_exfat_file(image)
+        bak_exists = backup.exists() and not backup.is_symlink()
+        bak_ok = _is_valid_exfat_file(backup) if bak_exists else False
+        same_inode = False
+        if img_ok and bak_exists:
+            try:
+                st_i, st_b = image.stat(), backup.stat()
+                same_inode = (st_i.st_ino != 0 and st_i.st_ino == st_b.st_ino and st_i.st_dev == st_b.st_dev)
+            except OSError:
+                same_inode = False
+
+        if bak_exists and same_inode and img_ok:
+            _unlink_if_exists(backup)
+            _unlink_if_exists(temporary)
+            _unlink_if_exists(marker)
+            sync_directory(image.parent)
+            action = 'cleaned_pre_publish'
+        elif bak_ok:
+            os.replace(backup, image)
+            _unlink_if_exists(temporary)
+            _unlink_if_exists(marker)
+            sync_directory(image.parent)
+            action = 'restored_backup'
+        elif img_ok:
+            _unlink_if_exists(backup)
+            _unlink_if_exists(temporary)
+            _unlink_if_exists(marker)
+            sync_directory(image.parent)
+            action = 'cleaned_valid_image'
+        else:
+            return dict(recovered=False, pending=True, action='manual_required')
+
+        if gadget and udc:
+            g = Path(gadget)
+            binding = g / 'UDC'
+            if binding.is_file():
+                try:
+                    binding.write_text('\n', encoding='ascii')
+                    _settle(g)
+                    _ensure_mass_storage_ready(g, image)
+                    bind_controller(binding, udc)
+                except Exception:
+                    pass
+        return dict(recovered=True, pending=False, action=action)
+
+    if gadget:
+        with _platform_usb_rebind_lock(Path(gadget)):
+            return _do_recover()
+    return _do_recover()
 
 
 def bind_controller(binding, udc):

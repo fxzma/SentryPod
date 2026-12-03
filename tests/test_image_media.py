@@ -52,12 +52,16 @@ def _pb_varint(val):
             return bytes(out)
 
 
-def _tesla_sei_nal(seq, gear):
-    # protobuf: field 1 (version)=1, field 2 (gear)=gear, field 3 (frame_seq)=seq
+def _tesla_sei_nal(seq, gear, speed_mps=None):
+    # protobuf: field 1 (version)=1, field 2 (gear)=gear, field 3 (frame_seq)=seq, field 4 (vehicle_speed_mps, float)
     pb = b"\x08\x01"
     if gear:
         pb += b"\x10" + _pb_varint(gear)
     pb += b"\x18" + _pb_varint(seq)
+    if speed_mps is None and gear in (1, 2):
+        speed_mps = 10.0  # 36 km/h so D/R driving fixtures are distinct from stationary D-Hold
+    if speed_mps is not None:
+        pb += b"\x25" + struct.pack("<f", float(speed_mps))
     # NAL header type 6 (0x06), SEI payload header, magic 0x42 0x42 0x69 + pb + trailing 0x80
     return bytes((0x06, 0x05, len(pb) + 4, 0x42, 0x42, 0x69)) + pb + b"\x80"
 
@@ -492,19 +496,25 @@ class ImageMediaTest(unittest.TestCase):
             r = conn.getresponse()
             self.assertEqual(r.status, 200)
             self.assertEqual(r.getheader("X-TSF-Source"), "image")
-            self.assertEqual(r.read(), expected)
+            served = r.read()
+            self.assertEqual(len(served), len(expected))
+            if r.getheader("X-TSF-FastStart") == "1":
+                # /media/ transparently reorders mdat-before-moov MP4s to faststart (moov before mdat)
+                self.assertLess(served.index(b"moov"), served.index(b"mdat"))
+            else:
+                self.assertEqual(served, expected)
 
             conn.request("GET", url, headers={"Range": "bytes=480-619"})
             r = conn.getresponse()
             self.assertEqual(r.status, 206)
             self.assertEqual(r.getheader("X-TSF-Source"), "image")
             self.assertEqual(r.getheader("Content-Range"), "bytes 480-619/%d" % len(expected))
-            self.assertEqual(r.read(), expected[480:620])
+            self.assertEqual(r.read(), served[480:620])
 
             conn.request("GET", url, headers={"Range": "bytes=-40"})
             r = conn.getresponse()
             self.assertEqual(r.status, 206)
-            self.assertEqual(r.read(), expected[-40:])
+            self.assertEqual(r.read(), served[-40:])
 
             # Preview playlist also carries X-TSF-Source: image
             conn.request("GET", "/api/playback-preview/index.m3u8?" + urllib.parse.urlencode({"file": url, "q": "480p"}))

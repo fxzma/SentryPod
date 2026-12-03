@@ -42,28 +42,10 @@ import tempfile
 import sys
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
-_TSF_IMPORT_DIR = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
-if _TSF_IMPORT_DIR and os.path.isdir(_TSF_IMPORT_DIR) and _TSF_IMPORT_DIR not in sys.path:
-    sys.path.append(_TSF_IMPORT_DIR)
-import storage_allocation
-import storage_resize
-import exfat_volume
-import image_media
-try:
-    import vpu_codec
-except ModuleNotFoundError:
-    if "--ota-check" in sys.argv:
-        vpu_codec = None  # 允许旧版 OTA 先通过 --ota-check, 随后由配套同步/启动自愈补齐 vpu_codec.py
-    else:
-        raise
-
 # ---- 配置加载兜底 ----
 # OpenWrt procd 不会把 init.d 脚本里 export 的变量传给服务进程 (实测 /proc/PID/environ 为空),
 # 而 systemd 的 EnvironmentFile 会全量注入 —— 两边行为不一致会让"照 README 改 conf 不生效"。
-# 在读取任何 TSF_* 之前, 把 conf 里尚未出现在环境变量中的项补进 os.environ。
+# 必须在 import 配套模块 (vpu_codec 等) 及读取任何 TSF_* 之前, 把 conf 里尚未出现在环境变量中的项补进 os.environ。
 # 优先级: 显式环境变量 > /etc/tesla-sentry.conf > 代码默认值; 空值按"用默认"处理。
 def _load_conf(path="/etc/tesla-sentry.conf"):
     try:
@@ -81,6 +63,24 @@ def _load_conf(path="/etc/tesla-sentry.conf"):
 
 
 _load_conf()
+
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+_TSF_IMPORT_DIR = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
+if _TSF_IMPORT_DIR and os.path.isdir(_TSF_IMPORT_DIR) and _TSF_IMPORT_DIR not in sys.path:
+    sys.path.append(_TSF_IMPORT_DIR)
+import storage_allocation
+import storage_resize
+import exfat_volume
+import image_media
+try:
+    import vpu_codec
+except ModuleNotFoundError:
+    if "--ota-check" in sys.argv:
+        vpu_codec = None  # 允许旧版 OTA 先通过 --ota-check, 随后由配套同步/启动自愈补齐 vpu_codec.py
+    else:
+        raise
 
 # 路径/端口优先取环境变量 (缺失时已由 _load_conf 从 conf 补齐), 便于装到非 F50 设备上时改归档区、端口等
 CONF_FILE = os.environ.get("TSF_CONF", "/etc/tesla-sentry.conf")
@@ -446,7 +446,11 @@ def _api_manifest(timeout=5):
             "Cache-Control": "no-cache"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             outer = json.loads(r.read(256 << 10).decode("utf-8", "replace"))
-        return json.loads(base64.b64decode(outer["content"]).decode("utf-8", "replace"))
+        raw = base64.b64decode(outer["content"])
+        j = json.loads(raw.decode("utf-8", "replace"))
+        if isinstance(j, dict):
+            j["_raw"] = raw
+        return j
     except Exception:
         return None
 
@@ -490,7 +494,8 @@ def ota_latest(force=False):
             jj = json.loads(r.decode("utf-8", "replace"))
         except Exception:
             continue
-        if str(jj.get("version") or "").strip():
+        if isinstance(jj, dict) and str(jj.get("version") or "").strip():
+            jj["_raw"] = r
             parsed.append((b, jj))
     if parsed:
         # 镜像 CDN 会缓存旧清单 (实测 ghfast.top 拿到过 2.8.10 而仓库已是 2.8.13),
@@ -644,14 +649,124 @@ def _self_paths():
 def _write_each(paths, data):
     for p in paths:
         d = os.path.dirname(p) or "."
-        tmp = os.path.join(d, ".ota-tmp.py")
+        tmp = os.path.join(d, ".ota-tmp.%d.%d.py" % (os.getpid(), threading.get_ident()))
         with open(tmp, "wb") as f:
             f.write(data)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
         try:
             os.chmod(tmp, 0o644)
         except OSError:
             pass
         os.replace(tmp, p)          # 原子替换, 不会出现半个文件
+        try:
+            storage_allocation.sync_directory(d)
+        except OSError:
+            pass
+
+
+_OTA_APPLY_LOCK = threading.Lock()
+OTA_BACKUP_BUNDLE = os.path.join(os.path.dirname(OTA_BACKUP) or "/opt/tesla-sentry", ".ota-backup-bundle")
+OTA_USIGN_PUBKEY = (
+    "untrusted comment: SentryPod OTA signing key\n"
+    "RWSlxrcp22W2qHddjoFItRdSEf6mGlL3gWZm9GiWYA22o4efZTS5lWqi\n"
+)
+OTA_USIGN_PUBKEY_FILE = os.environ.get("TSF_OTA_PUBKEY", "/etc/tesla-sentry-ota.pub")
+
+
+def _ota_sha256_ok(data, expected_hex):
+    if not expected_hex:
+        return True
+    exp = str(expected_hex).strip().lower()
+    if len(exp) != 64 or any(c not in "0123456789abcdef" for c in exp):
+        return False
+    return hmac.compare_digest(hashlib.sha256(data).hexdigest().lower(), exp)
+
+
+def _ota_usign_pubkey():
+    try:
+        if OTA_USIGN_PUBKEY_FILE and os.path.isfile(OTA_USIGN_PUBKEY_FILE):
+            txt = open(OTA_USIGN_PUBKEY_FILE, encoding="utf-8").read()
+            if txt.strip():
+                return txt
+    except OSError:
+        pass
+    return OTA_USIGN_PUBKEY
+
+
+def _ota_verify_manifest_sig(manifest, base):
+    """Verify version.json.sig via OpenWrt usign (Ed25519) when present or required.
+
+    - If version.json.sig is fetched: signature MUST verify cleanly (tampered/forged manifest is always rejected).
+    - If TSF_OTA_REQUIRE_SIG=1 or manifest['signed'] is True: missing signature or missing usign rejects OTA.
+    - Legacy unsigned manifests (no version.json.sig and not marked signed) pass gracefully for backwards compatibility.
+    """
+    require_sig = (os.environ.get("TSF_OTA_REQUIRE_SIG") == "1") or bool((manifest or {}).get("signed"))
+    raw = (manifest or {}).get("_raw")
+    if not isinstance(raw, (bytes, bytearray)) or not raw:
+        if require_sig:
+            raise RuntimeError("更新清单缺少原始字节，无法校验数字签名")
+        return False
+    usign_bin = shutil.which("usign")
+    if not usign_bin:
+        if require_sig:
+            raise RuntimeError("设备缺少 usign 工具，无法校验更新清单签名")
+        return False
+    sig_data = None
+    try:
+        sig_data, _ = _ota_fetch_rel(
+            "version.json.sig", base, timeout=8, limit=4096,
+            validate=lambda d: len(d) >= 40 and b"untrusted comment:" in d,
+        )
+    except Exception:
+        if require_sig:
+            raise RuntimeError("未获取到更新清单签名 (version.json.sig)，已拒绝升级")
+        return False
+    pubkey = _ota_usign_pubkey()
+    if not pubkey or not pubkey.strip():
+        if require_sig:
+            raise RuntimeError("缺少 OTA 验签公钥，已拒绝升级")
+        return False
+    with tempfile.TemporaryDirectory(prefix="tsf-usign-") as td:
+        msg_p = os.path.join(td, "version.json")
+        sig_p = os.path.join(td, "version.json.sig")
+        pub_p = os.path.join(td, "ota.pub")
+        with open(msg_p, "wb") as f:
+            f.write(raw)
+        with open(sig_p, "wb") as f:
+            f.write(sig_data)
+        with open(pub_p, "w", encoding="utf-8", newline="\n") as f:
+            f.write(pubkey.rstrip("\r\n") + "\n")
+        r = subprocess.run([usign_bin, "-V", "-q", "-p", pub_p, "-m", msg_p, "-x", sig_p],
+                           capture_output=True, timeout=10)
+        if r.returncode != 0:
+            raise RuntimeError("更新清单数字签名校验失败，已拒绝安装")
+    return True
+
+
+def _ota_resolve_manifest_dest(rel):
+    """Map a safe repo-relative path from manifest files/files_sha256 to a TSF_DIR destination path."""
+    if not isinstance(rel, str):
+        return None
+    clean = rel.strip().lstrip("/")
+    if not clean or "\\" in clean or ".." in clean.split("/"):
+        return None
+    if clean == "sentry-viewer.py":
+        return None
+    if clean.startswith("scripts/") and clean.count("/") == 1:
+        name = clean.split("/", 1)[1]
+        return name if name else None
+    if clean.startswith("vpu-runtime/"):
+        sub = clean[len("vpu-runtime/"):]
+        return ("vpu/" + sub) if sub else None
+    if clean.startswith("static/") and clean.count("/") == 1:
+        return clean
+    if "/" not in clean and clean.endswith(".py"):
+        return clean
+    return None
 
 
 # OTA 配套脚本: (仓库相对路径, 设备文件名, 特征串, 最小字节数)
@@ -987,105 +1102,386 @@ def _ota_restart():
         os._exit(1)
 
 
-def ota_apply():
-    """下载并安装最新版; 返回 (成功?, 提示/错误)"""
-    try:
-        j = ota_latest(True)
-    except Exception as ex:
-        return False, "检查更新失败: %s" % ex
-    latest = str(j.get("version"))
-    if not _vtuple(latest) > _vtuple(APP_VERSION):
-        return False, "当前已是最新版本 (%s)" % APP_VERSION
-    # 下载也走多源竞速: 清单来源的镜像突然挂了, 其它源照样能补位
-    try:
-        data, base = _race_get("/sentry-viewer.py?ts=%d" % int(time.time()), timeout=60, limit=8 << 20,
-                               validate=lambda d: len(d) > 50000 and b"APP_VERSION" in d)
-    except Exception as ex:
-        return False, "下载失败: %s" % ex
-    # 1) 完整性校验: 大小 + 特征串 + 内嵌版本号必须与清单一致
-    if len(data) < 50000:
-        return False, "下载不完整 (%d 字节)" % len(data)
-    if b"APP_VERSION" not in data or b"--ota-check" not in data or b"/api/events" not in data:
-        return False, "文件校验失败: 不是有效的查看器程序"
-    m = re.search(rb'APP_VERSION\s*=\s*"([^"]+)"', data)
-    if not m or m.group(1).decode() != latest:
-        return False, "版本校验失败 (文件 %s / 清单 %s)" % (m.group(1).decode() if m else "?", latest)
-    # 2) 语法 + 启动自检: 新程序自己声明的 --ota-check 只做模块加载, 不启服务
-    tmp = "/tmp/tsf-ota-new.py"
-    try:
-        with open(tmp, "wb") as f:
-            f.write(data)
-        r = subprocess.run([sys.executable or "python3", "-m", "py_compile", tmp],
-                           capture_output=True, timeout=90)
-        if r.returncode != 0:
-            return False, "语法校验失败: " + r.stderr.decode("utf-8", "replace")[-160:]
-        chk_env = dict(os.environ)
-        here_dir = os.path.dirname(os.path.realpath(__file__))
-        prev_pp = chk_env.get("PYTHONPATH", "")
-        chk_env["PYTHONPATH"] = here_dir + (os.pathsep + prev_pp if prev_pp else "")
-        r = subprocess.run([sys.executable or "python3", tmp, "--ota-check"],
-                           capture_output=True, timeout=90, env=chk_env)
-        if r.returncode != 0 or b"ok" not in (r.stdout or b"").lower():
-            return False, "启动自检失败: " + (r.stderr or r.stdout).decode("utf-8", "replace")[-160:]
-        os.remove(tmp)
-    except Exception as ex:
+def _ota_stage_components(base, tsf_dir, stage_dir, manifest=None):
+    """Download and verify all changed sidecars and eligible VPU binaries into stage_dir BEFORE modifying live files.
+
+    Returns (staged_items, skipped_count) where each staged item is (dest_rel, stage_path, mode, is_vpu, sha_expected).
+    """
+    sha_map = {}
+    if isinstance((manifest or {}).get("files_sha256"), dict):
+        for k, v in manifest["files_sha256"].items():
+            if isinstance(k, str) and isinstance(v, str) and len(v.strip()) == 64:
+                sha_map[k.strip().lstrip("/")] = v.strip().lower()
+
+    # Build combined sidecar plan: known OTA_SIDECARS + any extra safe paths advertised in manifest.
+    sidecar_specs = list(OTA_SIDECARS)
+    known_rels = {rel for rel, _n, _s, _m in sidecar_specs}
+    known_vpu_rels = {rel for rel, _d, _m, _e in OTA_VPU_FILES}
+    manifest_rels = []
+    if isinstance((manifest or {}).get("files"), list):
+        manifest_rels.extend(manifest["files"])
+    manifest_rels.extend(sha_map.keys())
+    for mrel in manifest_rels:
+        if not isinstance(mrel, str):
+            continue
+        r = mrel.strip().lstrip("/")
+        if not r or r == "sentry-viewer.py" or r in known_rels or r in known_vpu_rels:
+            continue
+        dest_rel = _ota_resolve_manifest_dest(r)
+        if not dest_rel or dest_rel.startswith("vpu/"):
+            continue
+        sig = b"#!/bin/sh" if dest_rel.endswith(".sh") else b""
+        sidecar_specs.append((r, dest_rel, sig, 64))
+        known_rels.add(r)
+
+    staged = []
+    skipped = 0
+    cur_base = base
+    for rel, name, sig, minsz in sidecar_specs:
+        dest = os.path.join(tsf_dir, name)
+        allow_create = (name in OTA_SIDECAR_ALLOW_CREATE) or (rel in sha_map)
+        if not os.path.isfile(dest) and not allow_create:
+            skipped += 1
+            continue
+        expected_sha = sha_map.get(rel)
+        # Fast-skip unchanged file when manifest gives exact SHA-256 and on-disk file already matches!
+        if expected_sha and os.path.isfile(dest):
+            try:
+                with open(dest, "rb") as f:
+                    if _ota_sha256_ok(f.read(), expected_sha):
+                        continue
+            except OSError:
+                pass
+        limit = (2 << 20) if name.endswith(".js") else (1 << 20)
         try:
-            os.remove(tmp)
+            data, cur_base = _ota_fetch_rel(
+                rel, cur_base, timeout=12, limit=limit,
+                validate=lambda b, m=minsz, s=sig, h=expected_sha: (
+                    len(b) >= m and (not s or s in b) and _ota_sha256_ok(b, h)
+                ),
+            )
+            if os.path.isfile(dest):
+                with open(dest, "rb") as f:
+                    if f.read() == data:
+                        continue
+            sp = os.path.join(stage_dir, name)
+            os.makedirs(os.path.dirname(sp), exist_ok=True)
+            with open(sp, "wb") as f:
+                f.write(data)
+            mode = 0o755 if name.endswith(".sh") else 0o644
+            staged.append((name, sp, mode, False, expected_sha))
+        except Exception as ex:
+            if expected_sha and name.endswith(".py"):
+                raise RuntimeError("核心组件 %s 下载或校验失败: %s" % (name, ex))
+            skipped += 1
+            print("ota sidecar skip %s: %s" % (name, ex))
+
+    if _ota_vpu_platform_eligible():
+        for rel, dest_rel, minsz, is_exec in OTA_VPU_FILES:
+            dest = os.path.join(tsf_dir, dest_rel)
+            expected_sha = sha_map.get(rel)
+            if expected_sha and os.path.isfile(dest):
+                try:
+                    with open(dest, "rb") as f:
+                        if _ota_sha256_ok(f.read(), expected_sha):
+                            continue
+                except OSError:
+                    pass
+            try:
+                data, cur_base = _ota_fetch_rel(
+                    rel, cur_base, timeout=20, limit=2 << 20,
+                    validate=lambda b, m=minsz, h=expected_sha: (
+                        len(b) >= m and b[:4] == b"\x7fELF" and _ota_sha256_ok(b, h)
+                    ),
+                )
+                if os.path.isfile(dest):
+                    with open(dest, "rb") as f:
+                        if f.read() == data:
+                            continue
+                sp = os.path.join(stage_dir, dest_rel)
+                os.makedirs(os.path.dirname(sp), exist_ok=True)
+                with open(sp, "wb") as f:
+                    f.write(data)
+                staged.append((dest_rel, sp, 0o755 if is_exec else 0o644, True, expected_sha))
+            except Exception as ex:
+                skipped += 1
+                print("ota vpu skip %s: %s" % (dest_rel, ex))
+    return staged, skipped
+
+
+def _ota_backup_bundle(tsf_dir, staged_items):
+    """Save pre-upgrade copies of all staged sidecars/VPU files so ota_rollback() can restore a consistent set."""
+    bundle_dir = OTA_BACKUP_BUNDLE
+    tmp_dir = bundle_dir + ".tmp.%d" % os.getpid()
+    try:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        os.makedirs(tmp_dir, exist_ok=True)
+        entries = []
+        for dest_rel, _sp, mode, _is_vpu, _sha in staged_items:
+            live = os.path.join(tsf_dir, dest_rel)
+            existed = os.path.isfile(live)
+            rec = {"rel": dest_rel, "existed": existed, "mode": mode}
+            if existed:
+                bpath = os.path.join(tmp_dir, "files", dest_rel)
+                os.makedirs(os.path.dirname(bpath), exist_ok=True)
+                shutil.copy2(live, bpath)
+                try:
+                    rec["mode"] = stat.S_IMODE(os.stat(live).st_mode)
+                except OSError:
+                    pass
+            entries.append(rec)
+        with open(os.path.join(tmp_dir, "bundle.json"), "w", encoding="utf-8") as f:
+            json.dump({"files": entries, "at": int(time.time())}, f)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        shutil.rmtree(bundle_dir, ignore_errors=True)
+        os.replace(tmp_dir, bundle_dir)
+    except OSError:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _ota_restore_bundle(tsf_dir):
+    """Restore backed-up sidecars/VPU files from OTA_BACKUP_BUNDLE during ota_rollback()."""
+    meta_path = os.path.join(OTA_BACKUP_BUNDLE, "bundle.json")
+    if not os.path.isfile(meta_path):
+        return []
+    restored = []
+    try:
+        with open(meta_path, encoding="utf-8") as f:
+            meta = json.load(f) or {}
+    except Exception:
+        return []
+    for rec in meta.get("files") or []:
+        rel = rec.get("rel") or ""
+        if not rel or ".." in rel.split("/") or rel.startswith("/"):
+            continue
+        dest = os.path.join(tsf_dir, rel)
+        if rec.get("existed"):
+            src = os.path.join(OTA_BACKUP_BUNDLE, "files", rel)
+            if not os.path.isfile(src):
+                continue
+            try:
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                tmp = dest + ".ota-rb.%d" % os.getpid()
+                shutil.copy2(src, tmp)
+                try:
+                    os.chmod(tmp, int(rec.get("mode") or 0o644))
+                except OSError:
+                    pass
+                os.replace(tmp, dest)
+                restored.append(rel)
+            except OSError:
+                pass
+        else:
+            try:
+                if os.path.isfile(dest):
+                    os.unlink(dest)
+                    restored.append(rel)
+            except OSError:
+                pass
+    return restored
+
+
+def ota_apply():
+    """下载、校验、暂存并原子安装最新版; 返回 (成功?, 提示/错误)"""
+    if not _OTA_APPLY_LOCK.acquire(blocking=False):
+        return False, "已有升级任务正在进行，请稍候"
+    stage_dir = None
+    try:
+        try:
+            j = ota_latest(True)
+        except Exception as ex:
+            return False, "检查更新失败: %s" % ex
+        latest = str(j.get("version"))
+        if not _vtuple(latest) > _vtuple(APP_VERSION):
+            return False, "当前已是最新版本 (%s)" % APP_VERSION
+        # 0) 校验清单数字签名（若远端提供 version.json.sig 或强制验签开启）
+        try:
+            sig_verified = _ota_verify_manifest_sig(j, j.get("_base"))
+        except Exception as ex:
+            return False, str(ex)
+        sha_map = j.get("files_sha256") if isinstance(j.get("files_sha256"), dict) else {}
+        viewer_sha = sha_map.get("sentry-viewer.py")
+        # 下载也走多源竞速: 清单来源的镜像突然挂了, 其它源照样能补位
+        try:
+            data, base = _race_get(
+                "/sentry-viewer.py?ts=%d" % int(time.time()), timeout=60, limit=8 << 20,
+                validate=lambda d: len(d) > 50000 and b"APP_VERSION" in d and _ota_sha256_ok(d, viewer_sha),
+            )
+        except Exception as ex:
+            return False, "下载失败: %s" % ex
+        # 1) 完整性校验: 大小 + 特征串 + SHA-256 + 内嵌版本号必须与清单一致
+        if len(data) < 50000:
+            return False, "下载不完整 (%d 字节)" % len(data)
+        if b"APP_VERSION" not in data or b"--ota-check" not in data or b"/api/events" not in data:
+            return False, "文件校验失败: 不是有效的查看器程序"
+        if viewer_sha and not _ota_sha256_ok(data, viewer_sha):
+            return False, "主程序 SHA-256 校验失败，已拒绝安装"
+        m = re.search(rb'APP_VERSION\s*=\s*"([^"]+)"', data)
+        if not m or m.group(1).decode() != latest:
+            return False, "版本校验失败 (文件 %s / 清单 %s)" % (m.group(1).decode() if m else "?", latest)
+
+        tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
+        stage_parent = tsf_dir if os.path.isdir(tsf_dir) else (tempfile.gettempdir())
+        stage_dir = tempfile.mkdtemp(prefix=".ota-stage.", dir=stage_parent)
+
+        # 2) 先将全部配套脚本与 VPU 二进制下载并校验到暂存目录，全部合格再做自检与切换
+        staged_items, skipped = [], 0
+        if os.path.isdir(tsf_dir):
+            try:
+                staged_items, skipped = _ota_stage_components(base, tsf_dir, stage_dir, manifest=j)
+            except Exception as ex:
+                return False, str(ex)
+
+        # 3) 语法 + 启动自检: PYTHONPATH 优先指向 stage_dir，确保新主程序能导入新配套模块
+        tmp = os.path.join(stage_dir, "sentry-viewer.py")
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+            r = subprocess.run([sys.executable or "python3", "-m", "py_compile", tmp],
+                               capture_output=True, timeout=90)
+            if r.returncode != 0:
+                return False, "语法校验失败: " + r.stderr.decode("utf-8", "replace")[-160:]
+            chk_env = dict(os.environ)
+            here_dir = os.path.dirname(os.path.realpath(__file__))
+            prev_pp = chk_env.get("PYTHONPATH", "")
+            chk_env["PYTHONPATH"] = os.pathsep.join(
+                p for p in (stage_dir, here_dir, prev_pp) if p
+            )
+            r = subprocess.run([sys.executable or "python3", tmp, "--ota-check"],
+                               capture_output=True, timeout=90, env=chk_env)
+            if r.returncode != 0 or b"ok" not in (r.stdout or b"").lower():
+                return False, "启动自检失败: " + (r.stderr or r.stdout).decode("utf-8", "replace")[-160:]
+        except Exception as ex:
+            return False, "校验异常: %s" % ex
+
+        # 4) 备份旧版主程序与全部待覆盖配套文件 (完整回滚用)
+        here = os.path.realpath(__file__)
+        try:
+            os.makedirs(os.path.dirname(OTA_BACKUP) or ".", exist_ok=True)
+            shutil.copy2(here, OTA_BACKUP)
+            if os.path.isdir(tsf_dir) and staged_items:
+                _ota_backup_bundle(tsf_dir, staged_items)
+        except Exception as ex:
+            return False, "备份旧版本失败: %s" % ex
+
+        prev = APP_VERSION
+        upd = []
+        ko_updated = False
+        vpu_updated = False
+        # 5) 原子切换: 先切换已校验的配套模块，再原子替换主程序
+        try:
+            for dest_rel, sp, mode, is_vpu, _sha in staged_items:
+                dest = os.path.join(tsf_dir, dest_rel)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                try:
+                    os.chmod(sp, mode)
+                except OSError:
+                    pass
+                os.replace(sp, dest)
+                try:
+                    storage_allocation.sync_directory(os.path.dirname(dest))
+                except OSError:
+                    pass
+                upd.append(dest_rel)
+                if dest_rel == "static/hls.light.min.js":
+                    try:
+                        hls_js_representations.cache_clear()
+                    except Exception:
+                        pass
+                if dest_rel == "vpu/ko/vpu.ko":
+                    ko_updated = True
+                if is_vpu:
+                    vpu_updated = True
+            _write_each(_self_paths(), data)
+        except Exception as ex:
+            return False, "写入失败: %s" % ex
+
+        # 若 vpu.ko 已更新且空闲，尝试安全热重载；并重启变更过的常驻同步进程
+        if ko_updated and os.name == "posix" and os.path.isfile("/proc/modules"):
+            try:
+                with open("/proc/modules", encoding="ascii", errors="ignore") as f:
+                    mods = f.read()
+                if any(line.startswith("vpu ") for line in mods.splitlines()):
+                    subprocess.run(["rmmod", "vpu"], capture_output=True, timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        if vpu_codec is not None and (vpu_updated or "vpu-load.sh" in upd):
+            try:
+                vpu_codec.ensure_vpu_ready(force=True)
+            except Exception as ex:
+                print("ota vpu ensure_vpu_ready skip: %s" % ex)
+        if any(n in upd for n in ("tesla-live-sync.py", "exfat_volume.py", "storage_allocation.py")):
+            try:
+                if os.path.isfile("/etc/init.d/tesla-live"):
+                    subprocess.Popen(["/etc/init.d/tesla-live", "restart"],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                elif shutil.which("systemctl"):
+                    subprocess.Popen(["systemctl", "restart", "tesla-live.service"],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
+
+        try:
+            with open(OTA_STATE, "w", encoding="utf-8") as f:
+                json.dump({"applied": latest, "prev": prev, "at": int(time.time()),
+                           "signed": bool(sig_verified), "sha256": bool(sha_map)}, f)
         except OSError:
             pass
-        return False, "校验异常: %s" % ex
-    # 3) 备份旧版 (回滚用) 后逐份原子替换
-    here = os.path.realpath(__file__)
-    try:
-        os.makedirs(os.path.dirname(OTA_BACKUP) or ".", exist_ok=True)
-        shutil.copy2(here, OTA_BACKUP)
-    except Exception as ex:
-        return False, "备份旧版本失败: %s" % ex
-    prev = APP_VERSION
-    try:
-        _write_each(_self_paths(), data)
-    except Exception as ex:
-        return False, "写入失败: %s" % ex
-    # 3.5) 配套脚本一并升级 (单个失败不影响主程序; 内容一致则跳过不重写)
-    try:
-        upd, skipped = _ota_sidecars(base)
-    except Exception as ex:
-        upd, skipped = [], len(OTA_SIDECARS)
-        print("ota sidecars error:", ex)
-    try:
-        with open(OTA_STATE, "w", encoding="utf-8") as f:
-            json.dump({"applied": latest, "prev": prev, "at": int(time.time())}, f)
-    except OSError:
-        pass
-    msg = "已升级到 %s, 服务正在重启…" % latest
-    if upd:
-        vpu_n = sum(1 for x in upd if x.startswith("vpu/"))
-        shown = [x for x in upd if not x.startswith("vpu/")]
-        if vpu_n:
-            shown.append("vpu-runtime(%d项)" % vpu_n)
-        msg += " 配套组件已更新: " + ", ".join(shown)
-    if skipped:
-        msg += " (%d 项源不可用, 保持原文件)" % skipped
-    threading.Timer(1.2, _ota_restart).start()
-    return True, msg
+        msg = "已升级到 %s, 服务正在重启…" % latest
+        if upd:
+            vpu_n = sum(1 for x in upd if x.startswith("vpu/"))
+            shown = [x for x in upd if not x.startswith("vpu/")]
+            if vpu_n:
+                shown.append("vpu-runtime(%d项)" % vpu_n)
+            msg += " 配套组件已更新: " + ", ".join(shown)
+        if skipped:
+            msg += " (%d 项源不可用, 保持原文件)" % skipped
+        threading.Timer(1.2, _ota_restart).start()
+        return True, msg
+    finally:
+        if stage_dir:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+        _OTA_APPLY_LOCK.release()
 
 
 def ota_rollback():
-    if not os.path.isfile(OTA_BACKUP):
-        return False, "没有可用的备份 (还没升级过)"
+    if not _OTA_APPLY_LOCK.acquire(blocking=False):
+        return False, "已有升级或回滚任务正在进行，请稍候"
     try:
-        with open(OTA_BACKUP, "rb") as f:
-            data = f.read()
-    except OSError as ex:
-        return False, "读取备份失败: %s" % ex
-    if len(data) < 50000:
-        return False, "备份文件不完整, 已放弃回滚"
-    try:
-        _write_each(_self_paths(), data)
-    except Exception as ex:
-        return False, "写入失败: %s" % ex
-    threading.Timer(1.0, _ota_restart).start()
-    return True, "已回滚到上一版本, 服务正在重启…"
+        if not os.path.isfile(OTA_BACKUP):
+            return False, "没有可用的备份 (还没升级过)"
+        try:
+            with open(OTA_BACKUP, "rb") as f:
+                data = f.read()
+        except OSError as ex:
+            return False, "读取备份失败: %s" % ex
+        if len(data) < 50000:
+            return False, "备份文件不完整, 已放弃回滚"
+        tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
+        restored = _ota_restore_bundle(tsf_dir) if os.path.isdir(tsf_dir) else []
+        try:
+            _write_each(_self_paths(), data)
+        except Exception as ex:
+            return False, "写入失败: %s" % ex
+        if any(n in restored for n in ("tesla-live-sync.py", "exfat_volume.py", "storage_allocation.py")):
+            try:
+                if os.path.isfile("/etc/init.d/tesla-live"):
+                    subprocess.Popen(["/etc/init.d/tesla-live", "restart"],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                elif shutil.which("systemctl"):
+                    subprocess.Popen(["systemctl", "restart", "tesla-live.service"],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
+        threading.Timer(1.0, _ota_restart).start()
+        extra = ("（含 %d 项配套组件）" % len(restored)) if restored else ""
+        return True, "已回滚到上一版本%s, 服务正在重启…" % extra
+    finally:
+        _OTA_APPLY_LOCK.release()
 
 
 # ---------- 自动更新 ----------
@@ -1838,12 +2234,14 @@ def brand_clear_files():
 
 
 def _update_window_ok():
-    """自动升级前探一下: 有人在拉视频/正在导出时先不动, 免得把人正在看的东西打断"""
+    """自动升级前探一下: 有人在拉视频/正在导出/正在调容格式化或管理U盘时先不动"""
     try:
         if MEDIA_ACTIVE[0] > 0:
             return False
     except Exception:
         pass
+    if storage_busy() or usb_attached:
+        return False
     with STITCH_LOCK:
         if any(j.get("state") == "running" for j in STITCH_JOBS.values()):
             return False
@@ -7661,11 +8059,12 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     layoutPlayer();
     if (wantedPlay) tryPlay(v);
   };
+  v._renderId = generation;
   if (!reused) {
     v.addEventListener('loadedmetadata', position, {once: true});
     // 兼容 iPhone 单路原生全屏 (webkitEnterFullscreen) / 画中画内直接拖动原生进度条或暂停播放
     v.addEventListener('seeking', () => {
-      if (generation !== renderId || v.dataset.positioning) return;
+      if (v._renderId !== renderId || v.dataset.positioning) return;
       if (v.dataset.appSeek !== undefined) {
         if (Math.abs(v.currentTime - Number(v.dataset.appSeek)) <= 0.25) return;
         delete v.dataset.appSeek;
@@ -7683,7 +8082,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     });
     v.addEventListener('seeked', () => {
       delete v.dataset.appSeek;
-      if (generation !== renderId) return;
+      if (v._renderId !== renderId) return;
       if (v.dataset.origHls && wantedPlay) {
         if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(activeVideos());
         else if (v.dataset.startBuffer && typeof tryPlay === 'function') tryPlay(v);
@@ -7698,20 +8097,20 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
       updateHud(clipOffset);
     });
     v.addEventListener('pause', () => {
-      if (generation !== renderId || !v.webkitDisplayingFullscreen || v.seeking || v.ended || v.dataset.startBuffer) return;
+      if (v._renderId !== renderId || !v.webkitDisplayingFullscreen || v.seeking || v.ended || v.dataset.startBuffer) return;
       wantedPlay = false;
       clipOffset = Math.max(0, v.currentTime);
       updateControls();
     });
     v.addEventListener('play', () => {
-      if (generation !== renderId || !v.webkitDisplayingFullscreen) return;
+      if (v._renderId !== renderId || !v.webkitDisplayingFullscreen) return;
       wantedPlay = true;
       atEnd = false;
       lastTick = performance.now();
       updateControls();
     });
     v.addEventListener('webkitendfullscreen', () => {
-      if (generation !== renderId) return;
+      if (v._renderId !== renderId) return;
       delete v.dataset.appSeek;
       if (camSel !== 'all') {
         clipOffset = Math.min(currentClip()?.length || v.currentTime, Math.max(0, v.currentTime));
@@ -14278,13 +14677,32 @@ def _udc():
 
 
 def _gadget_rebind(bind):
+    """Switch mass_storage LUN safely under MU300_USB_LOCK so platform watchdog cannot expose IMG while mounted RW."""
     udc = _udc()
     if not udc:
         return False
+    udc_path = os.path.join(GADGET_DIR, "UDC")
+    lun_path = os.path.join(GADGET_DIR, "functions", "mass_storage.0", "lun.0", "file")
     try:
-        with open(os.path.join(GADGET_DIR, "UDC"), "w") as f:
-            f.write(udc if bind else "")
-        return True
+        with storage_resize._platform_usb_rebind_lock(Path(GADGET_DIR)):
+            if os.path.isfile(lun_path):
+                with open(udc_path, "w") as f:
+                    f.write("")
+                time.sleep(0.25)
+                with open(lun_path, "w", encoding="utf-8") as f:
+                    f.write((IMG + "\n") if bind else "\n")
+                # Keep other USB functions (NCM/ADB) alive while LUN is cleared, and restore on attach.
+                try:
+                    with open(udc_path, "w") as f:
+                        f.write(udc)
+                except OSError:
+                    with open(udc_path, "r") as f:
+                        if f.read().strip() != udc:
+                            raise
+                return True
+            with open(udc_path, "w") as f:
+                f.write(udc if bind else "")
+            return True
     except Exception:
         return False
 
@@ -14301,7 +14719,7 @@ def usb_attach():
             return False, "正在调整 U 盘容量"
         if usb_attached and os.path.ismount(MNT):
             return True, "already"
-        # 先拿跨进程锁再动 UDC: 归档/自愈正在操作镜像时直接让开, 不抢 loop 与挂载点。
+        # 先拿跨进程锁再动 UDC/LUN: 归档/自愈正在操作镜像时直接让开, 不抢 loop 与挂载点。
         # 在线同步只短暂持共享锁, 等它放开即可, 避免用户偶发"点不动 U盘管理"。
         for _ in range(6):
             if _acquire_usb_flock():
@@ -14350,13 +14768,13 @@ def usb_attach():
         return True, "attached"
 
 
-def usb_detach():
+def usb_detach(allow_busy=False):
     """卸载镜像并恢复车机导出. 返回 (ok, msg)"""
     global usb_attached, usb_timer
-    if storage_busy():
+    if not allow_busy and storage_busy():
         return False, "正在调整 U 盘容量"
     with usb_lock:
-        if storage_busy():
+        if not allow_busy and storage_busy():
             return False, "正在调整 U 盘容量"
         if usb_timer:
             usb_timer.cancel()
@@ -14732,7 +15150,8 @@ def reclaim_ghost_allocations():
             print("reclaim skip: usb busy (web/archive/selfheal)")
             return 0
         try:
-            _gadget_rebind(False)           # 停止导出, 车机几秒内看不到U盘
+            if not _gadget_rebind(False):
+                return 0
             time.sleep(1)
             fd = os.open(IMG, os.O_RDWR)
             try:
@@ -14755,9 +15174,10 @@ def reclaim_ghost_allocations():
                          if fat[c] != 0 and c not in refs]
                 fat_out = None
                 if dirty:
+                    fat_list = list(fat)
                     for c in dirty:
-                        fat[c] = 0
-                    fat_out = struct.pack("<%dI" % len(fat), *fat)
+                        fat_list[c] = 0
+                    fat_out = struct.pack("<%dI" % len(fat_list), *fat_list)
                 # 内容全部在内存备好后再落盘 (避免写一半失败留下半新半旧的位图)
                 off = 0
                 for c in bm_chain:
@@ -14767,6 +15187,7 @@ def reclaim_ghost_allocations():
                 if fat_out:
                     os.pwrite(fd, fat_out, g["fat_off"] * g["bps"])
                 os.fsync(fd)
+                IMAGE_INDEX.invalidate()
                 print("reclaim: freed %d clusters (%.2f GB), fat cleaned %d"
                       % (ghosts, ghosts * g["csz"] / 1073741824, len(dirty)))
                 return ghosts * g["csz"]
@@ -14964,25 +15385,27 @@ def recording_action(body):
                 raise ValueError("锁定参数错误")
             was_in_archive = any(_has_archive_video(path) for path in paths)
             copied_from_image = False
-            if locked and cat in ("SentryClips", "SavedClips", "RecentClips"):
-                # 锁定仍在镜像中未归档的录像时, 先校验归档空间再原子拷贝到归档区
+            if locked:
                 need_bytes = 0
-                for item in names:
-                    evdir = os.path.join(ARCHIVE, cat, item)
-                    img_files = IMAGE_INDEX.get_event_files(cat, item)
-                    for fname, entry in img_files.items():
-                        if not os.path.isfile(os.path.join(evdir, fname)):
-                            need_bytes += max(0, int(getattr(entry, "size", 0) or 0))
-                    meta_entry = IMAGE_INDEX.get_event_meta_entry(cat, item)
-                    if meta_entry is not None and not os.path.isfile(os.path.join(evdir, "event.json")):
-                        need_bytes += max(0, int(getattr(meta_entry, "size", 0) or 0))
-                if need_bytes > 0:
-                    if ARCHIVE_TOTAL_GB > 0:
-                        budget = int(round(float(ARCHIVE_TOTAL_GB) * (1 << 30)))
-                        reserve = min(1 << 30, int(budget * 0.1)) if ARCHIVE_TOTAL_GB >= 2.0 else 0
-                        locked_now = storage_allocation.locked_usage(ARCHIVE, locks - keys)
-                        if locked_now + need_bytes > budget - reserve:
-                            raise ValueError("归档区已锁定空间接近上限，请先解锁删除部分录像或调大归档容量")
+                if cat in ("SentryClips", "SavedClips", "RecentClips"):
+                    # 锁定仍在镜像中未归档的录像时, 先计算待拷贝字节数
+                    for item in names:
+                        evdir = os.path.join(ARCHIVE, cat, item)
+                        img_files = IMAGE_INDEX.get_event_files(cat, item)
+                        for fname, entry in img_files.items():
+                            if not os.path.isfile(os.path.join(evdir, fname)):
+                                need_bytes += max(0, int(getattr(entry, "size", 0) or 0))
+                        meta_entry = IMAGE_INDEX.get_event_meta_entry(cat, item)
+                        if meta_entry is not None and not os.path.isfile(os.path.join(evdir, "event.json")):
+                            need_bytes += max(0, int(getattr(meta_entry, "size", 0) or 0))
+                # 全分类统一校验归档锁定配额（含 DriveClips 及已落归档区的未锁定录像），避免锁定写爆归档上限
+                if ARCHIVE_TOTAL_GB > 0:
+                    budget = int(round(float(ARCHIVE_TOTAL_GB) * (1 << 30)))
+                    reserve = min(1 << 30, int(budget * 0.1)) if ARCHIVE_TOTAL_GB >= 2.0 else 0
+                    locked_after_existing = storage_allocation.locked_usage(ARCHIVE, locks | keys)
+                    if locked_after_existing + need_bytes > budget - reserve:
+                        raise ValueError("归档区已锁定空间接近上限，请先解锁删除部分录像或调大归档容量")
+                if need_bytes > 0 and cat in ("SentryClips", "SavedClips", "RecentClips"):
                     avail_mb = free_mb(ARCHIVE)
                     need_mb = (need_bytes + (1 << 20) - 1) // (1 << 20)
                     if 0 <= avail_mb and avail_mb - need_mb < FREE_MIN_MB:
@@ -14991,12 +15414,13 @@ def recording_action(body):
                         avail_mb = free_mb(ARCHIVE)
                         if 0 <= avail_mb and avail_mb - need_mb < FREE_MIN_MB:
                             raise ValueError("归档区可用空间不足，请先解锁删除部分录像或调大归档容量")
-                for item in names:
-                    if _atomic_copy_image_event_to_archive(cat, item):
-                        copied_from_image = True
-                if copied_from_image:
-                    with _ARC_SIZE_LOCK:
-                        _ARC_SIZE_CACHE["t"] = None
+                if cat in ("SentryClips", "SavedClips", "RecentClips"):
+                    for item in names:
+                        if _atomic_copy_image_event_to_archive(cat, item):
+                            copied_from_image = True
+                    if copied_from_image:
+                        with _ARC_SIZE_LOCK:
+                            _ARC_SIZE_CACHE["t"] = None
             locks = locks | keys if locked else locks - keys
             storage_allocation.save(sorted(locks), os.path.join(ARCHIVE, ".recording-locks.json"))
             in_archive = was_in_archive or copied_from_image or any(_has_archive_video(path) for path in paths)
@@ -15303,9 +15727,11 @@ def _range_bounds(hdr, size):
     return (start, min(end, size - 1))
 
 
-def _export_variant(fp, quality):
+def _export_variant(fp, quality, allow_transcode=True):
     if quality not in RES_SCALE:
         return fp
+    if not allow_transcode:
+        return _variant_path(fp, quality) if _variant_ready(fp, quality) else None
     variant = get_variant(fp, quality)
     return variant if variant != fp else None
 
@@ -15419,8 +15845,13 @@ def listen_live_ready():
                         _live_ready.notify_all()
         finally:
             _live_ready_listening.clear()
-LIVE_LOG = "/root/tesla-live.log"
-LIVE_STATE = "/root/.tesla-live-state.json"
+_DEFAULT_LOG_DIR = os.environ.get("TSF_LOG_DIR", "").strip()
+LIVE_LOG = (os.environ.get("TSF_LIVE_LOG", "").strip()
+            or (os.path.join(_DEFAULT_LOG_DIR, "tesla-live.log") if _DEFAULT_LOG_DIR else "/root/tesla-live.log"))
+LIVE_STATE = (os.environ.get("TSF_LIVE_STATE", "").strip()
+              or (os.path.join(os.path.dirname(IMG), "live-state.json")
+                  if IMG and os.path.dirname(IMG) not in ("", "/opt/tesla-sentry")
+                  else "/root/.tesla-live-state.json"))
 
 
 def _proc_running(needle):
@@ -16567,7 +16998,9 @@ def _stop_storage_services_for_format():
     except (OSError, subprocess.SubprocessError):
         pass
     if usb_attached or os.path.ismount(MNT):
-        usb_detach()
+        ok_det, det_msg = usb_detach(allow_busy=True)
+        if not ok_det:
+            raise RuntimeError("释放 U 盘管理挂载失败：" + str(det_msg))
     base = os.path.dirname(os.path.abspath(__file__))
     gadget_sh = os.path.join(base, "tesla-gadget.sh")
     try:
@@ -16733,10 +17166,21 @@ def storage_card_format(body):
                     _stop_storage_services_for_format()
                     usb_locked = False
                     try:
-                        try:
-                            usb_locked = bool(_acquire_usb_flock())
-                        except Exception:
-                            usb_locked = False
+                        need_flock = (os.name == "posix" and hasattr(fcntl, "flock")
+                                      and os.path.isdir(os.path.dirname(USB_LOCK_FILE) or "."))
+                        if need_flock:
+                            for _ in range(5):
+                                if _acquire_usb_flock():
+                                    usb_locked = True
+                                    break
+                                time.sleep(0.4)
+                            if not usb_locked:
+                                raise RuntimeError("U 盘正被其他任务占用，无法格式化，请稍后重试")
+                        else:
+                            try:
+                                usb_locked = bool(_acquire_usb_flock())
+                            except Exception:
+                                usb_locked = False
                         update("正在分区并格式化 /dev/%s 为 ext4" % disk, 35)
                         res = pc.format_card_ext4(disk, confirm, data_mount=CARD_MNT, root=CARD_ROOT)
                         chosen = _select_card_preset(res.get("allocation"), preset_name)
@@ -16844,6 +17288,10 @@ def storage_apply(body):
         if 'policy' in body:
             storage_allocation.validate_policy(body['policy'])
         storage_allocation.check_budget(values, current['usb_gib'], current['disk'])
+        locked_bytes = int(current['disk'].get('locked_bytes') or 0)
+        if locked_bytes > 0 and values['archive_gib'] * storage_allocation.GIB < locked_bytes:
+            raise ValueError('归档容量不能小于当前已锁定录像占用（%.1f GB），请先解锁部分录像'
+                             % (locked_bytes / storage_allocation.GIB))
         old = current['values']
         affects_old = (
             values['archive_gib'] < old['archive_gib']
@@ -16895,6 +17343,10 @@ def storage_start_resize(body):
         if has_new_policy:
             storage_allocation.validate_policy(body['policy'])
         storage_allocation.check_budget(target_values, size, current['disk'])
+        locked_bytes = int(current['disk'].get('locked_bytes') or 0)
+        if locked_bytes > 0 and target_values['archive_gib'] * storage_allocation.GIB < locked_bytes:
+            raise ValueError('归档容量不能小于当前已锁定录像占用（%.1f GB），请先解锁部分录像'
+                             % (locked_bytes / storage_allocation.GIB))
         if size * storage_allocation.GIB == current['disk']['usb_bytes']:
             raise ValueError('U 盘容量未改变')
         if usb_attached or os.path.ismount(MNT):
@@ -16984,6 +17436,34 @@ def drive_classify(start, duration, gears, previous):
     return kind, (max(end, prior_end or end), driving, parked_at)
 
 
+def _expand_drive_locks_within_budget(locks):
+    """Expand locked DriveClips trips to newly recorded clips of the same trip while respecting archive lock headroom."""
+    if not any(key.startswith('DriveClips/') for key in locks):
+        return locks
+    expanded = set(locks)
+    cap = None
+    if ARCHIVE_TOTAL_GB > 0:
+        budget = int(round(float(ARCHIVE_TOTAL_GB) * (1 << 30)))
+        reserve = min(1 << 30, int(budget * 0.1)) if ARCHIVE_TOTAL_GB >= 2.0 else 0
+        cap = max(0, budget - reserve)
+    for trip in drive_groups(list_events("DriveClips")["DriveClips"]):
+        tkeys = {'DriveClips/' + event['name'] for event in trip['events']}
+        if not (tkeys & locks):
+            continue
+        new_keys = tkeys - expanded
+        if not new_keys:
+            continue
+        if cap is not None:
+            cand = expanded | new_keys
+            if storage_allocation.locked_usage(ARCHIVE, cand) > cap:
+                continue
+        expanded.update(new_keys)
+    if expanded != locks:
+        storage_allocation.save(sorted(expanded), os.path.join(ARCHIVE, '.recording-locks.json'))
+        return expanded
+    return locks
+
+
 class DriveArchive:
     def __init__(self):
         try:
@@ -16997,16 +17477,7 @@ class DriveArchive:
 
     def rotate(self, retained, used):
         """优先整段行程淘汰；单次长行程超过配额时，从最早的分钟片段开始清理。"""
-        locks = recording_locks()
-        if any(key.startswith('DriveClips/') for key in locks):
-            expanded = set(locks)
-            for trip in drive_groups(list_events("DriveClips")["DriveClips"]):
-                keys = {'DriveClips/' + event['name'] for event in trip['events']}
-                if keys & locks:
-                    expanded.update(keys)
-            if expanded != locks:
-                storage_allocation.save(sorted(expanded), os.path.join(ARCHIVE, '.recording-locks.json'))
-                locks = expanded
+        locks = _expand_drive_locks_within_budget(recording_locks())
         limit = int(round(float(DRIVE_MAX_GB) * (1 << 30)))
         if limit <= 0 or used <= limit:
             return used
@@ -17358,16 +17829,7 @@ def roll_archive_total(recent_ready=True):
     """统一归档区总量清理：按时间从旧到新跨全部分类淘汰未锁定录像，已锁定录像永久保留。"""
     if ARCHIVE_TOTAL_GB <= 0:
         return 0
-    locks = recording_locks()
-    if any(key.startswith("DriveClips/") for key in locks):
-        expanded = set(locks)
-        for trip in drive_groups(list_events("DriveClips")["DriveClips"]):
-            tkeys = {"DriveClips/" + event["name"] for event in trip["events"]}
-            if tkeys & locks:
-                expanded.update(tkeys)
-        if expanded != locks:
-            storage_allocation.save(sorted(expanded), os.path.join(ARCHIVE, ".recording-locks.json"))
-            locks = expanded
+    locks = _expand_drive_locks_within_budget(recording_locks())
 
     rows = []
     seen_inodes = set()
@@ -17592,14 +18054,30 @@ def _nstate_load():
 
 
 def _nstate_save(st):
+    tmp = ""
     try:
-        os.makedirs(os.path.dirname(NOTIFY_STATE) or ".", exist_ok=True)
-        tmp = NOTIFY_STATE + ".tmp"
+        parent = os.path.dirname(NOTIFY_STATE) or "."
+        os.makedirs(parent, exist_ok=True)
+        tmp = "%s.%d.%d.tmp" % (NOTIFY_STATE, os.getpid(), threading.get_ident())
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(st, f, ensure_ascii=False)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
         os.replace(tmp, NOTIFY_STATE)
+        tmp = ""
+        try:
+            storage_allocation.sync_directory(parent)
+        except OSError:
+            pass
     except OSError:
-        pass
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def _reason_info(reason):
@@ -18371,8 +18849,14 @@ def _make_push_video(fp, off, quality="480p", dur=30):
         if dur >= 10:
             meta = {}
             try:
-                with open(os.path.join(os.path.dirname(fp), "event.json"), encoding="utf-8", errors="ignore") as f:
-                    meta = json.load(f) or {}
+                if _is_img(fp):
+                    meta = IMAGE_INDEX.get_event_meta(fp.cat, fp.event) or {}
+                    if not meta:
+                        with open(os.path.join(ARCHIVE, fp.cat, fp.event, "event.json"), encoding="utf-8", errors="ignore") as f:
+                            meta = json.load(f) or {}
+                else:
+                    with open(os.path.join(os.path.dirname(fp), "event.json"), encoding="utf-8", errors="ignore") as f:
+                        meta = json.load(f) or {}
             except Exception:
                 meta = {}
             # 单路是 scale=-2:h, 真实宽度由源宽高比决定 (特斯拉原片 4:3 → 720p 只有 960 宽)。
@@ -18381,15 +18865,18 @@ def _make_push_video(fp, off, quality="480p", dur=30):
     except Exception:
         ass = ""
     mode, codec = video_codec_prefs()
-    key = hashlib.md5(("%s|%d|%.2f|%s|%d|%s|%s|%s" % (fp, int(off), ss, quality, dur, "wm3" if ass else "-", mode, codec)).encode()).hexdigest()[:16]
+    ident = fp.cache_id if _is_img(fp) else fp
+    key = hashlib.md5(("%s|%d|%.2f|%s|%d|%s|%s|%s" % (ident, int(off), ss, quality, dur, "wm3" if ass else "-", mode, codec)).encode()).hexdigest()[:16]
     out = os.path.join(RES_DIR, "push-%s.mp4" % key)
     if os.path.isfile(out) and os.path.getsize(out) > 0:
         return out
     if not os.path.isfile(FFMPEG_BIN):
         raise RuntimeError("设备上没有 ffmpeg")
-    tmp = out + ".%d.tmp" % os.getpid()
+    os.makedirs(RES_DIR, exist_ok=True)
+    tmp = "%s.%d.%d.tmp" % (out, os.getpid(), threading.get_ident())
+    ff_in = ffmpeg_input_for(fp)
     cmd, used_hw = vpu_codec.build_push_video_cmd(
-        fp, fp, tmp, ss, dur, ow, h, kbps, ass, _font_dir(),
+        fp, ff_in, tmp, ss, dur, ow, h, kbps, ass, _font_dir(),
         mode, codec, FFMPEG_BIN, FFPROBE_BIN, open_media_fn=_open_media,
     )
     env = dict(os.environ)
@@ -18406,7 +18893,7 @@ def _make_push_video(fp, off, quality="480p", dur=30):
                 except OSError:
                     pass
                 sw_cmd, _ = vpu_codec.build_push_video_cmd(
-                    fp, fp, tmp, ss, dur, ow, h, kbps, ass, _font_dir(),
+                    fp, ff_in, tmp, ss, dur, ow, h, kbps, ass, _font_dir(),
                     "sw", codec, FFMPEG_BIN, FFPROBE_BIN, open_media_fn=_open_media,
                 )
                 r = vpu_codec.run_cmd_tree(sw_cmd, timeout=300, env=env)
@@ -18445,7 +18932,8 @@ def _transcode_push_upload(src, quality="480p"):
         return out, probe_duration(out) or 0.0
     if not os.path.isfile(FFMPEG_BIN):
         raise RuntimeError("设备上没有 ffmpeg")
-    tmp = out + ".%d.tmp" % os.getpid()
+    os.makedirs(RES_DIR, exist_ok=True)
+    tmp = "%s.%d.%d.tmp" % (out, os.getpid(), threading.get_ident())
     sw_w, sw_h = probe_size(src) or (1280, 960)
     ow = max(2, int(round(sw_w * float(h) / max(1, sw_h) / 2.0)) * 2)
     cmd, used_hw = vpu_codec.build_variant_cmd(
@@ -18890,9 +19378,9 @@ def _feishu_push_one(conf, cat, name, test=False):
     # 视频模式: 先把触发摄像头那一路上传成视频消息, 再补一条精简卡片(带查看按钮)
     if use_dm and (conf.get("media") or "thumb") == "video":
         try:
-            fp, off, _meta = _pick_clip(cat, name)
+            fp, off, _meta = _pick_clip(cat, name, allow_image=True)
             if not fp:
-                raise RuntimeError("归档里没有可用的片段")
+                raise RuntimeError("没有可用的视频片段")
             dur = int(conf.get("vdur") or 30)
             vid = _make_push_video(fp, off, conf.get("quality") or "480p", dur)
             fk = _feishu_upload_file(conf, vid, dur)
@@ -19004,6 +19492,7 @@ def notify_scan():
     if not conf.get("enabled") or not (do_pp or do_bark or do_fs):
         return 0
     st = _nstate_load()
+    before_state = json.dumps(st, sort_keys=True, ensure_ascii=False) if os.path.isfile(NOTIFY_STATE) else None
     seen = st.setdefault("seen", {})
     tries = st.setdefault("try", {})
     first = not st.get("init")
@@ -19104,7 +19593,8 @@ def notify_scan():
     if len(seen) > 3000:
         for k in sorted(seen, key=lambda x: seen.get(x) or 0)[:len(seen) - 2000]:
             seen.pop(k, None)
-    _nstate_save(st)
+    if json.dumps(st, sort_keys=True, ensure_ascii=False) != before_state:
+        _nstate_save(st)
     return sent
 
 
@@ -19178,6 +19668,7 @@ _thermal_lock = threading.Lock()
 _thermal_files = glob.glob('/sys/class/thermal/thermal_zone*/temp')
 _thermal_last = 0
 _thermal_value = None
+_sw_thermal_value = None
 _thermal_mode = 0
 _thermal_hold = False
 _thermal_recovering = False
@@ -19275,15 +19766,15 @@ def hw_thermal_tier():
 
 
 def preview_cores():
-    global _thermal_last, _thermal_value, _thermal_mode, _thermal_hold, _thermal_recovering, _thermal_cool_since
+    global _thermal_last, _thermal_value, _sw_thermal_value, _thermal_mode, _thermal_hold, _thermal_recovering, _thermal_cool_since
     with _thermal_lock:
         now = time.monotonic()
         elapsed = now - _thermal_last
         if elapsed < .4:
             return _thermal_mode
         hot = _read_thermal_max()
-        rising = (hot is not None and _thermal_value is not None and elapsed <= 2
-                  and hot >= 65 and hot - _thermal_value >= 3 * elapsed)
+        rising = (hot is not None and _sw_thermal_value is not None and elapsed <= 2
+                  and hot >= 65 and hot - _sw_thermal_value >= 3 * elapsed)
         if hot is None or hot >= 78:
             _thermal_hold = True
             _thermal_recovering = False
@@ -19316,7 +19807,7 @@ def preview_cores():
             _thermal_mode = 2
         else:
             _thermal_mode = 3
-        _thermal_last, _thermal_value = now, hot
+        _thermal_last, _thermal_value, _sw_thermal_value = now, hot, hot
         return _thermal_mode
 
 
@@ -19440,7 +19931,7 @@ def _hw_preview_affinity(quality, profile, hetero_hybrid=False, hyb_slot=None):
 def run_variant(cmd, wanted, jobs=None, key=None, preferred=None, hd_preview=False, startup_boost=False,
                 on_poll=None, poll_interval=0.45, hw_pipeline=False, hw_affinity=None):
     count = hw_thermal_tier() if hw_pipeline else preview_cores()
-    if wanted is not None and (not count or not wanted()):
+    if (not count and (wanted is not None or (os.name == "posix" and _thermal_files))) or (wanted is not None and not wanted()):
         return False
     available = sorted(os.sched_getaffinity(0))
     target = [n for n in (preferred or (4, 5, 6, 7)) if n in available] or available
@@ -19498,7 +19989,7 @@ def run_variant(cmd, wanted, jobs=None, key=None, preferred=None, hd_preview=Fal
                 if on_poll is not None:
                     on_poll(False)
                 count = hw_thermal_tier() if hw_pipeline else preview_cores()
-                if wanted is not None and (not count or not wanted()):
+                if (not count and (wanted is not None or (os.name == "posix" and _thermal_files))) or (wanted is not None and not wanted()):
                     # A thermal hold must stop CPU use without erasing the partial Sentry preview.
                     if jobs is not None:
                         parked = jobs.park(key, proc, cmd[-1], mask, deadline)
@@ -23571,7 +24062,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return None
 
-    def _read_upload(self):
+    def _read_upload(self, max_bytes=None):
         """解析 multipart: 返回 (文件名, 文件数据, 普通字段dict)"""
         ctype = self.headers.get("Content-Type", "")
         mm = re.search(r'boundary=([^;]+)', ctype)
@@ -23579,7 +24070,8 @@ class Handler(BaseHTTPRequestHandler):
             return None, None, {}
         boundary = mm.group(1).strip('"').encode()
         length = int(self.headers.get("Content-Length", 0))
-        if length > MAX_UPLOAD:
+        cap = MAX_UPLOAD if max_bytes is None else min(MAX_UPLOAD, int(max_bytes))
+        if length > cap:
             return "TOOBIG", None, {}
         body = self.rfile.read(length)
         fields = {}
@@ -23673,7 +24165,7 @@ class Handler(BaseHTTPRequestHandler):
         if not fp:
             return self._send(404, b"" if head_only else b"not found", "text/plain")
         src_tag = _source_tag(fp)
-        out = _export_variant(fp, query.get("q", [""])[0])
+        out = _export_variant(fp, query.get("q", [""])[0], allow_transcode=not head_only)
         if not out:
             return self._send(503, b"" if head_only else "所选画质暂不可用".encode(), "text/plain; charset=utf-8")
         serve_file(self, out, head_only=head_only, source_tag=src_tag)
@@ -23718,7 +24210,7 @@ class Handler(BaseHTTPRequestHandler):
             fp = resolve_media_source(cat, event, name)
             if not fp:
                 return self._send(404, b"" if head_only else b"not found", "text/plain")
-            out = _export_variant(fp, quality)
+            out = _export_variant(fp, quality, allow_transcode=not head_only)
             if not out:
                 return self._send(503, b"" if head_only else "所选画质暂不可用".encode(), "text/plain; charset=utf-8")
             files.append((out, event + "/" + name))
@@ -24865,11 +25357,15 @@ class Handler(BaseHTTPRequestHandler):
             if length <= 0 or length > 300 * 1048576:
                 self._json({"ok": False, "msg": "片段为空或超过 300MB"}, 400)
                 return
-            evdir = safe_archive_dir(os.path.join(ARCHIVE, cat, name))
-            if not evdir or not os.path.isdir(evdir):
+            evdir = safe_archive_dir(os.path.join(ARCHIVE, cat, name)) if cat in CATS else None
+            has_event = bool(evdir and os.path.isdir(evdir)) or (
+                cat in image_media.CATS and bool(IMAGE_INDEX.get_event_files(cat, name))
+            )
+            if not has_event:
                 self._json({"ok": False, "msg": "事件不存在"}, 400)
                 return
-            tmp = "/tmp/tsf-push-upload.%d" % os.getpid()
+            os.makedirs(RES_DIR, exist_ok=True)
+            tmp = os.path.join(RES_DIR, ".push-upload.%d.%d.tmp" % (os.getpid(), threading.get_ident()))
             try:
                 with open(tmp, "wb") as f:
                     rem = length
@@ -24999,7 +25495,7 @@ class Handler(BaseHTTPRequestHandler):
             if not _storage_mount_ready():
                 self._json({"ok": False, "msg": "未检测到已就绪的 TF 存储卡，请先在「设置 → 存储分配」挂载或格式化 TF 卡"}, 409)
                 return
-            fn, data, _f = self._read_upload()
+            fn, data, _f = self._read_upload(max_bytes=3 * 1048576 + 65536)
             if fn == "TOOBIG":
                 self._json({"ok": False, "msg": "文件超过 3MB"}, 400)
                 return
@@ -25025,7 +25521,7 @@ class Handler(BaseHTTPRequestHandler):
             save_settings({"brand_name": nm})
             self._json({"ok": True, "name": nm or BRAND_NAME_DEFAULT})
         elif path == "/api/upload/brand-logo":
-            fn, data, _f = self._read_upload()
+            fn, data, _f = self._read_upload(max_bytes=3 * 1048576 + 65536)
             if fn == "TOOBIG":
                 self._json({"ok": False, "msg": "文件超过 3MB"}, 400)
                 return
@@ -25053,7 +25549,7 @@ class Handler(BaseHTTPRequestHandler):
             if not _storage_mount_ready():
                 self._json({"ok": False, "msg": "未检测到已就绪的 TF 存储卡，请先在「设置 → 存储分配」挂载或格式化 TF 卡"}, 409)
                 return
-            fn, data, _f = self._read_upload()
+            fn, data, _f = self._read_upload(max_bytes=3 * 1048576 + 65536)
             if fn == "TOOBIG":
                 self._json({"ok": False, "msg": "文件超过 3MB (车机要求 <1MB)"}, 400)
                 return
@@ -25303,24 +25799,29 @@ if __name__ == "__main__":
     print("auth: %s (%s)" % ("ON, user=" + AUTH_USER if AUTH_ON else "OFF - 公网可直接访问!", AUTH_FILE))
     # 启动自愈: 仅在 TF 存储卡与虚拟镜像已就绪时检查, 避免无卡待机态误触 UDC 或循环设备。
     if storage_card_ready():
-        # 若上次退出时镜像仍处于管理挂载状态, 恢复导出。
+        # 若上次退出时镜像仍处于管理挂载状态或扩容中途断电残留 .resize-*，先在排他锁下安全自愈。
         # 短暂重试拿锁, 避免与正在进行的归档/同步互相拆台; 拿不到就完全不碰 U 盘。
         for _ in range(6):
-            if storage_busy():
-                break
             if _acquire_usb_flock():
                 break
             time.sleep(0.4)
         if _usb_flock_fd is not None:
-            # 自愈失败不能让整个服务起不来: losetup/umount 缺失或被删时只告警
             try:
-                if os.path.ismount(MNT):
+                was_mounted = os.path.ismount(MNT)
+                if was_mounted:
                     subprocess.run(["umount", MNT], capture_output=True)
-                subprocess.run([LOSETUP, "-d", LOOPDEV], capture_output=True)
+                    subprocess.run([LOSETUP, "-d", LOOPDEV], capture_output=True)
+                recovered = False
+                if storage_resize.pending_recovery(IMG):
+                    rec = storage_resize.recover_interrupted_resize(IMG, GADGET_DIR, _udc())
+                    print("startup resize recovery:", rec)
+                    recovered = bool(rec.get("recovered"))
+                if was_mounted and not recovered:
+                    _gadget_rebind(True)
             except OSError as ex:
                 print("startup self-heal skipped: %s" % ex)
-            _gadget_rebind(True)
-            _release_usb_flock()
+            finally:
+                _release_usb_flock()
         else:
             print("startup self-heal skipped: usb lock held by another process")
     else:

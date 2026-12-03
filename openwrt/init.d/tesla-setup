@@ -10,7 +10,8 @@ INSTALLER_DIR="/usr/share/tesla-sentry-installer"
 WIZARD_PORT="8088"
 
 start_service() {
-    [ -f /etc/tesla-sentry.conf ] && return 0
+    # Legacy installs may already have /etc/tesla-sentry.conf without installation.json;
+    # allow the Web wizard to start for interactive migration until installation.json is written.
     [ -f /opt/tesla-sentry/installation.json ] && return 0
     [ -f "$INSTALLER_DIR/scripts/setup-wizard.py" ] || return 0
     [ -x /usr/bin/python3 ] || return 0
