@@ -498,7 +498,8 @@ class Installer:
         result = {APP + '/' + name: self.source / name
                   for name in ('sentry-viewer.py', 'tesla-live-sync.py', 'storage_allocation.py',
                                'storage_resize.py', 'exfat_volume.py', 'image_media.py', 'vpu_codec.py',
-                               'watermark_ass.py', 'notify_service.py', 'ota_updater.py', 'export_worker.py')}
+                               'watermark_ass.py', 'notify_service.py', 'ota_updater.py',
+                               'export_worker.py', 'preview_engine.py')}
         for static_name in ('hls.light.min.js', 'index.html', 'app.css', 'app.js', 'i18n.json',
                             'brand-logo.png', 'apple-touch-icon.png'):
             sp = self.source / 'static' / static_name

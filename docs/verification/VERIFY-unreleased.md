@@ -114,3 +114,36 @@
   - 设备侧直测全部通过：`watermark_ass` 正确命中 `/opt/tesla-sentry/fonts/NotoSansSC.ttf`，`notify_service.notify_status()` 正常返回通道状态，`ota_updater` 正常返回近 8 条版本历史与 `py_sidecars_ok=True`，`export_worker` 任务清理与取消守卫正常。
 - **F50 真机桌面浏览器轻量冒烟**（独立新标签页、真实桌面视口）：
   - 90/90 网络请求零 4xx/5xx（`/api/events` `304`、`/api/notify` `200`、`/api/font` `200`、`/api/ota/check` `200`），控制台 **0 JS 报错 / 0 警告**；「设置 → 推送」三通道状态与最近推送记录、「设置 → 更新」当前版本 `v26.4.1` 与近 8 个版本记录均渲染正常，临时验证标签页已关闭。
+
+---
+
+## 七、工程改动明细（第四步：拆出块 A 预览转码/缓存/调度引擎 `preview_engine.py`）
+
+1. **拆出独立预览转码与缓存调度模块 `preview_engine.py`**（`preview_engine.py`, `sentry-viewer.py`）
+   - 将原分散在 `sentry-viewer.py` 两段区域的 68 个预览转码与缓存调度核心函数统一收敛为独立领域模块 `preview_engine.py`（`2,313` 行，`99,823 B`，远低于旧版 OTA 512 KB 单文件上限）：
+     - 持久化缓存清理与 tmpfs RAM O(1) LRU 分层、旧版磁盘预览碎片后台清理（`res_cleanup`、`preview_cache_dir`、`preview_lru_*`、`purge_legacy_disk_preview_parts` 等）。
+     - 软/硬独立温控分级、大小核亲和调度、整段清晰度变体与可挂起恢复作业管理（`hw_thermal_tier`、`preview_cores`、`little_cores`、`hw_preview_affinity`、`jobs_*`、`run_variant`、`get_variant`）。
+     - 实时播放需求追踪与时间线预览提示（`live_keys`、`live_worker`、`live_demand`、`attach_timeline_preview_hints`）。
+     - fMP4 HLS 分片调度、异构双槽/冷启动脉冲、共享 `init.mp4` 缓存、`index.m3u8` 无阻塞预启动、480p 事件预热与旧版多路拼装（`preview_part`、`encode_preview_parts`、`kick_preview_prestart`、`prewarm_*`、`start_stitch` 等）。
+   - 所有可变运行状态（锁、队列、LRU 字典、温控状态、`_ORIGINAL_ENCODE_PREVIEW_PARTS` 及 `SentryPreviewJobs` / `PreviewHwFallbackError` 类型定义）与公共元信息/文件排序助手保留在 `sentry-viewer.py`，通过 `_ModuleProxy(globals())` 透传，确保全部既有单测桩与热修复逻辑 100% 兼容。
+   - 按风险收益评估，未强行拆分与 14 个全局路径变量紧耦合的存储卡编排区（块 B），避免引入不必要的存储初始化与调容状态漂移风险。
+
+2. **OTA 自愈、安装器与打包清单同步**（`sentry-viewer.py`, `scripts/install-f50.py`, `scripts/build-run-installer.py`, `tests/test_architecture_hardening.py`）
+   - 将 `preview_engine.py` 纳入 `OTA_SIDECARS`、`OTA_SIDECAR_ALLOW_CREATE`、`_OTA_PY_SIDECAR_SPECS`（5 个 Python 领域 sidecar 统一支持 `<= 26.4.0` 旧设备启动/按需补拉与 `compile()` 语法校验）、`scripts/install-f50.py` 与 `scripts/build-run-installer.py`（复用于 `.apk` 打包）。
+   - 更新 `tests/test_architecture_hardening.py` `test_9` 覆盖全部 5 个拆出模块的入口校验、安装器清单与缺失自愈补拉。
+   - `sentry-viewer.py` 由 `10,683` 行进一步精简至 **`8,535` 行（`364.8 KB`，累计较初始 `25,869` 行缩减 `67.0%`）**。
+
+---
+
+## 八、第四步测试与真机验收结果
+
+- **本地自动化验证**：
+  - `python3 -B scripts/build-web.py --check --check-js`：PASS。
+  - 全量 **28/28** 非浏览器 Python 套件（含 `test_video_codec.py`、`test_sentry_resume.py` 14/14、`test_export_regressions.py` 13/13、`test_architecture_hardening.py` 9/9 及 `test_setup_wizard.py` `.run < 1 MiB` 门禁）+ **13/13** `.cjs` 套件 = **41/41 全部通过**。
+  - `scripts/build-openwrt-apk.py --stage-only` 确认 `rootfs/usr/share/tesla-sentry-installer/preview_engine.py`（`99,823 B`）已正确入包。
+- **F50 实机部署与设备侧自检**（`10.10.1.240`）：
+  - 部署 `preview_engine.py`（`99,823 B`，`sha256` 前缀 `25aae7967fb6`）与 `sentry-viewer.py`（`373,564 B`，`sha256` 前缀 `4ffb27abc827`）至 `/opt/tesla-sentry/`，`--ota-check` 返回 `ok 26.4.1`，`tesla-viewer` 重启正常（`PID 11610`）。
+  - 实机模块直测确认 `preview_engine` 导入正常、RAM 预览缓存启用（`/tmp/tsf-preview-cache`，预算 `160 MiB`）、温控读数 `45.4°C`（`hw_tier=3`、`sw_cores=3`、`little_cores=[0,1,2,3]`、`hw_slots_480p=4`）、`py_sidecars_present=True`。
+- **F50 真机桌面浏览器播放回归冒烟**（独立新标签页、真实桌面视口）：
+  - 首页 42 条哨兵事件与缩略图正常加载；点开事件 `2026-12-04_07-41-40` 在 **480P**（`h265`、`m=hw`）流畅出画并推进，在线切换 **480P → 720P** 清晰度、拖动时间线跨段跳转（`07:36:21`）及切换 **720P 四路全览**（前/后/左前翼/右前翼 4 画面同步播放）均一次通过。
+  - 全部 **381/381** 已完成网络请求（`index.m3u8` / `init.mp4` / `part.m4s` / `warm-next` / `/api/timeline` 等）均返回 `200`/`204`/`304`，零 4xx/5xx、零应用控制台报错与零后端 `Traceback`；实机 `/tmp/tsf-preview-cache` 实时生成 `sentry-6-*.m4s` 分片，容量稳定在 `83.0 MiB / 160 MiB` RAM LRU 预算内，临时验证标签页已关闭。
