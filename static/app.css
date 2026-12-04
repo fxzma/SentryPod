@@ -1800,35 +1800,37 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .player .ptop { flex-wrap:wrap; }
   .player .ptitle { min-width:0; }
   .player .timeline { margin:-6px 0 -2px; }
-  .player .playtools { display:grid; grid-template-columns:auto 1fr auto auto; gap:8px 5px; align-items:center; }
-  .player .playtools .shuttle { display:contents; }
-  .player .playtools .play-step { grid-column:1; grid-row:1; display:inline-flex; align-items:center; gap:5px; }
-  .player .playtools .qsel { grid-column:3; grid-row:1; justify-self:end; }
-  .player .playtools .viewtools { grid-column:4; grid-row:1; justify-self:end; gap:5px; }
-  .player .playtools .play-step button,
-  .player .playtools .qsel .qbtn,
-  .player .playtools .viewtools button { height:38px; min-height:38px; padding:0 8px; font-size:12px; }
-  .player .playtools .play-step #ppbtn { width:40px; height:38px; padding:0; }
-  .player .playtools .viewtools #screenbtn { width:38px; padding:0; }
-  .player .playtools .clip-actions { grid-column:1 / -1; grid-row:2; display:flex; align-items:stretch; gap:6px; width:100%; }
-  .player .playtools .player-actions,
-  .player .playtools .player-extra { display:contents; margin:0; padding:0; border:0; }
-  .player.live-mode .playtools .player-actions { display:none; }
-  .player .playtools .clip-actions button {
-    flex:1 1 0; width:auto; min-width:0; height:36px; min-height:36px;
-    padding:0 6px; gap:5px; display:inline-flex; align-items:center; justify-content:center;
-    font-size:12px; font-weight:500; color:var(--text);
+  .player .playtools { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:6px; align-items:center; }
+  .player .playtools .shuttle {
+    grid-column:1; grid-row:1; display:flex; align-items:center; gap:4px;
+    min-width:0; overflow-x:auto; overflow-y:hidden; -webkit-overflow-scrolling:touch;
+    scrollbar-width:none; padding-right:10px;
+    -webkit-mask-image:linear-gradient(to right,#000 0%,#000 calc(100% - 12px),transparent 100%);
+    mask-image:linear-gradient(to right,#000 0%,#000 calc(100% - 12px),transparent 100%);
   }
-  .player .playtools .clip-actions button .ic { display:inline-block; width:15px; height:15px; flex:none; color:var(--muted); }
-  .player .playtools .clip-actions button[aria-pressed="true"] .ic { color:var(--danger); }
-  .player .playtools .clip-actions .act-lbl,
-  .player .playtools .clip-actions .tp-fold span { display:inline; }
-  .player .playtools .watch-live { grid-column:1 / -1; grid-row:3; margin:0; padding:0; border:0; justify-content:space-between; }
-  .player .playtools .watch-live #lv-back { height:34px; min-height:34px; padding:0 10px; font-size:12px; }
-  :is(:root:fullscreen,:root:-webkit-full-screen) .player .playtools,.player.expanded .playtools { grid-template-columns:auto 1fr auto auto; gap:6px; }
-  :is(:root:fullscreen,:root:-webkit-full-screen) .player .playtools .clip-actions,.player.expanded .playtools .clip-actions { grid-column:2; grid-row:1; width:auto; justify-content:flex-start; }
-  :is(:root:fullscreen,:root:-webkit-full-screen) .player .playtools .clip-actions button,.player.expanded .playtools .clip-actions button { flex:none; width:38px; height:38px; min-height:38px; padding:0; }
-  :is(:root:fullscreen,:root:-webkit-full-screen) .player .playtools .clip-actions .act-lbl,.player.expanded .playtools .clip-actions .act-lbl { display:none; }
+  .player .playtools .shuttle::-webkit-scrollbar { display:none; }
+  .player .playtools .play-step { display:inline-flex; align-items:center; gap:4px; flex:none; }
+  .player .playtools .clip-actions { display:inline-flex; align-items:center; gap:4px; flex:none; }
+  .player .playtools .qsel { grid-column:2; grid-row:1; }
+  .player .playtools .viewtools { grid-column:3; grid-row:1; gap:4px; }
+  .player .playtools button { height:40px; min-height:40px; padding:0 7px; font-size:12px; }
+  .player .playtools .play-step #skip-back,
+  .player .playtools .play-step #skip-next { width:36px; padding:0; }
+  .player .playtools .play-step #ppbtn { width:40px; height:40px; padding:0; }
+  .player .playtools .viewtools #spdbtn { min-width:32px; padding:0 6px; }
+  .player .playtools .viewtools #screenbtn { width:36px; padding:0; }
+  .player .playtools .player-actions { margin-left:6px; padding-left:8px; border-left:1px solid var(--line); gap:4px; }
+  .player .playtools .player-actions button,
+  .player .playtools .player-extra .pdl { width:36px; height:40px; min-height:40px; padding:0; }
+  .player .playtools .player-extra { gap:4px; }
+  .player .playtools .player-extra .tp-fold { height:40px; min-height:40px; padding:0 9px; gap:4px; font-size:12px; }
+  .player .playtools .player-extra .tp-fold .ic { display:inline-block; width:15px; height:15px; }
+  .player .playtools .act-lbl { display:none; }
+  .player.live-mode .playtools .player-actions { display:none; }
+  .player.live-mode .playtools .player-extra { margin-left:6px; padding-left:8px; border-left:1px solid var(--line); }
+  .player .playtools .watch-live { margin-left:6px; padding-left:8px; gap:4px; font-size:11px; flex:none; }
+  .player .playtools .watch-live #lv-back { height:40px; min-height:40px; padding:0 8px; font-size:11px; }
+  :is(:root:fullscreen,:root:-webkit-full-screen) .player .playtools .shuttle,.player.expanded .playtools .shuttle { -webkit-mask-image:none; mask-image:none; padding-right:0; }
   :is(:root:fullscreen,:root:-webkit-full-screen) .player .playtools .player-actions,.player.expanded .playtools .player-actions { display:none; }
 }
 @media (min-width:381px) and (max-width:429px) {
@@ -1837,14 +1839,16 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
 @media (max-width:380px) {
   :root { --app-header:144px; --status-strip:40px; }
   .system-status { min-height:40px; flex-direction:column; align-items:flex-start; align-content:flex-start; justify-content:center; gap:2px; }
+  .player .playtools { gap:4px; }
   .player .playtools .play-step { gap:3px; }
-  .player .playtools .play-step #skip-back,.player .playtools .play-step #skip-next { width:34px; padding:0; font-size:11px; }
+  .player .playtools .play-step #skip-back,.player .playtools .play-step #skip-next { width:32px; padding:0; font-size:11px; }
   .player .playtools .play-step #ppbtn { width:36px; }
   .player .playtools .qsel .qbtn { width:48px; padding:0 4px; font-size:11.5px; }
   .player .playtools .viewtools #spdbtn { min-width:30px; padding:0 5px; font-size:11.5px; }
   .player .playtools .viewtools #screenbtn { width:32px; }
-  .player .playtools .clip-actions { gap:4px; }
-  .player .playtools .clip-actions button { font-size:11.5px; gap:3px; padding:0 4px; }
+  .player .playtools .player-actions { margin-left:4px; padding-left:6px; gap:3px; }
+  .player .playtools .player-actions button,
+  .player .playtools .player-extra .pdl { width:34px; }
   .sxh-loc { display:none; }
   .sxh-arc { width:36px; height:28px; }
 }
