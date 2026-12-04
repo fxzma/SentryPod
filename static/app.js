@@ -7575,7 +7575,7 @@ async function adbToggle(on) {
           diagPushClient('WARN', 'fetch_http', st + ' ' + ms + 'ms ' + cleanPath);
         } else if (ms >= 2500) {
           diagPushClient('WARN', 'fetch_slow', st + ' ' + ms + 'ms ' + cleanPath);
-        } else if (diagState.recording && (cleanPath.startsWith('/api/') || cleanPath.includes('index.m3u8') || cleanPath.includes('init.mp4'))) {
+        } else if (diagState.recording && cleanPath !== '/api/system-status' && (cleanPath.startsWith('/api/') || cleanPath.includes('index.m3u8') || cleanPath.includes('init.mp4'))) {
           diagPushClient('DEBUG', 'fetch', st + ' ' + ms + 'ms ' + cleanPath);
         }
         return resp;

@@ -43,4 +43,6 @@
   - 实机执行 `diag_logger.py` 导出 `42.5 KB` 完整 `.tar.gz`（含 20 个诊断文件，`blackbox.log` 已记录开机事件、`tesla-live.log` 截尾 256 KB、`logread-services.log` 剔除 99% `sprd-wlan` 刷屏），校验实机真实 `notify.json` 推送密钥零泄露。
 - **F50 真机桌面浏览器验证**（独立新标签页、真实桌面视口）：
   - 验证「详细日志录制」标签页渲染、自定义胶囊开关热切 `DEBUG`、实时计时与备注同步、关闭设置后主界面悬浮胶囊、重开设置后悬浮胶囊自动隐藏且侧边栏无遮挡、关闭开关自动触发 `.tar.gz` 下载并原地亮起常驻绿色原生 `<a download>` 手动下载条（`44.1 KB`）、右上角「下载当前诊断包」（`46.2 KB`）均一次通过。
+  - 实测拆包审计浏览器导出的 `sentrypod-diag-20261204-134246.tar.gz`（21 文件，`44.1 KB`）：`00-SUMMARY.md`、`01-session-trace.log`、`02-system-snapshot.json`、`03-config-redacted/notify.json`（真实 PushPlus Token 与 Bark Key 均强制脱敏）、`04-app-logs/*`、`05-os-filtered/logread-services.log` 与 `06-client-browser.json` 全部完整达标；同步优化过滤 `200 OK` 常规 `/api/system-status` 2 秒心跳降噪与 `card` 默认模式显示并完成 F50 重布。
   - 开关开启/关闭前后下方说明卡位置 **0px 偏移**，零应用控制台报错，临时验证标签页已关闭。
+- **项目文档同步**：更新 `README.md`（补充人类版详细安装指南、AI 助手版一键提示词与部署规范、「详细日志录制」使用与脱敏说明、同步最新模块结构）、新增 `docs/AI-INSTALL.md` 并更新 `docs/INSTALL-F50.md` 排障章节。

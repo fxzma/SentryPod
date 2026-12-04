@@ -367,6 +367,9 @@ def log_http(host, method, raw_path, status, elapsed_ms, err=""):
     path_only = raw_path.split("?", 1)[0] if raw_path else ""
     if path_only.startswith("/api/diag/"):
         return
+    # Skip routine fast 200 OK 2-second system-status heartbeats so real user actions stand out clearly
+    if path_only == "/api/system-status" and st == 200 and ms < 1000 and not err:
+        return
     if st >= 500 or err:
         log_event(host, "ERROR", "http", "req_err", err or ("status=%d" % st),
                   method=method, path=redact_text(raw_path or ""), status=st, ms=ms)
@@ -656,7 +659,7 @@ def collect_system_snapshot(host=None):
         pass
 
     app_ver = getattr(host, "APP_VERSION", "unknown") if host is not None else "cli"
-    storage_mode = getattr(host, "STORAGE_MODE", "") if host is not None else os.environ.get("TSF_STORAGE_MODE", "")
+    storage_mode = (getattr(host, "STORAGE_MODE", "") if host is not None else os.environ.get("TSF_STORAGE_MODE", "")) or "card"
     card_mnt = getattr(host, "CARD_MNT", "/mnt/mmc") if host is not None else os.environ.get("TSF_CARD_MNT", "/mnt/mmc")
     archive_dir = getattr(host, "ARCHIVE", "/archive") if host is not None else os.environ.get("TSF_ARCHIVE", "/archive")
     internal_data = getattr(host, "INTERNAL_DATA", "/opt/tesla-sentry/data") if host is not None else os.environ.get("TSF_INTERNAL_DATA", "/opt/tesla-sentry/data")

@@ -246,6 +246,15 @@ sh bootstrap-f50.sh --apply --start --size-gb 16 --archive-gb 12 --drive-gb 4
 
 ## 7. 验证与故障排查
 
+### 7.1 一键导出脱敏诊断包（「详细日志录制」与离线抓包）
+
+- **网页端（推荐）**：打开 `http://<F50-IP>:8080` → **设置 → 详细日志录制**，开启开关（零重启热切换 `DEBUG`，支持填写一句话故障备注，满 30 分钟自动停止并保留包）→ 复现问题 → 关闭开关后自动触发下载 `sentrypod-diag-YYYYMMDD-HHMMSS.tar.gz`，并在界面常驻绿色原生手动下载按钮（兼容 iOS Safari 与车载浏览器）；平时无需开开关，也可点击右上角「下载当前诊断包」直接导出系统快照与异常黑匣子。
+- **SSH 离线兜底**（网页打不开时）：
+  ```sh
+  python3 -B /opt/tesla-sentry/diag_logger.py -o /tmp/sentrypod-diag.tar.gz --note "故障现象描述"
+  ```
+- 所有诊断包均强制自动脱敏密码、Cookie、推送密钥与位置字段，绝不包含录像画面或缩略图；AI 助手可直接按 [docs/AI-INSTALL.md](AI-INSTALL.md) 第 5 节拆包定因。
+
 ### 服务与接口检查
 
 ```sh
