@@ -263,100 +263,6 @@
   margin: 3px 0;
 }
 
-/* Floating recording pill on main page (hidden while Settings panel is open!) */
-.diag-mini {
-  display: none;
-  position: fixed;
-  left: 16px;
-  bottom: 12px;
-  z-index: 210;
-  align-items: center;
-  gap: 8px;
-  height: 38px;
-  max-width: calc(100vw - 32px);
-  padding: 0 10px 0 12px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  color: var(--text);
-  font-size: 12.5px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, .2);
-  font-variant-numeric: tabular-nums;
-}
-html[data-theme="dark"] .diag-mini {
-  box-shadow: 0 10px 28px rgba(0, 0, 0, .5);
-}
-.diag-mini.open {
-  display: inline-flex;
-}
-#panel.open ~ .diag-mini {
-  display: none !important;
-}
-.diag-mini.recording {
-  border-color: color-mix(in srgb, var(--danger-text, #cf222e) 55%, var(--line));
-}
-.diag-mini.ready {
-  border-color: color-mix(in srgb, var(--success-text, #1a7f37) 55%, var(--line));
-}
-.diag-mini-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--danger-text, #cf222e);
-  flex: none;
-}
-.diag-mini.recording .diag-mini-dot {
-  animation: expPulse 1.2s ease-in-out infinite;
-}
-.diag-mini.ready .diag-mini-dot {
-  background: var(--success-text, #1a7f37);
-}
-.diag-mini-txt {
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-.diag-mini-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--danger-text, #cf222e);
-  background: var(--danger-text, #cf222e);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 600;
-  text-decoration: none;
-  white-space: nowrap;
-  cursor: pointer;
-  flex: none;
-}
-.diag-mini-btn.dl {
-  border-color: var(--success-text, #1a7f37);
-  background: var(--success-text, #1a7f37);
-}
-.diag-mini-btn[hidden],
-.diag-mini-x[hidden] {
-  display: none !important;
-}
-.diag-mini-x {
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  flex: none;
-}
-.diag-mini-x:hover {
-  background: var(--panel2);
-  color: var(--text);
-}
 @media (max-width: 720px) {
   .diag-dl-bar {
     flex-direction: column;
@@ -365,11 +271,5 @@ html[data-theme="dark"] .diag-mini {
   }
   .diag-dl-btn {
     width: 100%;
-  }
-  .diag-mini {
-    left: 12px;
-    right: 12px;
-    bottom: max(12px, env(safe-area-inset-bottom));
-    justify-content: space-between;
   }
 }

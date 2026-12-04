@@ -10,7 +10,6 @@
   let diagTickTimer = null;
   let diagNoteTimer = null;
   let diagBusy = false;
-  let diagMiniDismissedId = '';
 
   function _nowIso() {
     const d = new Date();
@@ -270,33 +269,6 @@
         dlLink.hidden = true;
       }
     }
-
-    // Floating main-page pill (zero layout shift)
-    const mini = document.getElementById('diag-mini');
-    const miniTxt = document.getElementById('diag-mini-txt');
-    const miniStop = document.getElementById('diag-mini-stop');
-    const miniDl = document.getElementById('diag-mini-dl');
-    const miniX = document.getElementById('diag-mini-x');
-    if (mini && miniTxt && miniStop && miniDl && miniX) {
-      if (rec) {
-        mini.className = 'diag-mini open recording';
-        miniTxt.textContent = t('详细日志录制中 ') + _fmtMMSS(elapsed) + ' / ' + _fmtMMSS(maxSec);
-        miniStop.hidden = false;
-        miniStop.disabled = diagBusy;
-        miniDl.hidden = true;
-        miniX.hidden = true;
-      } else if (b && b.download_url && b.id !== diagMiniDismissedId && (b.mode === 'recording' || b.mode === 'timeout')) {
-        mini.className = 'diag-mini open ready';
-        miniTxt.textContent = (b.auto_stopped ? t('录制已满30分钟 · ') : t('诊断包已就绪 · ')) + _fmtBytes(b.size);
-        miniStop.hidden = true;
-        miniDl.href = b.download_url;
-        miniDl.setAttribute('download', b.filename || 'sentrypod-diag.tar.gz');
-        miniDl.hidden = false;
-        miniX.hidden = false;
-      } else {
-        mini.className = 'diag-mini';
-      }
-    }
   }
 
   function _syncTimer() {
@@ -381,7 +353,6 @@
         });
         const j = await r.json();
         _clearSessionEvents();
-        diagMiniDismissedId = '';
         _applyServerState(j);
         if (j && j.bundle && j.bundle.download_url) {
           _triggerAutoDownload(j.bundle.download_url, j.bundle.filename);
@@ -433,21 +404,5 @@
         body: JSON.stringify({ note: String(val || '').trim() })
       }).catch(() => {});
     }, 500);
-  };
-
-  window.diagStopFromMini = function () {
-    window.diagToggle(false);
-  };
-
-  window.diagOpenTab = function () {
-    if (typeof openPanel === 'function') openPanel();
-    if (typeof stab === 'function') stab('diag');
-  };
-
-  window.diagDismissMini = function () {
-    if (diagState.bundle && diagState.bundle.id) {
-      diagMiniDismissedId = diagState.bundle.id;
-    }
-    _renderDiagUI();
   };
 })();

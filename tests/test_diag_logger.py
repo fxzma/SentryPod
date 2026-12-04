@@ -297,6 +297,12 @@ class DiagLoggerTest(unittest.TestCase):
         self.assertIn("LOG_MAX_BYTES", tls_src)
         self.assertIn('os.replace(LOG, LOG + ".1")', tls_src)
 
+        # 3) No cross-page floating diag-mini banner; keep download entry cleanly inside #tab-diag
+        html_src = (REPO / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="tab-diag"', html_src)
+        self.assertIn('id="diag-dl-link"', html_src)
+        self.assertNotIn('id="diag-mini"', html_src)
+
 
 if __name__ == "__main__":
     unittest.main()

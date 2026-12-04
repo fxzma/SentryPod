@@ -975,12 +975,5 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
   <button type="button" class="exp-mini-btn" id="exp-mini-dl" onclick="triggerExportDownload()" hidden>下载</button>
   <button type="button" class="exp-mini-x" id="exp-mini-x" onclick="dismissExportJob()" aria-label="关闭导出提示" hidden>✕</button>
 </div>
-<div class="diag-mini" id="diag-mini" role="status" aria-live="polite">
-  <span class="diag-mini-dot" aria-hidden="true"></span>
-  <span class="diag-mini-txt" id="diag-mini-txt" onclick="diagOpenTab()">详细日志录制中 00:00 / 30:00</span>
-  <button type="button" class="diag-mini-btn" id="diag-mini-stop" onclick="diagStopFromMini()">停止并下载</button>
-  <a class="diag-mini-btn dl" id="diag-mini-dl" href="#" download hidden>手动下载</a>
-  <button type="button" class="diag-mini-x" id="diag-mini-x" onclick="diagDismissMini()" aria-label="关闭诊断提示" hidden>✕</button>
-</div>
 
 <script src="/static/app.js?v=__JS_VER__"></script></body></html>

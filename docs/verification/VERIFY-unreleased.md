@@ -47,3 +47,17 @@
   - 部署态 `build_preview_parts_cmd` 实测：`480p` 4 秒分段耗时 `719ms`（均码率 `146.5 KB/s`），`720p` 4 秒分段耗时 `860ms`（均码率 `245.6 KB/s`），`init.mp4` 与全部 `.m4s` 均通过完整 fMP4 结构校验。
 - **桌面端真实 Chrome 轻量播放冒烟（原生窗口尺寸，独立临时标签页，验毕已关闭）**：
   - 打开 `DriveClips/2026-12-03_09-08-30` 确认 `v=6-5`（`RES_ENC_VER=5`）`480p` 起播清晰流畅 → 切换 `720p` 流畅接续 → 时间轴中段跨文件拖动即时恢复 → 切换四路「全览」720P 同步清晰出画；608 条网络请求全为 `200/202/204/304`，零应用 JS/MSE/HLS 报错。
+
+---
+
+## 2026-12-04 · 移除跨页面浮动诊断提示条（`#diag-mini`）
+
+### 问题与改动
+- 车主反馈录制完详细日志后，关闭主界面左下角浮动指示条，刷新页面后会再次弹出，造成视觉干扰；只需保留「设置 → 详细日志录制」页内正常下载入口即可。
+- 移除 `web/index.html` 中 `#diag-mini` 节点、`web/css/40-diag-panel.css` 中全部 `.diag-mini*` 样式，以及 `web/js/75-diag-recorder.js` 中浮动条渲染与关闭逻辑（`diagMiniDismissedId` / `diagStopFromMini` / `diagOpenTab` / `diagDismissMini`）；保留 `diagBootSync` 与页内 `#diag-dl-bar` / `#diag-dl-link` 完整功能。
+- 同步更新 `README.md` 使用步骤，并在 `tests/test_diag_logger.py` 增加断言确保编译产物 `static/index.html` 不含 `id="diag-mini"` 且保留 `id="diag-dl-link"`。
+- 重新执行 `scripts/build-web.py` 生成 `static/{index.html,app.css,app.js}`。
+
+### 验收结果
+- **本地回归**：`scripts/build-web.py --check --check-js`、`tests/test_diag_logger.py`、`tests/test_homepage_perf.py`、`tests/test_setup_wizard.py` 及全部 13 套 Node `.cjs` 测试全绿。
+- **F50 实机 & Chrome 冒烟**：上传并重启服务后，在设备已有就绪诊断包（`sentrypod-diag-20261204-134246.tar.gz`）的前提下强刷主界面与关闭设置页后二次刷新均无任何浮动条；进入「设置 → 详细日志录制」正常展示开关、状态与绿色手动下载栏；153 条请求零 4xx/5xx、零应用 JS 报错，临时标签页已关闭。
