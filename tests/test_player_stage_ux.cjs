@@ -51,8 +51,8 @@ assert(cssSource.includes('.player .vgrid.curtain .vcell video:not([data-frame-r
   'curtain CSS must allow progressive reveal of individually decoded cameras');
 assert(cssSource.includes('.player .vgrid:not(.one) .cload.buffering'),
   'multi-cam must suppress redundant per-cell buffering corner boxes');
-assert(cssSource.includes('body.watching .app-header { display:none; }'),
-  'mobile watching mode must auto-collapse global app-header');
+assert(!cssSource.includes('body.watching .app-header { display:none; }'),
+  'global app-header (traffic/temp/tabs) must remain visible during playback');
 assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
   'buffering animations must respect prefers-reduced-motion');
 
@@ -197,9 +197,9 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
     count: 4, innerWidth: 874, innerHeight: 402, landscapePhone: true,
     videos: [{videoWidth: 480, videoHeight: 352}],
   });
-  // Simulate collapsed mobile header (ptop bottom = 41px) and col 1 track width = 525px when style.width === ''
+  // With visible landscape header + ptop (bottom = 114px) and col 1 track width = 525px when style.width === ''
   lPhone.ctx.document.querySelector = sel => {
-    if (sel === '.player .ptop') return {getBoundingClientRect: () => ({bottom: 41})};
+    if (sel === '.player .ptop') return {getBoundingClientRect: () => ({bottom: 114})};
     if (sel === '.transport') return {offsetHeight: 118};
     return null;
   };
@@ -207,10 +207,10 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
     get() { return this.style.width ? parseInt(this.style.width, 10) : 525; },
   });
   lPhone.ctx.layoutPlayer();
-  assert.equal(lPhone.wrap.style.width, '459px', 'landscape phone 4-cam must tight-wrap to exact 4:3 width (0% crop)');
+  assert.equal(lPhone.wrap.style.width, '362px', 'landscape phone 4-cam must tight-wrap to exact 4:3 width (0% crop)');
   assert.equal(lPhone.grid.style.width, '', 'landscape phone keeps .vgrid inline width clear');
   lPhone.ctx.layoutPlayer();
-  assert.equal(lPhone.wrap.style.width, '459px', 'landscape phone layoutPlayer must remain idempotent');
+  assert.equal(lPhone.wrap.style.width, '362px', 'landscape phone layoutPlayer must remain idempotent');
 }
 
 // 4. markCellFrameState + syncStageBuffering: progressive first-frame reveal & unified pill/bar states

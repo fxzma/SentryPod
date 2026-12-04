@@ -421,11 +421,6 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
   :is(:root:fullscreen,:root:-webkit-full-screen) .player .ghud-wrap[data-pos="bl"],.player.expanded .ghud-wrap[data-pos="bl"] { left:10px; bottom:114px; }
   :is(:root:fullscreen,:root:-webkit-full-screen) .player .ghud-wrap[data-pos="tr"],.player.expanded .ghud-wrap[data-pos="tr"] { right:10px; top:70px; }
 }
-@media (max-width:999px), (orientation:landscape) and (max-height:550px) {
-  body.watching .app-header { display:none; }
-  body.watching .player { top:0; height:100vh; height:100dvh; }
-  body.watching .player .ptop { padding-top:max(6px, env(safe-area-inset-top)); }
-}
 @media (prefers-reduced-motion:reduce) {
   .ghud-wrap,.ghud,.ghud-pill,.ghud-dot,.ghud-btn,.ghud-unit,.cam-all-pill { transition:none; }
 }

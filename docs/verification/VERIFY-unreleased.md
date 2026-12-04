@@ -25,7 +25,7 @@
    - 移除 `.ptop` 内固定占高的 `#cambar` 切换按钮栏；在 `#vwrap` 右上角新增 0 占高半透明胶囊 `#cam-all-pill`（单路且多镜头时显示 `4路全览` / `6路全览`，G 值悬浮表处于右上角 `data-pos="tr"` 时自动左移避让，全屏静止 `.fs-idle` 时自动淡出）。
    - 默认视角策略：`SentryClips` 保持优先打开触发报警镜头（`triggerCam(ev)`），其余分类与 `startLivePreview()` 统一默认打开 `front` 前视单路。
    - 交互与防误触：四/六宫格单击任意格放大该路（`zoom-in`），单路单击画面或 `#cam-all-pill` 退回四/六宫格（`zoom-out`）；移除 `#vgrid` 双击全屏避免与单击切视图冲突；通过 `shouldIgnoreStageToggleClick()` 屏蔽内部按钮/G 值表点击以及全屏 `.fs-idle` 态首次轻触唤出控制条（`bumpFullscreenControls(true)` 后 `450ms` 保护窗，桌面鼠标 `pointermove` 唤出不受限）。
-   - 手机竖屏/横屏（`max-width:999px` 或 `orientation:landscape and max-height:550px`）进入 `body.watching` 时自动隐藏 `.app-header`（`--overlay-top` 由既有 `ResizeObserver` 与 CSS `top:0; height:100dvh` 同步归零，退出播放立即恢复），并保留顶部安全区 `env(safe-area-inset-top)`。
+   - 保持全局 `.app-header`（含温度/CPU/内存/流量状态条与分类导航栏）在手机播放态完整可见；移除 `#cambar` 后手机竖屏 6 路 `2×3` 与横屏 `3×2` 仍可零滚动完整展示。
    - 同步在根目录及仓库 `AGENTS.md` 补充省流量验收规范（纯前端布局/交互改动默认单测+接口校验，真机看排版须首帧立即暂停且低清）。
 
 5. **6 路手机竖屏对称排序 + G 值悬浮仪表默认收起**（`web/js/00-state-i18n.js`、`web/js/10-library.js`、`web/js/40-telemetry-live.js`、`web/css/30-fullscreen-hud.css`）
@@ -34,9 +34,9 @@
 
 ## 测试与真机验证
 
-- **构建与静态检查**：`python -B scripts/build-web.py --check --check-js` 通过（`static/index.html` `2c8633de0d58`、`static/app.css` `d5038a222498`、`static/app.js` `01b599f28d04`）。
-- **Node.js 前端回归**：全部 **14 组** `.cjs` 单元测试通过（`tests/test_player_stage_ux.cjs` 覆盖 360P 比例归一化、桌面 1/4/6 路与全屏/横屏手机 `layoutPlayer` 0% 裁切与 6 路竖屏/横屏动态排序、`#cam-all-pill` 显隐、实时预览默认前视、全屏 `.fs-idle` 首次轻触保护；`tests/test_gforce_hud.cjs` 覆盖 G 值表默认关闭不启 rAF 及展开/收起切换）。
+- **构建与静态检查**：`python -B scripts/build-web.py --check --check-js` 通过（`static/index.html` `2c8633de0d58`、`static/app.css` `dfbb70151d2a`、`static/app.js` `01b599f28d04`）。
+- **Node.js 前端回归**：全部 **14 组** `.cjs` 单元测试通过（`tests/test_player_stage_ux.cjs` 覆盖 360P 比例归一化、桌面 1/4/6 路与全屏/横屏手机 `layoutPlayer` 0% 裁切与 6 路竖屏/横屏动态排序、`#cam-all-pill` 显隐、实时预览默认前视、全屏 `.fs-idle` 首次轻触保护与全局 `.app-header` 保持可见；`tests/test_gforce_hud.cjs` 覆盖 G 值表默认关闭不启 rAF 及展开/收起切换）。
 - **Python 单元测试**：`test_homepage_perf.py`、`test_architecture_hardening.py`、`test_video_codec.py` 全部通过。
 - **F50 真机部署与零流量模拟验收**（`http://10.10.1.240:8080`，已 SHA-256 校验落盘并重启服务）：
   - **第一轮（360P 防抖 / 去黑边 / 缓冲体验）**：360P 四路连续切进度 **0px 抖动**；4 路与 1 路紧贴 4:3 边缘无大黑边；状态胶囊已调整至底部居中避开右上格「后视」标签；全屏切换及 `Esc` 恢复正常，应用 JS 控制台 0 报错。
-  - **第二轮（点击切屏 / 取消 `#cambar` / 6 路竖屏排序 / G 值表默认关闭）**：F50 在线 HTTP 静态资源校验通过（0 视频拉流）；本地零流量 6 路模拟服务（`127.0.0.1:18080`）在 iPhone 17 Pro 竖屏（`402×874`）与横屏（`874×402`）实测确认：全局顶栏播放态自动收起、6 路竖屏 `2×3` 按「前视/后视、左B柱/右B柱、左前翼/右前翼」对称排布、横屏 `3×2` 自动切回三列、四条 4:3 参考边框 100% 完整无裁切无黑边、G 值表默认收起仅留右下角 `• G` 小胶囊、控制台 0 报错。
+  - **第二轮（点击切屏 / 取消 `#cambar` / 6 路竖屏排序 / G 值表默认关闭 / 保持手机顶部状态栏）**：F50 在线 HTTP 静态资源校验通过（0 视频拉流）；本地零流量 6 路模拟服务（`127.0.0.1:18080`）在 iPhone 17 Pro 竖屏（`402×874`）与横屏（`874×402`）实测确认：顶部全局状态/流量栏完整可见、6 路竖屏 `2×3` 按「前视/后视、左B柱/右B柱、左前翼/右前翼」对称排布且整屏无滚动、横屏 `3×2` 自动切回三列、四条 4:3 参考边框 100% 完整无裁切无黑边、G 值表默认收起仅留右下角 `• G` 小胶囊、控制台 0 报错。
