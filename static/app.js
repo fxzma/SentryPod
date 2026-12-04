@@ -1385,6 +1385,10 @@ function updateRecordingActions() {
   lock.setAttribute('aria-pressed', String(!!record?.locked));
   lock.setAttribute('aria-label', t(record?.locked ? '解锁' : '锁定'));
   remove.setAttribute('aria-label', t('删除'));
+  const lockLbl = lock.querySelector && lock.querySelector('.act-lbl');
+  if (lockLbl) lockLbl.textContent = t(record?.locked ? '解锁' : '锁定');
+  const removeLbl = remove.querySelector && remove.querySelector('.act-lbl');
+  if (removeLbl) removeLbl.textContent = t('删除');
   lock.querySelector('use').setAttribute('href', record?.locked ? '#i-lock' : '#i-unlock');
   lock.title = lockReason || (record?.locked ? '取消锁定（保留在归档区，可手动删除或等待循环覆盖）' : (imageOnly ? '复制到归档区并锁定' : '锁定后不参与自动循环覆盖'));
   remove.title = deleteReason || '删除归档区中的录像';

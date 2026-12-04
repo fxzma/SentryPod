@@ -288,6 +288,8 @@ body.watching { overflow:hidden; }
 .playtools .qmenu { left:0; right:auto; }
 .playtools .qmenu button { min-height:32px; }
 .shuttle,.viewtools { display:flex; align-items:center; gap:4px; }
+.play-step,.clip-actions { display:inline-flex; align-items:center; gap:4px; flex:none; }
+.act-lbl { display:none; }
 .viewtools { justify-self:end; }
 .viewtools svg { width:17px; height:17px; }
 .shuttle #ppbtn { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; padding:0; border-radius:50%; width:44px; height:44px; background:var(--text); color:var(--bg); }
