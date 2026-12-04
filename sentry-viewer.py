@@ -3326,9 +3326,9 @@ def thumb_file(fp, ss_t=1.0, width=None, quality=7):
 # ---------- 在线清晰度: 按需转码 + eMMC 缓存 (设备端单任务串行, 防止重转码打崩内核) ----------
 # 源 1280x960 (4:3); 用固定目标码率: 公网 5G 上行只有 ~120KB/s, CRF 模式码率不可控会传不完
 # 8 核 T760 实测: -threads 8 + superfast 比 2 线程快一倍 (20s->10s/分钟片段), 内存峰值充足 (720p 后仍余 ~980MB)
-RES_SCALE = {"360p": (480, 352, 320), "480p": (640, 480, 500), "720p": (960, 720, 900)}  # 宽,高(16对齐),kbps
+RES_SCALE = {"360p": (480, 352, 500), "480p": (640, 480, 1200), "720p": (960, 720, 2000)}  # 宽,高(16对齐),kbps
 # 编码参数版本号: 参与缓存 key。改码率/帧率/同步管道等参数时 +1, 旧缓存自动失效重新生成。
-RES_ENC_VER = "4"   # v4: 单进程零拷贝 vpu_transcode（真 PTS 透传、0 管道、90kHz 精确 VFR fMP4）
+RES_ENC_VER = "5"   # v5: VPU 硬件编码 RC 调优 + 360p/480p/720p 清晰度码率升级 + area 下采样
 RES_DIR = os.environ.get("TSF_CACHE", "/opt/mu300") + "/res-cache"
 if not (_path_under(RES_DIR, CARD_MNT) or _path_under(RES_DIR, _card_fs_path(CARD_MNT))) or _storage_mount_ready():
     try:

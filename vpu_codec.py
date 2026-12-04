@@ -950,22 +950,21 @@ def hw_export_bitrate_kbps(width, height, fps, codec="h264", quality="720p"):
     """Choose a balanced VPU hardware CBR/VBR bitrate (kbps) for exported MP4s."""
     px = max(1, int(width) * int(height))
     fps = max(10, int(fps or 15))
-    # Baseline target around 3.2 Mbps for 1280x960@30fps H.264, scaled smoothly by pixels & fps
+    # Baseline target around 3.6 Mbps for 1280x960@30fps H.264, scaled smoothly by pixels & fps
+    # without double-penalizing 480p/720p resolutions (keeps license plate edges crisp).
     ref_px = 1280.0 * 960.0
     if quality == "orig":
-        base_30 = 3200.0
-    elif quality == "720p":
-        base_30 = 2600.0
-    elif quality == "480p":
-        base_30 = 1600.0
+        base_30 = 3600.0
+    elif quality in ("720p", "480p"):
+        base_30 = 3400.0
     else:
-        base_30 = 1100.0
-    scale_px = math.pow(px / ref_px, 0.72)
+        base_30 = 2400.0
+    scale_px = math.pow(px / ref_px, 0.65)
     scale_fps = math.pow(fps / 30.0, 0.55)
     kbps = base_30 * scale_px * scale_fps
     if normalize_video_codec(codec) == "h265":
         kbps *= 0.85
-    return max(350, min(5000, int(round(kbps / 50.0) * 50)))
+    return max(450, min(5500, int(round(kbps / 50.0) * 50)))
 
 
 def _vpu_dec_cmd(src_codec, src_w, src_h, scale_wh, probe):
@@ -1135,7 +1134,7 @@ def build_variant_cmd(inp, tmp_out, width, height, kbps, mode, codec, ffmpeg_bin
             )
             vf_parts = _hw_raw_filter_prefix(plan, always_reset_pts=False)
             if (dec_w, dec_h) != (w, h):
-                vf_parts.append("scale=%d:%d:flags=fast_bilinear" % (w, h))
+                vf_parts.append("scale=%d:%d:flags=area" % (w, h))
             vf_parts.append("fps=%d" % int(fps))
             filt_fps = (plan["local_fps"] if plan else src_fps)
             filt = " ".join(shlex.quote(x) for x in [
@@ -1471,7 +1470,7 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
                     dec_threads = "2" if int(str(threads)) >= 2 else "1"
                 except (TypeError, ValueError):
                     dec_threads = "2"
-                vf_hyb = "setpts=PTS-STARTPTS,fps=24:start_time=0,scale=%d:%d:flags=fast_bilinear,setsar=1,tpad=stop_mode=clone:stop_duration=0.25" % (w, h)
+                vf_hyb = "setpts=PTS-STARTPTS,fps=24:start_time=0,scale=%d:%d:flags=area,setsar=1,tpad=stop_mode=clone:stop_duration=0.25" % (w, h)
                 ff_dec_parts = [
                     ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
                     "-ss", "%.3f" % start_sec, "-threads", dec_threads, "-i", str(inp),
@@ -1496,7 +1495,7 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
             vf_parts = _hw_raw_filter_prefix(plan, always_reset_pts=True)
             vf_parts.append("fps=24:start_time=0")
             if (dec_w, dec_h) != (w, h):
-                vf_parts.append("scale=%d:%d:flags=fast_bilinear" % (w, h))
+                vf_parts.append("scale=%d:%d:flags=area" % (w, h))
             vf_parts.append("setsar=1")
             vf_parts.append("tpad=stop_mode=clone:stop_duration=0.25")
 
@@ -1515,7 +1514,7 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
 
     # Software path (H.264 or H.265)
     level = "3.1" if quality == "720p" else "3.0"
-    scale = "scale=%d:%d:flags=fast_bilinear,setsar=1" % (w, h)
+    scale = "scale=%d:%d:flags=area,setsar=1" % (w, h)
     preset = ("ultrafast_zl" if c == "h264" else "ultrafast") if use_ultrafast else "superfast"
     enc_args = sw_encode_args(
         c, preset=preset, kbps=bitrate, threads=threads,

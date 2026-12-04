@@ -656,10 +656,15 @@ class VideoCodecApiTest(unittest.TestCase):
             self.assertEqual(struct.unpack_from(">I", rebased, idx_m + 8)[0], 11)
 
         # 3. 16-aligned 360p dimensions & m4s HLS command builder (HW & SW, H.265 & H.264)
-        self.assertEqual(self.viewer.RES_SCALE["360p"][:2], (480, 352))
+        self.assertEqual(self.viewer.RES_SCALE["360p"], (480, 352, 500))
+        self.assertEqual(self.viewer.RES_SCALE["480p"], (640, 480, 1200))
+        self.assertEqual(self.viewer.RES_SCALE["720p"], (960, 720, 2000))
         for q, (w, h, _kbps) in self.viewer.RES_SCALE.items():
             self.assertEqual(w % 16, 0, f"{q} width must be 16-aligned")
             self.assertEqual(h % 16, 0, f"{q} height must be 16-aligned")
+        # Crisp area downscale & balanced export bitrates for license plate legibility
+        self.assertGreaterEqual(vpu_codec.hw_export_bitrate_kbps(640, 480, 30, "h265", "480p"), 1100)
+        self.assertGreaterEqual(vpu_codec.hw_export_bitrate_kbps(960, 720, 30, "h265", "720p"), 1900)
         sw_cmd, used_hw = vpu_codec.build_preview_parts_cmd(
             "/tmp/a.mp4", "/tmp/a.mp4", "/tmp/p-%d.m4s", 10, 12, 24.0, 2, 480, 352, 320, "m4s",
             "sw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
@@ -670,6 +675,7 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertIn("-hls_segment_type fmp4", joined)
         self.assertIn("-hls_fmp4_init_filename p-init.mp4", joined)
         self.assertIn("-start_number 10", joined)
+        self.assertIn("flags=area", joined)
         self.assertIn("setsar=1", joined)
         self.assertIn("hvc1", joined)
 
@@ -1543,7 +1549,7 @@ class VideoCodecApiTest(unittest.TestCase):
                 self.assertFalse(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "480p", "hw", "m4s", True))
             with patch.object(self.viewer, "hybrid_burst_allowed", return_value=False):
                 self.assertFalse(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "480p", "hw", "m4s", False))
-        self.assertEqual(self.viewer.RES_ENC_VER, "4")
+        self.assertEqual(self.viewer.RES_ENC_VER, "5")
 
     def test_preview_ram_cache_tiering_lru_and_legacy_purge(self):
         # 1. tmpfs auto-detection resolves to /tmp/tsf-preview-cache only on POSIX persistent RES_DIR,
