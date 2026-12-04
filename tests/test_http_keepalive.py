@@ -375,6 +375,91 @@ class HttpKeepAliveTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_media_socket_prefers_tcp_notsent_lowat_over_so_sndbuf(self):
+        calls = []
+
+        class FakeConn:
+            def setsockopt(self, level, opt, val):
+                calls.append((level, opt, val))
+
+        conn = FakeConn()
+        # 1) Small payload <= 64 KB skips socket tuning
+        self.assertEqual(self.viewer._tune_media_socket(conn, 65536), "")
+        self.assertEqual(calls, [])
+
+        # 2) When TCP_NOTSENT_LOWAT exists, uses it WITHOUT locking SO_SNDBUF
+        with patch.object(self.viewer.socket, "TCP_NOTSENT_LOWAT", 25, create=True):
+            mode = self.viewer._tune_media_socket(conn, 512 * 1024)
+        self.assertEqual(mode, "tcp_notsent_lowat")
+        self.assertEqual(calls, [(socket.IPPROTO_TCP, 25, self.viewer.MEDIA_SNDBUF)])
+
+        # 3) Falls back to SO_SNDBUF only if TCP_NOTSENT_LOWAT is unsupported
+        calls.clear()
+        with patch.object(self.viewer.socket, "TCP_NOTSENT_LOWAT", None, create=True):
+            mode_fb = self.viewer._tune_media_socket(conn, 512 * 1024)
+        self.assertEqual(mode_fb, "so_sndbuf")
+        self.assertEqual(calls, [(socket.SOL_SOCKET, socket.SO_SNDBUF, self.viewer.MEDIA_SNDBUF)])
+
+    def test_apply_network_tuning_updates_sysctls_and_pfifo_fast_only(self):
+        proc = self.root / "proc_sys"
+        for rel, init_val in (
+            ("net/ipv4/tcp_slow_start_after_idle", "1"),
+            ("net/ipv4/tcp_mtu_probing", "0"),
+            ("net/core/wmem_max", "229376"),
+            ("net/core/rmem_max", "2097152"),  # already > 1 MiB -> must NOT lower!
+            ("net/core/default_qdisc", "pfifo_fast"),
+        ):
+            p = proc / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(init_val + "\n", encoding="ascii")
+
+        sys_net = self.root / "sys_net"
+        for dev, state in (
+            ("sipa_eth0", "up"),
+            ("wlan0", "up"),
+            ("eth0", "up"),
+            ("sipa_eth1", "down"),
+            ("wg0", "unknown"),
+        ):
+            d = sys_net / dev
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "operstate").write_text(state + "\n", encoding="ascii")
+
+        tc_calls = []
+
+        def fake_run(cmd, **_kw):
+            tc_calls.append(cmd)
+            if cmd[1:4] == ["qdisc", "show", "dev"]:
+                dev = cmd[4]
+                if dev == "eth0":
+                    return types.SimpleNamespace(returncode=0, stdout="qdisc cake 8001: root refcnt 2\n")
+                return types.SimpleNamespace(returncode=0, stdout="qdisc pfifo_fast 0: root refcnt 2 bands 3\n")
+            return types.SimpleNamespace(returncode=0, stdout="")
+
+        res = self.viewer._apply_network_tuning(
+            proc_root=str(proc), sys_net_root=str(sys_net), run_fn=fake_run, tc_bin="/sbin/tc", force=True,
+        )
+        self.assertEqual((proc / "net/ipv4/tcp_slow_start_after_idle").read_text(encoding="ascii").strip(), "0")
+        self.assertEqual((proc / "net/ipv4/tcp_mtu_probing").read_text(encoding="ascii").strip(), "1")
+        self.assertEqual((proc / "net/core/wmem_max").read_text(encoding="ascii").strip(), "1048576")
+        self.assertEqual((proc / "net/core/rmem_max").read_text(encoding="ascii").strip(), "2097152")
+        self.assertEqual((proc / "net/core/default_qdisc").read_text(encoding="ascii").strip(), "fq_codel")
+        self.assertEqual(res["qdiscs"], ["sipa_eth0", "wlan0"])
+        self.assertIn(["/sbin/tc", "qdisc", "replace", "dev", "sipa_eth0", "root", "fq_codel"], tc_calls)
+        self.assertIn(["/sbin/tc", "qdisc", "replace", "dev", "wlan0", "root", "fq_codel"], tc_calls)
+        # Never touch custom cake qdisc, down interface, or non-matching wg0
+        self.assertFalse(any("eth0" in c and "replace" in c for c in tc_calls))
+        self.assertFalse(any("sipa_eth1" in c for c in tc_calls))
+        self.assertFalse(any("wg0" in c for c in tc_calls))
+
+        # Idempotent second run changes nothing
+        res2 = self.viewer._apply_network_tuning(
+            proc_root=str(proc), sys_net_root=str(sys_net),
+            run_fn=lambda cmd, **_kw: types.SimpleNamespace(returncode=0, stdout="qdisc fq_codel 0: root\n"),
+            tc_bin="/sbin/tc", force=True,
+        )
+        self.assertEqual(res2, {"sysctls": [], "qdiscs": []})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3232,8 +3232,109 @@ STITCH_LOCK = threading.Lock()
 # 视频流并发上限: 事件多的时候浏览器会一口气请求上百个预览, 不限流会拖死设备
 MEDIA_SEM = threading.BoundedSemaphore(int(os.environ.get("TSF_MEDIA_CONN", "16")))  # 媒体流并发上限: 4路视频+封面+接口要同时走, 太小会让新请求排队
 MEDIA_ACTIVE = [0]        # 正在推送的视频流数量: 自动升级要等它归零, 别打断正在看的人
-# 限制单路流媒体 socket 发送缓冲 (Linux 内核会翻倍到 ~256KB): 防止 4 路并发原画把 txQ 顶到 5MB+ 造成 bufferbloat 与切段废读
+# 控制单路流媒体内核未发送队列低水位 (优先 TCP_NOTSENT_LOWAT=128KB):
+# 既保留 Linux TCP 发送窗口自动调优 (最高 tcp_wmem 4MB, 跑满高延迟远程上行),
+# 又防止 4~6 路并发原画把未发送队列堆到数 MB 造成 bufferbloat 与切段废读。
 MEDIA_SNDBUF = int(os.environ.get("TSF_MEDIA_SNDBUF", str(131072)))
+NET_TUNE_ENABLED = os.environ.get("TSF_NET_TUNE", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _tune_media_socket(conn, length):
+    """Bound unsent kernel queue via TCP_NOTSENT_LOWAT without disabling TCP send-window auto-tuning."""
+    if MEDIA_SNDBUF <= 0 or length <= 65536 or conn is None:
+        return ""
+    tcp_notsent = getattr(socket, "TCP_NOTSENT_LOWAT", None)
+    if tcp_notsent is not None:
+        try:
+            conn.setsockopt(socket.IPPROTO_TCP, tcp_notsent, MEDIA_SNDBUF)
+            return "tcp_notsent_lowat"
+        except OSError:
+            pass
+    try:
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, MEDIA_SNDBUF)
+        return "so_sndbuf"
+    except OSError:
+        return ""
+
+
+def _write_proc_sysctl(rel_path, value, *, only_if_in=None, min_int=None, proc_root="/proc/sys"):
+    """Safely update a single Linux /proc/sys knob; returns True if changed."""
+    full = os.path.join(proc_root, rel_path.lstrip("/"))
+    try:
+        with open(full, "r", encoding="ascii", errors="ignore") as f:
+            cur = f.read().strip()
+    except OSError:
+        return False
+    target = str(value).strip()
+    if cur == target:
+        return False
+    if only_if_in is not None and cur not in only_if_in:
+        return False
+    if min_int is not None:
+        try:
+            if int(cur) >= int(min_int):
+                return False
+        except ValueError:
+            return False
+    try:
+        with open(full, "w", encoding="ascii") as f:
+            f.write(target + "\n")
+        return True
+    except OSError:
+        return False
+
+
+def _apply_network_tuning(proc_root="/proc/sys", sys_net_root="/sys/class/net", run_fn=None, tc_bin=None, force=False):
+    """Apply zero-risk Linux TCP & fq_codel uplink tuning on boot (idempotent, respects custom QoS/SQM)."""
+    res = {"sysctls": [], "qdiscs": []}
+    if not force:
+        if not NET_TUNE_ENABLED or os.name != "posix" or not sys.platform.startswith("linux"):
+            return res
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
+            return res
+
+    # 1) Keep cwnd warm between 1s Keep-Alive HLS segments; enable blackhole-only MTU probing;
+    #    raise UDP/socket max ceiling to 1 MiB for WireGuard/Tailscale/QUIC bursts; prefer fq_codel over pfifo_fast.
+    knobs = (
+        ("net/ipv4/tcp_slow_start_after_idle", "0", None, None),
+        ("net/ipv4/tcp_mtu_probing", "1", ("0",), None),
+        ("net/core/wmem_max", "1048576", None, 1048576),
+        ("net/core/rmem_max", "1048576", None, 1048576),
+        ("net/core/default_qdisc", "fq_codel", ("pfifo_fast",), None),
+    )
+    for rel, val, only_in, min_v in knobs:
+        if _write_proc_sysctl(rel, val, only_if_in=only_in, min_int=min_v, proc_root=proc_root):
+            res["sysctls"].append("%s=%s" % (rel.replace("/", "."), val))
+
+    # 2) Upgrade active cellular/Wi-Fi/ethernet interfaces still on pfifo_fast -> fq_codel (never touch custom cake/fq/htb).
+    tc_path = tc_bin if tc_bin is not None else (shutil.which("tc") or ("/sbin/tc" if os.path.isfile("/sbin/tc") else ""))
+    runner = run_fn or subprocess.run
+    if tc_path and os.path.isdir(sys_net_root):
+        prefixes = ("sipa_eth", "rmnet", "wwan", "wlan", "eth")
+        try:
+            ifaces = sorted(os.listdir(sys_net_root))
+        except OSError:
+            ifaces = []
+        for dev in ifaces:
+            if not dev.startswith(prefixes):
+                continue
+            try:
+                with open(os.path.join(sys_net_root, dev, "operstate"), encoding="ascii", errors="ignore") as f:
+                    oper = f.read().strip()
+                if oper not in ("up", "unknown"):
+                    continue
+                qshow = runner([tc_path, "qdisc", "show", "dev", dev], capture_output=True, text=True, timeout=3)
+                if qshow.returncode != 0 or "qdisc pfifo_fast " not in (qshow.stdout or ""):
+                    continue
+                qrep = runner([tc_path, "qdisc", "replace", "dev", dev, "root", "fq_codel"], capture_output=True, text=True, timeout=3)
+                if qrep.returncode == 0:
+                    res["qdiscs"].append(dev)
+            except (OSError, subprocess.SubprocessError):
+                continue
+
+    if res["sysctls"] or res["qdiscs"]:
+        diag_log("INFO", "net", "tune_applied", sysctls=",".join(res["sysctls"]) or "-", qdiscs=",".join(res["qdiscs"]) or "-")
+    return res
 
 
 def _if_range_matches(header_val, etag, last_mod, mtime_sec):
@@ -6524,11 +6625,7 @@ class Handler(BaseHTTPRequestHandler):
                 if end < start:
                     end = size - 1
             length = end - start + 1
-            if MEDIA_SNDBUF > 0 and length > 65536:
-                try:
-                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, MEDIA_SNDBUF)
-                except OSError:
-                    pass
+            _tune_media_socket(self.connection, length)
             self.send_response(206 if rng else 200)
             self.send_header("Content-Type", "video/mp4")
             self.send_header("Content-Length", str(length))
@@ -7772,11 +7869,7 @@ class Handler(BaseHTTPRequestHandler):
                         rng = None
                         start, end = 0, size - 1
                         length = size
-                if MEDIA_SNDBUF > 0 and length > 65536:
-                    try:
-                        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, MEDIA_SNDBUF)
-                    except OSError:
-                        pass
+                _tune_media_socket(self.connection, length)
                 self.send_response(206 if rng else 200)
                 self.send_header("Content-Type", "video/mp4")
                 self.send_header("Content-Length", str(length))
@@ -8768,9 +8861,19 @@ if __name__ == "__main__":
         except Exception as ex:
             print("web asset boot init skip:", ex)
 
+    def _net_boot_init():
+        try:
+            for delay in (0, 20):
+                if delay:
+                    time.sleep(delay)
+                _apply_network_tuning()
+        except Exception as ex:
+            print("net boot tune skip:", ex)
+
     if _preview_using_ram():
         _ensure_preview_cache_dir()
         _start_legacy_preview_purge(initial_delay=8.0)
+    threading.Thread(target=_net_boot_init, daemon=True).start()
     threading.Thread(target=_vpu_boot_init, daemon=True).start()
     threading.Thread(target=_hls_boot_init, daemon=True).start()
     threading.Thread(target=disk_guard, daemon=True).start()
