@@ -158,25 +158,17 @@ function makeHarness(category = 'DriveClips') {
   };
   h.ctx.wantedPlay = true;
   h.ctx.syncGforceHud(0.1);
-  // Default state is collapsed (pill shown, gauge closed, no rAF loop running)
+  // Default state is ALWAYS ON for non-intrusive SpaceX S2 bottom mist G-meter
   assert.equal(h.nodes.get('ghud-wrap').hidden, false);
-  assert.equal(h.nodes.get('ghud').hidden, true, 'G-Force gauge must default to closed');
-  assert.equal(h.nodes.get('ghud-pill').hidden, false, 'compact G pill shown when gauge is closed');
-  assert.equal(h.nodes.get('sxh-gtog').hidden, false, 'S2 top G toggle shown when telemetry active');
-  assert.equal(h.nodes.get('sxh-gbox').classList.contains('collapsed'), true, 'S2 inline G-meter defaults to collapsed');
-  assert.equal(h.stats().rafCount, 0, 'does not start 60fps rAF loop while closed by default');
-
-  // Expand HUD explicitly -> shows gauge, hides pill, starts rAF loop
-  h.ctx.toggleGforceHud(true);
-  assert.equal(h.store.get('tsf_ghud'), 'on');
-  assert.equal(h.nodes.get('ghud').hidden, false);
+  assert.equal(h.nodes.get('ghud').hidden, false, 'G-Force gauge defaults to open in SpaceX S2 bottom strip');
   assert.equal(h.nodes.get('ghud-pill').hidden, true);
-  assert.equal(h.nodes.get('sxh-gbox').classList.contains('collapsed'), false, 'S2 inline G-meter expands on toggle');
+  assert.equal(h.nodes.get('sxh-gtog').hidden, false, 'S2 top G toggle shown when telemetry active');
+  assert.equal(h.nodes.get('sxh-gbox').classList.contains('collapsed'), false, 'S2 inline G-meter is shown by default');
   assert.match(h.nodes.get('sxh-ax').textContent, /^[+-]\d+\.\d{2}$/, 'S2 inline LAT value formatted cleanly');
   assert(h.nodes.get('sxh-gball')._attrs.cx, 'S2 vector G-ball coordinates updated');
   assert.match(h.nodes.get('ghud-total').textContent, /^\d+\.\d{2}$/, 'total value has no duplicate unit suffix');
   assert.equal(h.nodes.get('ghud-unit').textContent, 'G', 'unit button acts as the sole unit indicator');
-  assert.equal(h.stats().rafCount, 1, 'starts 60fps rAF loop while playing and expanded');
+  assert.equal(h.stats().rafCount, 1, 'starts 60fps rAF loop while playing and visible');
 
   // Unit switch G -> m/s²
   h.ctx.toggleGforceUnit();
@@ -193,12 +185,18 @@ function makeHarness(category = 'DriveClips') {
   h.ctx.cycleGforcePos();
   assert.equal(h.nodes.get('ghud-wrap').dataset.pos, 'br');
 
-  // Collapse HUD -> hides card, shows compact pill, stops rAF loop
+  // Explicit collapse -> hides inline G-meter, stops rAF loop
   h.ctx.toggleGforceHud(false);
   assert.equal(h.nodes.get('ghud').hidden, true);
   assert.equal(h.nodes.get('ghud-pill').hidden, false);
-  assert.equal(h.store.get('tsf_ghud'), 'off');
+  assert.equal(h.nodes.get('sxh-gbox').classList.contains('collapsed'), true);
+  assert.equal(h.store.get('tsf_ghud_s2'), 'off');
   assert(h.stats().cancelled >= 1, 'stops rAF loop when collapsed');
+
+  // Re-expand -> restores inline G-meter
+  h.ctx.toggleGforceHud(true);
+  assert.equal(h.nodes.get('sxh-gbox').classList.contains('collapsed'), false);
+  assert.equal(h.store.get('tsf_ghud_s2'), 'on');
 
   // SentryClips suppresses HUD completely
   const sentry = makeHarness('SentryClips');

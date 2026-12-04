@@ -391,7 +391,8 @@ function updateHud(t) {
 /* ---------- F1 悬浮三轴加速度 HUD (摩擦圆 + 垂直冲击标尺 + 5s 颠簸波形) ---------- */
 const G_ACCEL = 9.80665;
 const GHUD_POSITIONS = ['br', 'bl', 'tr'];
-let ghudEnabled = (typeof localStorage !== 'undefined' && localStorage.getItem('tsf_ghud')) === 'on';
+const GHUD_STORAGE_KEY = 'tsf_ghud_s2';
+let ghudEnabled = (typeof localStorage === 'undefined' || localStorage.getItem(GHUD_STORAGE_KEY) !== 'off');
 let ghudUnit = (typeof localStorage !== 'undefined' && localStorage.getItem('tsf_ghud_unit')) === 'mps2' ? 'mps2' : 'g';
 let ghudPos = (typeof localStorage !== 'undefined' && GHUD_POSITIONS.includes(localStorage.getItem('tsf_ghud_pos'))) ? localStorage.getItem('tsf_ghud_pos') : 'br';
 let ghudRaf = 0, ghudRippleAt = 0, ghudLastShock = 0, ghudLastTime = 0;
@@ -530,7 +531,7 @@ function resetGforceHud() {
 function toggleGforceHud(open, e) {
   if (e) e.stopPropagation();
   ghudEnabled = open === undefined ? !ghudEnabled : !!open;
-  try { if (typeof localStorage !== 'undefined') localStorage.setItem('tsf_ghud', ghudEnabled ? 'on' : 'off'); } catch {}
+  try { if (typeof localStorage !== 'undefined') localStorage.setItem(GHUD_STORAGE_KEY, ghudEnabled ? 'on' : 'off'); } catch {}
   applyGforcePrefs();
   if (ghudEnabled) syncGforceHud(typeof playbackOffset === 'function' ? playbackOffset() : ghudLastTime);
   else stopGforceLoop();

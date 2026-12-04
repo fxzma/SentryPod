@@ -50,7 +50,7 @@
 - **`web/index.html`**：
   - 将 `#tpanel`（保留原 `tp-spd`、`tp-gear`、`tp-thr`、`tp-thr-n`、`tp-brk`、`tp-brk-n`、`tp-bl`、`tp-br`、`tp-sig-n`、`tp-st`、`tp-ap-n` ID 以保持完整兼容）从 `.ptop` 迁入 `#vwrap`，改为 `.tpanel.sxh` 上下双柔雾结构：
     - `.sxh-top`：当前视角 `#sxh-cam`、时间戳 `#sxh-time`、街道位置 `#sxh-loc`、经纬度 `#sxh-gps`，右侧集成单色 G 值开关 `#sxh-gtog` 与多路全览入口 `#sxh-all-btn`。
-    - `.sxh-bot`：左侧双 34px 纯白微弧仪表（车速 `#sxh-spd-arc` + 油门/刹车 `#sxh-ped-arc`）与细线挡位标 `#tp-gear`；居中转向灯、旋转方向盘、辅助驾驶标签 `#tp-ap-n` 与线性转角标尺 `#sxh-rpin` / `#sxh-ang`；右侧默认折叠的三轴 G 球与 `LAT/LON/VRT` 读数 `#sxh-gbox`（点击切换 `G / m/s²`）。
+    - `.sxh-bot`：左侧双 34px 纯白微弧仪表（车速 `#sxh-spd-arc` + 油门/刹车 `#sxh-ped-arc`）与细线挡位标 `#tp-gear`；居中转向灯、旋转方向盘、辅助驾驶标签 `#tp-ap-n` 与线性转角标尺 `#sxh-rpin` / `#sxh-ang`；右侧默认常显的三轴 G 球与 `LAT/LON/VRT` 读数 `#sxh-gbox`（使用独立存储键 `tsf_ghud_s2`，点击读数切换 `G / m/s²`，点击顶栏 `• G` 仍可随时折叠/展开）。
 - **`web/css/10-player-panels.css`、`20-themes-storage.css`、`30-fullscreen-hud.css`**：
   - 采用纯白 + 银灰航天单色体系（仅急刹时一抹克制暗红 `#e5484d`），上下多段平滑柔雾渐变（边缘深雾至 `0%` 羽化，无硬框/胶囊边线），同时压柔背景黑白高反差噪声。
   - **定宽零串位锁**：`.sxh-bot` 使用三列网格 `grid-template-columns: minmax(0,1fr) auto minmax(0,1fr)` 数学居中锁定中栏；所有动态槽位（`.sxh-cam` 46px、`.sxh-time` 136px、`.sxh-gps` 146px、`.sxh-gtog` 68px、`.sxh-gval` 30px、`.sxh-arc` 44×34px、`.sxh-gear` 18px、`.sxh-sig` 14px、`.sxh-aptag` 38px、`.sxh-rtrack` 44px、`.sxh-ang` 38px、`.sxh-gnums i` 20px / `b` 38px）均采用 `tabular-nums` + 固定宽度，确保任意数值变化保持 0px 水平漂移。
@@ -62,7 +62,7 @@
   - `50-export-controls.js` 绑定 `#sxh-all-btn` 切全览，并在 `shouldIgnoreStageToggleClick()` 中过滤 `.sxh-ctrl` 点击避免误触发视角切换。
 - **构建产物与单测**：
   - 使用 `scripts/build-web.py` 重建 `static/index.html`、`static/app.css`、`static/app.js`。
-  - 扩充 `tests/test_telemetry_state.cjs`、`tests/test_gforce_hud.cjs`、`tests/test_player_stage_ux.cjs`，覆盖 S2 标记位置、三列网格与全部定宽零串位 CSS 锁、刹车/巡航状态同步、默认收起与展开 G 值同步、以及 6 路竖横屏 `hudRow` 分行校验。
+  - 扩充 `tests/test_telemetry_state.cjs`、`tests/test_gforce_hud.cjs`、`tests/test_player_stage_ux.cjs`，覆盖 S2 标记位置、三列网格与全部定宽零串位 CSS 锁、刹车/巡航状态同步、默认常显与手动折叠/展开 G 值同步、以及 6 路竖横屏 `hudRow` 分行校验。
 
 ### 本地与实机验收结果
 - **本地回归**：`scripts/build-web.py --check --check-js` 通过；全部 **14/14** 套前端 Node `.cjs` 单测全部通过（`FAILED=0`）。
