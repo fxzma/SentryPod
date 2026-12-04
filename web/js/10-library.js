@@ -842,19 +842,49 @@ function fullscreenEl() {
 function isImmersivePlayer() {
   return !!(fullscreenEl() || byId('player')?.classList.contains('expanded'));
 }
+let lastPlayerRatio = 0.75;
+function normalizeVideoRatio(videoWidth, videoHeight, fallback = 0.75) {
+  if (!(videoWidth > 0 && videoHeight > 0)) return fallback;
+  const raw = videoHeight / videoWidth;
+  // 360P 预览为 16 字节对齐的 480×352 (0.7333)，归一化微小对齐偏差到标准 4:3 (0.75) 或当前会话比例，
+  // 消除切进度条/切清晰度重建 <video> 时的窗口高度抖动。
+  if (Math.abs(raw - 0.75) < 0.025) return 0.75;
+  if (fallback > 0 && Math.abs(raw - fallback) < 0.025) return fallback;
+  return raw;
+}
 function layoutPlayer() {
   const grid = byId('vgrid'), count = grid.children.length;
   const player = byId('player');
   const listVisible = matchMedia('(max-width:999px)').matches
     ? player.classList.contains('library-open') : !player.classList.contains('library-collapsed');
   player.querySelector('.list-toggle').setAttribute('aria-expanded', String(listVisible));
-  if (!count) return;
+  if (!count || grid.classList.contains('loading')) return;
   const [cols, rows] = gridDims(count);
   const immersive = isImmersivePlayer();
-  const width = immersive ? Math.max(grid.clientWidth, innerWidth) : grid.clientWidth;
-  const video = grid.querySelector('video');
-  const ratio = video && video.videoWidth ? video.videoHeight / video.videoWidth : 0.75;
   const landscapePhone = matchMedia('(orientation:landscape) and (max-height:550px)').matches;
+  const wrap = (typeof byId === 'function' && byId('vwrap')) || (grid.closest ? grid.closest('.vwrap') : null);
+  const scroller = wrap ? wrap.parentElement : null;
+  if (landscapePhone) {
+    if (wrap) wrap.style.width = '';
+    grid.style.width = '';
+  }
+  let width = grid.clientWidth;
+  if (immersive) {
+    width = Math.max(wrap ? wrap.clientWidth : 0, innerWidth);
+  } else if (!landscapePhone && scroller) {
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(scroller) : null;
+    const padX = cs ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) : 0;
+    const innerW = Math.max(0, scroller.clientWidth - padX);
+    const wrapMax = wrap && typeof getComputedStyle === 'function' ? parseFloat(getComputedStyle(wrap).maxWidth) : 1200;
+    const maxW = Number.isFinite(wrapMax) && wrapMax > 0 ? wrapMax : 1200;
+    if (innerW > 0) width = Math.min(innerW, maxW);
+  }
+  if (!(width > 0)) return;
+  const videos = grid.querySelectorAll ? [...grid.querySelectorAll('video')] : [];
+  const sizedVideo = videos.find(v => v.videoWidth > 0 && v.videoHeight > 0);
+  const ratio = sizedVideo
+    ? (lastPlayerRatio = normalizeVideoRatio(sizedVideo.videoWidth, sizedVideo.videoHeight, lastPlayerRatio))
+    : lastPlayerRatio;
   const top = document.querySelector('.player .ptop').getBoundingClientRect().bottom;
   const controls = document.querySelector('.transport').offsetHeight;
   const telemetryHeight = byId('tpanel').offsetHeight;
@@ -864,11 +894,20 @@ function layoutPlayer() {
     landscapePhone ? Math.max(100, innerHeight - top - 16) :
     Math.max(160, Math.min(innerHeight * .8, available));
   grid.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0,1fr))';
+  const colGaps = Math.max(0, cols - 1) * 3;
   const rowGaps = Math.max(0, rows - 1) * 3;
-  const rowHeight = rows === 2
-    ? (Math.min(width / cols * ratio * rows, limit) - rowGaps) / rows
-    : Math.min(width / cols * ratio, Math.max(1, limit - rowGaps) / rows);
-  grid.style.gridAutoRows = Math.max(1, rowHeight) + 'px';
+  const maxRowByW = Math.max(1, width - colGaps) / cols * ratio;
+  const maxRowByH = Math.max(1, limit - rowGaps) / rows;
+  const rowHeight = Math.max(1, Math.min(maxRowByW, maxRowByH));
+  grid.style.gridAutoRows = rowHeight + 'px';
+  const idealWidth = Math.round(cols * (rowHeight / ratio) + colGaps);
+  if (immersive) {
+    if (wrap) wrap.style.width = '';
+    grid.style.width = Math.min(width, idealWidth) + 'px';
+  } else if (!landscapePhone) {
+    grid.style.width = '';
+    if (wrap) wrap.style.width = Math.min(width, idealWidth) + 'px';
+  }
 }
 
 function toggleLibrary(show) {

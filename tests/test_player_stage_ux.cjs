@@ -1,0 +1,270 @@
+// Verify 360P aspect-ratio anti-jitter, tight-wrapped video stage layout (Plan 2A),
+// progressive first-frame reveal, and unified stage buffering indicator.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const jsSource = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
+const cssSource = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.css'), 'utf8');
+const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'static', 'index.html'), 'utf8');
+
+function fn(name) {
+  let start = jsSource.indexOf(`function ${name}(`);
+  if (start < 0) start = jsSource.indexOf(`async function ${name}(`);
+  assert(start >= 0, `missing function ${name}`);
+  let depth = 0, inBody = false;
+  for (let i = start; i < jsSource.length; i++) {
+    const ch = jsSource[i];
+    if (ch === '{') { depth++; inBody = true; }
+    else if (ch === '}') {
+      depth--;
+      if (inBody && depth === 0) return jsSource.slice(start, i + 1);
+    }
+  }
+  throw new Error(`unterminated function ${name}`);
+}
+
+function makeClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    add: (...cs) => cs.forEach(c => set.add(c)),
+    remove: (...cs) => cs.forEach(c => set.delete(c)),
+    contains: c => set.has(c),
+    toggle(c, force) {
+      const next = force === undefined ? !set.has(c) : !!force;
+      if (next) set.add(c); else set.delete(c);
+      return next;
+    },
+  };
+}
+
+// 1. Markup & CSS checks for unified stage loader & progressive curtain reveal
+assert(htmlSource.includes('id="vwrap"'), 'index.html must include #vwrap');
+assert(htmlSource.includes('id="vload-bar"'), 'index.html must include #vload-bar');
+assert(htmlSource.includes('id="vload-pill"'), 'index.html must include #vload-pill');
+assert(cssSource.includes('.player .vgrid.curtain .vcell video:not([data-frame-ready="1"])'),
+  'curtain CSS must allow progressive reveal of individually decoded cameras');
+assert(cssSource.includes('.player .vgrid:not(.one) .cload.buffering'),
+  'multi-cam must suppress redundant per-cell buffering corner boxes');
+assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
+  'buffering animations must respect prefers-reduced-motion');
+
+// 2. normalizeVideoRatio: 360P (480x352 = 0.7333) normalizes to 0.75; HW4 (1448x938) stays stable across qualities
+{
+  const ctx = vm.createContext({lastPlayerRatio: 0.75});
+  vm.runInContext(fn('normalizeVideoRatio'), ctx);
+  assert.equal(ctx.normalizeVideoRatio(480, 352, 0.75), 0.75, '360P 480x352 must normalize to 0.75');
+  assert.equal(ctx.normalizeVideoRatio(640, 480, 0.75), 0.75, '480P 640x480 must normalize to 0.75');
+  assert.equal(ctx.normalizeVideoRatio(1280, 960, 0.75), 0.75, 'orig 1280x960 must normalize to 0.75');
+  assert.equal(ctx.normalizeVideoRatio(0, 0, 0.75), 0.75, 'unloaded video keeps fallback ratio');
+
+  const hw4Orig = ctx.normalizeVideoRatio(1448, 938, 0.75);
+  assert(Math.abs(hw4Orig - 938 / 1448) < 1e-6, 'HW4 orig keeps its true ~0.6478 aspect ratio');
+  const hw4Low = ctx.normalizeVideoRatio(480, 304, hw4Orig);
+  assert.equal(hw4Low, hw4Orig, 'HW4 360P 480x304 preserves session HW4 ratio without jump');
+}
+
+// 3. layoutPlayer: 360P seek causes 0px height/width jitter; tight-wrap eliminates desktop pillarboxes & fullscreen gap
+{
+  function makeLayoutEnv({
+    count = 4,
+    scrollerWidth = 1288,
+    padX = 48,
+    innerWidth = 1536,
+    innerHeight = 864,
+    immersive = false,
+    landscapePhone = false,
+    videos = [],
+  } = {}) {
+    const gridClasses = makeClassList(count === 1 ? ['one'] : []);
+    const playerClasses = makeClassList(['open']);
+    const listToggle = {attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }};
+    const scroller = {clientWidth: scrollerWidth, _padX: padX};
+    const wrap = {
+      parentElement: scroller,
+      clientWidth: 1200,
+      style: {width: ''},
+      _maxWidth: immersive ? 'none' : '1200px',
+    };
+    const grid = {
+      children: Array.from({length: count}, () => ({})),
+      classList: gridClasses,
+      clientWidth: 1200,
+      style: {gridTemplateColumns: '', gridAutoRows: '', width: ''},
+      closest: sel => sel === '.vwrap' ? wrap : null,
+      querySelectorAll: sel => sel === 'video' ? videos : [],
+    };
+    const player = {
+      classList: playerClasses,
+      querySelector: sel => sel === '.list-toggle' ? listToggle : null,
+    };
+    const ctx = vm.createContext({
+      window: {innerWidth},
+      innerWidth,
+      innerHeight,
+      lastPlayerRatio: 0.75,
+      byId: id => id === 'vgrid' ? grid : id === 'vwrap' ? wrap : id === 'player' ? player : id === 'tpanel' ? {offsetHeight: 34} : null,
+      document: {
+        querySelector: sel => {
+          if (sel === '.player .ptop') return {getBoundingClientRect: () => ({bottom: 116})};
+          if (sel === '.transport') return {offsetHeight: 118};
+          return null;
+        },
+      },
+      matchMedia: q => ({
+        matches: q.includes('orientation:landscape') ? landscapePhone : false,
+      }),
+      getComputedStyle: el => {
+        if (el === scroller) return {paddingLeft: (padX / 2) + 'px', paddingRight: (padX / 2) + 'px'};
+        if (el === wrap) return {maxWidth: wrap._maxWidth};
+        return {};
+      },
+      isImmersivePlayer: () => immersive,
+      console,
+    });
+    vm.runInContext([fn('gridDims'), fn('normalizeVideoRatio'), fn('layoutPlayer')].join('\n'), ctx);
+    return {ctx, wrap, grid};
+  }
+
+  // 3a. Desktop 4-cam: tight-wraps .vwrap to ~791px (eliminating ~408px black bars) & is 100% idempotent
+  const desktop4 = makeLayoutEnv({count: 4, videos: [{videoWidth: 0, videoHeight: 0}]});
+  desktop4.ctx.layoutPlayer();
+  const hBefore = desktop4.grid.style.gridAutoRows;
+  const wBefore = desktop4.wrap.style.width;
+  assert.equal(wBefore, '791px', 'desktop 4-cam must tight-wrap .vwrap to exact 4:3 grid width');
+  assert.equal(desktop4.grid.style.width, '', 'desktop mode keeps .vgrid width clear');
+
+  // Simulate 360P loadedmetadata arriving with 480x352 AND simulate wrap.clientWidth now reflecting 791px
+  desktop4.wrap.clientWidth = 791;
+  desktop4.grid.clientWidth = 791;
+  desktop4.ctx.byId('vgrid').querySelectorAll = () => [{videoWidth: 480, videoHeight: 352}];
+  desktop4.ctx.layoutPlayer();
+  assert.equal(desktop4.grid.style.gridAutoRows, hBefore, '360P loadedmetadata must cause 0px row height jitter');
+  assert.equal(desktop4.wrap.style.width, wBefore, '360P loadedmetadata must cause 0px width jitter and zero feedback shrink');
+
+  // Repeated layoutPlayer calls must stay 100% idempotent (no recursive shrinking)
+  desktop4.ctx.layoutPlayer();
+  assert.equal(desktop4.wrap.style.width, wBefore, 'repeated layoutPlayer must be idempotent');
+
+  // 3b. Desktop 1-cam: tight-wraps to exact 4:3 width (792px)
+  const desktop1 = makeLayoutEnv({count: 1, videos: [{videoWidth: 640, videoHeight: 480}]});
+  desktop1.ctx.layoutPlayer();
+  assert.equal(desktop1.wrap.style.width, '792px', 'desktop 1-cam must tight-wrap .vwrap to exact 4:3 frame');
+
+  // 3c. Desktop 6-cam (3x2): fits cleanly within 1200px max width with zero pillarboxes
+  const desktop6 = makeLayoutEnv({count: 6, videos: [{videoWidth: 640, videoHeight: 480}]});
+  desktop6.ctx.layoutPlayer();
+  assert.equal(desktop6.wrap.style.width, '1188px', 'desktop 6-cam 3x2 tight-wraps to exact 3x2 4:3 width');
+
+  // 3d. Fullscreen 4-cam on 1920x1080: keeps .vwrap unstyled (100% black canvas) and tight-wraps .vgrid to 1439px
+  const fs4 = makeLayoutEnv({
+    count: 4, innerWidth: 1920, innerHeight: 1080, immersive: true,
+    videos: [{videoWidth: 640, videoHeight: 480}],
+  });
+  fs4.ctx.layoutPlayer();
+  assert.equal(fs4.wrap.style.width, '', 'fullscreen keeps .vwrap full-bleed');
+  assert.equal(fs4.grid.style.width, '1439px', 'fullscreen 4-cam centers tight 4:3 grid with zero center black chasm');
+
+  // 3e. Landscape phone leaves .vwrap/.vgrid widths under CSS 2-column grid control
+  const lPhone = makeLayoutEnv({
+    count: 4, innerWidth: 844, innerHeight: 390, landscapePhone: true,
+    videos: [{videoWidth: 480, videoHeight: 352}],
+  });
+  lPhone.wrap.style.width = '791px';
+  lPhone.ctx.layoutPlayer();
+  assert.equal(lPhone.wrap.style.width, '', 'landscape phone clears .vwrap inline width');
+  assert.equal(lPhone.grid.style.width, '', 'landscape phone clears .vgrid inline width');
+}
+
+// 4. markCellFrameState + syncStageBuffering: progressive first-frame reveal & unified pill/bar states
+{
+  function makeCellStub(cam, {buffering = true, hasHold = false, failed = false} = {}) {
+    const classes = makeClassList();
+    const st = {hidden: !buffering, classList: makeClassList(buffering ? ['buffering'] : [])};
+    const v = {dataset: failed ? {loadFailed: '1'} : {}, readyState: 0, error: null};
+    const cell = {
+      dataset: {cam},
+      classList: classes,
+      _st: st,
+      _v: v,
+      _hasHold: hasHold,
+      querySelector(sel) {
+        if (sel === 'video') return v;
+        if (sel === '.cload') return st;
+        if (sel === 'canvas.hold') return this._hasHold ? {} : null;
+        return null;
+      },
+    };
+    v.parentElement = cell;
+    return cell;
+  }
+
+  const wrap = {classList: makeClassList()};
+  const pill = {hidden: true};
+  const pillTxt = {textContent: ''};
+  const startmask = {classList: makeClassList()};
+  let cells = [
+    makeCellStub('front'),
+    makeCellStub('back'),
+    makeCellStub('left_repeater'),
+    makeCellStub('right_repeater'),
+  ];
+  const grid = {
+    classList: makeClassList(),
+    querySelectorAll: sel => sel === '.vcell' ? cells : [],
+  };
+  const ctx = vm.createContext({
+    byId: id => ({vgrid: grid, vwrap: wrap, 'vload-pill': pill, 'vload-txt': pillTxt, startmask}[id] || null),
+    t: s => s,
+    console,
+  });
+  vm.runInContext([fn('markCellFrameState'), fn('syncStageBuffering')].join('\n'), ctx);
+
+  // Cold start: all 4 unready, no hold canvas -> cells get is-cold, stage buffering + pill says 缓冲中…
+  cells.forEach(c => ctx.markCellFrameState(c._v, false, c));
+  ctx.syncStageBuffering();
+  assert(cells.every(c => c.classList.contains('is-cold') && !c.classList.contains('frame-ready')));
+  assert.equal(wrap.classList.contains('is-buffering'), true);
+  assert.equal(pill.hidden, false);
+  assert.equal(pillTxt.textContent, '缓冲中…');
+
+  // Progressive decode: 2 cameras finish first -> immediately marked frame-ready & pill shows 同步画面 2/4
+  ctx.markCellFrameState(cells[0]._v, true, cells[0]);
+  ctx.markCellFrameState(cells[1]._v, true, cells[1]);
+  ctx.syncStageBuffering();
+  assert.equal(cells[0]._v.dataset.frameReady, '1');
+  assert.equal(cells[0].classList.contains('frame-ready'), true);
+  assert.equal(cells[0].classList.contains('is-cold'), false);
+  assert.equal(pill.hidden, false);
+  assert.equal(pillTxt.textContent, '同步画面 2/4');
+
+  // Cell with hold canvas does NOT get cold shimmer when marked unready during seek
+  cells[0]._hasHold = true;
+  ctx.markCellFrameState(cells[0]._v, false, cells[0]);
+  assert.equal(cells[0].classList.contains('is-cold'), false, 'hold-canvas cell must not show cold skeleton');
+  assert.equal(cells[0].classList.contains('frame-ready'), false);
+
+  // Autoplay fallback mask suppresses stage buffering bar and pill
+  startmask.classList.add('show');
+  ctx.syncStageBuffering();
+  assert.equal(wrap.classList.contains('is-buffering'), false);
+  assert.equal(pill.hidden, true);
+  startmask.classList.remove('show');
+
+  // All cameras finish buffering -> stage bar & pill clear
+  cells.forEach(c => { c._st.hidden = true; ctx.markCellFrameState(c._v, true, c); });
+  ctx.syncStageBuffering();
+  assert.equal(wrap.classList.contains('is-buffering'), false);
+  assert.equal(pill.hidden, true);
+
+  // Single-cam buffering: enables top shimmer bar (.is-buffering) but keeps #vload-pill hidden
+  // so single-cam .cload.buffering owns the pill without duplication.
+  cells = [makeCellStub('front', {buffering: true})];
+  grid.classList.add('one');
+  ctx.syncStageBuffering();
+  assert.equal(wrap.classList.contains('is-buffering'), true);
+  assert.equal(pill.hidden, true, 'single-cam must keep #vload-pill hidden so .cload.buffering renders once');
+}
+
+console.log('PASS: 360P anti-jitter ratio, tight-wrap video stage, progressive reveal, and unified stage buffering indicator');

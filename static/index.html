@@ -179,7 +179,9 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
     </div>
   </div>
   <div class="pscroll">
-    <div class="vwrap">
+    <div class="vwrap" id="vwrap">
+      <div class="vload-bar" id="vload-bar" aria-hidden="true"></div>
+      <div class="vload-pill" id="vload-pill" role="status" aria-live="polite" hidden><span class="vload-dot" aria-hidden="true"></span><span id="vload-txt">缓冲中…</span></div>
       <button type="button" class="startmask" id="startmask">▶ 轻触播放</button>
       <div class="vgrid" id="vgrid"></div>
       <div class="ghud-wrap" id="ghud-wrap" data-pos="br" hidden>

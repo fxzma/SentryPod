@@ -778,17 +778,89 @@ body.watching { overflow:hidden; }
 .player .vgrid { background:#101215; }
 .player .vgrid.loading { display:flex; align-items:center; justify-content:center; gap:10px; min-height:26vh; color:#d0d6dc; }
 .player .vcell { aspect-ratio:auto; min-width:0; min-height:0; }
-.player .vcell video { object-fit:contain; }
+.player .vcell video { object-fit:cover; transition:opacity .16s cubic-bezier(0.22,1,0.36,1); }
 .player .vgrid.one .vcell { cursor:default; }
 .player .clabel { z-index:2; left:10px; top:10px; right:auto; bottom:auto; letter-spacing:.05em; }
-/* Keep the last frame visible during brief decoder and network waits. */
+/* Progressive first-frame reveal + unified stage buffering indicator. */
 .player .cload { z-index:2; }
-.player .cload.buffering { inset:auto 8px 8px auto; border-radius:4px; padding:3px 7px;
-  animation:show-buffering 0s .65s backwards; }
-@keyframes show-buffering { from { visibility:hidden; } to { visibility:visible; } }
+.player .vgrid:not(.one) .cload.buffering { opacity:0; visibility:hidden; pointer-events:none; }
+.player .vgrid.one .cload.buffering,
+.player .vload-pill {
+  position:absolute; inset:auto auto 12px 50%; transform:translateX(-50%); z-index:4;
+  display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  padding:5px 12px 5px 10px; border-radius:999px; white-space:nowrap;
+  background:rgba(14,17,22,.76); border:1px solid rgba(255,255,255,.12);
+  color:rgba(240,244,248,.92); font-size:12px; font-weight:500; line-height:1.2;
+  letter-spacing:.01em; font-variant-numeric:tabular-nums;
+  backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px);
+  box-shadow:0 4px 14px rgba(0,0,0,.28); pointer-events:none;
+  animation:vload-pill-in .22s cubic-bezier(0.22,1,0.36,1) .75s backwards;
+}
+.player .vgrid.one .cload.buffering::before,
+.player .vload-pill .vload-dot {
+  content:""; width:6px; height:6px; border-radius:50%; flex:none;
+  background:var(--play-accent); box-shadow:0 0 8px var(--play-accent);
+  animation:vload-dot-pulse 1.2s ease-in-out infinite;
+}
+.player .vload-bar {
+  position:absolute; inset:0 0 auto; height:2px; z-index:4;
+  overflow:hidden; pointer-events:none; opacity:0;
+  background:rgba(255,255,255,.08);
+  transition:opacity .15s ease-out 0s;
+}
+.player .vload-bar::after {
+  content:""; position:absolute; inset:0 auto 0 -42%; width:42%;
+  background:linear-gradient(90deg,transparent,var(--play-accent) 42%,rgba(255,255,255,.88) 54%,var(--play-accent) 70%,transparent);
+  transform:translateX(0);
+}
+.player .vwrap.is-buffering .vload-bar {
+  opacity:1; transition:opacity .22s cubic-bezier(0.22,1,0.36,1) .28s;
+}
+.player .vwrap.is-buffering .vload-bar::after {
+  animation:vload-sweep 1.15s cubic-bezier(0.4,0,0.2,1) infinite;
+}
+.player .vcell.is-cold::before {
+  content:""; position:absolute; inset:0; z-index:1; pointer-events:none;
+  background:linear-gradient(105deg,rgba(255,255,255,0) 32%,rgba(255,255,255,.048) 50%,rgba(255,255,255,0) 68%);
+  background-size:220% 100%;
+  animation:vcell-shimmer 1.6s ease-in-out infinite;
+}
+@keyframes vload-pill-in {
+  from { opacity:0; visibility:hidden; transform:translate(-50%,4px); }
+  to { opacity:1; visibility:visible; transform:translate(-50%,0); }
+}
+@keyframes vload-dot-pulse {
+  0%, 100% { opacity:.45; transform:scale(.85); }
+  50% { opacity:1; transform:scale(1.1); }
+}
+@keyframes vload-sweep {
+  0% { transform:translateX(0); }
+  100% { transform:translateX(345%); }
+}
+@keyframes vcell-shimmer {
+  0% { background-position:120% 0; }
+  100% { background-position:-120% 0; }
+}
 .player .cload button { pointer-events:auto; padding:6px; }
-.player .vgrid.curtain .vcell video { opacity:0; }
-.player .vcell canvas.hold { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none; z-index:1; }
+.player .vgrid.curtain .vcell video:not([data-frame-ready="1"]) { opacity:0; }
+.player .vcell canvas.hold {
+  position:absolute; inset:0; width:100%; height:100%; object-fit:cover; pointer-events:none; z-index:1;
+  filter:brightness(.86); opacity:1;
+  transition:opacity .16s cubic-bezier(0.22,1,0.36,1), filter .16s ease-out;
+}
+.player .vcell.frame-ready canvas.hold { opacity:0; filter:brightness(1); }
+@media (prefers-reduced-motion: reduce) {
+  .player .vcell video,
+  .player .vcell canvas.hold,
+  .player .vload-bar { transition:none; }
+  .player .vwrap.is-buffering .vload-bar::after,
+  .player .vcell.is-cold::before,
+  .player .vload-pill .vload-dot,
+  .player .vgrid.one .cload.buffering::before { animation:none; }
+  .player .vwrap.is-buffering .vload-bar::after { left:0; width:100%; opacity:.7; }
+  .player .vload-pill,
+  .player .vgrid.one .cload.buffering { animation-duration:0s; }
+}
 .player .cambar { order:1; justify-content:flex-start; flex-wrap:nowrap; overflow-x:auto; padding:2px 0; }
 .player .cambar button { white-space:nowrap; border-radius:6px; padding:7px 13px; min-height:38px; }
 .player .cambar button.on { background:var(--text); color:var(--bg); border-color:var(--text); }
@@ -1310,6 +1382,10 @@ html[data-theme="dark"] .nt-badge.warn { background:rgba(251,191,36,.18); color:
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .pscroll,.player.expanded .pscroll { display:flex; position:relative; width:100%; height:100%; padding:0; gap:0; overflow:hidden; background:#000; align-items:center; justify-content:center; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .vwrap,.player.expanded .vwrap { max-width:none; width:100%; height:100%; margin:0; border-radius:0; background:#000; display:flex; align-items:center; justify-content:center; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .vgrid,.player.expanded .vgrid { width:100%; height:100%; align-content:center; background:#000; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .vload-pill,.player.expanded .vload-pill,
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .vgrid.one .cload.buffering,.player.expanded .vgrid.one .cload.buffering { bottom:112px; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player.fs-idle .vload-pill,.player.expanded.fs-idle .vload-pill,
+:is(:root:fullscreen,:root:-webkit-full-screen) .player.fs-idle .vgrid.one .cload.buffering,.player.expanded.fs-idle .vgrid.one .cload.buffering { bottom:18px; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop,.player.expanded .ptop { position:absolute; top:0; left:0; right:0; z-index:120; padding:calc(var(--status-strip) + 2px) max(20px,env(safe-area-inset-right)) 18px max(20px,env(safe-area-inset-left)); min-height:0; border-bottom:0; background:linear-gradient(to bottom,rgba(0,0,0,.78) 0%,rgba(0,0,0,.38) 68%,rgba(0,0,0,0) 100%); color:#f3f6fa; transition:opacity .25s ease; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop :is(.pback,.ptitle,.pdl),.player.expanded .ptop :is(.pback,.ptitle,.pdl) { color:#f3f6fa; text-shadow:0 1px 3px rgba(0,0,0,.75); }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop .pdl,.player.expanded .ptop .pdl { background:rgba(20,24,30,.58); border-color:rgba(255,255,255,.22); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }

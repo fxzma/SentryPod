@@ -132,6 +132,7 @@ function showAutoplayFallback() {
   });
   const mask = byId('startmask');
   if (mask) mask.classList.add('show');
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
 }
 
 function tryPlay(v, synchronized = false) {
@@ -146,12 +147,14 @@ function tryPlay(v, synchronized = false) {
         if (now - v._decodeWaitSince < 1200) {
           const status = v.parentElement?.querySelector?.('.cload');
           if (status) status.hidden = false;
+          if (typeof syncStageBuffering === 'function') syncStageBuffering();
           return;
         }
       } else {
         v._decodeWaitSince = 0;
         const status = v.parentElement?.querySelector?.('.cload');
         if (status) status.hidden = false;
+        if (typeof syncStageBuffering === 'function') syncStageBuffering();
         return;
       }
     }
@@ -173,6 +176,7 @@ function tryPlay(v, synchronized = false) {
         v.readyState >= 2) {
       status.hidden = true;
     }
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
   };
   const handleBlocked = (fromReject = false) => {
     if (v._playGen !== playGen || !v.isConnected || !wantedPlay ||
@@ -288,6 +292,7 @@ function retryCamera(cam) {
   updateBufferedTimeline();
   layoutPlayer();
   updateDemand();
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
 }
 
 function mountCell(cam, file, prepared, offset, generation, seekStartup = false, reused = null) {
@@ -315,6 +320,9 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   cell.prepend(v);
   status.classList.add('buffering');
   status.textContent = '缓冲中…';
+  if (typeof markCellFrameState === 'function') {
+    markCellFrameState(v, !!(v.readyState >= 2 && !v.seeking && !v.dataset.positioning), cell);
+  }
   if (!reused) {
     const controller = new AbortController();
     v._streamAbort = controller;
@@ -339,9 +347,14 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
       if (Math.abs(v.currentTime - pos) > (v._hls ? 0.08 : 0.025)) setVideoTime(v, pos);
     }
     delete v.dataset.positioning;
+    if (!v.seeking && v.readyState >= 2 && !v.error && !v.dataset.loadFailed &&
+        typeof markCellFrameState === 'function') {
+      markCellFrameState(v, true, cell);
+    }
     v.playbackRate = baseRate;
     layoutPlayer();
     if (wantedPlay) tryPlay(v);
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
   };
   v._renderId = generation;
   if (!reused) {
@@ -367,10 +380,15 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     v.addEventListener('seeked', () => {
       delete v.dataset.appSeek;
       if (v._renderId !== renderId) return;
+      if (!v.seeking && !v.dataset.positioning && v.readyState >= 2 && !v.error && !v.dataset.loadFailed &&
+          typeof markCellFrameState === 'function') {
+        markCellFrameState(v, true, cell);
+      }
       if (v.dataset.origHls && wantedPlay) {
         if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(activeVideos());
         else if (v.dataset.startBuffer && typeof tryPlay === 'function') tryPlay(v);
       }
+      if (typeof syncStageBuffering === 'function') syncStageBuffering();
       if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
       if (!v.webkitDisplayingFullscreen || camSel === 'all') return;
       clipOffset = Math.max(0, v.currentTime);
@@ -413,7 +431,12 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     if (generation !== renderId) return;
     clearBufDelay();
     if (v._loadWatch) { clearTimeout(v._loadWatch); v._loadWatch = null; }
+    if (!v.seeking && !v.dataset.positioning && v.readyState >= 2 && !v.error && !v.dataset.loadFailed &&
+        typeof markCellFrameState === 'function') {
+      markCellFrameState(v, true, cell);
+    }
     if (!v.dataset.outside && (!v.dataset.startBuffer || !wantedPlay)) status.hidden = true;
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
     if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
     if (!v.dataset.mse && wantedPlay && camSel !== 'all' && v.paused && !v.ended &&
         !v.dataset.positioning && !v.dataset.playPending) {
@@ -425,7 +448,9 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     clearBufDelay();
     if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
     delete v.dataset.wxRetried;
+    if (typeof markCellFrameState === 'function') markCellFrameState(v, true, cell);
     if (!v.dataset.outside && (!v.dataset.startBuffer || !wantedPlay)) status.hidden = true;
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
     if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
   };
   v.onwaiting = () => {
@@ -449,17 +474,20 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
       v.dataset.startBuffer = '1';
       v.pause();
     }
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
   };
   v.onended = () => {
     if (generation !== renderId) return;
     clearBufDelay();
     status.hidden = true;
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
     tick();
   };
   const failed = () => {
     if (generation !== renderId) return;
     clearBufDelay();
     v.dataset.loadFailed = '1';
+    cell.classList?.remove?.('is-cold');
     cell.querySelector?.('canvas.hold')?.remove();
     updateBufferedTimeline();
     status.classList.remove('buffering');
@@ -473,6 +501,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
       original.onclick = e => { e.stopPropagation(); setQuality('orig'); };
       status.append(original);
     }
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
     if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
   };
   v.onerror = failed;
@@ -528,6 +557,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
         v._bufShowTimer = null;
         if (generation === renderId && !v.dataset.outside && !v.dataset.loadFailed && !v.error && v.readyState < 2) {
           status.hidden = false;
+          if (typeof syncStageBuffering === 'function') syncStageBuffering();
         }
       }, 800);
       v.src = file.url + '?watch=' + watchId;
@@ -683,6 +713,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   if (typeof scheduleTelemetry === 'function') scheduleTelemetry(metaFile.url, cur.meta);
   else loadTelemetry(metaFile.url, cur.meta);
   byId('startmask').classList.remove('show');
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
 }
 
 function clipSourceInfo() {

@@ -1132,19 +1132,49 @@ function fullscreenEl() {
 function isImmersivePlayer() {
   return !!(fullscreenEl() || byId('player')?.classList.contains('expanded'));
 }
+let lastPlayerRatio = 0.75;
+function normalizeVideoRatio(videoWidth, videoHeight, fallback = 0.75) {
+  if (!(videoWidth > 0 && videoHeight > 0)) return fallback;
+  const raw = videoHeight / videoWidth;
+  // 360P 预览为 16 字节对齐的 480×352 (0.7333)，归一化微小对齐偏差到标准 4:3 (0.75) 或当前会话比例，
+  // 消除切进度条/切清晰度重建 <video> 时的窗口高度抖动。
+  if (Math.abs(raw - 0.75) < 0.025) return 0.75;
+  if (fallback > 0 && Math.abs(raw - fallback) < 0.025) return fallback;
+  return raw;
+}
 function layoutPlayer() {
   const grid = byId('vgrid'), count = grid.children.length;
   const player = byId('player');
   const listVisible = matchMedia('(max-width:999px)').matches
     ? player.classList.contains('library-open') : !player.classList.contains('library-collapsed');
   player.querySelector('.list-toggle').setAttribute('aria-expanded', String(listVisible));
-  if (!count) return;
+  if (!count || grid.classList.contains('loading')) return;
   const [cols, rows] = gridDims(count);
   const immersive = isImmersivePlayer();
-  const width = immersive ? Math.max(grid.clientWidth, innerWidth) : grid.clientWidth;
-  const video = grid.querySelector('video');
-  const ratio = video && video.videoWidth ? video.videoHeight / video.videoWidth : 0.75;
   const landscapePhone = matchMedia('(orientation:landscape) and (max-height:550px)').matches;
+  const wrap = (typeof byId === 'function' && byId('vwrap')) || (grid.closest ? grid.closest('.vwrap') : null);
+  const scroller = wrap ? wrap.parentElement : null;
+  if (landscapePhone) {
+    if (wrap) wrap.style.width = '';
+    grid.style.width = '';
+  }
+  let width = grid.clientWidth;
+  if (immersive) {
+    width = Math.max(wrap ? wrap.clientWidth : 0, innerWidth);
+  } else if (!landscapePhone && scroller) {
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(scroller) : null;
+    const padX = cs ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) : 0;
+    const innerW = Math.max(0, scroller.clientWidth - padX);
+    const wrapMax = wrap && typeof getComputedStyle === 'function' ? parseFloat(getComputedStyle(wrap).maxWidth) : 1200;
+    const maxW = Number.isFinite(wrapMax) && wrapMax > 0 ? wrapMax : 1200;
+    if (innerW > 0) width = Math.min(innerW, maxW);
+  }
+  if (!(width > 0)) return;
+  const videos = grid.querySelectorAll ? [...grid.querySelectorAll('video')] : [];
+  const sizedVideo = videos.find(v => v.videoWidth > 0 && v.videoHeight > 0);
+  const ratio = sizedVideo
+    ? (lastPlayerRatio = normalizeVideoRatio(sizedVideo.videoWidth, sizedVideo.videoHeight, lastPlayerRatio))
+    : lastPlayerRatio;
   const top = document.querySelector('.player .ptop').getBoundingClientRect().bottom;
   const controls = document.querySelector('.transport').offsetHeight;
   const telemetryHeight = byId('tpanel').offsetHeight;
@@ -1154,11 +1184,20 @@ function layoutPlayer() {
     landscapePhone ? Math.max(100, innerHeight - top - 16) :
     Math.max(160, Math.min(innerHeight * .8, available));
   grid.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0,1fr))';
+  const colGaps = Math.max(0, cols - 1) * 3;
   const rowGaps = Math.max(0, rows - 1) * 3;
-  const rowHeight = rows === 2
-    ? (Math.min(width / cols * ratio * rows, limit) - rowGaps) / rows
-    : Math.min(width / cols * ratio, Math.max(1, limit - rowGaps) / rows);
-  grid.style.gridAutoRows = Math.max(1, rowHeight) + 'px';
+  const maxRowByW = Math.max(1, width - colGaps) / cols * ratio;
+  const maxRowByH = Math.max(1, limit - rowGaps) / rows;
+  const rowHeight = Math.max(1, Math.min(maxRowByW, maxRowByH));
+  grid.style.gridAutoRows = rowHeight + 'px';
+  const idealWidth = Math.round(cols * (rowHeight / ratio) + colGaps);
+  if (immersive) {
+    if (wrap) wrap.style.width = '';
+    grid.style.width = Math.min(width, idealWidth) + 'px';
+  } else if (!landscapePhone) {
+    grid.style.width = '';
+    if (wrap) wrap.style.width = Math.min(width, idealWidth) + 'px';
+  }
 }
 
 function toggleLibrary(show) {
@@ -2209,6 +2248,10 @@ function origHlsStream(video, file, offset, signal, failed) {
         delete video.dataset.startBuffer;
         const st = video.parentElement?.querySelector?.('.cload');
         if (st && !video.dataset.outside && !video.dataset.loadFailed && !video.error) st.hidden = true;
+        if (video.readyState >= 2 && !video.seeking && !video.dataset.positioning && typeof markCellFrameState === 'function') {
+          markCellFrameState(video, true);
+        }
+        if (typeof syncStageBuffering === 'function') syncStageBuffering();
         if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
       }
     });
@@ -2569,9 +2612,75 @@ function snapshotHoldCanvas(srcVideo, scope = 'overview') {
   }
 }
 
+function markCellFrameState(v, ready, cell = null) {
+  if (!v) return;
+  const host = cell || v.parentElement;
+  if (ready) {
+    if (v.dataset) v.dataset.frameReady = '1';
+    if (host && host.classList) {
+      if (typeof host.classList.add === 'function') host.classList.add('frame-ready');
+      if (typeof host.classList.remove === 'function') host.classList.remove('is-cold');
+    }
+  } else {
+    if (v.dataset) delete v.dataset.frameReady;
+    if (host && host.classList) {
+      if (typeof host.classList.remove === 'function') host.classList.remove('frame-ready');
+      const hasHold = !!(host.querySelector && host.querySelector('canvas.hold'));
+      const cold = !hasHold && !v.dataset?.loadFailed && !v.error && !v.dataset?.outside;
+      if (cold && typeof host.classList.add === 'function') host.classList.add('is-cold');
+      else if (!cold && typeof host.classList.remove === 'function') host.classList.remove('is-cold');
+    }
+  }
+}
+
+function syncStageBuffering() {
+  const grid = typeof byId === 'function' ? byId('vgrid') : null;
+  const wrap = (typeof byId === 'function' && byId('vwrap')) || (grid && grid.closest ? grid.closest('.vwrap') : null);
+  if (!wrap || !grid) return;
+  const mask = typeof byId === 'function' ? byId('startmask') : null;
+  const maskShown = !!(mask && mask.classList && mask.classList.contains && mask.classList.contains('show'));
+  const cells = grid.querySelectorAll ? [...grid.querySelectorAll('.vcell')] : [];
+  let activeBuf = 0;
+  let readyCount = 0;
+  let totalCams = 0;
+  for (const c of cells) {
+    const v = c.querySelector ? c.querySelector('video') : null;
+    if (v && !v.dataset?.loadFailed && !v.error && !v.dataset?.outside) {
+      totalCams += 1;
+      if ((c.classList && c.classList.contains && c.classList.contains('frame-ready')) || v.dataset?.frameReady === '1') {
+        readyCount += 1;
+      }
+    }
+    const st = c.querySelector ? c.querySelector('.cload') : null;
+    if (st && !st.hidden && st.classList && st.classList.contains && st.classList.contains('buffering')) {
+      activeBuf += 1;
+    }
+  }
+  const buffering = !maskShown && activeBuf > 0;
+  if (wrap.classList) {
+    if (buffering && typeof wrap.classList.add === 'function') wrap.classList.add('is-buffering');
+    else if (!buffering && typeof wrap.classList.remove === 'function') wrap.classList.remove('is-buffering');
+  }
+  const pill = typeof byId === 'function' ? byId('vload-pill') : null;
+  const multi = grid.classList && grid.classList.contains ? !grid.classList.contains('one') : cells.length > 1;
+  if (pill) {
+    const showPill = buffering && multi;
+    pill.hidden = !showPill;
+    if (showPill) {
+      const txt = typeof byId === 'function' ? byId('vload-txt') : null;
+      if (txt) {
+        txt.textContent = (totalCams > 1 && readyCount > 0 && readyCount < totalCams)
+          ? (typeof t === 'function' ? t('同步画面') : '同步画面') + ' ' + readyCount + '/' + totalCams
+          : (typeof t === 'function' ? t('缓冲中…') : '缓冲中…');
+      }
+    }
+  }
+}
+
 function attachHoldCanvas(cell, still) {
   if (!cell || !still) return null;
   if (cell.querySelector && cell.querySelector('canvas.hold')) return null;
+  if (cell.classList && typeof cell.classList.remove === 'function') cell.classList.remove('frame-ready', 'is-cold');
   const v = cell.querySelector ? cell.querySelector('video') : null;
   if (v && typeof v.after === 'function') v.after(still);
   else if (typeof cell.append === 'function') cell.append(still);
@@ -2589,6 +2698,7 @@ function captureHoldCanvas(cell, srcVideo, scope = 'overview') {
     still.width = Math.min(640, srcVideo.videoWidth);
     still.height = Math.round(still.width * srcVideo.videoHeight / srcVideo.videoWidth);
     still.getContext('2d').drawImage(srcVideo, 0, 0, still.width, still.height);
+    if (cell.classList && typeof cell.classList.remove === 'function') cell.classList.remove('frame-ready', 'is-cold');
     const v = cell.querySelector ? cell.querySelector('video') : null;
     if (v && typeof v.after === 'function') v.after(still);
     else if (typeof cell.append === 'function') cell.append(still);
@@ -2615,6 +2725,7 @@ function armSingleHold(cell, srcVideo, targetVideo, preCanvas = null) {
   function scheduleReveal() {
     if (cleared) return;
     if (targetVideo.seeking || targetVideo.dataset.positioning || targetVideo.readyState < 2) return;
+    if (typeof markCellFrameState === 'function') markCellFrameState(targetVideo, true, cell);
     if (typeof targetVideo.requestVideoFrameCallback === 'function' && !targetVideo.paused) {
       let rvfcDone = false;
       const done = () => { if (!rvfcDone) { rvfcDone = true; clear(); } };
@@ -2638,6 +2749,7 @@ function armOverviewCurtain(grid) {
   if (!grid || !grid.classList || typeof grid.classList.add !== 'function') return;
   overviewCurtainSince = typeof performance !== 'undefined' ? performance.now() : Date.now();
   grid.classList.add('curtain');
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
 }
 
 function revealOverviewCurtain() {
@@ -2647,10 +2759,16 @@ function revealOverviewCurtain() {
     grid.classList.remove('curtain');
   }
   if (grid && typeof grid.querySelectorAll === 'function') {
+    grid.querySelectorAll('video').forEach(v => {
+      if (v.readyState >= 2 && !v.seeking && !v.dataset?.positioning && typeof markCellFrameState === 'function') {
+        markCellFrameState(v, true);
+      }
+    });
     grid.querySelectorAll('canvas.hold').forEach(el => {
       if (!el.dataset || el.dataset.holdScope !== 'single') el.remove();
     });
   }
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
 }
 
 function maybeRevealOverview(videos = null) {
@@ -2807,6 +2925,7 @@ function showAutoplayFallback() {
   });
   const mask = byId('startmask');
   if (mask) mask.classList.add('show');
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
 }
 
 function tryPlay(v, synchronized = false) {
@@ -2821,12 +2940,14 @@ function tryPlay(v, synchronized = false) {
         if (now - v._decodeWaitSince < 1200) {
           const status = v.parentElement?.querySelector?.('.cload');
           if (status) status.hidden = false;
+          if (typeof syncStageBuffering === 'function') syncStageBuffering();
           return;
         }
       } else {
         v._decodeWaitSince = 0;
         const status = v.parentElement?.querySelector?.('.cload');
         if (status) status.hidden = false;
+        if (typeof syncStageBuffering === 'function') syncStageBuffering();
         return;
       }
     }
@@ -2848,6 +2969,7 @@ function tryPlay(v, synchronized = false) {
         v.readyState >= 2) {
       status.hidden = true;
     }
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
   };
   const handleBlocked = (fromReject = false) => {
     if (v._playGen !== playGen || !v.isConnected || !wantedPlay ||
@@ -2963,6 +3085,7 @@ function retryCamera(cam) {
   updateBufferedTimeline();
   layoutPlayer();
   updateDemand();
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
 }
 
 function mountCell(cam, file, prepared, offset, generation, seekStartup = false, reused = null) {
@@ -2990,6 +3113,9 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   cell.prepend(v);
   status.classList.add('buffering');
   status.textContent = '缓冲中…';
+  if (typeof markCellFrameState === 'function') {
+    markCellFrameState(v, !!(v.readyState >= 2 && !v.seeking && !v.dataset.positioning), cell);
+  }
   if (!reused) {
     const controller = new AbortController();
     v._streamAbort = controller;
@@ -3014,9 +3140,14 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
       if (Math.abs(v.currentTime - pos) > (v._hls ? 0.08 : 0.025)) setVideoTime(v, pos);
     }
     delete v.dataset.positioning;
+    if (!v.seeking && v.readyState >= 2 && !v.error && !v.dataset.loadFailed &&
+        typeof markCellFrameState === 'function') {
+      markCellFrameState(v, true, cell);
+    }
     v.playbackRate = baseRate;
     layoutPlayer();
     if (wantedPlay) tryPlay(v);
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
   };
   v._renderId = generation;
   if (!reused) {
@@ -3042,10 +3173,15 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     v.addEventListener('seeked', () => {
       delete v.dataset.appSeek;
       if (v._renderId !== renderId) return;
+      if (!v.seeking && !v.dataset.positioning && v.readyState >= 2 && !v.error && !v.dataset.loadFailed &&
+          typeof markCellFrameState === 'function') {
+        markCellFrameState(v, true, cell);
+      }
       if (v.dataset.origHls && wantedPlay) {
         if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(activeVideos());
         else if (v.dataset.startBuffer && typeof tryPlay === 'function') tryPlay(v);
       }
+      if (typeof syncStageBuffering === 'function') syncStageBuffering();
       if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
       if (!v.webkitDisplayingFullscreen || camSel === 'all') return;
       clipOffset = Math.max(0, v.currentTime);
@@ -3088,7 +3224,12 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     if (generation !== renderId) return;
     clearBufDelay();
     if (v._loadWatch) { clearTimeout(v._loadWatch); v._loadWatch = null; }
+    if (!v.seeking && !v.dataset.positioning && v.readyState >= 2 && !v.error && !v.dataset.loadFailed &&
+        typeof markCellFrameState === 'function') {
+      markCellFrameState(v, true, cell);
+    }
     if (!v.dataset.outside && (!v.dataset.startBuffer || !wantedPlay)) status.hidden = true;
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
     if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
     if (!v.dataset.mse && wantedPlay && camSel !== 'all' && v.paused && !v.ended &&
         !v.dataset.positioning && !v.dataset.playPending) {
@@ -3100,7 +3241,9 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     clearBufDelay();
     if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
     delete v.dataset.wxRetried;
+    if (typeof markCellFrameState === 'function') markCellFrameState(v, true, cell);
     if (!v.dataset.outside && (!v.dataset.startBuffer || !wantedPlay)) status.hidden = true;
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
     if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
   };
   v.onwaiting = () => {
@@ -3124,17 +3267,20 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
       v.dataset.startBuffer = '1';
       v.pause();
     }
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
   };
   v.onended = () => {
     if (generation !== renderId) return;
     clearBufDelay();
     status.hidden = true;
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
     tick();
   };
   const failed = () => {
     if (generation !== renderId) return;
     clearBufDelay();
     v.dataset.loadFailed = '1';
+    cell.classList?.remove?.('is-cold');
     cell.querySelector?.('canvas.hold')?.remove();
     updateBufferedTimeline();
     status.classList.remove('buffering');
@@ -3148,6 +3294,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
       original.onclick = e => { e.stopPropagation(); setQuality('orig'); };
       status.append(original);
     }
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
     if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
   };
   v.onerror = failed;
@@ -3203,6 +3350,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
         v._bufShowTimer = null;
         if (generation === renderId && !v.dataset.outside && !v.dataset.loadFailed && !v.error && v.readyState < 2) {
           status.hidden = false;
+          if (typeof syncStageBuffering === 'function') syncStageBuffering();
         }
       }, 800);
       v.src = file.url + '?watch=' + watchId;
@@ -3358,6 +3506,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   if (typeof scheduleTelemetry === 'function') scheduleTelemetry(metaFile.url, cur.meta);
   else loadTelemetry(metaFile.url, cur.meta);
   byId('startmask').classList.remove('show');
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
 }
 
 function clipSourceInfo() {
@@ -5403,8 +5552,13 @@ function seekWall(target, direction = 1) {
         try { v._hls.startLoad(target); } catch (e) {}
       }
       status.hidden = !v.dataset.startBuffer;
+      if (typeof markCellFrameState === 'function') {
+        if (v.dataset.startBuffer || v.seeking) markCellFrameState(v, false);
+        else if (v.readyState >= 2 && !v.dataset.positioning) markCellFrameState(v, true);
+      }
       if (wantedPlay) tryPlay(v);
     });
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
     updateControls(); updateHud(offset);
   } else {
     if (curQ !== 'orig' && typeof snapPreviewOffset === 'function') {
@@ -5563,6 +5717,7 @@ function playAll() {
   });
   if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(videos);
   else videos.forEach(v => tryPlay(v));
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
   updateControls();
   if (isImmersivePlayer()) bumpFullscreenControls();
   if (typeof syncGforceHud === 'function') syncGforceHud(playbackOffset());
@@ -5587,6 +5742,7 @@ function pauseAll(keepFollow = false) {
       status.hidden = true;
     }
   });
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
   updateControls();
   if (isImmersivePlayer()) bumpFullscreenControls();
   if (typeof syncGforceHud === 'function') syncGforceHud(clipOffset);
@@ -5646,6 +5802,8 @@ function closePlayback() {
   if (byId('clipbar')) { byId('clipbar').replaceChildren(); byId('clipbar').classList.remove('show'); }
   if (byId('ic-fold')) byId('ic-fold').textContent = t('文件信息');
   byId('startmask').classList.remove('show');
+  if (byId('vwrap')?.classList) byId('vwrap').classList.remove('is-buffering');
+  if (byId('vload-pill')) byId('vload-pill').hidden = true;
   byId('ppbtn').disabled = true;
   updateControls();
 }
@@ -5657,6 +5815,9 @@ function closePlayer(skipRender = false) {
   setTrafficValue('play-rate', 0); setTrafficValue('play-bytes', 0);
   if (fullscreenEl()) (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch?.(() => {});
   closePlayback(); liveMode = false;
+  if (typeof lastPlayerRatio !== 'undefined') lastPlayerRatio = 0.75;
+  if (byId('vwrap')?.style) byId('vwrap').style.width = '';
+  if (byId('vgrid')?.style) byId('vgrid').style.width = '';
   byId('vgrid').replaceChildren();
   byId('player').classList.remove('open', 'expanded', 'fs-idle', 'library-open', 'live-mode', 'inspector-open');
   clearTimeout(fsIdleTimer); updateFullscreenButton();

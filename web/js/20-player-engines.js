@@ -825,6 +825,10 @@ function origHlsStream(video, file, offset, signal, failed) {
         delete video.dataset.startBuffer;
         const st = video.parentElement?.querySelector?.('.cload');
         if (st && !video.dataset.outside && !video.dataset.loadFailed && !video.error) st.hidden = true;
+        if (video.readyState >= 2 && !video.seeking && !video.dataset.positioning && typeof markCellFrameState === 'function') {
+          markCellFrameState(video, true);
+        }
+        if (typeof syncStageBuffering === 'function') syncStageBuffering();
         if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
       }
     });
@@ -1185,9 +1189,75 @@ function snapshotHoldCanvas(srcVideo, scope = 'overview') {
   }
 }
 
+function markCellFrameState(v, ready, cell = null) {
+  if (!v) return;
+  const host = cell || v.parentElement;
+  if (ready) {
+    if (v.dataset) v.dataset.frameReady = '1';
+    if (host && host.classList) {
+      if (typeof host.classList.add === 'function') host.classList.add('frame-ready');
+      if (typeof host.classList.remove === 'function') host.classList.remove('is-cold');
+    }
+  } else {
+    if (v.dataset) delete v.dataset.frameReady;
+    if (host && host.classList) {
+      if (typeof host.classList.remove === 'function') host.classList.remove('frame-ready');
+      const hasHold = !!(host.querySelector && host.querySelector('canvas.hold'));
+      const cold = !hasHold && !v.dataset?.loadFailed && !v.error && !v.dataset?.outside;
+      if (cold && typeof host.classList.add === 'function') host.classList.add('is-cold');
+      else if (!cold && typeof host.classList.remove === 'function') host.classList.remove('is-cold');
+    }
+  }
+}
+
+function syncStageBuffering() {
+  const grid = typeof byId === 'function' ? byId('vgrid') : null;
+  const wrap = (typeof byId === 'function' && byId('vwrap')) || (grid && grid.closest ? grid.closest('.vwrap') : null);
+  if (!wrap || !grid) return;
+  const mask = typeof byId === 'function' ? byId('startmask') : null;
+  const maskShown = !!(mask && mask.classList && mask.classList.contains && mask.classList.contains('show'));
+  const cells = grid.querySelectorAll ? [...grid.querySelectorAll('.vcell')] : [];
+  let activeBuf = 0;
+  let readyCount = 0;
+  let totalCams = 0;
+  for (const c of cells) {
+    const v = c.querySelector ? c.querySelector('video') : null;
+    if (v && !v.dataset?.loadFailed && !v.error && !v.dataset?.outside) {
+      totalCams += 1;
+      if ((c.classList && c.classList.contains && c.classList.contains('frame-ready')) || v.dataset?.frameReady === '1') {
+        readyCount += 1;
+      }
+    }
+    const st = c.querySelector ? c.querySelector('.cload') : null;
+    if (st && !st.hidden && st.classList && st.classList.contains && st.classList.contains('buffering')) {
+      activeBuf += 1;
+    }
+  }
+  const buffering = !maskShown && activeBuf > 0;
+  if (wrap.classList) {
+    if (buffering && typeof wrap.classList.add === 'function') wrap.classList.add('is-buffering');
+    else if (!buffering && typeof wrap.classList.remove === 'function') wrap.classList.remove('is-buffering');
+  }
+  const pill = typeof byId === 'function' ? byId('vload-pill') : null;
+  const multi = grid.classList && grid.classList.contains ? !grid.classList.contains('one') : cells.length > 1;
+  if (pill) {
+    const showPill = buffering && multi;
+    pill.hidden = !showPill;
+    if (showPill) {
+      const txt = typeof byId === 'function' ? byId('vload-txt') : null;
+      if (txt) {
+        txt.textContent = (totalCams > 1 && readyCount > 0 && readyCount < totalCams)
+          ? (typeof t === 'function' ? t('同步画面') : '同步画面') + ' ' + readyCount + '/' + totalCams
+          : (typeof t === 'function' ? t('缓冲中…') : '缓冲中…');
+      }
+    }
+  }
+}
+
 function attachHoldCanvas(cell, still) {
   if (!cell || !still) return null;
   if (cell.querySelector && cell.querySelector('canvas.hold')) return null;
+  if (cell.classList && typeof cell.classList.remove === 'function') cell.classList.remove('frame-ready', 'is-cold');
   const v = cell.querySelector ? cell.querySelector('video') : null;
   if (v && typeof v.after === 'function') v.after(still);
   else if (typeof cell.append === 'function') cell.append(still);
@@ -1205,6 +1275,7 @@ function captureHoldCanvas(cell, srcVideo, scope = 'overview') {
     still.width = Math.min(640, srcVideo.videoWidth);
     still.height = Math.round(still.width * srcVideo.videoHeight / srcVideo.videoWidth);
     still.getContext('2d').drawImage(srcVideo, 0, 0, still.width, still.height);
+    if (cell.classList && typeof cell.classList.remove === 'function') cell.classList.remove('frame-ready', 'is-cold');
     const v = cell.querySelector ? cell.querySelector('video') : null;
     if (v && typeof v.after === 'function') v.after(still);
     else if (typeof cell.append === 'function') cell.append(still);
@@ -1231,6 +1302,7 @@ function armSingleHold(cell, srcVideo, targetVideo, preCanvas = null) {
   function scheduleReveal() {
     if (cleared) return;
     if (targetVideo.seeking || targetVideo.dataset.positioning || targetVideo.readyState < 2) return;
+    if (typeof markCellFrameState === 'function') markCellFrameState(targetVideo, true, cell);
     if (typeof targetVideo.requestVideoFrameCallback === 'function' && !targetVideo.paused) {
       let rvfcDone = false;
       const done = () => { if (!rvfcDone) { rvfcDone = true; clear(); } };
@@ -1254,6 +1326,7 @@ function armOverviewCurtain(grid) {
   if (!grid || !grid.classList || typeof grid.classList.add !== 'function') return;
   overviewCurtainSince = typeof performance !== 'undefined' ? performance.now() : Date.now();
   grid.classList.add('curtain');
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
 }
 
 function revealOverviewCurtain() {
@@ -1263,10 +1336,16 @@ function revealOverviewCurtain() {
     grid.classList.remove('curtain');
   }
   if (grid && typeof grid.querySelectorAll === 'function') {
+    grid.querySelectorAll('video').forEach(v => {
+      if (v.readyState >= 2 && !v.seeking && !v.dataset?.positioning && typeof markCellFrameState === 'function') {
+        markCellFrameState(v, true);
+      }
+    });
     grid.querySelectorAll('canvas.hold').forEach(el => {
       if (!el.dataset || el.dataset.holdScope !== 'single') el.remove();
     });
   }
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
 }
 
 function maybeRevealOverview(videos = null) {

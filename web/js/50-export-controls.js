@@ -793,8 +793,13 @@ function seekWall(target, direction = 1) {
         try { v._hls.startLoad(target); } catch (e) {}
       }
       status.hidden = !v.dataset.startBuffer;
+      if (typeof markCellFrameState === 'function') {
+        if (v.dataset.startBuffer || v.seeking) markCellFrameState(v, false);
+        else if (v.readyState >= 2 && !v.dataset.positioning) markCellFrameState(v, true);
+      }
       if (wantedPlay) tryPlay(v);
     });
+    if (typeof syncStageBuffering === 'function') syncStageBuffering();
     updateControls(); updateHud(offset);
   } else {
     if (curQ !== 'orig' && typeof snapPreviewOffset === 'function') {
@@ -953,6 +958,7 @@ function playAll() {
   });
   if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(videos);
   else videos.forEach(v => tryPlay(v));
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
   updateControls();
   if (isImmersivePlayer()) bumpFullscreenControls();
   if (typeof syncGforceHud === 'function') syncGforceHud(playbackOffset());
@@ -977,6 +983,7 @@ function pauseAll(keepFollow = false) {
       status.hidden = true;
     }
   });
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
   updateControls();
   if (isImmersivePlayer()) bumpFullscreenControls();
   if (typeof syncGforceHud === 'function') syncGforceHud(clipOffset);
@@ -1036,6 +1043,8 @@ function closePlayback() {
   if (byId('clipbar')) { byId('clipbar').replaceChildren(); byId('clipbar').classList.remove('show'); }
   if (byId('ic-fold')) byId('ic-fold').textContent = t('文件信息');
   byId('startmask').classList.remove('show');
+  if (byId('vwrap')?.classList) byId('vwrap').classList.remove('is-buffering');
+  if (byId('vload-pill')) byId('vload-pill').hidden = true;
   byId('ppbtn').disabled = true;
   updateControls();
 }
@@ -1047,6 +1056,9 @@ function closePlayer(skipRender = false) {
   setTrafficValue('play-rate', 0); setTrafficValue('play-bytes', 0);
   if (fullscreenEl()) (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch?.(() => {});
   closePlayback(); liveMode = false;
+  if (typeof lastPlayerRatio !== 'undefined') lastPlayerRatio = 0.75;
+  if (byId('vwrap')?.style) byId('vwrap').style.width = '';
+  if (byId('vgrid')?.style) byId('vgrid').style.width = '';
   byId('vgrid').replaceChildren();
   byId('player').classList.remove('open', 'expanded', 'fs-idle', 'library-open', 'live-mode', 'inspector-open');
   clearTimeout(fsIdleTimer); updateFullscreenButton();
