@@ -20,6 +20,13 @@ import storage_allocation
 # 远端 version.json 尚无 history 字段（或离线检查失败）时的兜底近期历史
 LOCAL_OTA_HISTORY = (
     {
+        "version": "26.4.5",
+        "date": "2026-12-04",
+        "notes": [
+            "修复 Model S / X 与 HW4 等 6 路车型在 480P / 360P 全览回看时后两路画面长时间等待或加载超时的问题，现可快速同步出画并流畅拖动续播",
+        ],
+    },
+    {
         "version": "26.4.4",
         "date": "2026-12-04",
         "notes": [

@@ -13,7 +13,7 @@
 
 围绕车载长期使用的三大核心诉求深度打磨：**更省空间、更护卡的 TF 卡高可用方案**、**速度快且不发热的 F50 硬件视频加速**，以及**平时零开销、出问题一键导出脱敏日志的排障体验**。
 
-> 当前已发布版本：`v26.4.4` · 更新记录见 [CHANGELOG.md](CHANGELOG.md) · 详细运维手册见 [安装与运维指南](docs/INSTALL-F50.md) · AI 助手专用手册见 [docs/AI-INSTALL.md](docs/AI-INSTALL.md)
+> 当前已发布版本：`v26.4.5` · 更新记录见 [CHANGELOG.md](CHANGELOG.md) · 详细运维手册见 [安装与运维指南](docs/INSTALL-F50.md) · AI 助手专用手册见 [docs/AI-INSTALL.md](docs/AI-INSTALL.md)
 
 ---
 
@@ -228,5 +228,5 @@ for f in tests/*.cjs; do node "$f"; done
 
 ## 版本规范与开源协议
 
-- 采用纯数字语义化三段版本号（`主.次.修订`，如 `26.4.4`），更新历史见 [CHANGELOG.md](CHANGELOG.md)，工程验收记录归档于 [docs/verification/](docs/verification/README.md)。
+- 采用纯数字语义化三段版本号（`主.次.修订`，如 `26.4.5`），更新历史见 [CHANGELOG.md](CHANGELOG.md)，工程验收记录归档于 [docs/verification/](docs/verification/README.md)。
 - 本项目基于 [baicyber/tesla-sentry-f50](https://github.com/baicyber/tesla-sentry-f50) 深度演进而来，沿用 [MIT License](LICENSE) 开源协议。

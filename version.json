@@ -1,5 +1,5 @@
 {
-  "version": "26.4.4",
+  "version": "26.4.5",
   "date": "2026-12-04",
   "files": [
     "sentry-viewer.py",
@@ -16,10 +16,16 @@
     "static/i18n.json"
   ],
   "notes": [
-    "显著提升 480P 与 720P 在线回看及导出清晰度，车牌号与路标细节更锐利，同时 360P 弱网画质更干净；起播速度、四路流畅度与发热表现保持不变，更新后自动刷新生效",
-    "移除录制详细日志后的跨页面浮动提示条，录制与诊断包下载统一保留在「设置 → 详细日志录制」页内，避免刷新后重复弹出打扰"
+    "修复 Model S / X 与 HW4 等 6 路车型在 480P / 360P 全览回看时后两路画面长时间等待或加载超时的问题，现可快速同步出画并流畅拖动续播"
   ],
   "history": [
+    {
+      "version": "26.4.5",
+      "date": "2026-12-04",
+      "notes": [
+        "修复 Model S / X 与 HW4 等 6 路车型在 480P / 360P 全览回看时后两路画面长时间等待或加载超时的问题，现可快速同步出画并流畅拖动续播"
+      ]
+    },
     {
       "version": "26.4.4",
       "date": "2026-12-04",
@@ -78,19 +84,10 @@
         "显著减少在线回看对 TF 存储卡的反复擦写并自动清理旧临时文件，延长卡寿命并释放可用空间",
         "进一步加快点开录像、切换画质与跨段跳转的起播响应，回看更跟手"
       ]
-    },
-    {
-      "version": "26.3.0",
-      "date": "2026-12-03",
-      "notes": [
-        "大幅提升在线回看、拖动进度条与切换响应速度，长时间观看机身发热显著降低",
-        "优化原画打开与切换视角体验，远程及局域网访问更跟手",
-        "修复 iPhone 原画加载慢、点跳进度条等待久及画面反复跳动的问题"
-      ]
     }
   ],
   "files_sha256": {
-    "sentry-viewer.py": "f350d283ac84c556ad2eb07a427882b817157ef9f061457978b2860fdd39029c",
+    "sentry-viewer.py": "aaf54917cfa90cfc2ea9fe062361e65378e6a63ddbbe9de4b38a4df7a3126c99",
     "exfat_volume.py": "f899ed1edfeaccc3e0acf96c8e5995b83baa88cc5ef46b295094fbc782f2583c",
     "image_media.py": "51cf3edab35edaad47a84a449352048c76e7e847b57893d991ddc676a3f7ac70",
     "storage_allocation.py": "e59e2a13896ab1e917fc12a4bc0fef3461324a8fcc248ebcea658c027085c9c5",
@@ -98,9 +95,9 @@
     "vpu_codec.py": "543089e3b71bef2d7d967b14ca542f9b7e406ada47072f729b4e182801fcd5db",
     "watermark_ass.py": "210f4558a3d38f5948aaf88d409fd754c249d988d86e899f360f588fbd09fc4f",
     "notify_service.py": "548a6c110a0193f044666de01043020998e7700af1d64c334635ddc4aefd0126",
-    "ota_updater.py": "bb46832d7c9425c4ebbdc2803f7ca9eb8da938ad5c05a4314ca27b4b4b341a31",
+    "ota_updater.py": "d6d02b1a232e0017d364fe44c12a358ad2dc40a009f838fc8f3d41bbabe34bff",
     "export_worker.py": "fc812f613aaaac16c21a451d7cdec6d7f281d59c4050017e63013dc867a60c94",
-    "preview_engine.py": "5d6ac54eebd76747e34e977e54858030adb18c5d2af84b1c98b938f510340816",
+    "preview_engine.py": "cc6e79d9ab31c81d62e7fd9ee20d8a37ab72d2e54b75cd48e9ba714495f3c1b8",
     "diag_logger.py": "1b1238d403a11195af52e0aadf93ca06cc7498b24ad6dd1f6dee02f11c640504",
     "scripts/vpu-load.sh": "bd0f7400ab5fe204d77664b727f01e1ff6083b23c2daab71bf640c139cf9c03c",
     "scripts/prepare-card.py": "cc8eeb8fd7045293ab3639f3b738f172382269cbd6e355052982e1afd4a4a902",
