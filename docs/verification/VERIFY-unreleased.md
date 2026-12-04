@@ -86,3 +86,31 @@
   - `/api/brand/logo.png` 返回 `200`（`24,147 B`，`512x512`），`/apple-touch-icon.png` 经 `image_media.flatten_rgba_png_on_white()` 返回 `200`（不透明 RGB PNG）。
 - **F50 真机桌面浏览器轻量冒烟**（独立新标签页、真实桌面视口）：
   - 56/56 请求全部成功（零 4xx/5xx，控制台 **0 JS 报错**）；品牌 Logo、存储条（`车机 U 盘 26.7GB / 64.0GB`、`盒子归档 44.2GB / 46.0GB`）、事件列表、点播哨兵录像（`/api/timeline`、`/api/telemetry` `200`，`/media/...` `206` 流畅播放 `0.84 MB/s`）均正常，临时验证标签页已关闭。
+
+---
+
+## 五、工程改动明细（第三步：拆分 4 个独立后端领域模块与旧版 OTA 缺失自愈加载器）
+
+1. **拆分 4 个高内聚独立 Python 领域模块**（`watermark_ass.py`, `notify_service.py`, `ota_updater.py`, `export_worker.py`）
+   - `watermark_ass.py`（`19.5 KB`）：中文字体发现、TrueType/TTC `cmap` 汉字字形检查、fontconfig 生成、在线字体下载与多段连续 ASS 遥测水印字幕渲染引擎。
+   - `notify_service.py`（`47.8 KB`）：通知配置与状态持久化、触发抽帧与直读封面、TLS 1.2 HTTP 客户端、飞书（私聊/群/视频转码推送）、PushPlus 微信卡片、Bark 多设备通知与后台事件扫描循环。
+   - `ota_updater.py`（`43.8 KB`）：多源竞速清单拉取、近期更新历史拼装、`usign` Ed25519 验签、SHA-256 暂存自检、整套 sidecar 打包备份/回滚与 VPU 运行时同步；保留约 80 行极简下载竞速与自愈引导函数在 `sentry-viewer.py` 内，消除鸡生蛋循环依赖。
+   - `export_worker.py`（`24.6 KB`）：服务端单路/多路裁切拼接带水印 MP4 导出任务调度、FFmpeg 进程树取消与产物定时清理。
+
+2. **旧版 OTA（`<= 26.4.0`）零断链自愈加载与全链路安装/打包同步**（`sentry-viewer.py`, `scripts/install-f50.py`, `scripts/build-run-installer.py`）
+   - `sentry-viewer.py` 引入 `_ModuleProxy(globals())`、`_try_import_sidecar()`、`_ota_ensure_py_sidecars()`（拉取校验含 `compile()` 语法检查）与按需 `_sidecar_mod()` 懒加载；正常部署/CI/`>= 26.4.1` OTA 直接零开销导入，`<= 26.4.0` 旧设备执行 `--ota-check` 零报错且重启后在 `_hls_boot_init()` 与首次调用自动补拉 4 个模块。
+   - 同步将 4 个新模块加入 `OTA_SIDECARS`、`OTA_SIDECAR_ALLOW_CREATE`、`scripts/install-f50.py` 与 `scripts/build-run-installer.py`（复用于 `.apk` 打包）。
+   - `sentry-viewer.py` 由 `13,381` 行进一步精简至 **`10,683` 行（`458.3 KB`，累计较初始 `25,869` 行缩减 `58.7%`）**。
+
+---
+
+## 六、第三步测试与真机验收结果
+
+- **本地自动化验证**：
+  - 新增 `test_9_step3_domain_modules_and_legacy_py_sidecar_self_heal`（验证 4 个模块注册、缺失自愈补拉、幂等性与坏语法拦截）；既有 `test_8` 同步验证在完全缺少 4 个新 `.py` 模块的模拟 `v26.4.0` 目录中 `--ota-check` 返回 `ok`。
+  - `python3 -B scripts/build-web.py --check --check-js` 与全量 **28/28** 非浏览器 Python 套件 + **13/13** `.cjs` 套件 = **41/41 全部通过**，`scripts/build-openwrt-apk.py --stage-only` 与 `.run < 1 MiB` 门禁全绿。
+- **F50 实机部署与真机自检**（`10.10.1.240`）：
+  - 部署 `sentry-viewer.py`（`469,309 B`）及 4 个新模块至 `/opt/tesla-sentry/`，`--ota-check` 返回 `ok 26.4.1`，`tesla-viewer` 重启正常。
+  - 设备侧直测全部通过：`watermark_ass` 正确命中 `/opt/tesla-sentry/fonts/NotoSansSC.ttf`，`notify_service.notify_status()` 正常返回通道状态，`ota_updater` 正常返回近 8 条版本历史与 `py_sidecars_ok=True`，`export_worker` 任务清理与取消守卫正常。
+- **F50 真机桌面浏览器轻量冒烟**（独立新标签页、真实桌面视口）：
+  - 90/90 网络请求零 4xx/5xx（`/api/events` `304`、`/api/notify` `200`、`/api/font` `200`、`/api/ota/check` `200`），控制台 **0 JS 报错 / 0 警告**；「设置 → 推送」三通道状态与最近推送记录、「设置 → 更新」当前版本 `v26.4.1` 与近 8 个版本记录均渲染正常，临时验证标签页已关闭。

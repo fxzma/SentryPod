@@ -632,6 +632,54 @@ console.log('REUSED_LISTENER_OK');
         self.assertEqual(chk.returncode, 0, chk.stderr or chk.stdout)
         self.assertIn("ok", chk.stdout.lower())
 
+    def test_9_step3_domain_modules_and_legacy_py_sidecar_self_heal(self):
+        import export_worker
+        import notify_service
+        import ota_updater
+        import watermark_ass
+
+        # 1) All 4 Step 3 domain modules expose expected entrypoints and are registered in OTA & installers
+        self.assertTrue(callable(watermark_ass.wm_ass_multi))
+        self.assertTrue(callable(notify_service.notify_scan))
+        self.assertTrue(callable(ota_updater.ota_apply))
+        self.assertTrue(callable(export_worker.start_export))
+
+        sidecar_names = {name for _rel, name, _sig, _min in self.viewer.OTA_SIDECARS}
+        inst_src = (REPO / "scripts/install-f50.py").read_text(encoding="utf-8")
+        run_src = (REPO / "scripts/build-run-installer.py").read_text(encoding="utf-8")
+        for mod_file in ("watermark_ass.py", "notify_service.py", "ota_updater.py", "export_worker.py"):
+            self.assertIn(mod_file, sidecar_names)
+            self.assertIn(mod_file, self.viewer.OTA_SIDECAR_ALLOW_CREATE)
+            self.assertIn(mod_file, inst_src)
+            self.assertIn(mod_file, run_src)
+
+        # 2) _ota_ensure_py_sidecars() self-heals all 4 missing Python sidecars & rejects syntax errors
+        tsf_heal = self.tmp / "heal_py_tsf"
+        tsf_heal.mkdir()
+        fake_py = {
+            "watermark_ass.py": (REPO / "watermark_ass.py").read_bytes(),
+            "notify_service.py": (REPO / "notify_service.py").read_bytes(),
+            "ota_updater.py": (REPO / "ota_updater.py").read_bytes(),
+            "export_worker.py": (REPO / "export_worker.py").read_bytes(),
+        }
+
+        def fake_fetch(rel, base, timeout, limit, validate):
+            # Validator must reject corrupted Python syntax even when signature string is present
+            self.assertFalse(validate(b"def wm_ass_multi(: syntax error\n" * 200))
+            raw = fake_py[rel]
+            self.assertTrue(validate(raw), rel)
+            return raw, "https://mirror.example"
+
+        with patch.dict(os.environ, {"TSF_DIR": str(tsf_heal)}), \
+             patch.object(self.viewer, "_ota_fetch_rel", side_effect=fake_fetch) as mock_fetch:
+            self.assertTrue(self.viewer._ota_ensure_py_sidecars(check_script_dir=False))
+            self.assertEqual(mock_fetch.call_count, 4)
+            for rel, raw in fake_py.items():
+                self.assertEqual((tsf_heal / rel).read_bytes(), raw)
+            # Idempotent second call makes zero network requests
+            self.assertFalse(self.viewer._ota_ensure_py_sidecars(check_script_dir=False))
+            self.assertEqual(mock_fetch.call_count, 4)
+
 
 if __name__ == "__main__":
     unittest.main()

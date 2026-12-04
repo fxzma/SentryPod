@@ -16,6 +16,7 @@ import re
 import html
 import hmac
 import hashlib
+import importlib
 import importlib.util
 from functools import lru_cache
 from pathlib import Path
@@ -81,6 +82,38 @@ except ModuleNotFoundError:
         vpu_codec = None  # 允许旧版 OTA 先通过 --ota-check, 随后由配套同步/启动自愈补齐 vpu_codec.py
     else:
         raise
+
+class _ModuleProxy:
+    """Live view over this module's globals (works even under importlib without sys.modules registration)."""
+    __slots__ = ("_ns",)
+
+    def __init__(self, ns):
+        object.__setattr__(self, "_ns", ns)
+
+    def __getattr__(self, name):
+        ns = object.__getattribute__(self, "_ns")
+        if name in ns:
+            return ns[name]
+        raise AttributeError(name)
+
+    def __setattr__(self, name, value):
+        object.__getattribute__(self, "_ns")[name] = value
+
+
+_SELF = _ModuleProxy(globals())
+
+
+def _try_import_sidecar(name):
+    try:
+        return importlib.import_module(name)
+    except ModuleNotFoundError:
+        return None
+
+
+watermark_ass = _try_import_sidecar("watermark_ass")
+notify_service = _try_import_sidecar("notify_service")
+ota_updater = _try_import_sidecar("ota_updater")
+export_worker = _try_import_sidecar("export_worker")
 
 # 路径/端口优先取环境变量 (缺失时已由 _load_conf 从 conf 补齐), 便于装到非 F50 设备上时改归档区、端口等
 CONF_FILE = os.environ.get("TSF_CONF", "/etc/tesla-sentry.conf")
@@ -185,97 +218,7 @@ OTA_STATE = os.environ.get("TSF_OTA_STATE", "/opt/tesla-sentry/ota-state.json")
 OTA_SRC_PREF = os.path.join(os.path.dirname(OTA_STATE) or ".", "ota-src.json")  # 记住上次最快的源
 OTA_HISTORY_LIMIT = 8  # 更新页默认展示的近期版本条数上限
 # 远端 version.json 尚无 history 字段（或离线检查失败）时的兜底近期历史
-_LOCAL_OTA_HISTORY = (
-    {
-        "version": "26.4.1",
-        "date": "2026-12-04",
-        "notes": [
-            "修复待机期间通知状态反复写入机身存储的问题，并恢复同步状态的实时显示",
-            "修复未锁定哨兵录像的飞书视频推送与手动分享异常，以及单摄与四路切换后的播放控制问题",
-            "修复存储卡格式化、慢速插卡自动补挂与旧版迁移异常，并增强异常断电自愈、锁定上限保护及在线升级校验回滚",
-        ],
-    },
-    {
-        "version": "26.4.0",
-        "date": "2026-12-04",
-        "notes": [
-            "全部分类录像（含最近 1 小时、哨兵、手动保存、行车记录）统一支持锁定保护与列表锁定标记，取消锁定后不自动删除",
-            "存储分配简化为「车机 U 盘」与「归档区」两部分，移除多余归档开关，支持一键占满归档区并展示已锁定占用",
-            "优化手机端存储分配页面布局与触控体验，修复底部操作栏超框/留白过高、切容量跳动及窄段标签截断问题",
-        ],
-    },
-    {
-        "version": "26.3.2",
-        "date": "2026-12-03",
-        "notes": [
-            "修复从 480P 等画质反复跳转后切回原画偶发长时间缓冲或卡住的问题，改善桌面端与 iPhone 原画衔接稳定性",
-            "首次安装及安装向导未自定义密码时，默认登录密码统一设为 admin（建议登录后修改）",
-        ],
-    },
-    {
-        "version": "26.3.1",
-        "date": "2026-12-03",
-        "notes": [
-            "设置页「视频编解码」细分为性能最强 / 均衡推荐 / 温度最低 / 纯软解四档，默认均衡模式兼顾流畅起播与更低发热",
-            "显著减少在线回看对 TF 存储卡的反复擦写并自动清理旧临时文件，延长卡寿命并释放可用空间",
-            "进一步加快点开录像、切换画质与跨段跳转的起播响应，回看更跟手",
-        ],
-    },
-    {
-        "version": "26.3.0",
-        "date": "2026-12-03",
-        "notes": [
-            "大幅提升在线回看、拖动进度条与切换响应速度，长时间观看机身发热显著降低",
-            "优化原画打开与切换视角体验，远程及局域网访问更跟手",
-            "修复 iPhone 原画加载慢、点跳进度条等待久及画面反复跳动的问题",
-        ],
-    },
-    {
-        "version": "26.2.1",
-        "date": "2026-12-02",
-        "notes": [
-            "增强外置 TF 卡异常重启后的自动补挂与虚拟 U 盘恢复能力，避免行车途中长时间缺录",
-            "修复行车保留配额设为 0 仍归档及软解多路起播轮转边界问题",
-        ],
-    },
-    {
-        "version": "26.2.0",
-        "date": "2026-12-02",
-        "notes": [
-            "全面升级在线回看与流式播放，单路/四路起播、拖动跳转与跨分钟衔接更流畅、不闪黑",
-            "修复四路硬解回看与导出画面不同步，解决傍晚/地库等场景下前后左右镜头错位",
-            "修复四画面 720P 跳转卡顿、原画等待慢及夜间录像偶发卡死问题",
-            "大幅提升主页刷新与录像列表加载速度，更新页支持查看最近多次版本记录",
-            "修复 iOS 添加到主屏幕图标显示异常",
-        ],
-    },
-    {
-        "version": "26.1.1",
-        "date": "2026-12-01",
-        "notes": ["细节调整"],
-    },
-    {
-        "version": "26.1.0",
-        "date": "2026-12-01",
-        "notes": [
-            "F50 硬件加速视频编解码（默认硬解 H.265），回看、四路全览与导出更流畅、发热更低",
-            "全新可视化滑块分配存储空间，支持 0.1 GB 精细调节并取消外置卡多余预留限制",
-            "车机 U 盘调整容量自动识别车机写入状态，空闲时自动切换不影响录像",
-            "支持 F50 256G 存储版机身存储、双存储分工，以及无卡访问和网页管理 TF 卡",
-            "在线升级同步维护硬件加速组件，并提升播放与导出稳定性",
-        ],
-    },
-    {
-        "version": "26.0.55",
-        "date": "2026-11-30",
-        "notes": ["优化开机 USB 启动流程，插车机一次出盘，减少反复断连重连"],
-    },
-    {
-        "version": "26.0.54",
-        "date": "2026-11-29",
-        "notes": ["优化哨兵回看起播流畅度与磁盘空间管理稳定性"],
-    },
-)
+_LOCAL_OTA_HISTORY = getattr(ota_updater, "LOCAL_OTA_HISTORY", ())
 _OTA_CACHE = {"t": 0.0, "data": None}
 
 
@@ -377,246 +320,6 @@ def _race_get(path, timeout, limit, validate=None, collect=False, grace=1.0):
     return results if collect else (results[0][1], base)
 
 
-def _vtuple(v):
-    out = []
-    for x in re.split(r"[.\-+]", str(v)):
-        out.append(int(x) if x.isdigit() else 0)
-    return tuple(out) or (0,)
-
-
-def _api_manifest(timeout=5):
-    """GitHub API 实时读 version.json (返回 base64 内容), 不受 raw/镜像 CDN 缓存影响。
-    国内不可达时静默失败, 由调用方退回原有的多源竞速结果。"""
-    try:
-        url = "https://api.github.com/repos/%s/contents/version.json?ref=main" % OTA_REPO
-        req = urllib.request.Request(url, headers={
-            "User-Agent": "tsf-ota/" + APP_VERSION,
-            "Accept": "application/vnd.github+json",
-            "Cache-Control": "no-cache"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            outer = json.loads(r.read(256 << 10).decode("utf-8", "replace"))
-        raw = base64.b64decode(outer["content"])
-        j = json.loads(raw.decode("utf-8", "replace"))
-        if isinstance(j, dict):
-            j["_raw"] = raw
-        return j
-    except Exception:
-        return None
-
-
-def ota_latest(force=False):
-    """读仓库 version.json (含版本号/日期/更新说明), 并发竞速多个源, 结果缓存 10 分钟"""
-    now = time.time()
-    if not force and _OTA_CACHE["data"] and now - _OTA_CACHE["t"] < 600:
-        return _OTA_CACHE["data"]
-
-    def ok(raw):
-        try:
-            j = json.loads(raw.decode("utf-8", "replace"))
-            return bool(str(j.get("version") or "").strip())
-        except Exception:
-            return False
-
-    # raw / ghfast / jsDelivr 的 CDN 会缓存旧清单数分钟, 导致「更新」页显示过期的
-    # 版本号与更新说明。并行再问一次 GitHub API (实时, 无 CDN 缓存), 拿到就优先用。
-    fresh = []
-
-    def api_worker():
-        j = _api_manifest()
-        if j and str(j.get("version") or "").strip():
-            fresh.append(j)
-
-    apith = threading.Thread(target=api_worker, daemon=True)
-    apith.start()
-
-    raced = None
-    base = None
-    err = ""
-    try:
-        res = _race_get("/version.json?ts=%d" % int(now), timeout=6, limit=256 << 10,
-                        validate=ok, collect=True, grace=1.5)
-    except RuntimeError as ex:
-        res, err = [], str(ex)
-    parsed = []
-    for b, r in res:
-        try:
-            jj = json.loads(r.decode("utf-8", "replace"))
-        except Exception:
-            continue
-        if isinstance(jj, dict) and str(jj.get("version") or "").strip():
-            jj["_raw"] = r
-            parsed.append((b, jj))
-    if parsed:
-        # 镜像 CDN 会缓存旧清单 (实测 ghfast.top 拿到过 2.8.10 而仓库已是 2.8.13),
-        # 所以不取"第一个成功的", 而是取版本号最大的那个; 同版本时 _race_get 已按源优先级排好
-        best = 0
-        for i in range(1, len(parsed)):
-            if _vtuple(parsed[i][1].get("version")) > _vtuple(parsed[best][1].get("version")):
-                best = i
-        base, raced = parsed[best]
-    else:
-        # 一个源都没给出可用清单: 走 GitHub API 兜底, 再不行就把各源的失败原因报上去
-        j2 = _api_manifest(timeout=6)
-        if j2 and str(j2.get("version") or "").strip():
-            raced, base = j2, "https://api.github.com"
-        else:
-            raise RuntimeError(err or "下载源返回的清单无法解析")
-    # jsDelivr 等镜像的 @main 缓存可能停留在很旧的版本: 比本机还旧就多等一会儿实时源
-    stale = _vtuple(raced.get("version")) < _vtuple(APP_VERSION)
-    if not fresh and apith.is_alive():
-        apith.join(timeout=2.5 if stale else 1.2)
-    if not fresh and stale:
-        j2 = _api_manifest(timeout=3)
-        if j2 and str(j2.get("version") or "").strip():
-            fresh.append(j2)
-    if fresh:
-        j, base = fresh[0], "https://api.github.com"
-    else:
-        j = raced
-    j["_base"] = base
-    _OTA_CACHE.update({"t": now, "data": j})
-    return j
-
-
-def _normalize_ota_notes(raw):
-    if isinstance(raw, list):
-        return [str(x).strip() for x in raw if str(x or "").strip()]
-    if isinstance(raw, str) and raw.strip():
-        return [raw.strip()]
-    return []
-
-
-def _build_ota_history(manifest, current_ver=None, limit=OTA_HISTORY_LIMIT):
-    """构建最近多个版本的更新记录（新版本在前），便于跨版本升级时一次看清累计变化。
-    远端 version.json 提供 history 时以远端为准；旧清单或离线时使用内置近期历史兜底。"""
-    cur_t = _vtuple(current_ver or APP_VERSION)
-    latest = str((manifest or {}).get("version") or "").strip()
-    latest_date = str((manifest or {}).get("date") or "").strip()
-    latest_notes = _normalize_ota_notes((manifest or {}).get("notes"))
-
-    by_ver = {}
-    raw_hist = (manifest or {}).get("history")
-    has_remote_hist = False
-    if isinstance(raw_hist, list):
-        for item in raw_hist:
-            if not isinstance(item, dict):
-                continue
-            ver = str(item.get("version") or "").strip()
-            if not ver or ver in by_ver:
-                continue
-            has_remote_hist = True
-            by_ver[ver] = {
-                "version": ver,
-                "date": str(item.get("date") or "").strip(),
-                "notes": _normalize_ota_notes(item.get("notes")),
-            }
-
-    if latest:
-        if latest not in by_ver:
-            by_ver[latest] = {
-                "version": latest,
-                "date": latest_date,
-                "notes": latest_notes,
-            }
-        else:
-            if not by_ver[latest]["date"] and latest_date:
-                by_ver[latest]["date"] = latest_date
-            if not by_ver[latest]["notes"] and latest_notes:
-                by_ver[latest]["notes"] = latest_notes
-
-    if not has_remote_hist:
-        latest_t = _vtuple(latest) if latest else None
-        for item in _LOCAL_OTA_HISTORY:
-            ver = item["version"]
-            if ver in by_ver:
-                continue
-            if latest_t is not None and _vtuple(ver) > latest_t:
-                continue
-            if latest_t is None and _vtuple(ver) > cur_t:
-                continue
-            by_ver[ver] = {
-                "version": ver,
-                "date": item["date"],
-                "notes": list(item["notes"]),
-            }
-
-    ordered = sorted(by_ver.values(), key=lambda x: _vtuple(x["version"]), reverse=True)
-    newer_cnt = sum(1 for x in ordered if _vtuple(x["version"]) > cur_t)
-    cap = min(max(limit, newer_cnt + 1), 12)
-    out = []
-    for item in ordered[:cap]:
-        vt = _vtuple(item["version"])
-        out.append({
-            "version": item["version"],
-            "date": item["date"],
-            "notes": item["notes"],
-            "is_new": vt > cur_t,
-            "is_current": vt == cur_t,
-        })
-    return out
-
-
-def ota_check(force=False):
-    cur = APP_VERSION
-    out = {"ok": True, "current": cur, "latest": "", "date": "", "notes": [], "history": [],
-           "has_update": False, "source": "", "error": "",
-           "rollback_ready": os.path.isfile(OTA_BACKUP),
-           "auto": load_settings().get("auto_update", True),
-           "auto_checked": AUTO_UPD["last_check"], "auto_msg": AUTO_UPD["last_result"]}
-    try:
-        j = ota_latest(force)
-    except Exception as ex:
-        out["error"] = str(ex)
-        out["history"] = _build_ota_history({}, cur)
-        return out
-    latest = str(j.get("version"))
-    notes = _normalize_ota_notes(j.get("notes"))
-    out.update({"latest": latest, "date": j.get("date") or "", "notes": notes,
-                "history": _build_ota_history(j, cur),
-                "has_update": _vtuple(latest) > _vtuple(cur),
-                "source": urllib.parse.urlsplit(j["_base"]).netloc})
-    return out
-
-
-def _self_paths():
-    """需要一起覆盖的程序文件 (只认正式安装位置; 临时副本只改它自己)"""
-    here = os.path.realpath(__file__)
-    known = ("/opt/tesla-sentry/sentry-viewer.py", "/root/sentry-viewer.py")
-    paths = [here]
-    if here not in known:
-        return paths
-    for p in known:
-        try:
-            rp = os.path.realpath(p)
-        except OSError:
-            continue
-        if os.path.isfile(rp) and rp not in paths:
-            paths.append(rp)
-    return paths
-
-
-def _write_each(paths, data):
-    for p in paths:
-        d = os.path.dirname(p) or "."
-        tmp = os.path.join(d, ".ota-tmp.%d.%d.py" % (os.getpid(), threading.get_ident()))
-        with open(tmp, "wb") as f:
-            f.write(data)
-            f.flush()
-            try:
-                os.fsync(f.fileno())
-            except OSError:
-                pass
-        try:
-            os.chmod(tmp, 0o644)
-        except OSError:
-            pass
-        os.replace(tmp, p)          # 原子替换, 不会出现半个文件
-        try:
-            storage_allocation.sync_directory(d)
-        except OSError:
-            pass
-
-
 _OTA_APPLY_LOCK = threading.Lock()
 OTA_BACKUP_BUNDLE = os.path.join(os.path.dirname(OTA_BACKUP) or "/opt/tesla-sentry", ".ota-backup-bundle")
 OTA_USIGN_PUBKEY = (
@@ -626,96 +329,52 @@ OTA_USIGN_PUBKEY = (
 OTA_USIGN_PUBKEY_FILE = os.environ.get("TSF_OTA_PUBKEY", "/etc/tesla-sentry-ota.pub")
 
 
+def _vtuple(v):
+    return _sidecar_mod("ota_updater").vtuple(v)
+
+
+def _api_manifest(timeout=5):
+    return _sidecar_mod("ota_updater").api_manifest(_SELF, timeout=timeout)
+
+
+def ota_latest(force=False):
+    return _sidecar_mod("ota_updater").ota_latest(_SELF, force=force)
+
+
+def _normalize_ota_notes(raw):
+    return _sidecar_mod("ota_updater").normalize_ota_notes(raw)
+
+
+def _build_ota_history(manifest, current_ver=None, limit=OTA_HISTORY_LIMIT):
+    return _sidecar_mod("ota_updater").build_ota_history(_SELF, manifest, current_ver=current_ver, limit=limit)
+
+
+def ota_check(force=False):
+    return _sidecar_mod("ota_updater").ota_check(_SELF, force=force)
+
+
+def _self_paths():
+    return _sidecar_mod("ota_updater").self_paths(_SELF)
+
+
+def _write_each(paths, data):
+    return _sidecar_mod("ota_updater").write_each(paths, data)
+
+
 def _ota_sha256_ok(data, expected_hex):
-    if not expected_hex:
-        return True
-    exp = str(expected_hex).strip().lower()
-    if len(exp) != 64 or any(c not in "0123456789abcdef" for c in exp):
-        return False
-    return hmac.compare_digest(hashlib.sha256(data).hexdigest().lower(), exp)
+    return _sidecar_mod("ota_updater").ota_sha256_ok(data, expected_hex)
 
 
 def _ota_usign_pubkey():
-    try:
-        if OTA_USIGN_PUBKEY_FILE and os.path.isfile(OTA_USIGN_PUBKEY_FILE):
-            txt = open(OTA_USIGN_PUBKEY_FILE, encoding="utf-8").read()
-            if txt.strip():
-                return txt
-    except OSError:
-        pass
-    return OTA_USIGN_PUBKEY
+    return _sidecar_mod("ota_updater").ota_usign_pubkey(_SELF)
 
 
 def _ota_verify_manifest_sig(manifest, base):
-    """Verify version.json.sig via OpenWrt usign (Ed25519) when present or required.
-
-    - If version.json.sig is fetched: signature MUST verify cleanly (tampered/forged manifest is always rejected).
-    - If TSF_OTA_REQUIRE_SIG=1 or manifest['signed'] is True: missing signature or missing usign rejects OTA.
-    - Legacy unsigned manifests (no version.json.sig and not marked signed) pass gracefully for backwards compatibility.
-    """
-    require_sig = (os.environ.get("TSF_OTA_REQUIRE_SIG") == "1") or bool((manifest or {}).get("signed"))
-    raw = (manifest or {}).get("_raw")
-    if not isinstance(raw, (bytes, bytearray)) or not raw:
-        if require_sig:
-            raise RuntimeError("更新清单缺少原始字节，无法校验数字签名")
-        return False
-    usign_bin = shutil.which("usign")
-    if not usign_bin:
-        if require_sig:
-            raise RuntimeError("设备缺少 usign 工具，无法校验更新清单签名")
-        return False
-    sig_data = None
-    try:
-        sig_data, _ = _ota_fetch_rel(
-            "version.json.sig", base, timeout=8, limit=4096,
-            validate=lambda d: len(d) >= 40 and b"untrusted comment:" in d,
-        )
-    except Exception:
-        if require_sig:
-            raise RuntimeError("未获取到更新清单签名 (version.json.sig)，已拒绝升级")
-        return False
-    pubkey = _ota_usign_pubkey()
-    if not pubkey or not pubkey.strip():
-        if require_sig:
-            raise RuntimeError("缺少 OTA 验签公钥，已拒绝升级")
-        return False
-    with tempfile.TemporaryDirectory(prefix="tsf-usign-") as td:
-        msg_p = os.path.join(td, "version.json")
-        sig_p = os.path.join(td, "version.json.sig")
-        pub_p = os.path.join(td, "ota.pub")
-        with open(msg_p, "wb") as f:
-            f.write(raw)
-        with open(sig_p, "wb") as f:
-            f.write(sig_data)
-        with open(pub_p, "w", encoding="utf-8", newline="\n") as f:
-            f.write(pubkey.rstrip("\r\n") + "\n")
-        r = subprocess.run([usign_bin, "-V", "-q", "-p", pub_p, "-m", msg_p, "-x", sig_p],
-                           capture_output=True, timeout=10)
-        if r.returncode != 0:
-            raise RuntimeError("更新清单数字签名校验失败，已拒绝安装")
-    return True
+    return _sidecar_mod("ota_updater").ota_verify_manifest_sig(_SELF, manifest, base)
 
 
 def _ota_resolve_manifest_dest(rel):
-    """Map a safe repo-relative path from manifest files/files_sha256 to a TSF_DIR destination path."""
-    if not isinstance(rel, str):
-        return None
-    clean = rel.strip().lstrip("/")
-    if not clean or "\\" in clean or ".." in clean.split("/"):
-        return None
-    if clean == "sentry-viewer.py":
-        return None
-    if clean.startswith("scripts/") and clean.count("/") == 1:
-        name = clean.split("/", 1)[1]
-        return name if name else None
-    if clean.startswith("vpu-runtime/"):
-        sub = clean[len("vpu-runtime/"):]
-        return ("vpu/" + sub) if sub else None
-    if clean.startswith("static/") and clean.count("/") == 1:
-        return clean
-    if "/" not in clean and clean.endswith(".py"):
-        return clean
-    return None
+    return _sidecar_mod("ota_updater").ota_resolve_manifest_dest(rel)
 
 
 # OTA 配套脚本: (仓库相对路径, 设备文件名, 特征串, 最小字节数)
@@ -726,6 +385,10 @@ OTA_SIDECARS = (
     ("storage_allocation.py", "storage_allocation.py", b"def load_policy", 1000),
     ("storage_resize.py", "storage_resize.py", b"def resize", 1000),
     ("vpu_codec.py", "vpu_codec.py", b"def probe_vpu_status", 1000),
+    ("watermark_ass.py", "watermark_ass.py", b"def wm_ass_multi", 2000),
+    ("notify_service.py", "notify_service.py", b"def notify_scan", 2000),
+    ("ota_updater.py", "ota_updater.py", b"def ota_apply", 2000),
+    ("export_worker.py", "export_worker.py", b"def start_export", 2000),
     ("scripts/vpu-load.sh", "vpu-load.sh", b"#!/bin/sh", 200),
     ("scripts/prepare-card.py", "prepare-card.py", b"def discover_cards", 2000),
     ("scripts/mu300-usb-boot.py", "mu300-usb-boot.py", b"def apply", 1000),
@@ -748,6 +411,7 @@ OTA_SIDECARS = (
 )
 OTA_SIDECAR_ALLOW_CREATE = frozenset((
     "exfat_volume.py", "image_media.py", "storage_resize.py", "vpu_codec.py", "vpu-load.sh",
+    "watermark_ass.py", "notify_service.py", "ota_updater.py", "export_worker.py",
     "prepare-card.py", "mu300-usb-boot.py", "tesla-usb-start.sh", "static/hls.light.min.js",
     "static/index.html", "static/app.css", "static/app.js", "static/i18n.json",
     "static/brand-logo.png", "static/apple-touch-icon.png",
@@ -773,36 +437,11 @@ _OTA_VPU_SYNC_LOCK = threading.Lock()
 
 
 def _ota_vpu_platform_eligible(android_root=None):
-    """仅 F50 厂商 5.4.254 内核且具备 Android Bionic chroot 的设备需要同步 VPU 运行时二进制。"""
-    if os.environ.get("TSF_OTA_FORCE_VPU") == "1":
-        return True
-    if os.name != "posix" or vpu_codec is None:
-        return False
-    try:
-        kver = os.uname().release
-    except (AttributeError, OSError):
-        return False
-    if kver != vpu_codec.EXPECTED_KERNEL:
-        return False
-    aroot = android_root or vpu_codec.ANDROID_ROOT
-    return (
-        os.path.lexists(os.path.join(aroot, "system/bin/linker64"))
-        or os.path.isfile(os.path.join(aroot, "apex/com.android.runtime/bin/linker64"))
-    )
+    return _sidecar_mod("ota_updater").ota_vpu_platform_eligible(_SELF, android_root=android_root)
 
 
 def _ota_vpu_files_missing(tsf_dir=None):
-    d = tsf_dir or os.environ.get("TSF_DIR", "/opt/tesla-sentry")
-    if not os.path.isfile(os.path.join(d, "vpu-load.sh")):
-        return True
-    for _rel, dest_rel, minsz, _is_exec in OTA_VPU_FILES:
-        p = os.path.join(d, dest_rel)
-        try:
-            if os.path.getsize(p) < minsz:
-                return True
-        except OSError:
-            return True
-    return False
+    return _sidecar_mod("ota_updater").ota_vpu_files_missing(_SELF, tsf_dir=tsf_dir)
 
 
 def _ota_fetch_rel(rel, base, timeout, limit, validate):
@@ -820,213 +459,139 @@ def _ota_fetch_rel(rel, base, timeout, limit, validate):
 
 
 def _ota_sync_vpu_runtime(base=None, sync_loader=False, force_reload=False):
-    """同步 F50 硬件 VPU 编译产物 (vpu-runtime/{ko,bin,lib}) 并按需加载驱动与 chroot 运行库。
-
-    返回 (已更新相对路径列表, 失败数)。单文件失败不阻断主流程，内容一致跳过写入。
-    """
-    if not _ota_vpu_platform_eligible():
-        return [], 0
-    d = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
-    if not os.path.isdir(d):
-        return [], len(OTA_VPU_FILES)
-    if not _OTA_VPU_SYNC_LOCK.acquire(blocking=False):
-        return [], 0
-    updated, failed = [], 0
-    ko_updated = False
-    cur_base = base
-    try:
-        if sync_loader:
-            ld_dest = os.path.join(d, "vpu-load.sh")
-            if not os.path.isfile(ld_dest) or os.path.getsize(ld_dest) < 200:
-                try:
-                    data, cur_base = _ota_fetch_rel(
-                        "scripts/vpu-load.sh", cur_base, timeout=12, limit=256 << 10,
-                        validate=lambda b: len(b) >= 200 and b"#!/bin/sh" in b[:64],
-                    )
-                    tmp = ld_dest + ".ota-tmp"
-                    with open(tmp, "wb") as f:
-                        f.write(data)
-                    try:
-                        os.chmod(tmp, 0o755)
-                    except OSError:
-                        pass
-                    os.replace(tmp, ld_dest)
-                    updated.append("vpu-load.sh")
-                except Exception as ex:
-                    failed += 1
-                    print("ota vpu-load.sh skip: %s" % ex)
-
-        for rel, dest_rel, minsz, is_exec in OTA_VPU_FILES:
-            dest = os.path.join(d, dest_rel)
-            try:
-                data, cur_base = _ota_fetch_rel(
-                    rel, cur_base, timeout=20, limit=2 << 20,
-                    validate=lambda b, m=minsz: len(b) >= m and b[:4] == b"\x7fELF",
-                )
-                if os.path.isfile(dest):
-                    with open(dest, "rb") as f:
-                        if f.read() == data:
-                            continue
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                tmp = dest + ".ota-tmp"
-                with open(tmp, "wb") as f:
-                    f.write(data)
-                try:
-                    os.chmod(tmp, 0o755 if is_exec else 0o644)
-                except OSError:
-                    pass
-                os.replace(tmp, dest)
-                updated.append(dest_rel)
-                if dest_rel == "vpu/ko/vpu.ko":
-                    ko_updated = True
-            except Exception as ex:
-                failed += 1
-                try:
-                    os.unlink(dest + ".ota-tmp")
-                except OSError:
-                    pass
-                print("ota vpu skip %s: %s" % (dest_rel, ex))
-
-        # 若 vpu.ko 已更新且当前空闲（rmmod 成功），顺手安全热重载；忙碌则留待重启自动生效
-        if ko_updated and os.name == "posix" and os.path.isfile("/proc/modules"):
-            try:
-                mods = open("/proc/modules", encoding="ascii", errors="ignore").read()
-                if any(line.startswith("vpu ") for line in mods.splitlines()):
-                    subprocess.run(["rmmod", "vpu"], capture_output=True, timeout=5)
-            except (OSError, subprocess.SubprocessError):
-                pass
-
-        if vpu_codec is not None and (updated or force_reload or not vpu_codec.probe_vpu_status(auto_load=False)["hw_available"]):
-            try:
-                vpu_codec.ensure_vpu_ready(force=True)
-            except Exception as ex:
-                print("ota vpu ensure_vpu_ready skip: %s" % ex)
-    finally:
-        _OTA_VPU_SYNC_LOCK.release()
-    return updated, failed
+    return _sidecar_mod("ota_updater").ota_sync_vpu_runtime(
+        _SELF, base=base, sync_loader=sync_loader, force_reload=force_reload,
+    )
 
 
 def _ota_sidecars(base):
-    """主程序升级后顺带更新配套脚本; 返回 (已更新列表, 跳过/失败数)。
-    覆盖已有配套文件，允许补齐核心模块; 单个失败不阻断主升级。"""
-    d = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
-    if not os.path.isdir(d):
-        return [], len(OTA_SIDECARS)
-    updated, failed = [], 0
-    for rel, name, sig, minsz in OTA_SIDECARS:
-        dest = os.path.join(d, name)
-        if not os.path.isfile(dest) and name not in OTA_SIDECAR_ALLOW_CREATE:
-            failed += 1
-            continue
-        try:
-            data = _http_get("%s/%s?ts=%d" % (base, rel, int(time.time())),
-                             timeout=8, limit=512 << 10)
-            if len(data) < minsz or sig not in data:
-                raise ValueError("内容校验未通过")
-            if os.path.isfile(dest):
-                with open(dest, "rb") as f:
-                    if f.read() == data:
-                        continue                  # 内容一致, 不重写也不重启
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            tmp = dest + ".ota-tmp"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            try:
-                os.chmod(tmp, 0o755 if name.endswith(".sh") else 0o644)
-            except OSError:
-                pass
-            os.replace(tmp, dest)
-            if name == "static/hls.light.min.js":
-                try:
-                    hls_js_representations.cache_clear()
-                except Exception:
-                    pass
-            updated.append(name)
-        except Exception as ex:
-            failed += 1
-            try:
-                os.unlink(dest + ".ota-tmp")
-            except OSError:
-                pass
-            print("ota sidecar skip %s: %s" % (name, ex))
-    # 同步 F50 硬件 VPU 运行时二进制产物 (vpu-runtime/{ko,bin,lib}) 并刷新 chroot 运行库
-    try:
-        vpu_upd, vpu_fail = _ota_sync_vpu_runtime(base=base, force_reload=("vpu-load.sh" in updated))
-        updated.extend(vpu_upd)
-        failed += vpu_fail
-    except Exception as ex:
-        print("ota vpu runtime sync error:", ex)
-    # 在线同步脚本换了必须重启常驻进程, 否则跑的还是旧代码
-    if any(n in updated for n in ("tesla-live-sync.py", "exfat_volume.py", "storage_allocation.py")):
-        try:
-            if os.path.isfile("/etc/init.d/tesla-live"):
-                subprocess.Popen(["/etc/init.d/tesla-live", "restart"],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            elif shutil.which("systemctl"):
-                subprocess.Popen(["systemctl", "restart", "tesla-live.service"],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass
-    return updated, failed
+    return _sidecar_mod("ota_updater").ota_sidecars(_SELF, base)
 
 
 def _ota_hls_js_present(check_script_dir=True):
-    """Return True if a valid static/hls.light.min.js (>=100 KB) already exists locally."""
+    return _sidecar_mod("ota_updater").ota_hls_js_present(_SELF, check_script_dir=check_script_dir)
+
+
+def _ota_ensure_hls_js(base=None, check_script_dir=True):
+    return _sidecar_mod("ota_updater").ota_ensure_hls_js(_SELF, base=base, check_script_dir=check_script_dir)
+
+
+_OTA_PY_SIDECARS_LOCK = threading.Lock()
+_OTA_PY_SIDECAR_SPECS = (
+    ("watermark_ass", b"def wm_ass_multi", 2000),
+    ("notify_service", b"def notify_scan", 2000),
+    ("ota_updater", b"def ota_apply", 2000),
+    ("export_worker", b"def start_export", 2000),
+)
+
+
+def _ota_py_sidecar_present(mod_name, minsz=2000, check_script_dir=True):
     tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
-    candidates = [os.path.join(tsf_dir, "static", "hls.light.min.js")]
+    fname = mod_name + ".py"
+    cands = [os.path.join(tsf_dir, fname)]
     if check_script_dir:
-        candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "hls.light.min.js"))
-    for p in candidates:
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), fname)
+        if here not in cands:
+            cands.append(here)
+    for p in cands:
         try:
-            if os.path.isfile(p) and os.path.getsize(p) >= 100000:
+            if os.path.isfile(p) and os.path.getsize(p) >= minsz:
                 return True
         except OSError:
             pass
     return False
 
 
-def _ota_ensure_hls_js(base=None, check_script_dir=True):
-    """Ensure static/hls.light.min.js exists locally so older OTA clients (<=26.1.1) auto-heal after upgrade."""
-    if _ota_hls_js_present(check_script_dir=check_script_dir):
+def _ota_py_sidecars_present(check_script_dir=True):
+    return all(_ota_py_sidecar_present(n, m, check_script_dir=check_script_dir) for n, _s, m in _OTA_PY_SIDECAR_SPECS)
+
+
+def _ota_ensure_py_sidecars(base=None, check_script_dir=True, only=None):
+    """Ensure newly split Python domain sidecars exist locally so legacy OTA clients (<=26.4.0) auto-heal."""
+    global _LOCAL_OTA_HISTORY
+    wanted = set(only) if only else None
+    specs = [item for item in _OTA_PY_SIDECAR_SPECS if wanted is None or item[0] in wanted]
+    if not specs:
+        return False
+    if all(_ota_py_sidecar_present(n, m, check_script_dir=check_script_dir) for n, _s, m in specs):
         return False
     tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
     if not os.path.isdir(tsf_dir):
         return False
-    dest = os.path.join(tsf_dir, "static", "hls.light.min.js")
-    tmp = dest + ".ota-tmp"
-    try:
-        if base:
-            data = _http_get("%s/static/hls.light.min.js?ts=%d" % (base, int(time.time())),
-                             timeout=20, limit=512 << 10)
-            if len(data) < 100000 or b"Hls" not in data:
-                raise ValueError("内容校验未通过")
-        else:
-            data, _ = _race_get(
-                "/static/hls.light.min.js?ts=%d" % int(time.time()),
-                timeout=20, limit=512 << 10,
-                validate=lambda d: len(d) >= 100000 and b"Hls" in d,
-            )
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        with open(tmp, "wb") as f:
-            f.write(data)
-        try:
-            os.chmod(tmp, 0o644)
-        except OSError:
-            pass
-        os.replace(tmp, dest)
-        try:
-            _hls_js_representations_cached.cache_clear()
-        except Exception:
-            pass
-        print("ota boot self-heal: synced static/hls.light.min.js (%d bytes)" % len(data))
-        return True
-    except Exception as ex:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        print("ota boot self-heal skip static/hls.light.min.js:", ex)
+    if not _OTA_PY_SIDECARS_LOCK.acquire(blocking=False):
         return False
+    synced = 0
+    cur_base = base
+    try:
+        for mod_name, sig, minsz in specs:
+            if _ota_py_sidecar_present(mod_name, minsz, check_script_dir=check_script_dir):
+                continue
+            rel = mod_name + ".py"
+            dest = os.path.join(tsf_dir, rel)
+            tmp = dest + ".ota-tmp"
+            try:
+                def _valid_py(d, m=minsz, s=sig, fn=rel):
+                    if len(d) < m or s not in d:
+                        return False
+                    try:
+                        compile(d.decode("utf-8"), fn, "exec")
+                        return True
+                    except Exception:
+                        return False
+
+                data, cur_base = _ota_fetch_rel(rel, cur_base, timeout=20, limit=1 << 20, validate=_valid_py)
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                try:
+                    os.chmod(tmp, 0o644)
+                except OSError:
+                    pass
+                os.replace(tmp, dest)
+                synced += 1
+                print("ota boot self-heal: synced %s (%d bytes)" % (rel, len(data)))
+            except Exception as ex:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                print("ota boot self-heal skip %s:" % rel, ex)
+        if synced:
+            if tsf_dir not in sys.path:
+                sys.path.insert(0, tsf_dir)
+            importlib.invalidate_caches()
+            for mod_name, _sig, _minsz in specs:
+                if globals().get(mod_name) is None:
+                    mod = _try_import_sidecar(mod_name)
+                    if mod is not None:
+                        globals()[mod_name] = mod
+                        if mod_name == "ota_updater" and not _LOCAL_OTA_HISTORY:
+                            _LOCAL_OTA_HISTORY = getattr(mod, "LOCAL_OTA_HISTORY", ())
+        return synced > 0
+    finally:
+        _OTA_PY_SIDECARS_LOCK.release()
+
+
+def _sidecar_mod(name):
+    """Return loaded domain sidecar module, attempting lazy import / legacy OTA self-heal if absent."""
+    global _LOCAL_OTA_HISTORY
+    mod = globals().get(name)
+    if mod is not None:
+        return mod
+    tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
+    if tsf_dir and os.path.isdir(tsf_dir) and tsf_dir not in sys.path:
+        sys.path.insert(0, tsf_dir)
+    importlib.invalidate_caches()
+    mod = _try_import_sidecar(name)
+    if mod is None:
+        _ota_ensure_py_sidecars(only=(name,))
+        importlib.invalidate_caches()
+        mod = _try_import_sidecar(name)
+    if mod is None:
+        raise RuntimeError("缺少核心配套模块 %s.py，请检查设备联网或重新安装" % name)
+    globals()[name] = mod
+    if name == "ota_updater" and not _LOCAL_OTA_HISTORY:
+        _LOCAL_OTA_HISTORY = getattr(mod, "LOCAL_OTA_HISTORY", ())
+    return mod
 
 
 _OTA_WEB_ASSETS_LOCK = threading.Lock()
@@ -1136,420 +701,27 @@ def _ota_ensure_web_assets(base=None, check_script_dir=True):
 
 
 def _ota_restart():
-    """优先交给 procd 的 init 脚本重启 (找不到就原地 exec)"""
-    here = os.path.realpath(__file__)
-    d = os.path.dirname(here)
-    cands = []
-    for name in ("tesla-viewer", "sentry-viewer"):
-        p = "/etc/init.d/" + name
-        if not os.path.isfile(p):
-            continue
-        try:
-            with open(p, encoding="utf-8", errors="replace") as f:
-                txt = f.read()
-        except OSError:
-            txt = ""
-        score = 2 if here in txt else (1 if ("sentry-viewer.py" in txt or (d and d in txt)) else 0)
-        cands.append((score, p))
-    cands.sort(reverse=True)
-    if cands and cands[0][0] > 0:
-        try:
-            subprocess.Popen([cands[0][1], "restart"], stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
-            return
-        except Exception:
-            pass
-    try:
-        os.execv(sys.executable, [sys.executable] + sys.argv)
-    except Exception:
-        os._exit(1)
+    return _sidecar_mod("ota_updater").ota_restart()
 
 
 def _ota_stage_components(base, tsf_dir, stage_dir, manifest=None):
-    """Download and verify all changed sidecars and eligible VPU binaries into stage_dir BEFORE modifying live files.
-
-    Returns (staged_items, skipped_count) where each staged item is (dest_rel, stage_path, mode, is_vpu, sha_expected).
-    """
-    sha_map = {}
-    if isinstance((manifest or {}).get("files_sha256"), dict):
-        for k, v in manifest["files_sha256"].items():
-            if isinstance(k, str) and isinstance(v, str) and len(v.strip()) == 64:
-                sha_map[k.strip().lstrip("/")] = v.strip().lower()
-
-    # Build combined sidecar plan: known OTA_SIDECARS + any extra safe paths advertised in manifest.
-    sidecar_specs = list(OTA_SIDECARS)
-    known_rels = {rel for rel, _n, _s, _m in sidecar_specs}
-    known_vpu_rels = {rel for rel, _d, _m, _e in OTA_VPU_FILES}
-    manifest_rels = []
-    if isinstance((manifest or {}).get("files"), list):
-        manifest_rels.extend(manifest["files"])
-    manifest_rels.extend(sha_map.keys())
-    for mrel in manifest_rels:
-        if not isinstance(mrel, str):
-            continue
-        r = mrel.strip().lstrip("/")
-        if not r or r == "sentry-viewer.py" or r in known_rels or r in known_vpu_rels:
-            continue
-        dest_rel = _ota_resolve_manifest_dest(r)
-        if not dest_rel or dest_rel.startswith("vpu/"):
-            continue
-        sig = b"#!/bin/sh" if dest_rel.endswith(".sh") else b""
-        sidecar_specs.append((r, dest_rel, sig, 64))
-        known_rels.add(r)
-
-    staged = []
-    skipped = 0
-    cur_base = base
-    for rel, name, sig, minsz in sidecar_specs:
-        dest = os.path.join(tsf_dir, name)
-        allow_create = (name in OTA_SIDECAR_ALLOW_CREATE) or (rel in sha_map)
-        if not os.path.isfile(dest) and not allow_create:
-            skipped += 1
-            continue
-        expected_sha = sha_map.get(rel)
-        # Fast-skip unchanged file when manifest gives exact SHA-256 and on-disk file already matches!
-        if expected_sha and os.path.isfile(dest):
-            try:
-                with open(dest, "rb") as f:
-                    if _ota_sha256_ok(f.read(), expected_sha):
-                        continue
-            except OSError:
-                pass
-        limit = (2 << 20) if name.startswith("static/") else (1 << 20)
-        try:
-            data, cur_base = _ota_fetch_rel(
-                rel, cur_base, timeout=12, limit=limit,
-                validate=lambda b, m=minsz, s=sig, h=expected_sha: (
-                    len(b) >= m and (not s or s in b) and _ota_sha256_ok(b, h)
-                ),
-            )
-            if os.path.isfile(dest):
-                with open(dest, "rb") as f:
-                    if f.read() == data:
-                        continue
-            sp = os.path.join(stage_dir, name)
-            os.makedirs(os.path.dirname(sp), exist_ok=True)
-            with open(sp, "wb") as f:
-                f.write(data)
-            mode = 0o755 if name.endswith(".sh") else 0o644
-            staged.append((name, sp, mode, False, expected_sha))
-        except Exception as ex:
-            if expected_sha and (name.endswith(".py") or name in (
-                "static/index.html", "static/app.css", "static/app.js",
-                "static/i18n.json", "static/brand-logo.png", "static/apple-touch-icon.png",
-            )):
-                raise RuntimeError("核心组件 %s 下载或校验失败: %s" % (name, ex))
-            skipped += 1
-            print("ota sidecar skip %s: %s" % (name, ex))
-
-    if _ota_vpu_platform_eligible():
-        for rel, dest_rel, minsz, is_exec in OTA_VPU_FILES:
-            dest = os.path.join(tsf_dir, dest_rel)
-            expected_sha = sha_map.get(rel)
-            if expected_sha and os.path.isfile(dest):
-                try:
-                    with open(dest, "rb") as f:
-                        if _ota_sha256_ok(f.read(), expected_sha):
-                            continue
-                except OSError:
-                    pass
-            try:
-                data, cur_base = _ota_fetch_rel(
-                    rel, cur_base, timeout=20, limit=2 << 20,
-                    validate=lambda b, m=minsz, h=expected_sha: (
-                        len(b) >= m and b[:4] == b"\x7fELF" and _ota_sha256_ok(b, h)
-                    ),
-                )
-                if os.path.isfile(dest):
-                    with open(dest, "rb") as f:
-                        if f.read() == data:
-                            continue
-                sp = os.path.join(stage_dir, dest_rel)
-                os.makedirs(os.path.dirname(sp), exist_ok=True)
-                with open(sp, "wb") as f:
-                    f.write(data)
-                staged.append((dest_rel, sp, 0o755 if is_exec else 0o644, True, expected_sha))
-            except Exception as ex:
-                skipped += 1
-                print("ota vpu skip %s: %s" % (dest_rel, ex))
-    return staged, skipped
+    return _sidecar_mod("ota_updater").ota_stage_components(_SELF, base, tsf_dir, stage_dir, manifest=manifest)
 
 
 def _ota_backup_bundle(tsf_dir, staged_items):
-    """Save pre-upgrade copies of all staged sidecars/VPU files so ota_rollback() can restore a consistent set."""
-    bundle_dir = OTA_BACKUP_BUNDLE
-    tmp_dir = bundle_dir + ".tmp.%d" % os.getpid()
-    try:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        os.makedirs(tmp_dir, exist_ok=True)
-        entries = []
-        for dest_rel, _sp, mode, _is_vpu, _sha in staged_items:
-            live = os.path.join(tsf_dir, dest_rel)
-            existed = os.path.isfile(live)
-            rec = {"rel": dest_rel, "existed": existed, "mode": mode}
-            if existed:
-                bpath = os.path.join(tmp_dir, "files", dest_rel)
-                os.makedirs(os.path.dirname(bpath), exist_ok=True)
-                shutil.copy2(live, bpath)
-                try:
-                    rec["mode"] = stat.S_IMODE(os.stat(live).st_mode)
-                except OSError:
-                    pass
-            entries.append(rec)
-        with open(os.path.join(tmp_dir, "bundle.json"), "w", encoding="utf-8") as f:
-            json.dump({"files": entries, "at": int(time.time())}, f)
-            f.flush()
-            try:
-                os.fsync(f.fileno())
-            except OSError:
-                pass
-        shutil.rmtree(bundle_dir, ignore_errors=True)
-        os.replace(tmp_dir, bundle_dir)
-    except OSError:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return _sidecar_mod("ota_updater").ota_backup_bundle(_SELF, tsf_dir, staged_items)
 
 
 def _ota_restore_bundle(tsf_dir):
-    """Restore backed-up sidecars/VPU files from OTA_BACKUP_BUNDLE during ota_rollback()."""
-    meta_path = os.path.join(OTA_BACKUP_BUNDLE, "bundle.json")
-    if not os.path.isfile(meta_path):
-        return []
-    restored = []
-    try:
-        with open(meta_path, encoding="utf-8") as f:
-            meta = json.load(f) or {}
-    except Exception:
-        return []
-    for rec in meta.get("files") or []:
-        rel = rec.get("rel") or ""
-        if not rel or ".." in rel.split("/") or rel.startswith("/"):
-            continue
-        dest = os.path.join(tsf_dir, rel)
-        if rec.get("existed"):
-            src = os.path.join(OTA_BACKUP_BUNDLE, "files", rel)
-            if not os.path.isfile(src):
-                continue
-            try:
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                tmp = dest + ".ota-rb.%d" % os.getpid()
-                shutil.copy2(src, tmp)
-                try:
-                    os.chmod(tmp, int(rec.get("mode") or 0o644))
-                except OSError:
-                    pass
-                os.replace(tmp, dest)
-                restored.append(rel)
-            except OSError:
-                pass
-        else:
-            try:
-                if os.path.isfile(dest):
-                    os.unlink(dest)
-                    restored.append(rel)
-            except OSError:
-                pass
-    return restored
+    return _sidecar_mod("ota_updater").ota_restore_bundle(_SELF, tsf_dir)
 
 
 def ota_apply():
-    """下载、校验、暂存并原子安装最新版; 返回 (成功?, 提示/错误)"""
-    if not _OTA_APPLY_LOCK.acquire(blocking=False):
-        return False, "已有升级任务正在进行，请稍候"
-    stage_dir = None
-    try:
-        try:
-            j = ota_latest(True)
-        except Exception as ex:
-            return False, "检查更新失败: %s" % ex
-        latest = str(j.get("version"))
-        if not _vtuple(latest) > _vtuple(APP_VERSION):
-            return False, "当前已是最新版本 (%s)" % APP_VERSION
-        # 0) 校验清单数字签名（若远端提供 version.json.sig 或强制验签开启）
-        try:
-            sig_verified = _ota_verify_manifest_sig(j, j.get("_base"))
-        except Exception as ex:
-            return False, str(ex)
-        sha_map = j.get("files_sha256") if isinstance(j.get("files_sha256"), dict) else {}
-        viewer_sha = sha_map.get("sentry-viewer.py")
-        # 下载也走多源竞速: 清单来源的镜像突然挂了, 其它源照样能补位
-        try:
-            data, base = _race_get(
-                "/sentry-viewer.py?ts=%d" % int(time.time()), timeout=60, limit=8 << 20,
-                validate=lambda d: len(d) > 50000 and b"APP_VERSION" in d and _ota_sha256_ok(d, viewer_sha),
-            )
-        except Exception as ex:
-            return False, "下载失败: %s" % ex
-        # 1) 完整性校验: 大小 + 特征串 + SHA-256 + 内嵌版本号必须与清单一致
-        if len(data) < 50000:
-            return False, "下载不完整 (%d 字节)" % len(data)
-        if b"APP_VERSION" not in data or b"--ota-check" not in data or b"/api/events" not in data:
-            return False, "文件校验失败: 不是有效的查看器程序"
-        if viewer_sha and not _ota_sha256_ok(data, viewer_sha):
-            return False, "主程序 SHA-256 校验失败，已拒绝安装"
-        m = re.search(rb'APP_VERSION\s*=\s*"([^"]+)"', data)
-        if not m or m.group(1).decode() != latest:
-            return False, "版本校验失败 (文件 %s / 清单 %s)" % (m.group(1).decode() if m else "?", latest)
-
-        tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
-        stage_parent = tsf_dir if os.path.isdir(tsf_dir) else (tempfile.gettempdir())
-        stage_dir = tempfile.mkdtemp(prefix=".ota-stage.", dir=stage_parent)
-
-        # 2) 先将全部配套脚本与 VPU 二进制下载并校验到暂存目录，全部合格再做自检与切换
-        staged_items, skipped = [], 0
-        if os.path.isdir(tsf_dir):
-            try:
-                staged_items, skipped = _ota_stage_components(base, tsf_dir, stage_dir, manifest=j)
-            except Exception as ex:
-                return False, str(ex)
-
-        # 3) 语法 + 启动自检: PYTHONPATH 优先指向 stage_dir，确保新主程序能导入新配套模块
-        tmp = os.path.join(stage_dir, "sentry-viewer.py")
-        try:
-            with open(tmp, "wb") as f:
-                f.write(data)
-            r = subprocess.run([sys.executable or "python3", "-m", "py_compile", tmp],
-                               capture_output=True, timeout=90)
-            if r.returncode != 0:
-                return False, "语法校验失败: " + r.stderr.decode("utf-8", "replace")[-160:]
-            chk_env = dict(os.environ)
-            here_dir = os.path.dirname(os.path.realpath(__file__))
-            prev_pp = chk_env.get("PYTHONPATH", "")
-            chk_env["PYTHONPATH"] = os.pathsep.join(
-                p for p in (stage_dir, here_dir, prev_pp) if p
-            )
-            r = subprocess.run([sys.executable or "python3", tmp, "--ota-check"],
-                               capture_output=True, timeout=90, env=chk_env)
-            if r.returncode != 0 or b"ok" not in (r.stdout or b"").lower():
-                return False, "启动自检失败: " + (r.stderr or r.stdout).decode("utf-8", "replace")[-160:]
-        except Exception as ex:
-            return False, "校验异常: %s" % ex
-
-        # 4) 备份旧版主程序与全部待覆盖配套文件 (完整回滚用)
-        here = os.path.realpath(__file__)
-        try:
-            os.makedirs(os.path.dirname(OTA_BACKUP) or ".", exist_ok=True)
-            shutil.copy2(here, OTA_BACKUP)
-            if os.path.isdir(tsf_dir) and staged_items:
-                _ota_backup_bundle(tsf_dir, staged_items)
-        except Exception as ex:
-            return False, "备份旧版本失败: %s" % ex
-
-        prev = APP_VERSION
-        upd = []
-        ko_updated = False
-        vpu_updated = False
-        # 5) 原子切换: 先切换已校验的配套模块，再原子替换主程序
-        try:
-            for dest_rel, sp, mode, is_vpu, _sha in staged_items:
-                dest = os.path.join(tsf_dir, dest_rel)
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                try:
-                    os.chmod(sp, mode)
-                except OSError:
-                    pass
-                os.replace(sp, dest)
-                try:
-                    storage_allocation.sync_directory(os.path.dirname(dest))
-                except OSError:
-                    pass
-                upd.append(dest_rel)
-                if dest_rel == "static/hls.light.min.js":
-                    try:
-                        hls_js_representations.cache_clear()
-                    except Exception:
-                        pass
-                elif dest_rel.startswith("static/"):
-                    _refresh_web_asset_caches()
-                if dest_rel == "vpu/ko/vpu.ko":
-                    ko_updated = True
-                if is_vpu:
-                    vpu_updated = True
-            _write_each(_self_paths(), data)
-        except Exception as ex:
-            return False, "写入失败: %s" % ex
-
-        # 若 vpu.ko 已更新且空闲，尝试安全热重载；并重启变更过的常驻同步进程
-        if ko_updated and os.name == "posix" and os.path.isfile("/proc/modules"):
-            try:
-                with open("/proc/modules", encoding="ascii", errors="ignore") as f:
-                    mods = f.read()
-                if any(line.startswith("vpu ") for line in mods.splitlines()):
-                    subprocess.run(["rmmod", "vpu"], capture_output=True, timeout=5)
-            except (OSError, subprocess.SubprocessError):
-                pass
-        if vpu_codec is not None and (vpu_updated or "vpu-load.sh" in upd):
-            try:
-                vpu_codec.ensure_vpu_ready(force=True)
-            except Exception as ex:
-                print("ota vpu ensure_vpu_ready skip: %s" % ex)
-        if any(n in upd for n in ("tesla-live-sync.py", "exfat_volume.py", "storage_allocation.py")):
-            try:
-                if os.path.isfile("/etc/init.d/tesla-live"):
-                    subprocess.Popen(["/etc/init.d/tesla-live", "restart"],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                elif shutil.which("systemctl"):
-                    subprocess.Popen(["systemctl", "restart", "tesla-live.service"],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except OSError:
-                pass
-
-        try:
-            with open(OTA_STATE, "w", encoding="utf-8") as f:
-                json.dump({"applied": latest, "prev": prev, "at": int(time.time()),
-                           "signed": bool(sig_verified), "sha256": bool(sha_map)}, f)
-        except OSError:
-            pass
-        msg = "已升级到 %s, 服务正在重启…" % latest
-        if upd:
-            vpu_n = sum(1 for x in upd if x.startswith("vpu/"))
-            shown = [x for x in upd if not x.startswith("vpu/")]
-            if vpu_n:
-                shown.append("vpu-runtime(%d项)" % vpu_n)
-            msg += " 配套组件已更新: " + ", ".join(shown)
-        if skipped:
-            msg += " (%d 项源不可用, 保持原文件)" % skipped
-        threading.Timer(1.2, _ota_restart).start()
-        return True, msg
-    finally:
-        if stage_dir:
-            shutil.rmtree(stage_dir, ignore_errors=True)
-        _OTA_APPLY_LOCK.release()
+    return _sidecar_mod("ota_updater").ota_apply(_SELF)
 
 
 def ota_rollback():
-    if not _OTA_APPLY_LOCK.acquire(blocking=False):
-        return False, "已有升级或回滚任务正在进行，请稍候"
-    try:
-        if not os.path.isfile(OTA_BACKUP):
-            return False, "没有可用的备份 (还没升级过)"
-        try:
-            with open(OTA_BACKUP, "rb") as f:
-                data = f.read()
-        except OSError as ex:
-            return False, "读取备份失败: %s" % ex
-        if len(data) < 50000:
-            return False, "备份文件不完整, 已放弃回滚"
-        tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
-        restored = _ota_restore_bundle(tsf_dir) if os.path.isdir(tsf_dir) else []
-        try:
-            _write_each(_self_paths(), data)
-        except Exception as ex:
-            return False, "写入失败: %s" % ex
-        if any(n in restored for n in ("tesla-live-sync.py", "exfat_volume.py", "storage_allocation.py")):
-            try:
-                if os.path.isfile("/etc/init.d/tesla-live"):
-                    subprocess.Popen(["/etc/init.d/tesla-live", "restart"],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                elif shutil.which("systemctl"):
-                    subprocess.Popen(["systemctl", "restart", "tesla-live.service"],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except OSError:
-                pass
-        threading.Timer(1.0, _ota_restart).start()
-        extra = ("（含 %d 项配套组件）" % len(restored)) if restored else ""
-        return True, "已回滚到上一版本%s, 服务正在重启…" % extra
-    finally:
-        _OTA_APPLY_LOCK.release()
+    return _sidecar_mod("ota_updater").ota_rollback(_SELF)
 
 
 # ---------- 自动更新 ----------
@@ -5842,314 +5014,75 @@ REASON_DETAIL = {
 
 
 def notify_conf():
-    c = dict(_NC_DEFAULT)
-    try:
-        with open(NOTIFY_CONF, encoding="utf-8") as f:
-            j = json.load(f)
-        if isinstance(j, dict):
-            c.update(j)
-            # 向后兼容旧版 notify.json (无 feishu_enabled 字段时, 只要配了飞书凭据或 webhook 即自动视为启用飞书)
-            if "feishu_enabled" not in j:
-                c["feishu_enabled"] = bool(
-                    (c.get("receive_id") and c.get("app_id") and c.get("app_secret"))
-                    or str(c.get("webhook") or "").strip()
-                )
-    except Exception:
-        pass
-    return c
+    return _sidecar_mod("notify_service").notify_conf(_SELF)
 
 
 def notify_save(patch):
-    c = notify_conf()
-    for k, v in (patch or {}).items():
-        if k in _NC_DEFAULT:
-            c[k] = v
-    try:
-        os.makedirs(os.path.dirname(NOTIFY_CONF) or ".", exist_ok=True)
-        tmp = NOTIFY_CONF + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(c, f, ensure_ascii=False, indent=1)
-        try:
-            os.chmod(tmp, 0o600)          # 里面存着 app_secret, 只给 root 读
-        except OSError:
-            pass
-        os.replace(tmp, NOTIFY_CONF)
-    except OSError:
-        pass
-    return c
+    return _sidecar_mod("notify_service").notify_save(_SELF, patch)
 
 
 def _nstate_load():
-    try:
-        with open(NOTIFY_STATE, encoding="utf-8") as f:
-            j = json.load(f)
-        return j if isinstance(j, dict) else {}
-    except Exception:
-        return {}
+    return _sidecar_mod("notify_service").nstate_load(_SELF)
 
 
 def _nstate_save(st):
-    tmp = ""
-    try:
-        parent = os.path.dirname(NOTIFY_STATE) or "."
-        os.makedirs(parent, exist_ok=True)
-        tmp = "%s.%d.%d.tmp" % (NOTIFY_STATE, os.getpid(), threading.get_ident())
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(st, f, ensure_ascii=False)
-            f.flush()
-            try:
-                os.fsync(f.fileno())
-            except OSError:
-                pass
-        os.replace(tmp, NOTIFY_STATE)
-        tmp = ""
-        try:
-            storage_allocation.sync_directory(parent)
-        except OSError:
-            pass
-    except OSError:
-        if tmp:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+    return _sidecar_mod("notify_service").nstate_save(_SELF, st)
 
 
 def _reason_info(reason):
-    """reason → (分类, 卡片主题色, 详情)"""
-    r = str(reason or "")
-    detail = REASON_DETAIL.get(r) or ("未标注原因" if not r else r)
-    if r.startswith(("sentry_panic", "sentry_aware_accel")):
-        return "遭遇袭击", "red", detail
-    if r.startswith(("sentry_aware_door", "sentry_aware_handle")):
-        return "车门拉动", "orange", detail
-    if r.startswith("sentry_"):
-        return "哨兵警觉", "blue", detail
-    if r.startswith("user_interaction"):
-        return "手动保存", "grey", detail
-    return "其他事件", "grey", detail
+    return _sidecar_mod("notify_service").reason_info(_SELF, reason)
 
 
 def _ev_files(d):
-    try:
-        return sorted(f for f in os.listdir(d) if f.lower().endswith(".mp4"))
-    except OSError:
-        return []
+    return _sidecar_mod("notify_service").ev_files(d)
 
 
 def _pick_clip(cat, name, allow_image=False):
-    """按 event.json 的 camera + timestamp 找出触发摄像头那一路的 mp4, 返回 (文件路径或 ImageEntry, 触发偏移秒, meta);
-    对不上时回落到前视。找不到任何片段返回 (None, 0, meta)。"""
-    d = os.path.join(ARCHIVE, cat, name)
-    meta = {}
-    try:
-        with open(os.path.join(d, "event.json"), encoding="utf-8", errors="ignore") as f:
-            meta = json.load(f) or {}
-    except Exception:
-        meta = {}
-    files = _ev_files(d)
-    img_map = None
-    if not files and allow_image and name and cat in image_media.CATS:
-        img_map = IMAGE_INDEX.get_event_files(cat, name) or {}
-        files = sorted(img_map.keys())
-        if not meta:
-            meta = IMAGE_INDEX.get_event_meta(cat, name) or {}
-    if not files:
-        return None, 0.0, meta
-    cam_key = CAM_SUFFIX.get(int(meta.get("camera")) if str(meta.get("camera", "")).strip().isdigit() else -1)
-    ts = None
-    try:
-        ts = datetime.datetime.strptime(str(meta.get("timestamp"))[:19], "%Y-%m-%dT%H:%M:%S")
-    except Exception:
-        ts = None
-    def _resolve(fn):
-        return img_map[fn] if img_map is not None else os.path.join(d, fn)
-    if ts is not None:
-        for f in files:                       # 文件名前 19 位是片段开始时间, 与 timestamp 同一时基
-            try:
-                s = datetime.datetime.strptime(f[:19], "%Y-%m-%d_%H-%M-%S")
-            except ValueError:
-                continue
-            off = (ts - s).total_seconds()
-            if 0 <= off <= 70 and f.rsplit("-", 1)[-1][:-4] == cam_key:
-                return _resolve(f), max(0.0, min(off, 60.0)), meta
-    front = [f for f in files if f.endswith("-front.mp4")]
-    return _resolve(front[0] if front else files[0]), 1.0, meta
+    return _sidecar_mod("notify_service").pick_clip(_SELF, cat, name, allow_image=allow_image)
 
 
 def _sniff_image_type(data):
-    """校验 PNG/JPEG 文件头, 防止把半截损坏文件发给推送通道。"""
-    if not data or len(data) < 12:
-        return None, None
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png", "png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg", "jpg"
-    return None, None
+    return _sidecar_mod("notify_service").sniff_image_type(data)
 
 
 def _event_thumb_png(cat, name, max_bytes=2 * 1024 * 1024):
-    """优先读取车机自带的 event thumb.png (归档优先, 其次直读车机 U 盘镜像), 返回 (bytes, content_type)。"""
-    if cat not in CATS or not name or safe_name(name) != name or name in (".", ".."):
-        return None, None
-    fp = safe_archive_path(os.path.join(ARCHIVE, cat, name, "thumb.png"))
-    if fp:
-        try:
-            sz = os.path.getsize(fp)
-            if 0 < sz <= max_bytes:
-                with open(fp, "rb") as f:
-                    data = f.read(max_bytes + 1)
-                ct, _ext = _sniff_image_type(data)
-                if ct and len(data) == sz:
-                    return data, ct
-        except OSError:
-            pass
-    if cat in image_media.CATS:
-        thumb_fn = getattr(IMAGE_INDEX, "get_event_thumb", None)
-        data = thumb_fn(cat, name, max_bytes=max_bytes) if callable(thumb_fn) else None
-        ct, _ext = _sniff_image_type(data)
-        if ct:
-            return data, ct
-    return None, None
+    return _sidecar_mod("notify_service").event_thumb_png(_SELF, cat, name, max_bytes=max_bytes)
 
 
 def _trigger_frame(cat, name, hd=False):
-    """触发摄像头那一帧的封面图; hd=True 时按原片最高 1280px 高清抽取, 返回 (jpg 路径, meta)"""
-    fp, off, meta = _pick_clip(cat, name, allow_image=True)
-    if not fp:
-        return None, meta
-    if hd:
-        return thumb_file(fp, off, width=NOTIFY_THUMB_MAX_W, quality=NOTIFY_THUMB_QUALITY), meta
-    return thumb_file(fp, off), meta
+    return _sidecar_mod("notify_service").trigger_frame(_SELF, cat, name, hd=hd)
 
 
 def _event_trigger_image_with_quality(cat, name):
-    """获取事件触发封面图: 优先从触发镜头原片抽高清帧 (最高 1280px JPEG, 缓存复用),
-    原片暂不可用时回落车机自带 thumb.png (128x96)。返回 (bytes, content_type, is_hd)。"""
-    try:
-        jpg, _meta = _trigger_frame(cat, name, hd=True)
-    except TypeError:
-        jpg, _meta = _trigger_frame(cat, name)
-    if jpg:
-        try:
-            with open(jpg, "rb") as f:
-                data = f.read(2 * 1024 * 1024 + 1)
-            ct, _ext = _sniff_image_type(data)
-            if ct:
-                return data, ct, True
-        except OSError:
-            pass
-    data, ct = _event_thumb_png(cat, name)
-    if data and ct:
-        return data, ct, False
-    return None, None, False
+    return _sidecar_mod("notify_service").event_trigger_image_with_quality(_SELF, cat, name)
 
 
 def _event_trigger_image(cat, name):
-    """获取事件触发封面图: 优先高清原片抽帧, 缺失时回落车机自带 thumb.png。"""
-    data, ct, _is_hd = _event_trigger_image_with_quality(cat, name)
-    return data, ct
+    return _sidecar_mod("notify_service").event_trigger_image(_SELF, cat, name)
 
 
 def _post_json(url, payload, timeout=12, headers=None):
-    """POST JSON 并解析返回。
-    注意: 这里用 http.client 而不是 urllib — urllib 会给请求带上 Connection: close,
-    飞书网关对这种短连接 POST 会直接断链 (SSL BAD_RECORD_MAC), 实测 http.client 正常。"""
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    h = {"Content-Type": "application/json; charset=utf-8"}
-    if headers:
-        h.update(headers)
-    return json.loads(_http_post(url, body, h, timeout).decode("utf-8", "replace"))
+    return _sidecar_mod("notify_service").post_json(_SELF, url, payload, timeout=timeout, headers=headers)
 
 
 def _tls12():
-    """给飞书 API 用的 SSLContext: 强制 TLS 1.2。
-    实测在 F50 的 4G 链路上 TLS 1.3 会随机丢/坏记录 (SSLV3_ALERT_BAD_RECORD_MAC, 约 1/3 概率),
-    同一请求降到 TLS 1.2 后 100% 成功, 所以对飞书固定用 1.2。"""
-    global _TLS_CTX
-    if _TLS_CTX is None:
-        c = ssl.create_default_context()
-        try:
-            c.maximum_version = ssl.TLSVersion.TLSv1_2
-        except Exception:
-            pass
-        _TLS_CTX = c
-    return _TLS_CTX
-
-
-_TLS_CTX = None
+    return _sidecar_mod("notify_service").tls12()
 
 
 def _http_post(url, body, headers=None, timeout=12):
-    """发一个 POST, 返回响应体 bytes; HTTP 4xx/5xx 也照常返回内容 (里面有飞书的错误码)
-    TLS 抖动会自动重试 3 次 (每次新建连接)。"""
-    u = urllib.parse.urlsplit(url)
-    last = None
-    for attempt in range(3):
-        conn = None
-        try:
-            if u.scheme == "https":
-                conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout,
-                                                   context=_tls12())
-            elif u.scheme == "http":
-                conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
-            else:
-                raise RuntimeError("不支持的地址: %s" % url[:40])
-            path = (u.path or "/") + (("?" + u.query) if u.query else "")
-            conn.request("POST", path, body=body, headers=dict(headers or {}))
-            r = conn.getresponse()
-            return r.read() or b"{}"
-        except (ssl.SSLError, ConnectionError, OSError) as ex:
-            last = ex
-            if attempt < 2:
-                time.sleep(0.4 * (attempt + 1))
-        finally:
-            try:
-                if conn:
-                    conn.close()
-            except Exception:
-                pass
-    raise last if last else RuntimeError("POST 失败")
+    return _sidecar_mod("notify_service").http_post(_SELF, url, body, headers=headers, timeout=timeout)
 
 
 def _feishu_token(conf):
-    if _TOK["v"] and _TOK["exp"] > time.time() + 60:
-        return _TOK["v"]
-    j = _post_json(FEISHU_API + "/auth/v3/tenant_access_token/internal",
-                   {"app_id": conf.get("app_id", ""), "app_secret": conf.get("app_secret", "")})
-    if j.get("code") != 0 or not j.get("tenant_access_token"):
-        raise RuntimeError("取 token 失败: %s" % (j.get("msg") or j))
-    _TOK["v"] = j["tenant_access_token"]
-    _TOK["exp"] = time.time() + max(600, int(j.get("expire") or 7200) - 300)
-    return _TOK["v"]
+    return _sidecar_mod("notify_service").feishu_token(_SELF, conf)
 
 
 def _feishu_upload_bytes(conf, data, content_type="image/jpeg"):
-    """上传封面图字节 (JPEG/PNG), 返回 image_key (失败抛异常)"""
-    ext = "png" if content_type == "image/png" else "jpg"
-    ct = "image/png" if ext == "png" else "image/jpeg"
-    bd = "----tsf%s" % hashlib.md5(("%d%.6f" % (len(data), time.time())).encode()).hexdigest()
-    pre = ("--%s\r\nContent-Disposition: form-data; name=\"image_type\"\r\n\r\nmessage\r\n"
-           "--%s\r\nContent-Disposition: form-data; name=\"image\"; filename=\"cover.%s\"\r\n"
-           "Content-Type: %s\r\n\r\n" % (bd, bd, ext, ct)).encode()
-    body = pre + data + ("\r\n--%s--\r\n" % bd).encode()
-    raw = _http_post(FEISHU_API + "/im/v1/images", body, {
-        "Authorization": "Bearer " + _feishu_token(conf),
-        "Content-Type": "multipart/form-data; boundary=" + bd,
-    }, timeout=30)
-    j = json.loads(raw.decode("utf-8", "replace"))
-    key = ((j or {}).get("data") or {}).get("image_key")
-    if j.get("code") != 0 or not key:
-        raise RuntimeError("上传封面失败: %s" % (j.get("msg") or j))
-    return key
+    return _sidecar_mod("notify_service").feishu_upload_bytes(_SELF, conf, data, content_type=content_type)
 
 
 def _feishu_upload(conf, jpg):
-    """上传封面图文件, 返回 image_key (失败抛异常)"""
-    with open(jpg, "rb") as f:
-        data = f.read()
-    ct, _ext = _sniff_image_type(data)
-    return _feishu_upload_bytes(conf, data, ct or "image/jpeg")
+    return _sidecar_mod("notify_service").feishu_upload(_SELF, conf, jpg)
 
 
 VID_Q = {"720p": (720, 1500), "480p": (480, 800), "360p": (360, 500)}   # 输出高度, 目标码率 kbps
@@ -6176,701 +5109,83 @@ FONT_LOCK = threading.Lock()
 
 
 def _font_cands(dirp, depth=1):
-    """列出目录里 (最多 depth 层) 所有可能是字体的文件"""
-    if not dirp or not os.path.isdir(dirp):
-        return
-    base = dirp.rstrip("/").count("/")
-    try:
-        for root, dirs, files in os.walk(dirp):
-            if root.rstrip("/").count("/") - base >= depth:
-                dirs[:] = []
-            for n in sorted(files):
-                if n.lower().endswith(FONT_EXTS):
-                    fp = os.path.join(root, n)
-                    try:
-                        if os.path.getsize(fp) >= 20000:
-                            yield fp
-                    except OSError:
-                        pass
-    except OSError:
-        return
+    return _sidecar_mod("watermark_ass").font_cands(_SELF, dirp, depth=depth)
 
 
-def _font_has_cjk(fp, chars=(0x4E2D, 0x8F66, 0x5239)):   # 中 / 车 / 刹
-    """查 cmap 里有没有这几个常用汉字。
-    系统字体目录里常有纯拉丁字体, 拿它烧中文只会得到一排方块, 比没有还难看。"""
-    try:
-        with open(fp, "rb") as f:
-            d = f.read(24 * 1024 * 1024)
-        if len(d) < 12:
-            return False
-        base = 0
-        if d[:4] == b"ttcf":                 # 字体集合 (.ttc): 表目录在第一个 face 的偏移处
-            if len(d) < 16:
-                return False
-            base = struct.unpack(">I", d[12:16])[0]
-            if base + 12 > len(d):
-                return False
-        numt = struct.unpack(">H", d[base + 4:base + 6])[0]
-        cmap = 0
-        for i in range(min(numt, 128)):
-            o = base + 12 + i * 16
-            if d[o:o + 4] == b"cmap":
-                cmap = struct.unpack(">I", d[o + 8:o + 12])[0]
-                break
-        if not cmap or cmap + 4 > len(d):
-            return False
-        nsub = struct.unpack(">H", d[cmap + 2:cmap + 4])[0]
-        best = 0
-        for i in range(min(nsub, 32)):
-            o = cmap + 4 + i * 8
-            plat, enc, off = struct.unpack(">HHI", d[o:o + 8])
-            if plat == 3 and enc in (1, 10):
-                best = cmap + off
-                break
-            if plat == 0 and not best:
-                best = cmap + off
-        if not best or best + 4 > len(d):
-            return False
-        fmt = struct.unpack(">H", d[best:best + 2])[0]
-
-        def has(cp):
-            try:
-                if fmt == 4:
-                    segx2 = struct.unpack(">H", d[best + 6:best + 8])[0]
-                    seg = segx2 // 2
-                    ends = struct.unpack(">%dH" % seg, d[best + 14:best + 14 + segx2])
-                    starts = struct.unpack(">%dH" % seg, d[best + 16 + segx2:best + 16 + segx2 * 2])
-                    for k in range(seg):
-                        if starts[k] <= cp <= ends[k]:
-                            return True
-                    return False
-                if fmt == 12:
-                    ng = struct.unpack(">I", d[best + 12:best + 16])[0]
-                    for k in range(min(ng, 20000)):
-                        o2 = best + 16 + k * 12
-                        s0, e0 = struct.unpack(">II", d[o2:o2 + 8])
-                        if s0 <= cp <= e0:
-                            return True
-                    return False
-            except (struct.error, IndexError):
-                return False
-            return False
-
-        return all(has(c) for c in chars)
-    except (OSError, struct.error):
-        return False
+def _font_has_cjk(fp, chars=(0x4E2D, 0x8F66, 0x5239)):
+    return _sidecar_mod("watermark_ass").font_has_cjk(fp, chars=chars)
 
 
 def _wm_font():
-    """水印用的中文字体 (libass 经 fontsdir 加载); 没有则返回空。
-    先看 FONT_DIR, 再扫系统字体目录 —— 以前只认 FONT_DIR, 字体没装就等于静默不出水印。"""
-    now = time.time()
-    if _FONT_CACHE["path"] and now - _FONT_CACHE["at"] < 20:
-        if os.path.isfile(_FONT_CACHE["path"]):
-            return _FONT_CACHE["path"]
-    fp = ""
-    for cand in _font_cands(FONT_DIR, 1):
-        if _font_has_cjk(cand):
-            fp = cand
-            break
-    if not fp:
-        for d in FONT_ALTS:
-            for cand in _font_cands(d, 3):
-                if _font_has_cjk(cand):
-                    fp = cand
-                    break
-            if fp:
-                break
-    _FONT_CACHE.update({"at": now, "path": fp})
-    return fp
+    return _sidecar_mod("watermark_ass").wm_font(_SELF)
 
 
 def _font_dir():
-    """实际字体所在目录 (fontsdir 必须指向这里, 否则 libass 找不到)"""
-    fp = _wm_font()
-    return os.path.dirname(fp) if fp else FONT_DIR
+    return _sidecar_mod("watermark_ass").font_dir(_SELF)
 
 
 def _font_reset():
-    _FONT_CACHE.update({"at": 0.0, "path": ""})
+    return _sidecar_mod("watermark_ass").font_reset(_SELF)
 
 
 def _wm_fontconf():
-    """给 ffmpeg 自带的 fontconfig 一个最小配置 (OpenWrt 上没有 /etc/fonts/fonts.conf,
-    会导致 libass 的字体选择整个失效, 连矢量图形都不画)。返回配置文件路径。
-    目录按实际字体位置写, FONT_DIR 不可写时退到 /tmp。"""
-    d = _font_dir()
-    for p in (os.path.join(FONT_DIR, "fonts.conf"), "/tmp/tsf-fonts.conf"):
-        try:
-            pd = os.path.dirname(p)
-            if pd:
-                os.makedirs(pd, exist_ok=True)
-            with open(p, "w", encoding="utf-8") as f:
-                f.write('<?xml version="1.0"?>\n'
-                        '<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n'
-                        '<fontconfig>\n  <dir>%s</dir>\n  <cachedir>/tmp/fccache</cachedir>\n'
-                        '</fontconfig>\n' % d)
-            return p
-        except OSError:
-            continue
-    return ""
+    return _sidecar_mod("watermark_ass").wm_fontconf(_SELF)
 
 
 def _font_valid(fp, min_size=100 * 1024):
-    """粗校验: TTF/OTF/TTC 的文件头 + 体积"""
-    try:
-        if os.path.getsize(fp) < min_size:
-            return False
-        with open(fp, "rb") as f:
-            magic = f.read(4)
-        return magic in (b"\x00\x01\x00\x00", b"true", b"ttcf", b"OTTO")
-    except OSError:
-        return False
+    return _sidecar_mod("watermark_ass").font_valid(fp, min_size=min_size)
 
 
 def _font_download():
-    """从官方 google/fonts 仓下载中文字体 (17MB) 到 FONT_DIR; 多镜像串行重试。
-    返回 (ok, msg)。"""
-    os.makedirs(FONT_DIR, exist_ok=True)
-    dst = os.path.join(FONT_DIR, FONT_NAME)
-    tmp = dst + ".part"
-    errs = []
-    for u in FONT_SRC:
-        try:
-            req = urllib.request.Request(u, headers={"User-Agent": "tsf-font/" + APP_VERSION})
-            n = 0
-            with urllib.request.urlopen(req, timeout=45) as r, open(tmp, "wb") as fo:
-                while True:
-                    b = r.read(262144)
-                    if not b:
-                        break
-                    fo.write(b)
-                    n += len(b)
-                    if n > 40 * 1024 * 1024:
-                        raise IOError("文件异常大")
-            if not _font_valid(tmp, FONT_MIN) or not _font_has_cjk(tmp):
-                raise IOError("下载内容不是有效的中文字体 (%d 字节)" % n)
-            os.replace(tmp, dst)
-            _font_reset()
-            return True, "字体安装完成 (%.1fMB)" % (n / 1048576.0)
-        except Exception as ex:
-            errs.append("%s %s" % (u.split("/")[2], _err_kind(ex)))
-        finally:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-    return False, "字体下载失败: " + "; ".join(errs[:3])
+    return _sidecar_mod("watermark_ass").font_download(_SELF)
 
 
 def _wm_tw(text, fs):
-    """粗略估算文字宽度 (只用于胶囊宽度与槽位排布, 差几 px 不影响观感)"""
-    w = 0.0
-    for ch in str(text):
-        if ord(ch) > 0x2E80:
-            w += 1.0
-        elif ch == " ":
-            w += 0.28
-        elif ch in "·:":
-            w += 0.33
-        elif ch == "%":
-            w += 0.92
-        elif ch.isdigit():
-            w += 0.57
-        elif ch.isupper():
-            w += 0.68
-        else:
-            w += 0.52
-    return w * fs
+    return _sidecar_mod("watermark_ass").wm_tw(text, fs)
 
 
 def _ass_pts(pts):
-    def n(v):
-        return ("%.1f" % v).rstrip("0").rstrip(".")
-    return "m " + " l ".join("%s %s" % (n(x), n(y)) for x, y in pts)
+    return _sidecar_mod("watermark_ass").ass_pts(pts)
 
 
 def _ass_circle(cx, cy, r, steps=32):
-    return _ass_pts([(cx + r * math.cos(2 * math.pi * i / steps),
-                      cy + r * math.sin(2 * math.pi * i / steps)) for i in range(steps)])
+    return _sidecar_mod("watermark_ass").ass_circle(cx, cy, r, steps=steps)
 
 
 def _ass_rrect(x, y, w, h, r, steps=6):
-    """圆角矩形 (胶囊) 矢量路径"""
-    r = min(r, w / 2.0, h / 2.0)
-    pts = []
-    for cx0, cy0, a0, a1 in ((x + w - r, y + r, -90, 0), (x + w - r, y + h - r, 0, 90),
-                             (x + r, y + h - r, 90, 180), (x + r, y + r, 180, 270)):
-        for i in range(steps + 1):
-            a = math.radians(a0 + (a1 - a0) * float(i) / steps)
-            pts.append((cx0 + r * math.cos(a), cy0 + r * math.sin(a)))
-    return _ass_pts(pts)
+    return _sidecar_mod("watermark_ass").ass_rrect(x, y, w, h, r, steps=steps)
 
 
 def _ass_wheel(cx, cy, r, seg=16):
-    """AP 方向盘徽标的两条矢量路径 (ASS p1 绘图): (圆形底, 方向盘图形)。
-    圆环用多段四边形拼出, 不依赖 libass 的填充规则。"""
-    badge = _ass_circle(cx, cy, r, 24)
-    ir = r * 0.60
-    lw = max(1.5, r * 0.17)
-    parts = []
-    for i in range(seg):
-        a1, a2 = 2 * math.pi * i / seg, 2 * math.pi * (i + 1) / seg
-        o1 = (cx + (ir + lw / 2) * math.cos(a1), cy + (ir + lw / 2) * math.sin(a1))
-        o2 = (cx + (ir + lw / 2) * math.cos(a2), cy + (ir + lw / 2) * math.sin(a2))
-        i1 = (cx + (ir - lw / 2) * math.cos(a1), cy + (ir - lw / 2) * math.sin(a1))
-        i2 = (cx + (ir - lw / 2) * math.cos(a2), cy + (ir - lw / 2) * math.sin(a2))
-        parts.append(_ass_pts([i1, o1, o2, i2]))
-    b = lw / 2.0
-    parts.append(_ass_pts([(cx - ir, cy - b), (cx + ir, cy - b), (cx + ir, cy + b), (cx - ir, cy + b)]))
-    parts.append(_ass_pts([(cx - b, cy), (cx - b, cy + ir), (cx + b, cy + ir), (cx + b, cy)]))
-    parts.append(_ass_circle(cx, cy, max(1.4, r * 0.14), 12))
-    return badge, " ".join(parts)
+    return _sidecar_mod("watermark_ass").ass_wheel(cx, cy, r, seg=seg)
 
 
 def _wm_ass(fp, ss, dur, meta, size=(1280, 720)):
-    """生成与网页播放器同款的行车信息水印 ASS 字幕 (单片段入口, 复用多片段引擎)。"""
     return _wm_ass_multi([(fp, ss, dur)], meta, size=size)
 
 
 def _wm_ass_multi(segments, meta, size=(1280, 720)):
-    """生成跨 1~N 个相邻片段连续拼接的行车信息水印 ASS 字幕:
-    segments: [(fp, ss, dur), ...], 按输出时间轴依次衔接。
-    无中文字体时返回 None; 片段无 SEI 遥测时退化为「时间 + 地点」。"""
-    if not _wm_font() or not segments:
-        return None
-    meta = meta or {}
-    loc = " · ".join(x for x in (meta.get("city") or "", meta.get("street") or "") if x).strip()
-
-    def _fr_at(frames, ct):
-        lo, hi, ans = 0, len(frames) - 1, frames[0]
-        while lo <= hi:
-            mid = (lo + hi) >> 1
-            if frames[mid][0] <= ct:
-                ans = frames[mid]
-                lo = mid + 1
-            else:
-                hi = mid - 1
-        return ans
-
-    # 为每个输入片段预加载 SEI 与基准时间, 再按输出整秒逐秒采样
-    seg_info = []
-    total_dur_f = 0.0
-    sig_parts = []
-    for fp, ss, seg_dur in segments:
-        seg_dur = max(0.0, float(seg_dur or 0.0))
-        if seg_dur < 0.05:
-            continue
-        ss = max(0.0, float(ss or 0.0))
-        tel = telemetry_cached(fp) or {}
-        frames = tel.get("frames") or []
-        try:
-            t0 = datetime.datetime.strptime(_media_basename(fp)[:19], "%Y-%m-%d_%H-%M-%S")
-        except ValueError:
-            t0 = None
-        seg_info.append((total_dur_f, total_dur_f + seg_dur, ss, t0, frames))
-        ident = fp.cache_id if _is_img(fp) else fp
-        sig_parts.append("%s|%.2f|%.2f|t%d" % (ident, ss, seg_dur, len(frames)))
-        total_dur_f += seg_dur
-
-    dur = int(math.ceil(total_dur_f))
-    if dur < 1 or not seg_info:
-        return None
-    W, H = size if size else (1280, 720)
-    W, H = max(320, int(W)), max(240, int(H))
-    s = min(H / 720.0, W / 900.0)
-    narrow = W < 560
-    if narrow:
-        s = max(s, 0.72)
-
-    pad = int(round(14 * s))
-    bh = int(round(46 * s))
-    yc = bh // 2
-    f_date, f_loc = max(9, int(round(14 * s))), max(8, int(round(13 * s)))
-    f_pill = max(9, int(round(12 * s)))
-    f_num = max(12, int(round(22 * s)))
-    f_unit = max(9, int(round(11 * s)))
-    f_gear = max(9, int(round(14 * s)))
-    ph = int(round(24 * s))
-    ppad = int(round(18 * s))
-    gap8, gap12 = int(round(8 * s)), int(round(12 * s))
-
-    x = W - pad
-    thr_w = max(ph * 2, int(round(_wm_tw("100%", f_pill) + ppad)))
-    thr_x = x - thr_w
-    x = thr_x - gap8
-    brk_w = max(ph * 2, int(round(_wm_tw("刹车", f_pill) + ppad)))
-    brk_x = x - brk_w
-    x = brk_x - gap12
-    gr = int(round(13 * s))
-    gear_cx = x - gr
-    x = gear_cx - gr - int(round(10 * s))
-    tri = int(round(9 * s))
-    if not narrow:
-        rtri_x = x - tri
-        x = rtri_x - int(round(7 * s))
-        ltri_x = x - tri
-        x = ltri_x - gap12
-    unit_w = int(round(_wm_tw("km/h", f_unit) * 1.06)) + 2
-    if not narrow:
-        x -= unit_w + int(round(6 * s))
-    num_right = x
-    R = int(round(11 * s))
-    wheel_gap = int(round(9 * s))
-    x -= int(round(_wm_tw("000", f_num))) + wheel_gap + R * 2
-
-    C_WHITE, C_SOFT = "&H00FFFFFF&", "&H00F8F3EE&"
-    C_THR, C_BRK, C_BRK_OFF = "&H00E07A1F&", "&H003A45FF&", "&H00322820&"
-    C_GEAR, C_TRI_ON, C_TRI_OFF = "&H0059C734&", "&H000B9EF5&", "&H005F544A&"
-    C_AP_ON, C_AP_OFF, C_AP_GLY = "&H00F67C2F&", "&H00382E26&", "&H00D6CCC3&"
-
-    def esc(v):
-        return str(v).replace("\\", "").replace("{", "").replace("}", "").replace("\n", " ")
-
-    def ts(n):
-        n = max(0.0, float(n))
-        return "%d:%02d:%05.2f" % (int(n // 3600), int(n % 3600 // 60), n % 60)
-
-    lines = [
-        "[Script Info]", "ScriptType: v4.00+", "PlayResX: %d" % W, "PlayResY: %d" % H,
-        "WrapStyle: 2", "ScaledBorderAndShadow: yes", "",
-        "[V4+ Styles]",
-        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
-        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
-        "Alignment, MarginL, MarginR, MarginV, Encoding",
-        "Style: Wm,Noto Sans SC,%d,&H00FFFFFF,&H00FFFFFF,&H78000000,&H60000000,1,0,0,0,100,100,0,0,1,1,1,7,0,0,0,1" % f_date,
-        "Style: WmP,Noto Sans SC,%d,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1" % f_pill,
-        "Style: WmV,Noto Sans SC,%d,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1" % f_pill,
-        "",
-        "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-    ]
-
-    def shape(a, b, color, path, alpha="&H00&", layer=1):
-        lines.append("Dialogue: %d,%s,%s,WmV,,0,0,0,,{\\an7\\pos(0,0)\\p1\\bord0\\shad0\\1c%s\\1a%s}%s{\\p0}"
-                     % (layer, ts(a), ts(b), color, alpha, path))
-
-    def txt(a, b, style, an, px, py, fs, color, s_text):
-        lines.append("Dialogue: 2,%s,%s,%s,,0,0,0,,{\\an%d\\pos(%d,%d)\\fs%d\\1c%s}%s"
-                     % (ts(a), ts(b), style, an, int(px), int(py), fs, color, esc(s_text)))
-
-    def txt_raw(a, b, an, px, py, fs, body):
-        lines.append("Dialogue: 2,%s,%s,Wm,,0,0,0,,{\\an%d\\pos(%d,%d)\\fs%d}%s"
-                     % (ts(a), ts(b), an, int(px), int(py), fs, body))
-
-    lines.append("Dialogue: 0,0:00:00.00,%s,,WmV,0,0,0,,{\\an7\\pos(0,0)\\bord0\\shad0"
-                 "\\1c&H1A120D&\\alpha&HD9&\\p1}%s{\\p0}"
-                 % (ts(dur), _ass_pts([(0, 0), (W, 0), (W, bh), (0, bh)])))
-
-    def sample_at(sec):
-        chosen = seg_info[-1]
-        for s_item in seg_info:
-            if sec < s_item[1] - 1e-6:
-                chosen = s_item
-                break
-        o0, _o1, ss, t0, frames = chosen
-        local_t = ss + max(0.0, sec - o0)
-        dt = (t0 + datetime.timedelta(seconds=local_t)) if t0 is not None else None
-        frame = _fr_at(frames, local_t) if frames else None
-        return dt, frame
-
-    # 日期时间按整秒采样; 遥测按 0.1s 采样以平滑呈现急刹/加速, 同值区间自动合并
-    date_samples = [sample_at(n)[0] for n in range(dur)]
-    TEL_STEP = 0.1
-    tel_n = max(1, int(round(dur / TEL_STEP)))
-    tel_samples = [sample_at(i * TEL_STEP)[1] for i in range(tel_n)]
-
-    def spans(keyf):
-        i = 0
-        while i < tel_n:
-            k = keyf(i)
-            j = i
-            while j + 1 < tel_n and keyf(j + 1) == k:
-                j += 1
-            yield round(i * TEL_STEP, 2), min(float(dur), round((j + 1) * TEL_STEP, 2)), k
-            i = j + 1
-
-    def blink(a, b, period=0.4):
-        k = int(math.floor(a / period))
-        cur = float(a)
-        while cur < b - 1e-6:
-            nxt = min(float(b), (k + 1) * period)
-            if nxt > cur and k % 2 == 0:
-                yield cur, nxt
-            cur = nxt
-            k += 1
-
-    for n in range(dur):
-        dt = date_samples[n]
-        date_s = dt.strftime("%m/%d %H:%M:%S" if narrow else "%Y/%m/%d %H:%M:%S") if dt is not None else ""
-        seg = []
-        if date_s:
-            seg.append("{\\1c%s}%s" % (C_WHITE, esc(date_s)))
-        if loc:
-            seg.append("{\\fs%d\\1c%s}%s" % (f_loc, C_SOFT, esc(loc)))
-        if seg:
-            txt_raw(n, n + 1, 4, pad, yc, f_date, "  ".join(seg))
-
-    for a, b, k in spans(lambda n: (
-            (int(round(tel_samples[n][3])), bool(tel_samples[n][5]), tel_samples[n][1])
-            if tel_samples[n] is not None else None)):
-        if k is None:
-            continue
-        thr, brk, gear = k
-        shape(a, b, C_THR, _ass_rrect(thr_x, yc - ph / 2.0, thr_w, ph, ph / 2.0))
-        txt(a, b, "WmP", 5, thr_x + thr_w / 2.0, yc, f_pill, C_WHITE, "%d%%" % thr)
-        shape(a, b, C_BRK if brk else C_BRK_OFF, _ass_rrect(brk_x, yc - ph / 2.0, brk_w, ph, ph / 2.0),
-              "&H00&" if brk else "&H70&")
-        txt(a, b, "WmP", 5, brk_x + brk_w / 2.0, yc, f_pill, C_WHITE if brk else C_SOFT, "刹车")
-        shape(a, b, C_GEAR, _ass_circle(gear_cx, yc, gr, 28))
-        txt(a, b, "WmP", 5, gear_cx, yc, f_gear, C_WHITE, gear)
-
-    # 转向灯单独按灯状态切段, 避免 0.1s 油门波动触发重复重绘并保持闪烁相位连续
-    if not narrow:
-        rt_path = _ass_pts([(rtri_x, yc - tri * 0.62), (rtri_x, yc + tri * 0.62), (rtri_x + tri, yc)])
-        lt_path = _ass_pts([(ltri_x + tri, yc - tri * 0.62), (ltri_x + tri, yc + tri * 0.62), (ltri_x, yc)])
-        for a, b, turn in spans(lambda n: tel_samples[n][6] if tel_samples[n] is not None else None):
-            if turn is None:
-                continue
-            shape(a, b, C_TRI_OFF, rt_path)
-            shape(a, b, C_TRI_OFF, lt_path)
-            if turn in (1, 2):
-                pth = rt_path if turn == 2 else lt_path
-                for ga, gb in blink(a, b):
-                    shape(ga, gb, C_TRI_ON, pth, layer=2)
-
-    for a, b, k in spans(lambda n: (
-            (max(0, int(round(tel_samples[n][2]))), int(tel_samples[n][7] or 0) in (1, 2, 3))
-            if tel_samples[n] is not None else None)):
-        if k is None:
-            continue
-        sp, on = k
-        nw = _wm_tw(str(sp), f_num) * 1.04 + 1
-        disc, glyph = _ass_wheel(num_right - nw - wheel_gap - R, yc, R)
-        shape(a, b, C_AP_ON if on else C_AP_OFF, disc, "&H00&" if on else "&H61&")
-        shape(a, b, C_WHITE if on else C_AP_GLY, glyph, layer=2)
-        txt(a, b, "Wm", 6, num_right, yc, f_num, C_WHITE, str(sp))
-        if not narrow:
-            txt(a, b, "Wm", 4, num_right + int(round(6 * s)), yc, f_unit, C_SOFT, "km/h")
-
-    os.makedirs(RES_DIR, exist_ok=True)
-    p = os.path.join(RES_DIR, "wm-%s.ass" % hashlib.md5(
-        ("%s|%dx%d|ap12-s10-g0" % (";".join(sig_parts), W, H)).encode()).hexdigest()[:16])
-    with open(p, "w", encoding="utf-8") as fo:
-        fo.write("\n".join(lines) + "\n")
-    return p
+    return _sidecar_mod("watermark_ass").wm_ass_multi(_SELF, segments, meta, size=size)
 
 
 def _make_push_video(fp, off, quality="480p", dur=30):
-    """把触发摄像头那一路片段, 从触发点前 5 秒起截 dur 秒, 转成体积可控的 mp4; 返回缓存路径。
-    有行车遥测(SEI)且设备上有字体时, 烧录与网页同款的行车信息水印 (手动保存的行车片段即有遥测;
-    停车哨兵片段没有, 不烧)。"""
-    h, kbps = VID_Q.get(quality) or VID_Q["480p"]
-    dur = max(10, min(60, int(dur or 30)))
-    ss = max(0.0, float(off) - 5.0)       # 触发点前 5 秒, 能看到"人走过来"的过程
-    # 手动保存的片段: 触发点常在片段末尾, "前5秒起截"会只剩几秒。
-    # 按实际时长钳制: 起点往前挪, 保证凑满 dur 秒且不越过片段末尾。
-    try:
-        clip_dur = probe_duration(fp) or 0.0
-        if clip_dur > 0:
-            dur = max(5, min(dur, int(clip_dur)))
-            ss = max(0.0, min(ss, clip_dur - dur))
-    except Exception:
-        pass
-    sw, sh = probe_size(fp) or (1280, 960)
-    ow = max(2, int(round(sw * float(h) / max(1, sh) / 2.0)) * 2)
-    ass = ""
-    try:
-        if dur >= 10:
-            meta = {}
-            try:
-                if _is_img(fp):
-                    meta = IMAGE_INDEX.get_event_meta(fp.cat, fp.event) or {}
-                    if not meta:
-                        with open(os.path.join(ARCHIVE, fp.cat, fp.event, "event.json"), encoding="utf-8", errors="ignore") as f:
-                            meta = json.load(f) or {}
-                else:
-                    with open(os.path.join(os.path.dirname(fp), "event.json"), encoding="utf-8", errors="ignore") as f:
-                        meta = json.load(f) or {}
-            except Exception:
-                meta = {}
-            # 单路是 scale=-2:h, 真实宽度由源宽高比决定 (特斯拉原片 4:3 → 720p 只有 960 宽)。
-            # ASS 的 PlayRes 必须等于真实输出尺寸, 否则 x 坐标会被按比例压缩而字号不变。
-            ass = _wm_ass(fp, ss, dur, meta, size=(ow, h)) or ""
-    except Exception:
-        ass = ""
-    mode, codec = video_codec_prefs()
-    ident = fp.cache_id if _is_img(fp) else fp
-    key = hashlib.md5(("%s|%d|%.2f|%s|%d|%s|%s|%s" % (ident, int(off), ss, quality, dur, "wm3" if ass else "-", mode, codec)).encode()).hexdigest()[:16]
-    out = os.path.join(RES_DIR, "push-%s.mp4" % key)
-    if os.path.isfile(out) and os.path.getsize(out) > 0:
-        return out
-    if not os.path.isfile(FFMPEG_BIN):
-        raise RuntimeError("设备上没有 ffmpeg")
-    os.makedirs(RES_DIR, exist_ok=True)
-    tmp = "%s.%d.%d.tmp" % (out, os.getpid(), threading.get_ident())
-    ff_in = ffmpeg_input_for(fp)
-    cmd, used_hw = vpu_codec.build_push_video_cmd(
-        fp, ff_in, tmp, ss, dur, ow, h, kbps, ass, _font_dir(),
-        mode, codec, FFMPEG_BIN, FFPROBE_BIN, open_media_fn=_open_media,
-    )
-    env = dict(os.environ)
-    if ass:
-        fc = _wm_fontconf()
-        if fc:
-            env["FONTCONFIG_FILE"] = fc
-    try:
-        with Q_SEM:        # 与点播转码共用并发闸门: 设备上 ffmpeg 总数恒定, 叠加会触发内核 lockup 重启
-            r = vpu_codec.run_cmd_tree(cmd, timeout=300, env=env)
-            if used_hw and (r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0):
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-                sw_cmd, _ = vpu_codec.build_push_video_cmd(
-                    fp, ff_in, tmp, ss, dur, ow, h, kbps, ass, _font_dir(),
-                    "sw", codec, FFMPEG_BIN, FFPROBE_BIN, open_media_fn=_open_media,
-                )
-                r = vpu_codec.run_cmd_tree(sw_cmd, timeout=300, env=env)
-    except subprocess.TimeoutExpired:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise RuntimeError("转码超时 (>5 分钟)")
-    if r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise RuntimeError("转码失败: %s" % (r.stderr or b"")[:100].decode("utf-8", "ignore"))
-    os.replace(tmp, out)
-    try:
-        res_cleanup()          # 推送视频也走同一个缓存目录, 超 2GB 从最旧删
-    except Exception:
-        pass
-    return out
+    return _sidecar_mod("notify_service").make_push_video(_SELF, fp, off, quality=quality, dur=dur)
 
 
 def _transcode_push_upload(src, quality="480p"):
-    """把浏览器本机合成上传来的片段 (webm/mp4) 整段转成体积可控的 mp4, 供推飞书;
-    返回 (mp4路径, 时长秒)。单路输入, 负载与推送转码同级, 设备可承受。"""
-    h, kbps = VID_Q.get(quality) or VID_Q["480p"]
-    try:
-        st = os.stat(src)
-    except OSError:
-        raise RuntimeError("上传的片段不存在")
-    mode, codec = video_codec_prefs()
-    key = hashlib.md5(("%d|%d|%s|%s|%s" % (st.st_size, int(st.st_mtime), quality, mode, codec)).encode()).hexdigest()[:16]
-    out = os.path.join(RES_DIR, "push-manual-%s.mp4" % key)
-    if os.path.isfile(out) and os.path.getsize(out) > 0:
-        return out, probe_duration(out) or 0.0
-    if not os.path.isfile(FFMPEG_BIN):
-        raise RuntimeError("设备上没有 ffmpeg")
-    os.makedirs(RES_DIR, exist_ok=True)
-    tmp = "%s.%d.%d.tmp" % (out, os.getpid(), threading.get_ident())
-    sw_w, sw_h = probe_size(src) or (1280, 960)
-    ow = max(2, int(round(sw_w * float(h) / max(1, sw_h) / 2.0)) * 2)
-    cmd, used_hw = vpu_codec.build_variant_cmd(
-        src, tmp, ow, h, kbps, mode, codec, FFMPEG_BIN, FFPROBE_BIN, fps=24,
-    )
-    if not used_hw:
-        enc_args = vpu_codec.sw_encode_args(codec, preset="superfast", kbps=kbps)
-        cmd = ["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
-               FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
-               "-i", src, "-vf", "scale=-2:%d" % h,
-               *enc_args,
-               "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", "-y", tmp]
-    try:
-        with Q_SEM:        # 与点播转码共用并发闸门, 防止多路 ffmpeg 叠加触发内核 lockup 重启
-            r = vpu_codec.run_cmd_tree(cmd, timeout=900)
-            if used_hw and (r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0):
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-                enc_args = vpu_codec.sw_encode_args(codec, preset="superfast", kbps=kbps)
-                sw_cmd = ["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
-                          FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
-                          "-i", src, "-vf", "scale=-2:%d" % h,
-                          *enc_args,
-                          "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", "-y", tmp]
-                r = vpu_codec.run_cmd_tree(sw_cmd, timeout=900)
-    except subprocess.TimeoutExpired:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise RuntimeError("转码超时 (>15 分钟)")
-    if r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise RuntimeError("转码失败: %s" % (r.stderr or b"")[:120].decode("utf-8", "ignore"))
-    os.replace(tmp, out)
-    try:
-        res_cleanup()
-    except Exception:
-        pass
-    return out, probe_duration(out) or 0.0
+    return _sidecar_mod("notify_service").transcode_push_upload(_SELF, src, quality=quality)
 
 
 def manual_push(conf, src, cat, name, quality="480p"):
-    """把一个现成的视频文件 (浏览器合成的多路画面) 推到飞书私聊; 返回 (成功?, 提示)。
-    src 会被整段转码后上传, 推完发送事件卡片 (带查看按钮)。"""
-    if not _dm_ready(conf):
-        return False, "飞书私聊未就绪: 需要在「推送」里配好 App ID/Secret + 接收人 (群机器人 webhook 发不了视频)"
-    vid, dur = _transcode_push_upload(src, quality)
-    mb = os.path.getsize(vid) / 1048576.0
-    if mb > 28:
-        return False, "转码后仍有 %.0fMB, 超过飞书 30MB 上限; 请选更短片段或更低清晰度" % mb
-    fk = _feishu_upload_file(conf, vid, dur)
-    _feishu_send_media(conf, fk)
-    try:
-        _feishu_send_dm(conf, _feishu_card(conf, cat, name, img_key=None))
-    except Exception:
-        pass
-    return True, "已推送 %.0f 秒视频 (%.1fMB) 到飞书私聊" % (dur, mb)
+    return _sidecar_mod("notify_service").manual_push(_SELF, conf, src, cat, name, quality=quality)
 
 
 def _feishu_upload_file(conf, path, dur=30):
-    """上传视频文件到飞书, 返回 file_key"""
-    with open(path, "rb") as f:
-        data = f.read()
-    bd = "----tsf%s" % hashlib.md5(("%s%.6f" % (path, time.time())).encode()).hexdigest()
-
-    def fld(k, v):
-        return ("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (bd, k, v)).encode()
-
-    body = (fld("file_type", "mp4") + fld("file_name", os.path.basename(path))
-            + fld("duration", str(int(max(1, dur) * 1000)))
-            + ("--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.mp4\"\r\n"
-               "Content-Type: video/mp4\r\n\r\n" % bd).encode()
-            + data + ("\r\n--%s--\r\n" % bd).encode())
-    raw = _http_post(FEISHU_API + "/im/v1/files", body, {
-        "Authorization": "Bearer " + _feishu_token(conf),
-        "Content-Type": "multipart/form-data; boundary=" + bd,
-    }, timeout=180)
-    j = json.loads(raw.decode("utf-8", "replace"))
-    key = ((j or {}).get("data") or {}).get("file_key")
-    if j.get("code") != 0 or not key:
-        raise RuntimeError("上传视频失败: %s" % (j.get("msg") or j))
-    return key
+    return _sidecar_mod("notify_service").feishu_upload_file(_SELF, conf, path, dur=dur)
 
 
 def _feishu_send_media(conf, file_key, image_key=""):
-    """给本人发一条视频消息 (media)"""
-    rid, rtype = _dm_target(conf)
-    content = {"file_key": file_key}
-    if image_key:
-        content["image_key"] = image_key
-    j = _post_json(FEISHU_API + "/im/v1/messages?receive_id_type=" + urllib.parse.quote(rtype),
-                   {"receive_id": rid, "msg_type": "media", "content": json.dumps(content)},
-                   timeout=60, headers={"Authorization": "Bearer " + _feishu_token(conf)})
-    if j.get("code") != 0:
-        raise RuntimeError("%s (code=%s)" % (j.get("msg") or "发视频失败", j.get("code")))
-    return True
+    return _sidecar_mod("notify_service").feishu_send_media(_SELF, conf, file_key, image_key=image_key)
 
 
 NOTIFY_THUMB_TTL = 24 * 3600
@@ -6879,558 +5194,109 @@ _NOTIFY_THUMB_WAIT_INTERVAL = 0.8
 
 
 def _notify_thumb_secret(conf=None):
-    c = conf if isinstance(conf, dict) else notify_conf()
-    parts = [
-        str(AUTH_SECRET or ""),
-        "notify-thumb-v1",
-        str(c.get("bark_url") or ""),
-        str(c.get("pushplus_token") or ""),
-        str(c.get("app_secret") or ""),
-    ]
-    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+    return _sidecar_mod("notify_service").notify_thumb_secret(_SELF, conf=conf)
 
 
 def _notify_thumb_sig(cat, name, exp, conf=None):
-    raw = "%s/%s/%d" % (cat, name, int(exp))
-    return hmac.new(_notify_thumb_secret(conf).encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+    return _sidecar_mod("notify_service").notify_thumb_sig(_SELF, cat, name, exp, conf=conf)
 
 
 def _notify_thumb_sig_ok(cat, name, exp_raw, sig, conf=None):
-    if cat not in CATS or not name or safe_name(name) != name or name in (".", ".."):
-        return False
-    try:
-        exp = int(exp_raw)
-    except (TypeError, ValueError):
-        return False
-    if exp < int(time.time()):
-        return False
-    expected = _notify_thumb_sig(cat, name, exp, conf=conf)
-    return hmac.compare_digest(str(sig or ""), expected)
+    return _sidecar_mod("notify_service").notify_thumb_sig_ok(_SELF, cat, name, exp_raw, sig, conf=conf)
 
 
 def _notify_icon_url(conf):
-    """生成 Bark (iOS 15+) 推送图标地址：自动跟随「设置 -> 品牌」图标，并附带 mtime 版本号便于本地缓存与换图刷新。"""
-    base_url = (conf.get("public_url") or "").strip().rstrip("/")
-    if not base_url:
-        return ""
-    lg = str(load_settings().get("brand_logo") or "").strip().lower()
-    if lg.endswith((".jpg", ".jpeg")):
-        ext = "jpg"
-    elif lg.endswith(".webp"):
-        ext = "webp"
-    else:
-        ext = "png"
-    ver = brand_logo_ver() or "d"
-    return "%s/api/brand/logo.%s?v=%s" % (base_url, ext, ver)
+    return _sidecar_mod("notify_service").notify_icon_url(_SELF, conf)
 
 
 def _notify_thumb_url(conf, cat, name, has_thumb=None):
-    """生成带短期 HMAC 签名的触发封面地址，供 Bark (WireGuard/局域网) 等免 Cookie 拉取单张高清触发图。"""
-    base_url = (conf.get("public_url") or "").strip().rstrip("/")
-    if not base_url or not name or cat not in CATS or safe_name(name) != name or name in (".", ".."):
-        return ""
-    exp = int(time.time()) + NOTIFY_THUMB_TTL
-    sig = _notify_thumb_sig(cat, name, exp, conf=conf)
-    return "%s/api/notify/thumb/%s/%s/trigger.jpg?exp=%d&sig=%s" % (
-        base_url, urllib.parse.quote(cat), urllib.parse.quote(name), exp, sig,
-    )
+    return _sidecar_mod("notify_service").notify_thumb_url(_SELF, conf, cat, name, has_thumb=has_thumb)
 
 
 def _notify_event_info(conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
-    """提取告警事件通用元数据，供飞书卡片、PushPlus 微信卡片与 Bark 通知复用"""
-    d = os.path.join(ARCHIVE, cat, name) if name else ""
-    meta = dict(meta_override) if isinstance(meta_override, dict) else {}
-    if not meta and d:
-        try:
-            with open(os.path.join(d, "event.json"), encoding="utf-8", errors="ignore") as f:
-                meta = json.load(f) or {}
-        except Exception:
-            if cat in image_media.CATS:
-                meta = IMAGE_INDEX.get_event_meta(cat, name) or {}
-    cat_name, color, detail = _reason_info(meta.get("reason"))
-    if cat == "SavedClips" and not str(meta.get("reason", "")).startswith("sentry_"):
-        cat_name, color = "手动保存", "grey"
-    elif cat == "DriveClips":
-        cat_name, color = "行车记录", "blue"
-    elif cat == "RecentClips":
-        cat_name, color = "最近 1 小时", "blue"
-    cam_id = str(meta.get("camera", "")).strip()
-    cam = CAM_NUM.get(int(cam_id)) if cam_id.isdigit() else None
-    when = str(meta.get("timestamp") or name or datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))[:19].replace("T", " ").replace("_", " ")
-    try:
-        dt = datetime.datetime.strptime(when, "%Y-%m-%d %H:%M:%S")
-        when = "%d月%d日 %02d:%02d:%02d" % (dt.month, dt.day, dt.hour, dt.minute, dt.second)
-    except Exception:
-        pass
-    loc = " ".join(x for x in (meta.get("city") or "", meta.get("street") or "") if x).strip() or "位置未知"
-    title = ("🧪 [测试] " if test else "🚨 ") + cat_name + (" · " + cam if cam else "")
-    fields = [("时间", when), ("位置", loc), ("触发原因", detail)]
-    if cam:
-        fields.append(("触发镜头", "%s (#%s)" % (cam, cam_id)))
-    base_url = (conf.get("public_url") or "").strip().rstrip("/")
-    ev_url = ""
-    if base_url:
-        ev_url = ("%s/?ev=%s/%s" % (base_url, urllib.parse.quote(cat), urllib.parse.quote(name))) if name else base_url
-    img_url = _notify_thumb_url(conf, cat, name, has_thumb=has_thumb)
-    return {
-        "cat_name": cat_name, "color": color, "detail": detail, "cam": cam, "cam_id": cam_id,
-        "when": when, "loc": loc, "title": title, "fields": fields,
-        "ev_url": ev_url, "img_url": img_url,
-    }
+    return _sidecar_mod("notify_service").notify_event_info(
+        _SELF, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb,
+    )
 
 
 def _feishu_card(conf, cat, name, img_key=None, test=False, meta_override=None, cam_count=None):
-    """拼一张飞书卡片 (标题/时间/位置/原因/镜头/封面/查看按钮)"""
-    info = _notify_event_info(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
-    els = []
-    if img_key:
-        els.append({"tag": "img", "img_key": img_key, "alt": {"tag": "plain_text", "content": "触发画面"}})
-    fields = info["fields"]
-    for i in range(0, len(fields), 2):
-        els.append({"tag": "div", "fields": [
-            {"is_short": True, "text": {"tag": "lark_md", "content": "**%s**\n%s" % (k, v)}}
-            for k, v in fields[i:i + 2]]})
-    if info["ev_url"]:
-        els.append({"tag": "action", "actions": [
-            {"tag": "button", "text": {"tag": "plain_text", "content": "查看录像"},
-             "url": info["ev_url"], "type": "primary"}]})
-    if test:
-        els.append({"tag": "note", "elements": [{"tag": "plain_text", "content": "这是一条测试推送"}]})
-    return {
-        "config": {"wide_screen": True},
-        "header": {"template": info["color"], "title": {"tag": "plain_text", "content": info["title"]}},
-        "elements": els,
-    }
+    return _sidecar_mod("notify_service").feishu_card(
+        _SELF, conf, cat, name, img_key=img_key, test=test, meta_override=meta_override, cam_count=cam_count,
+    )
 
 
 def _pushplus_ready(conf):
-    return bool(conf.get("pushplus_enabled") and str(conf.get("pushplus_token") or "").strip())
+    return _sidecar_mod("notify_service").pushplus_ready(conf)
 
 
 def _feishu_active(conf):
-    return bool(conf.get("feishu_enabled") and (_dm_ready(conf) or str(conf.get("webhook") or "").strip()))
+    return _sidecar_mod("notify_service").feishu_active(_SELF, conf)
 
 
 def _pushplus_payload(conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
-    """构造 PushPlus 微信公众号 HTML 告警卡片 (含清晰标题 + 信息表 + F50 回看链接)"""
-    info = _notify_event_info(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
-    accent = {"red": "#dc2626", "orange": "#d97706", "blue": "#087fa1", "grey": "#475569"}.get(info["color"], "#087fa1")
-    # 免费实名版微信模板消息卡片优先展示 title, 把触发原因直接放进 title 一眼可见
-    title = info["title"]
-    if info["detail"] and info["detail"] not in title:
-        title = "%s · %s" % (title, info["detail"])
-    rows_html = []
-    for k, v in info["fields"]:
-        rows_html.append(
-            "<tr>"
-            "<td style=\"padding:7px 10px 7px 0;color:#64748b;font-size:13px;white-space:nowrap;vertical-align:top;\">%s</td>"
-            "<td style=\"padding:7px 0;color:#0f172a;font-size:14px;font-weight:600;word-break:break-word;\">%s</td>"
-            "</tr>" % (html.escape(str(k)), html.escape(str(v)))
-        )
-    img_block = ""
-    if info["img_url"].lower().startswith("https://"):
-        safe_img = html.escape(info["img_url"], quote=True)
-        img_block = (
-            "<div style=\"margin-bottom:10px;\">"
-            "<img src=\"%s\" alt=\"触发画面\" style=\"display:block;width:100%%;border-radius:8px;background:#0f172a;\">"
-            "</div>" % safe_img
-        )
-    brand_label = html.escape(brand_name() or BRAND_NAME_DEFAULT)
-    link_block = ""
-    if info["ev_url"]:
-        safe_url = html.escape(info["ev_url"], quote=True)
-        link_block = (
-            "<div style=\"margin-top:16px;\">"
-            "<a href=\"%s\" target=\"_blank\" rel=\"noopener\" style=\"display:block;text-align:center;padding:11px 16px;border-radius:8px;"
-            "background:%s;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;\">打开 %s 查看完整录像</a>"
-            "<div style=\"margin-top:8px;font-size:12px;color:#64748b;line-height:1.5;word-break:break-all;\">"
-            "需连接家庭 Wi-Fi 或开启 WireGuard；若微信拦截可点右上角「在默认浏览器打开」或复制下方链接：<br>"
-            "<a href=\"%s\" target=\"_blank\" rel=\"noopener\" style=\"color:%s;text-decoration:underline;user-select:all;-webkit-user-select:all;\">%s</a></div>"
-            "</div>" % (safe_url, accent, brand_label, safe_url, accent, safe_url)
-        )
-    foot = "<div style=\"margin-top:14px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;\">这是一条来自 %s 的测试推送</div>" % brand_label if test else ""
-    body_html = (
-        "<div style=\"font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Segoe UI',sans-serif;max-width:520px;margin:0 auto;padding:4px 2px;\">"
-        "<div style=\"background:%s;color:#ffffff;padding:12px 14px;border-radius:10px 10px 0 0;font-size:16px;font-weight:700;\">%s</div>"
-        "<div style=\"background:#ffffff;border:1px solid #e2e8f0;border-top:0;border-radius:0 0 10px 10px;padding:12px 14px;\">"
-        "%s<table style=\"width:100%%;border-collapse:collapse;\">%s</table>"
-        "%s%s"
-        "</div></div>" % (accent, html.escape(info["title"]), img_block, "".join(rows_html), link_block, foot)
+    return _sidecar_mod("notify_service").pushplus_payload(
+        _SELF, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb,
     )
-    payload = {
-        "token": str(conf.get("pushplus_token") or "").strip(),
-        "title": title[:100],
-        "content": body_html,
-        "template": "html",
-        "channel": "wechat",
-    }
-    topic = str(conf.get("pushplus_topic") or "").strip()
-    if topic:
-        payload["topic"] = topic
-    return payload
 
 
 def _pushplus_send(conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
-    """发送一条 PushPlus 微信公众号告警消息; 返回 (成功?, 提示)"""
-    token = str(conf.get("pushplus_token") or "").strip()
-    if not token:
-        return False, "微信 (PushPlus) 未配置: 请先填写 Token"
-    payload = _pushplus_payload(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
-    try:
-        j = _post_json(PUSHPLUS_API, payload, timeout=20)
-        code = j.get("code")
-        if code != 200:
-            if code == 905:
-                raise RuntimeError("PushPlus 账号未实名认证 (code=905)，请先在 pushplus.plus 完成实名")
-            if code in (900, 901):
-                raise RuntimeError("PushPlus Token 无效或已失效 (code=%s)" % code)
-            raise RuntimeError("%s (code=%s)" % (j.get("msg") or "发送失败", code))
-    except Exception as ex:
-        return False, "微信推送失败: %s" % str(ex)[:140]
-    topic = str(conf.get("pushplus_topic") or "").strip()
-    return True, "已推送到微信 (PushPlus%s)" % ((" · 群组 " + topic) if topic else "")
+    return _sidecar_mod("notify_service").pushplus_send(
+        _SELF, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb,
+    )
 
 
 def _bark_targets(raw):
-    """解析 Bark 推送地址或 Device Key（支持官方 URL、自建服务器 URL、纯 Key 及逗号/换行分隔多设备）"""
-    text = str(raw or "").strip()
-    if not text:
-        return []
-    out = []
-    seen = set()
-    for part in re.split(r"[,，;\s]+", text):
-        item = part.strip()
-        if not item:
-            continue
-        url = ""
-        if "://" in item:
-            u = urllib.parse.urlsplit(item)
-            if u.scheme not in ("http", "https") or not u.hostname:
-                continue
-            segs = [s for s in (u.path or "").split("/") if s]
-            if not segs:
-                continue
-            # 官方 api.day.app 兼容用户直接粘贴 App 示例链接 (含 /示例内容 或查询参数), 仅保留 /<device_key>
-            if u.hostname.lower() == "api.day.app":
-                if segs[0] == "push":
-                    continue
-                path = "/" + segs[0]
-            else:
-                path = "/" + "/".join(segs)
-            url = "%s://%s%s" % (u.scheme.lower(), u.netloc, path)
-        elif re.match(r"^[A-Za-z0-9_-]{8,128}$", item):
-            url = "%s/%s" % (BARK_DEFAULT_SERVER, item)
-        if url and url not in seen:
-            seen.add(url)
-            out.append(url)
-    return out
+    return _sidecar_mod("notify_service").bark_targets(_SELF, raw)
 
 
 def _bark_ready(conf):
-    return bool(conf.get("bark_enabled") and _bark_targets(conf.get("bark_url")))
+    return _sidecar_mod("notify_service").bark_ready(_SELF, conf)
 
 
 def _bark_payload(conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
-    """构造 Bark (iOS) POST JSON 推送载荷"""
-    info = _notify_event_info(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
-    level = str(conf.get("bark_level") or "timeSensitive").strip()
-    if level not in BARK_LEVELS:
-        level = "timeSensitive"
-    if level == "auto":
-        level = "critical" if info["color"] in ("red", "orange") else "timeSensitive"
-    group = str(conf.get("bark_group") or "").strip() or "哨兵监控"
-    brand_label = brand_name() or BRAND_NAME_DEFAULT
-    lines = ["%s · %s" % (info["when"], info["loc"])]
-    if info["ev_url"]:
-        lines.append("轻点通知打开 %s 查看录像" % brand_label)
-    if test:
-        lines.append("这是一条来自 %s 的测试推送" % brand_label)
-    payload = {
-        "title": info["title"],
-        "body": "\n".join(lines),
-        "group": group,
-        "level": level,
-        "isArchive": "1",
-    }
-    if info["detail"] and info["detail"] not in info["title"]:
-        payload["subtitle"] = info["detail"]
-    if info["ev_url"]:
-        payload["url"] = info["ev_url"]
-    if info["img_url"]:
-        payload["image"] = info["img_url"]
-    icon_url = _notify_icon_url(conf)
-    if icon_url:
-        payload["icon"] = icon_url
-    return payload
+    return _sidecar_mod("notify_service").bark_payload(
+        _SELF, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb,
+    )
 
 
 def _bark_send(conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
-    """发送一条 Bark (iOS) 告警通知; 返回 (成功?, 提示)"""
-    targets = _bark_targets(conf.get("bark_url"))
-    if not targets:
-        return False, "Bark 未配置: 请先填写推送地址或 Device Key"
-    payload = _bark_payload(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
-    ok_cnt = 0
-    errs = []
-    for target in targets:
-        try:
-            j = _post_json(target, payload, timeout=15)
-            code = j.get("code")
-            if code != 200:
-                raise RuntimeError("%s (code=%s)" % (j.get("message") or j.get("msg") or "发送失败", code))
-            ok_cnt += 1
-        except Exception as ex:
-            errs.append(str(ex)[:120])
-    if ok_cnt == 0:
-        return False, "Bark 推送失败: %s" % errs[0]
-    if errs:
-        return True, "已推送到 Bark (%d/%d 台设备，失败: %s)" % (ok_cnt, len(targets), errs[0][:60])
-    if len(targets) > 1:
-        return True, "已推送到 Bark (%d 台设备)" % ok_cnt
-    return True, "已推送到 Bark (iOS)"
+    return _sidecar_mod("notify_service").bark_send(
+        _SELF, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb,
+    )
 
 
 def _feishu_push_one(conf, cat, name, test=False):
-    """执行单通道飞书推送; 返回 (成功?, 提示)"""
-    dm = _dm_ready(conf)
-    hook = str(conf.get("webhook") or "").strip()
-    use_dm = dm and (conf.get("mode") != "group" or not hook)
-    if not use_dm and not hook:
-        return False, "飞书未配置: 需要 App ID/Secret + 接收人 (私聊), 或群机器人 webhook"
-    img_key = None
-    warn = ""
-    if conf.get("app_id") and conf.get("app_secret"):
-        try:
-            img_data, img_ct = _event_trigger_image(cat, name)
-            if img_data and img_ct:
-                img_key = _feishu_upload_bytes(conf, img_data, img_ct)
-            else:
-                warn = " (没抽到封面帧)"
-        except Exception as ex:
-            warn = " (封面未附上: %s)" % str(ex)[:80]
-    else:
-        warn = " (未配 app_id/app_secret, 只发文字卡片)"
-    # 视频模式: 先把触发摄像头那一路上传成视频消息, 再补一条精简卡片(带查看按钮)
-    if use_dm and (conf.get("media") or "thumb") == "video":
-        try:
-            fp, off, _meta = _pick_clip(cat, name, allow_image=True)
-            if not fp:
-                raise RuntimeError("没有可用的视频片段")
-            dur = int(conf.get("vdur") or 30)
-            vid = _make_push_video(fp, off, conf.get("quality") or "480p", dur)
-            fk = _feishu_upload_file(conf, vid, dur)
-            _feishu_send_media(conf, fk, img_key or "")
-            try:
-                _feishu_send_dm(conf, _feishu_card(conf, cat, name, img_key=None, test=test))
-            except Exception:
-                pass
-            mb = os.path.getsize(vid) / 1048576.0
-            return True, "已推送 %d 秒视频 (%.1fMB) 到飞书私聊" % (dur, mb) + warn
-        except Exception as ex:
-            warn = " (视频没发成, 已回落封面卡片: %s)" % str(ex)[:90]
-    card = _feishu_card(conf, cat, name, img_key=img_key, test=test)
-    try:
-        if use_dm:
-            _feishu_send_dm(conf, card)
-            return True, "已推送到你的飞书私聊" + warn
-        j = _post_json(hook, {"msg_type": "interactive", "card": card})
-        code = j.get("code", j.get("StatusCode", -1))
-        if code not in (0, None):
-            raise RuntimeError("%s (code=%s)" % (j.get("msg") or j.get("StatusMessage") or "发送失败", code))
-    except Exception as ex:
-        return False, "飞书推送失败: %s" % str(ex)[:140]
-    return True, "已推送到飞书群" + warn
+    return _sidecar_mod("notify_service").feishu_push_one(_SELF, conf, cat, name, test=test)
 
 
 def _dm_target(conf):
-    """返回 (receive_id, receive_id_type); 没配返回 (None, None)。
-    自动识别: ou_/on_ → open_id, oc_ → chat_id, 含 @ → email"""
-    rid = str(conf.get("receive_id") or "").strip()
-    if not rid:
-        return None, None
-    t = str(conf.get("receive_id_type") or "").strip()
-    if not t:
-        if rid.startswith("oc_"):
-            t = "chat_id"
-        elif "@" in rid:
-            t = "email"
-        else:
-            t = "open_id"
-    return rid, t
+    return _sidecar_mod("notify_service").dm_target(conf)
 
 
 def _dm_ready(conf):
-    rid, _t = _dm_target(conf)
-    return bool(rid and conf.get("app_id") and conf.get("app_secret"))
+    return _sidecar_mod("notify_service").dm_ready(_SELF, conf)
 
 
 def _feishu_send_dm(conf, card):
-    """用自建应用机器人给指定用户发卡片 — 只进你和机器人的单聊, 别人看不到"""
-    rid, rtype = _dm_target(conf)
-    url = FEISHU_API + "/im/v1/messages?receive_id_type=" + urllib.parse.quote(rtype)
-    payload = {"receive_id": rid, "msg_type": "interactive",
-               "content": json.dumps(card, ensure_ascii=False)}
-    j = _post_json(url, payload, timeout=20,
-                   headers={"Authorization": "Bearer " + _feishu_token(conf)})
-    if j.get("code") != 0:
-        raise RuntimeError("%s (code=%s)" % (j.get("msg") or "发送失败", j.get("code")))
-    return True
+    return _sidecar_mod("notify_service").feishu_send_dm(_SELF, conf, card)
 
 
 NOTIFY_POLL_SECONDS = 5
 
 
 def notify_push(cat, name, test=False, channel=None, meta_override=None, cam_count=None, has_thumb=None):
-    """推送一条告警到已启用通道 (微信 PushPlus / Bark / 飞书); channel 可指定单通道测试"""
-    conf = notify_conf()
-    if channel == "pushplus":
-        return _pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
-    if channel == "bark":
-        return _bark_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
-    if channel == "feishu":
-        return _feishu_push_one(conf, cat, name, test=test)
-    do_pp = _pushplus_ready(conf)
-    do_bark = _bark_ready(conf)
-    do_fs = _feishu_active(conf)
-    if not do_pp and not do_bark and not do_fs:
-        return False, "未配置可用推送通道: 请先开启并配置微信 (PushPlus)、Bark 或飞书"
-    results = []
-    if do_pp:
-        results.append(_pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
-    if do_bark:
-        results.append(_bark_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
-    if do_fs:
-        results.append(_feishu_push_one(conf, cat, name, test=test))
-    if len(results) == 1:
-        return results[0]
-    any_ok = any(ok for ok, _m in results)
-    summary = "；".join(msg for _ok, msg in results)
-    return any_ok, summary
+    return _sidecar_mod("notify_service").notify_push(
+        _SELF, cat, name, test=test, channel=channel,
+        meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb,
+    )
 
 
 def _ev_ts(name):
-    """从事件目录名 YYYY-MM-DD_HH-MM-SS 解析事件真实发生时间; 失败返回 0"""
-    try:
-        return time.mktime(time.strptime(name, "%Y-%m-%d_%H-%M-%S"))
-    except Exception:
-        return 0
+    return _sidecar_mod("notify_service").ev_ts(name)
 
 
 def notify_scan():
-    """直接扫描车机 U 盘镜像中的新哨兵事件 (无镜像时回退扫描归档), 读到 event.json 即推微信/Bark; 返回本轮推送条数"""
-    if not storage_card_ready():
-        return 0
-    conf = notify_conf()
-    do_pp = _pushplus_ready(conf)
-    do_bark = _bark_ready(conf)
-    do_fs = _feishu_active(conf)
-    if not conf.get("enabled") or not (do_pp or do_bark or do_fs):
-        return 0
-    st = _nstate_load()
-    before_state = json.dumps(st, sort_keys=True, ensure_ascii=False) if os.path.isfile(NOTIFY_STATE) else None
-    seen = st.setdefault("seen", {})
-    tries = st.setdefault("try", {})
-    first = not st.get("init")
-    delay = max(5, int(conf.get("delay") or 20))
-    cats = ["SentryClips"] + (["SavedClips"] if conf.get("saved") else [])
-    sent = 0
-    usb_events = IMAGE_INDEX.scan_event_metas(cats)
-    if usb_events is not None:
-        # U 盘镜像可用时仅直读 U 盘事件，避免重复扫描归档区并消除归档拷贝延迟
-        for cat in cats:
-            if sent >= 3:
-                break
-            cmap = usb_events.get(cat) or {}
-            for name in sorted(cmap):
-                if not re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", name):
-                    continue
-                key = cat + "/" + name
-                if key in seen:
-                    continue
-                ev_info = cmap[name]
-                now = time.time()
-                ev_ts = _ev_ts(name)
-                if ev_ts and now - ev_ts > 24 * 3600:
-                    seen[key] = int(now)         # 历史事件(>24h), 不推
-                    continue
-                if first or (ev_ts and now - ev_ts > 6 * 3600):
-                    seen[key] = int(now)         # 首次启用或超过 6h 的旧事件不补推
-                    continue
-                # 飞书通道需抽帧/视频，按 delay 等片段写稳；纯微信/Bark 读到 event.json 即时推送
-                if do_fs:
-                    newest = ev_info.get("newest_mtime") or ev_info.get("mtime") or 0
-                    if newest and now - newest < delay:
-                        continue
-                ok, msg = notify_push(
-                    cat, name,
-                    meta_override=ev_info.get("meta"),
-                    cam_count=ev_info.get("video_count") or 0,
-                    has_thumb=ev_info.get("has_thumb"),
-                )
-                st["last"] = {"at": int(time.time()), "ok": ok, "msg": msg, "ev": key}
-                if ok:
-                    sent += 1
-                    seen[key] = int(now)
-                    tries.pop(key, None)
-                else:
-                    tries[key] = tries.get(key, 0) + 1
-                    if tries[key] >= 3:
-                        seen[key] = int(now)
-                        tries.pop(key, None)
-                if sent >= 3:
-                    break
-    else:
-        # 无车机 U 盘镜像时的归档目录兜底扫描
-        for cat in cats:
-            if sent >= 3:
-                break
-            base = os.path.join(ARCHIVE, cat)
-            if not os.path.isdir(base):
-                continue
-            for name in sorted(os.listdir(base)):
-                if not re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", name):
-                    continue
-                key = cat + "/" + name
-                if key in seen:
-                    continue
-                d = os.path.join(base, name)
-                newest = 0.0
-                try:
-                    for f in os.listdir(d):
-                        newest = max(newest, os.path.getmtime(os.path.join(d, f)))
-                except OSError:
-                    continue
-                now = time.time()
-                if now - newest < delay:
-                    continue
-                ev_ts = _ev_ts(name)
-                if ev_ts and now - ev_ts > 24 * 3600:
-                    seen[key] = int(now)
-                    continue
-                if first or now - newest > 6 * 3600:
-                    seen[key] = int(now)
-                    continue
-                ok, msg = notify_push(cat, name)
-                st["last"] = {"at": int(time.time()), "ok": ok, "msg": msg, "ev": key}
-                if ok:
-                    sent += 1
-                    seen[key] = int(now)
-                    tries.pop(key, None)
-                else:
-                    tries[key] = tries.get(key, 0) + 1
-                    if tries[key] >= 3:
-                        seen[key] = int(now)
-                        tries.pop(key, None)
-                if sent >= 3:
-                    break
-    if first:
-        st["init"] = 1
-    if len(seen) > 3000:
-        for k in sorted(seen, key=lambda x: seen.get(x) or 0)[:len(seen) - 2000]:
-            seen.pop(k, None)
-    if json.dumps(st, sort_keys=True, ensure_ascii=False) != before_state:
-        _nstate_save(st)
-    return sent
+    return _sidecar_mod("notify_service").notify_scan(_SELF)
 
 
 def notify_loop():
@@ -7444,38 +5310,7 @@ def notify_loop():
 
 
 def notify_status():
-    conf = notify_conf()
-    st = _nstate_load()
-    rid, rtype = _dm_target(conf)
-    return {
-        "enabled": bool(conf.get("enabled")),
-        "feishu_enabled": bool(conf.get("feishu_enabled")),
-        "feishu_ready": _feishu_active(conf),
-        "pushplus_enabled": bool(conf.get("pushplus_enabled")),
-        "pushplus_ready": _pushplus_ready(conf),
-        "has_pushplus_token": bool(conf.get("pushplus_token")),
-        "pushplus_topic": conf.get("pushplus_topic") or "",
-        "bark_enabled": bool(conf.get("bark_enabled")),
-        "bark_ready": _bark_ready(conf),
-        "has_bark_url": bool(_bark_targets(conf.get("bark_url"))),
-        "bark_group": conf.get("bark_group") or "",
-        "bark_level": conf.get("bark_level") if conf.get("bark_level") in BARK_LEVELS else "timeSensitive",
-        "mode": conf.get("mode") or "dm",
-        "webhook": conf.get("webhook") or "",
-        "app_id": conf.get("app_id") or "",
-        "has_secret": bool(conf.get("app_secret")),
-        "receive_id": rid or "",
-        "receive_id_type": rtype or "",
-        "dm_ready": _dm_ready(conf),
-        "public_url": conf.get("public_url") or "",
-        "saved": bool(conf.get("saved")),
-        "delay": int(conf.get("delay") or 20),
-        "media": conf.get("media") or "thumb",
-        "quality": conf.get("quality") or "480p",
-        "vdur": int(conf.get("vdur") or 30),
-        "last": st.get("last") or {},
-        "sent_total": len(st.get("seen") or {}),
-    }
+    return _sidecar_mod("notify_service").notify_status(_SELF)
 
 
 def _variant_path(fp, qv, codec=None, mode=None):
@@ -9703,563 +7538,29 @@ EXPORT_MAX_DURATION = 125       # 单次合成最长约 2 分钟 (防小盒子�
 
 
 def _prune_export_jobs():
-    """清理超过 15 分钟或超出最新 3 份的已完成导出产物, 防止占用缓存盘。"""
-    now = time.time()
-    to_unlink = []
-    with STITCH_LOCK:
-        done_ids = []
-        for jid, job in list(STITCH_JOBS.items()):
-            st = job.get("state")
-            if st == "running":
-                continue
-            done_at = job.get("done_at") or job.get("started_at") or 0
-            if now - done_at > EXPORT_RETENTION_SECONDS:
-                p = job.get("path")
-                if p:
-                    to_unlink.append(p)
-                STITCH_JOBS.pop(jid, None)
-            elif st == "done" and job.get("path"):
-                done_ids.append((done_at, jid))
-        done_ids.sort(reverse=True)
-        for _t, jid in done_ids[3:]:
-            job = STITCH_JOBS.pop(jid, None)
-            if job and job.get("path"):
-                to_unlink.append(job["path"])
-    for p in to_unlink:
-        try:
-            if os.path.isfile(p):
-                os.unlink(p)
-        except OSError:
-            pass
+    return _sidecar_mod("export_worker").prune_export_jobs(_SELF)
 
 
 def cancel_export(job_id):
-    """取消正在进行的导出/合成任务并立即终止 FFmpeg 子进程。"""
-    proc = None
-    out_path = None
-    with STITCH_LOCK:
-        job = STITCH_JOBS.get(job_id)
-        if not job:
-            return False, "任务不存在"
-        ev = job.get("cancel")
-        if ev is not None:
-            ev.set()
-        proc = job.get("proc")
-        if job.get("state") == "running":
-            job["state"] = "cancelled"
-            job["stage"] = "已取消"
-            job["done_at"] = time.time()
-            out_path = job.get("out_path")
-    if proc is not None:
-        vpu_codec.kill_proc_tree(proc)
-    if out_path:
-        try:
-            if os.path.isfile(out_path):
-                os.unlink(out_path)
-        except OSError:
-            pass
-    return True, "已取消合成"
+    return _sidecar_mod("export_worker").cancel_export(_SELF, job_id)
 
 
 def _ffrun(cmd, timeout=900, job_id=None, cancel_ev=None):
-    if cancel_ev is not None and cancel_ev.is_set():
-        return -2, "已取消"
-    try:
-        pkw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if os.name == "posix":
-            pkw["start_new_session"] = True
-        p = subprocess.Popen(cmd, **pkw)
-    except Exception as ex:
-        return -1, str(ex)
-    if job_id:
-        with STITCH_LOCK:
-            job = STITCH_JOBS.get(job_id)
-            if job:
-                job["proc"] = p
-    try:
-        with open("/proc/%d/oom_score_adj" % p.pid, "w") as f:
-            f.write("800")            # 内存吃紧时先杀 ffmpeg, 保住主服务
-    except OSError:
-        pass
-    try:
-        if cancel_ev is not None and cancel_ev.is_set():
-            vpu_codec.kill_proc_tree(p)
-            return -2, "已取消"
-        out, err = p.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        vpu_codec.kill_proc_tree(p)
-        return -1, "转码超时"
-    finally:
-        if job_id:
-            with STITCH_LOCK:
-                job = STITCH_JOBS.get(job_id)
-                if job and job.get("proc") is p:
-                    job["proc"] = None
-    if cancel_ev is not None and cancel_ev.is_set():
-        return -2, "已取消"
-    return p.returncode, (err or b"").decode("utf-8", "ignore")[-300:]
+    return _sidecar_mod("export_worker").ffrun(_SELF, cmd, timeout=timeout, job_id=job_id, cancel_ev=cancel_ev)
 
 
 def _export_worker(job_id, paths, out_path, total, wm, q="720p", meta=None, push_info=None):
-    # 兼容旧调用 (paths 为 [fp, ...]) 和新多段裁切调用 (paths 为 [[(fp, ss, dur), ...], ...])
-    if paths and not isinstance(paths[0], (list, tuple)):
-        cam_segs = [[(fp, 0.0, float(total or 0.0))] for fp in paths]
-    else:
-        cam_segs = [list(segs) for segs in paths]
-    n = len(cam_segs)
-    tmpdir = os.path.join(STITCH_DIR, "ex-" + job_id.replace("/", "_"))
-    os.makedirs(tmpdir, exist_ok=True)
-    with STITCH_LOCK:
-        job = STITCH_JOBS.get(job_id)
-        cancel_ev = job.get("cancel") if job else None
-
-    def is_cancelled():
-        return bool(cancel_ev is not None and cancel_ev.is_set())
-
-    def setpct(v, stage=None):
-        with STITCH_LOCK:
-            job = STITCH_JOBS.get(job_id)
-            if job and job.get("state") == "running":
-                job["pct"] = max(0, min(99, int(v)))
-                if stage is not None:
-                    job["stage"] = stage
-
-    def fail(msg):
-        with STITCH_LOCK:
-            job = STITCH_JOBS.get(job_id)
-            if job and job.get("state") != "cancelled":
-                job["state"] = "error"
-                job["err"] = (msg or "ffmpeg 失败")[:300]
-                job["done_at"] = time.time()
-
-    def build_trim_inputs(segs, vf_per_seg):
-        """构造单路 1~N 段裁切拼接的 ffmpeg 输入参数与 filter_complex 片段。"""
-        in_args = []
-        fc_parts = []
-        for idx, (fp, ss, seg_dur) in enumerate(segs):
-            if ss > 0.02:
-                in_args += ["-ss", "%.3f" % ss]
-            if seg_dur > 0.05:
-                in_args += ["-t", "%.3f" % seg_dur]
-            in_args += ["-i", ffmpeg_input_for(fp)]
-            fc_parts.append("[%d:v]%s,setpts=PTS-STARTPTS[s%d]" % (idx, vf_per_seg, idx))
-        if len(segs) == 1:
-            return in_args, fc_parts, "[s0]"
-        fc_parts.append("".join("[s%d]" % idx for idx in range(len(segs))) +
-                        "concat=n=%d:v=1:a=0[vcat]" % len(segs))
-        return in_args, fc_parts, "[vcat]"
-
-    try:
-        if is_cancelled() or not cam_segs or not cam_segs[0]:
-            return
-        first_fp = cam_segs[0][0][0]
-        sw, sh = probe_size(first_fp) or (1280, 960)
-        sw, sh = max(2, int(sw)), max(2, int(sh))
-        target = EXPORT_Q.get(q, 720)                 # 0 = 原画
-        fps = 15
-        if q == "orig":
-            fps = max(15, min(30, int(round(probe_fps(first_fp)) or 15)))
-        cell = []
-        pos = []
-        if n == 1:
-            OH = target or sh
-            OH -= OH % 2
-            OW = max(2, int(round(sw * float(OH) / sh / 2.0)) * 2)
-        else:
-            cols, rows = 2, (n + 1) // 2
-            base = target or min(960, sh)
-            CH = max(2, (base // rows) - (base // rows) % 2)
-            CW = max(2, int(round(sw * float(CH) / sh / 2.0)) * 2)
-            px = CW * cols * CH * rows
-            if px > 1400000:
-                k = math.sqrt(1400000.0 / px)
-                CH = max(2, int(round(CH * k / 2.0)) * 2)
-                CW = max(2, int(round(sw * float(CH) / sh / 2.0)) * 2)
-            OW, OH = CW * cols, CH * rows
-            cell = [(CW, CH)] * n
-            pos = [((i % 2) * CW, (i // 2) * CH) for i in range(n)]
-            if n == 3:
-                cell[2] = (CW * 2, CH)
-                pos[2] = (0, CH)
-
-        enc_cap = 86 if push_info else 99
-        step1_cap = 62 if push_info else 70
-        mode, codec = video_codec_prefs()
-
-        ass = ""
-        if wm:
-            try:
-                ev_meta = dict(meta) if isinstance(meta, dict) else {}
-                if not ev_meta and isinstance(first_fp, str):
-                    try:
-                        with open(os.path.join(os.path.dirname(first_fp), "event.json"),
-                                  encoding="utf-8", errors="ignore") as f:
-                            ev_meta = json.load(f) or {}
-                    except Exception:
-                        ev_meta = {}
-                wm_segs = [(fp, ss, seg_dur if seg_dur > 0 else (probe_duration(fp) or 0))
-                           for fp, ss, seg_dur in cam_segs[0]]
-                ass = _wm_ass_multi(wm_segs, ev_meta, size=(OW, OH)) or ""
-            except Exception:
-                ass = ""
-        if wm and not ass:
-            fail("水印生成失败 (设备缺少中文字体?) — 请点「安装字体」后重试")
-            return
-
-        env = dict(os.environ)
-        if ass:
-            fcnf = _wm_fontconf()
-            if fcnf:
-                env["FONTCONFIG_FILE"] = fcnf
-
-        def _run_progress_cmd(run_cmd, base_pct, span_pct):
-            pkw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-            if os.name == "posix":
-                pkw["start_new_session"] = True
-            p = subprocess.Popen(run_cmd, **pkw)
-            with STITCH_LOCK:
-                job = STITCH_JOBS.get(job_id)
-                if job:
-                    job["proc"] = p
-            try:
-                with open("/proc/%d/oom_score_adj" % p.pid, "w") as f:
-                    f.write("800")
-            except OSError:
-                pass
-            deadline = time.time() + max(600, (total or 60) * 40)
-            try:
-                for raw in p.stdout:
-                    if is_cancelled():
-                        vpu_codec.kill_proc_tree(p)
-                        break
-                    line = raw.decode("utf-8", "ignore").strip()
-                    if line.startswith("out_time_us=") and total:
-                        try:
-                            done = int(line.split("=", 1)[1]) / 1000000.0
-                            setpct(base_pct + min(span_pct, done / float(total) * span_pct))
-                        except ValueError:
-                            pass
-                    if time.time() > deadline:
-                        vpu_codec.kill_proc_tree(p)
-                        break
-                err_txt = p.stderr.read().decode("utf-8", "ignore")
-                rc = p.wait()
-            finally:
-                with STITCH_LOCK:
-                    job = STITCH_JOBS.get(job_id)
-                    if job and job.get("proc") is p:
-                        job["proc"] = None
-            return rc, err_txt
-
-        # 优先尝试单遍 VPU 硬件加速管线（单路直出或 2-4 路 VPU 硬件 1/2 缩放 + xstack + 硬编）
-        hw_done = False
-        if mode == "hw" and all(len(segs) == 1 for segs in cam_segs):
-            hw_cmd = None
-            if n == 1:
-                fp0, ss0, dur0 = cam_segs[0][0]
-                hw_cmd = vpu_codec.build_export_single_hw_cmd(
-                    fp0, ffmpeg_input_for(fp0), out_path, ss0, dur0, OW, OH, fps,
-                    ass, _font_dir(), codec, q, FFMPEG_BIN, FFPROBE_BIN, open_media_fn=_open_media,
-                )
-            elif 2 <= n <= 4:
-                cam_items = [(segs[0][0], ffmpeg_input_for(segs[0][0]), segs[0][1], segs[0][2]) for segs in cam_segs]
-                hw_cmd = vpu_codec.build_export_multicam_hw_cmd(
-                    cam_items, tmpdir, out_path, cell, pos, OW, OH, fps,
-                    ass, _font_dir(), codec, q, FFMPEG_BIN, FFPROBE_BIN, open_media_fn=_open_media,
-                )
-            if hw_cmd:
-                c_tag = "H.265" if codec == "h265" else "H.264"
-                setpct(5, "正在 VPU 硬件加速合成 %s MP4…" % c_tag)
-                code, err = _run_progress_cmd(hw_cmd, 5, max(1, enc_cap - 5))
-                if is_cancelled():
-                    try:
-                        if os.path.isfile(out_path):
-                            os.unlink(out_path)
-                    except OSError:
-                        pass
-                    return
-                if code == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
-                    hw_done = True
-                else:
-                    try:
-                        if os.path.isfile(out_path):
-                            os.unlink(out_path)
-                    except OSError:
-                        pass
-
-        if not hw_done:
-            # 软件编码路径（用户选 CPU 软解、多段拼接或硬解异常回退）
-            small = []
-            if n > 1:
-                enc_step1 = vpu_codec.sw_encode_args(codec, preset="veryfast", crf=24, threads=2)
-                for i, segs in enumerate(cam_segs):
-                    if is_cancelled():
-                        return
-                    setpct(i / float(n) * step1_cap, "正在处理第 %d/%d 路画面…" % (i + 1, n))
-                    sp = os.path.join(tmpdir, "c%d.mp4" % i)
-                    cw, ch = cell[i] if i < len(cell) else (CW, CH)
-                    vf = ("scale=%d:%d:force_original_aspect_ratio=increase,"
-                          "crop=%d:%d,setsar=1,fps=%d" % (cw, ch, cw, ch, fps))
-                    in_args, fc_parts, out_pad = build_trim_inputs(segs, vf)
-                    cmd_one = ([FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2"]
-                               + in_args + ["-filter_complex", ";".join(fc_parts), "-map", out_pad, "-an",
-                                            *enc_step1, "-threads", "2", "-y", sp])
-                    code, err = _ffrun(cmd_one, timeout=600, job_id=job_id, cancel_ev=cancel_ev)
-                    if is_cancelled():
-                        return
-                    if code != 0 or not os.path.isfile(sp):
-                        fail(err or ("第 %d 路降采样失败" % (i + 1)))
-                        return
-                    small.append(sp)
-                    setpct((i + 1) / float(n) * step1_cap)
-
-            if is_cancelled():
-                return
-
-            setpct(step1_cap if n > 1 else 5, "正在编码输出 MP4…")
-            cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "1"]
-            fc = []
-            if n == 1:
-                vf_one = "scale=%d:%d,setsar=1,fps=%d" % (OW, OH, fps)
-                in_args, fc_parts, last = build_trim_inputs(cam_segs[0], vf_one)
-                cmd += in_args
-                fc += fc_parts
-            else:
-                for f in small:
-                    cmd += ["-i", f]
-                for i in range(n):
-                    fc.append("[%d:v]setsar=1[v%d]" % (i, i))
-                cells = "|".join("%d_%d" % (pos[i][0], pos[i][1]) for i in range(n))
-                fc.append("".join("[v%d]" % i for i in range(n)) +
-                          "xstack=inputs=%d:layout=%s:fill=black[vg]" % (n, cells))
-                last = "[vg]"
-            if ass:
-                sub = "subtitles='%s':fontsdir='%s'" % (ass.replace(":", "\\:").replace("'", ""),
-                                                        _font_dir().replace("'", ""))
-                fc.append("%s%s[vout]" % (last, sub))
-                last = "[vout]"
-            enc_final = vpu_codec.sw_encode_args(codec, preset="veryfast", crf=25, threads=2)
-            cmd += ["-filter_complex", ";".join(fc), "-map", last, "-an",
-                    *enc_final, "-threads", "2", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out_path]
-            base_pct = step1_cap if n > 1 else 5
-            span_pct = max(1, enc_cap - base_pct)
-            code, err = _run_progress_cmd(cmd, base_pct, span_pct)
-            if is_cancelled():
-                try:
-                    if os.path.isfile(out_path):
-                        os.unlink(out_path)
-                except OSError:
-                    pass
-                return
-            if not (code == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 0):
-                tail = [x for x in (err or "").strip().splitlines() if x.strip()]
-                fail(tail[-1] if tail else ("ffmpeg 退出码 %d" % code))
-                return
-
-        out_size = os.path.getsize(out_path)
-        done_msg = ""
-        if push_info:
-            setpct(90, "合成完成，正在推送到飞书私聊…")
-            conf = notify_conf()
-            mb = out_size / 1048576.0
-            if not _dm_ready(conf):
-                fail("飞书私聊未就绪：请在「设置 → 推送」配好 App ID/Secret 与接收人")
-                return
-            if mb > 29.5:
-                with STITCH_LOCK:
-                    job = STITCH_JOBS.get(job_id)
-                    if job:
-                        job["path"] = out_path
-                        job["size"] = out_size
-                fail("合成视频 %.1fMB 超过飞书 30MB 上限，请缩短时间段或降低清晰度（可点下方直接下载本地）" % mb)
-                return
-            try:
-                fk = _feishu_upload_file(conf, out_path, max(1, int(round(total or 30))))
-                _feishu_send_media(conf, fk)
-                try:
-                    _feishu_send_dm(conf, _feishu_card(conf, push_info["cat"], push_info["name"],
-                                                       img_key=None, meta_override=meta, cam_count=n))
-                except Exception:
-                    pass
-                done_msg = "已推送 %.0f 秒视频 (%.1fMB) 到飞书私聊" % (max(1, round(total or 0)), mb)
-            except Exception as ex:
-                with STITCH_LOCK:
-                    job = STITCH_JOBS.get(job_id)
-                    if job:
-                        job["path"] = out_path
-                        job["size"] = out_size
-                fail("飞书推送失败: %s" % str(ex)[:160])
-                return
-
-        with STITCH_LOCK:
-            job = STITCH_JOBS.get(job_id)
-            if job and job.get("state") != "cancelled":
-                job["state"] = "done"
-                job["pct"] = 100
-                job["path"] = out_path
-                job["size"] = out_size
-                job["stage"] = "已完成"
-                job["msg"] = done_msg
-                job["done_at"] = time.time()
-    except Exception as ex:
-        fail(str(ex))
-    finally:
-        try:
-            for f in os.listdir(tmpdir):
-                os.unlink(os.path.join(tmpdir, f))
-            os.rmdir(tmpdir)
-        except OSError:
-            pass
+    return _sidecar_mod("export_worker").export_worker(
+        _SELF, job_id, paths, out_path, total, wm, q=q, meta=meta, push_info=push_info,
+    )
 
 
 def start_export(cat, name, cams, wm=True, q="720p", files=None, segments=None,
                  ss=None, dur=None, push_feishu=False):
-    """创建「服务端合成/裁剪/带水印/推飞书」任务, 返回 (job_id, 错误)。
-    支持单段 (cat, name, files, ss, dur) 及跨相邻多段 segments=[{cat, event, files, ss, dur}, ...]。"""
-    _prune_export_jobs()
-    if not os.path.isfile(FFMPEG_BIN):
-        return None, "设备上没有 ffmpeg, 无法生成 mp4"
-    if wm and not _wm_font():
-        return None, ("设备缺少中文字体, 水印烧不进去: 请先点「安装字体」(约 17MB) 再导出, "
-                      "或取消勾选水印直接导出视频")
-    if push_feishu and not _dm_ready(notify_conf()):
-        return None, "飞书私聊未就绪: 请先在「设置 → 推送」配置 App ID/Secret 和接收人"
-
-    def _resolve_seg_files(s_cat, s_event, s_files, s_cams):
-        if s_cat not in CATS or safe_name(s_event) != s_event or s_event in (".", ".."):
-            return None, None, "事件不存在"
-        evdir = safe_archive_dir(os.path.join(ARCHIVE, s_cat, s_event))
-        avail_names = set()
-        if evdir and os.path.isdir(evdir):
-            for f in os.listdir(evdir):
-                if f.lower().endswith(".mp4") and safe_name(f) == f:
-                    avail_names.add(f)
-        if s_cat in image_media.CATS:
-            avail_names.update(IMAGE_INDEX.get_event_files(s_cat, s_event).keys())
-        if not avail_names:
-            return None, None, "事件不存在"
-        if isinstance(s_files, list) and s_files:
-            picked = []
-            for f in s_files:
-                b = safe_name(str(f))
-                if not b or not b.lower().endswith(".mp4") or b not in avail_names:
-                    continue
-                if s_cams and cam_of(b) not in s_cams:
-                    continue
-                if b not in picked:
-                    picked.append(b)
-            chosen = order_files(picked) if picked else []
-        else:
-            chosen = latest_group(sorted(avail_names))
-            if s_cams:
-                chosen = [f for f in chosen if cam_of(f) in s_cams]
-            chosen = order_files(chosen)
-        if not chosen:
-            return None, None, "没有可导出的片段"
-        ev_meta = {}
-        if evdir and os.path.isfile(os.path.join(evdir, "event.json")):
-            try:
-                with open(os.path.join(evdir, "event.json"), encoding="utf-8", errors="ignore") as jf:
-                    ev_meta = json.load(jf) or {}
-            except Exception:
-                ev_meta = {}
-        elif s_cat in image_media.CATS:
-            ev_meta = IMAGE_INDEX.get_event_meta(s_cat, s_event) or {}
-        return chosen, ev_meta, ""
-
-    raw_segs = []
-    if isinstance(segments, list) and segments:
-        if len(segments) > 3:
-            return None, "单次最多拼接 3 个连续片段 (约 2 分钟以内)"
-        raw_segs = segments
-    else:
-        raw_segs = [{"cat": cat, "event": name, "files": files, "ss": ss, "dur": dur}]
-
-    meta = {}
-    per_cam = {}  # cam -> [(fp, ss, dur), ...]
-    total = 0.0
-    first_cat, first_name = cat, name
-    for idx, seg in enumerate(raw_segs):
-        if not isinstance(seg, dict):
-            return None, "片段参数错误"
-        s_cat = str(seg.get("cat") or cat or "")
-        s_ev = str(seg.get("event") or seg.get("name") or name or "")
-        if idx == 0:
-            first_cat, first_name = s_cat, s_ev
-        chosen, ev_meta, err = _resolve_seg_files(s_cat, s_ev, seg.get("files"), cams)
-        if err:
-            return None, err
-        if not meta and ev_meta:
-            meta = ev_meta
-        seg_paths = [(cam_of(f), resolve_media_source(s_cat, s_ev, f)) for f in chosen]
-        if not all(p for _, p in seg_paths):
-            return None, "片段已失效, 请刷新后重试"
-        try:
-            s_ss = max(0.0, float(seg.get("ss") or 0.0))
-        except (TypeError, ValueError):
-            s_ss = 0.0
-        raw_dur = seg.get("dur")
-        clip_len = probe_duration(seg_paths[0][1]) or 60.0
-        if raw_dur is not None and raw_dur != "":
-            try:
-                s_dur = max(0.5, float(raw_dur))
-            except (TypeError, ValueError):
-                s_dur = max(1.0, clip_len - s_ss)
-        else:
-            s_dur = max(1.0, clip_len - s_ss)
-        if clip_len > 0:
-            s_ss = min(s_ss, max(0.0, clip_len - 0.5))
-            s_dur = min(s_dur, max(0.5, clip_len - s_ss))
-        total += s_dur
-        for c_name, fp in seg_paths:
-            per_cam.setdefault(c_name, []).append((fp, s_ss, s_dur))
-
-    if total > EXPORT_MAX_DURATION:
-        return None, "导出时长 %.0f 秒超过上限 (%d 秒), 请缩短时间范围" % (total, EXPORT_MAX_DURATION)
-    cam_order = CAM_ORDER6 if len(per_cam) >= 6 else CAM_ORDER4
-    ordered_cams = sorted(per_cam.keys(), key=lambda c: (cam_order.index(c) if c in cam_order else 99, c))
-    cam_segs = [per_cam[c] for c in ordered_cams]
-    if not cam_segs:
-        return None, "没有可导出的片段"
-
-    busy_message = "已有导出/合成任务在进行, 请等它完成或先取消"
-    with STITCH_LOCK:
-        if any(j.get("state") == "running" for j in STITCH_JOBS.values()):
-            return None, busy_message
-    avail = mem_available_mb()
-    if 0 < avail < 300 and _PREVIEW_LRU_BYTES[0] > 16 * 1024 * 1024:
-        _preview_lru_trim(max_bytes=16 * 1024 * 1024)
-        avail = mem_available_mb()
-    if 0 < avail < 260:
-        return None, "设备可用内存不足(%dMB), 稍后再试" % avail
-    os.makedirs(STITCH_DIR, exist_ok=True)
-    now = time.time()
-    for old in os.listdir(STITCH_DIR):
-        p = os.path.join(STITCH_DIR, old)
-        try:
-            if os.path.isfile(p) and now - os.path.getmtime(p) > 3600:
-                os.unlink(p)
-        except OSError:
-            pass
-    job_id = "%s-ex%d" % (first_name.replace(":", "-"), int(now * 1000) % 1000000)
-    out_path = os.path.join(STITCH_DIR, job_id + ".mp4")
-    trimmed = bool(
-        len(raw_segs) > 1 or ss or dur or any(
-            (seg.get("ss") or 0) > 0.02 or (seg.get("dur") is not None and seg.get("dur") != "")
-            for seg in raw_segs
-        )
+    return _sidecar_mod("export_worker").start_export(
+        _SELF, cat, name, cams, wm=wm, q=q, files=files, segments=segments,
+        ss=ss, dur=dur, push_feishu=push_feishu,
     )
-    dur_tag = "_%ds" % int(round(total)) if trimmed else ""
-    job = {
-        "state": "running", "pct": 0, "path": None, "out_path": out_path, "size": 0,
-        "name": "%s_%d路%s.mp4" % (first_name, len(cam_segs), dur_tag),
-        "stage": "准备合成…", "msg": "", "push_feishu": bool(push_feishu),
-        "started_at": now, "done_at": 0, "cancel": threading.Event(), "proc": None,
-    }
-    push_info = {"cat": first_cat, "name": first_name} if push_feishu else None
-    worker_paths = [segs[0][0] for segs in cam_segs] if not trimmed else cam_segs
-    return _queue_stitch_job(job_id, job, _export_worker,
-                             (worker_paths, out_path, total, bool(wm), q, meta, push_info), busy_message)
 
 
 # ---------- 行车遥测: 解码视频 SEI 里的 SeiMetadata protobuf ----------
@@ -13360,9 +10661,10 @@ if __name__ == "__main__":
             for delay in (0, 15, 60):
                 if delay:
                     time.sleep(delay)
+                py_ok = _ota_py_sidecars_present() or _ota_ensure_py_sidecars()
                 hls_ok = _ota_hls_js_present() or _ota_ensure_hls_js()
                 web_ok = _ota_web_assets_present() or _ota_ensure_web_assets()
-                if hls_ok and web_ok:
+                if py_ok and hls_ok and web_ok:
                     return
         except Exception as ex:
             print("web asset boot init skip:", ex)
