@@ -1,5 +1,5 @@
 {
-  "version": "26.4.6",
+  "version": "26.5.0",
   "date": "2026-12-04",
   "files": [
     "sentry-viewer.py",
@@ -16,11 +16,20 @@
     "static/i18n.json"
   ],
   "notes": [
-    "取消固定镜头切换栏，支持点击画面在单路与四/六宫格间直接切换（哨兵优先打开触发镜头，其余默认前视，角落保留轻量全览入口）",
-    "6 路车型手机竖屏六宫格自动对称成对排列，G 值悬浮仪表默认收起为角落小胶囊不遮挡画面",
-    "消除播放画面多余大黑边并修复手机横屏上下裁切，优化缓冲流光提示、多路渐进出画与 360P 切进度防抖"
+    "全新升级画面上下柔雾式纯白单色行车遥测显示（双微弧表、挡位、转向/方向盘转角刻度、辅助驾驶与常驻三轴 G 值），各数据位固定防串位并适配手机与全屏",
+    "移除播放页次级顶部操作栏，将列表/返回/来源/导出与更多详情自然整合进底部时间轴与控条，显著增大视频观看面积",
+    "修复 6 路新车型「行车记录」仅显示 4 路的问题（完整保留 6 路并自动补全近期缺失 B 柱），并增强详细日志录制的重启自动续录能力"
   ],
   "history": [
+    {
+      "version": "26.5.0",
+      "date": "2026-12-04",
+      "notes": [
+        "全新升级画面上下柔雾式纯白单色行车遥测显示（双微弧表、挡位、转向/方向盘转角刻度、辅助驾驶与常驻三轴 G 值），各数据位固定防串位并适配手机与全屏",
+        "移除播放页次级顶部操作栏，将列表/返回/来源/导出与更多详情自然整合进底部时间轴与控条，显著增大视频观看面积",
+        "修复 6 路新车型「行车记录」仅显示 4 路的问题（完整保留 6 路并自动补全近期缺失 B 柱），并增强详细日志录制的重启自动续录能力"
+      ]
+    },
     {
       "version": "26.4.6",
       "date": "2026-12-04",
@@ -89,7 +98,7 @@
     }
   ],
   "files_sha256": {
-    "sentry-viewer.py": "10c6e40d40bea969ede83bea515cc17e43bdd5ede96aeab545a1895697b2eb38",
+    "sentry-viewer.py": "1eda948a122868c3eba281e67dc5269b0a9ead2250712e16b6f8ca95372ef256",
     "exfat_volume.py": "f899ed1edfeaccc3e0acf96c8e5995b83baa88cc5ef46b295094fbc782f2583c",
     "image_media.py": "51cf3edab35edaad47a84a449352048c76e7e847b57893d991ddc676a3f7ac70",
     "storage_allocation.py": "e59e2a13896ab1e917fc12a4bc0fef3461324a8fcc248ebcea658c027085c9c5",
@@ -97,10 +106,10 @@
     "vpu_codec.py": "543089e3b71bef2d7d967b14ca542f9b7e406ada47072f729b4e182801fcd5db",
     "watermark_ass.py": "210f4558a3d38f5948aaf88d409fd754c249d988d86e899f360f588fbd09fc4f",
     "notify_service.py": "548a6c110a0193f044666de01043020998e7700af1d64c334635ddc4aefd0126",
-    "ota_updater.py": "f90974bc6153250e10556ddfc7904e6ac6d0412a0dc1047f7a4964373b220886",
+    "ota_updater.py": "c13ca8861580399626e5e57d76675090dbcdd2a643b39f8471d42c83384184e1",
     "export_worker.py": "fc812f613aaaac16c21a451d7cdec6d7f281d59c4050017e63013dc867a60c94",
     "preview_engine.py": "cc6e79d9ab31c81d62e7fd9ee20d8a37ab72d2e54b75cd48e9ba714495f3c1b8",
-    "diag_logger.py": "1b1238d403a11195af52e0aadf93ca06cc7498b24ad6dd1f6dee02f11c640504",
+    "diag_logger.py": "006cb761ce97fb6ccb54233396c0d97cc6cb7575b238918aaeaee72219ca415c",
     "scripts/vpu-load.sh": "bd0f7400ab5fe204d77664b727f01e1ff6083b23c2daab71bf640c139cf9c03c",
     "scripts/prepare-card.py": "cc8eeb8fd7045293ab3639f3b738f172382269cbd6e355052982e1afd4a4a902",
     "scripts/mu300-usb-boot.py": "ba8839b9f4170166177ae8c176da4128d2dca4744eec4773dba5c8b865616272",
@@ -112,11 +121,11 @@
     "scripts/tsf-check.sh": "a476dd469c6b8e47c57aaf0bb4ced2ca2d0b673278507a4a3117626f52ddd18b",
     "scripts/tsf-storage.sh": "ff68b196257cfbffd22d70cb68f393d94281259c795a9e0954b829f7bead25cc",
     "scripts/tsf-maintenance.sh": "e271460f6ed949f938e9c47240a16fe1f3651a2a694475fa3319f6fadfbaba08",
-    "tesla-live-sync.py": "e60fdbc5e535feccb5bf7e004985564d64a387513345b131343954df5d9a147a",
+    "tesla-live-sync.py": "0fd860a1bfe35e36d9628a2a4d7044bee915f19fd61dc145c17b84eab9106915",
     "static/hls.light.min.js": "482cccb3a224554f64d8c2cf0d335dba4a3819bdb726afbfddfe15de4c277d82",
-    "static/index.html": "2c8633de0d581d98479a3cc155d92e67ef6a884e1552f9ff73027438104a58df",
-    "static/app.css": "dfbb70151d2aac0d72a77895b3a8ece7599f2eda77fa854ad15ac90a10aa1ab4",
-    "static/app.js": "01b599f28d043a77de952c21b6bad35f2dea1f0a6d9498cd823563e0020ab97c",
+    "static/index.html": "1376e39a888f5b85db053ec70ef4d6d3a3559ab0da5f11b9a79effb021c664be",
+    "static/app.css": "4ba69bdd57e8d2e54bdbea18c266027b973508168dcc6ce066014e430b898412",
+    "static/app.js": "282fc47f814b578036eaeccc895fda7ffd75e00a9d446239464468ca1e0a2482",
     "static/i18n.json": "2bfe897ed355a9ef3f63defaa938bf238cf2bcfcb1e8d10897fe8da6647141c3",
     "static/brand-logo.png": "ca94efc1bb4e05cc61bea61044d9791d7aceb08969d613c805cd8471ef0f240e",
     "static/apple-touch-icon.png": "4d1c517360a704b63f5cf08da7d95b3db10b90adf9a80647f3b4c090988a2546",
