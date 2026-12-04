@@ -1,24 +1,35 @@
 {
-  "version": "26.4.1",
+  "version": "26.4.2",
   "date": "2026-12-04",
   "files": [
     "sentry-viewer.py",
-    "storage_resize.py",
-    "storage_allocation.py",
-    "tesla-live-sync.py",
-    "scripts/tsf-maintenance.sh",
-    "scripts/tesla-sync.sh",
-    "scripts/prepare-card.py",
-    "vpu_codec.py",
+    "exfat_volume.py",
     "image_media.py",
-    "scripts/vpu-load.sh"
+    "watermark_ass.py",
+    "notify_service.py",
+    "ota_updater.py",
+    "export_worker.py",
+    "preview_engine.py",
+    "static/index.html",
+    "static/app.css",
+    "static/app.js",
+    "static/i18n.json",
+    "static/brand-logo.png",
+    "static/apple-touch-icon.png"
   ],
   "notes": [
-    "修复待机期间通知状态反复写入机身存储的问题，并恢复同步状态的实时显示",
-    "修复未锁定哨兵录像的飞书视频推送与手动分享异常，以及单摄与四路切换后的播放控制问题",
-    "修复存储卡格式化、慢速插卡自动补挂与旧版迁移异常，并增强异常断电自愈、锁定上限保护及在线升级校验回滚"
+    "提升主界面再次打开、刷新列表与切换主题的加载速度，车机热点和远程弱网下呈现更轻快、更省流量",
+    "优化视频回看、导出、事件通知与在线升级的整体运行稳定性，旧版本设备可直接平滑在线升级"
   ],
   "history": [
+    {
+      "version": "26.4.2",
+      "date": "2026-12-04",
+      "notes": [
+        "提升主界面再次打开、刷新列表与切换主题的加载速度，车机热点和远程弱网下呈现更轻快、更省流量",
+        "优化视频回看、导出、事件通知与在线升级的整体运行稳定性，旧版本设备可直接平滑在线升级"
+      ]
+    },
     {
       "version": "26.4.1",
       "date": "2026-12-04",
@@ -81,33 +92,20 @@
         "大幅提升主页刷新与录像列表加载速度，更新页支持查看最近多次版本记录",
         "修复 iOS 添加到主屏幕图标显示异常"
       ]
-    },
-    {
-      "version": "26.1.1",
-      "date": "2026-12-01",
-      "notes": [
-        "细节调整"
-      ]
-    },
-    {
-      "version": "26.1.0",
-      "date": "2026-12-01",
-      "notes": [
-        "F50 硬件加速视频编解码（默认硬解 H.265），回看、四路全览与导出更流畅、发热更低",
-        "全新可视化滑块分配存储空间，支持 0.1 GB 精细调节并取消外置卡多余预留限制",
-        "车机 U 盘调整容量自动识别车机写入状态，空闲时自动切换不影响录像",
-        "支持 F50 256G 存储版机身存储、双存储分工，以及无卡访问和网页管理 TF 卡",
-        "在线升级同步维护硬件加速组件，并提升播放与导出稳定性"
-      ]
     }
   ],
   "files_sha256": {
-    "sentry-viewer.py": "eb505e80788b367c916a3eafbc64b3f984207a694d9d03e570d19daf31f6cc52",
-    "exfat_volume.py": "d82f38031e3c69649758bcffdd7cbc941479dcff069e80f4a0cfa497842bdb2c",
-    "image_media.py": "58bf5df2270a8a87c92611d3107bbce30aa3d79ec0b25532687a98c58ef91eae",
+    "sentry-viewer.py": "38d878edcc91a31eb1d71c0b1a21598146fd098eb1b21ef1869dd9ec2c3a7634",
+    "exfat_volume.py": "f899ed1edfeaccc3e0acf96c8e5995b83baa88cc5ef46b295094fbc782f2583c",
+    "image_media.py": "51cf3edab35edaad47a84a449352048c76e7e847b57893d991ddc676a3f7ac70",
     "storage_allocation.py": "e59e2a13896ab1e917fc12a4bc0fef3461324a8fcc248ebcea658c027085c9c5",
     "storage_resize.py": "446b7cdc33b6f8a0467a2f76c9a56443ca8cd510262924699f19b95acc3ac184",
     "vpu_codec.py": "d07b904496e75d36e89b1ee98b8b689a0ad6ff29eb4006ed7caf3219795cccc3",
+    "watermark_ass.py": "210f4558a3d38f5948aaf88d409fd754c249d988d86e899f360f588fbd09fc4f",
+    "notify_service.py": "da9a19889637ee401e96fb317cd10398d74f14d7f35de214ba94b94946a6cd6e",
+    "ota_updater.py": "51fe443a2608f214761f4cea7389a6fd08632042a4ac8b085fecad70424c3606",
+    "export_worker.py": "cf00fb5c1cde3eb6ad95ee3279c2e6e777c34f827caacf2e3bedb5832e5f3c61",
+    "preview_engine.py": "25aae7967fb6a9416ccca75b850c2f193a0ed2f0a27cceace0f3ff21175398ef",
     "scripts/vpu-load.sh": "bd0f7400ab5fe204d77664b727f01e1ff6083b23c2daab71bf640c139cf9c03c",
     "scripts/prepare-card.py": "cc8eeb8fd7045293ab3639f3b738f172382269cbd6e355052982e1afd4a4a902",
     "scripts/mu300-usb-boot.py": "ba8839b9f4170166177ae8c176da4128d2dca4744eec4773dba5c8b865616272",
@@ -121,6 +119,12 @@
     "scripts/tsf-maintenance.sh": "e271460f6ed949f938e9c47240a16fe1f3651a2a694475fa3319f6fadfbaba08",
     "tesla-live-sync.py": "a6e6c6d2d910a9e28698a873d7f3c68d5dd5f38a8a3e72e0026a1063de1b7735",
     "static/hls.light.min.js": "482cccb3a224554f64d8c2cf0d335dba4a3819bdb726afbfddfe15de4c277d82",
+    "static/index.html": "44bc79346648afa14e0af880a8b694072e3b3378566223bae5fbe15d99a7dcd8",
+    "static/app.css": "edb821c6904b71dbfb57229d418d8cb77d5f46993ff55c74bf552d3d554814ea",
+    "static/app.js": "d327821051574417bc864d303a51b365c6741082d9d8a76750617222e0de9f93",
+    "static/i18n.json": "e8341d841e7432d408d7fe750c7957a2268071f07b1c31168746d4ae0fcca711",
+    "static/brand-logo.png": "ca94efc1bb4e05cc61bea61044d9791d7aceb08969d613c805cd8471ef0f240e",
+    "static/apple-touch-icon.png": "4d1c517360a704b63f5cf08da7d95b3db10b90adf9a80647f3b4c090988a2546",
     "vpu-runtime/ko/sprd-ion.ko": "9a32a82582fb3cea326a65ae6e43460628c193932b0c2ec196629fd8c35515e2",
     "vpu-runtime/ko/sprd-vpu-pw-domain.ko": "998ef7cb08e686778b4f450e64288070d3813ff470923b2cb90f3863456654f6",
     "vpu-runtime/ko/vpu.ko": "b6920bf3d5c929b98402fe4db513bf3e7f00165b5a4d28be0d645a2ad0751d25",
