@@ -871,7 +871,9 @@ function layoutPlayer() {
   let width = grid.clientWidth;
   if (immersive) {
     width = Math.max(wrap ? wrap.clientWidth : 0, innerWidth);
-  } else if (!landscapePhone && scroller) {
+  } else if (landscapePhone) {
+    width = wrap && wrap.clientWidth > 0 ? wrap.clientWidth : grid.clientWidth;
+  } else if (scroller) {
     const cs = typeof getComputedStyle === 'function' ? getComputedStyle(scroller) : null;
     const padX = cs ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) : 0;
     const innerW = Math.max(0, scroller.clientWidth - padX);
@@ -904,7 +906,7 @@ function layoutPlayer() {
   if (immersive) {
     if (wrap) wrap.style.width = '';
     grid.style.width = Math.min(width, idealWidth) + 'px';
-  } else if (!landscapePhone) {
+  } else {
     grid.style.width = '';
     if (wrap) wrap.style.width = Math.min(width, idealWidth) + 'px';
   }

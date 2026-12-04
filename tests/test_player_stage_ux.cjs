@@ -39,14 +39,20 @@ function makeClassList(initial = []) {
   };
 }
 
-// 1. Markup & CSS checks for unified stage loader & progressive curtain reveal
+// 1. Markup & CSS checks for unified stage loader, progressive curtain reveal, and direct click-to-toggle UX
 assert(htmlSource.includes('id="vwrap"'), 'index.html must include #vwrap');
 assert(htmlSource.includes('id="vload-bar"'), 'index.html must include #vload-bar');
 assert(htmlSource.includes('id="vload-pill"'), 'index.html must include #vload-pill');
+assert(htmlSource.includes('id="cam-all-pill"'), 'index.html must include #cam-all-pill');
+assert(!htmlSource.includes('id="cambar"'), 'fixed #cambar row must be removed from index.html');
+assert(!jsSource.includes("byId('vgrid').addEventListener('dblclick'"),
+  '#vgrid dblclick fullscreen must be removed so single-click overview toggle has zero conflict');
 assert(cssSource.includes('.player .vgrid.curtain .vcell video:not([data-frame-ready="1"])'),
   'curtain CSS must allow progressive reveal of individually decoded cameras');
 assert(cssSource.includes('.player .vgrid:not(.one) .cload.buffering'),
   'multi-cam must suppress redundant per-cell buffering corner boxes');
+assert(cssSource.includes('body.watching .app-header { display:none; }'),
+  'mobile watching mode must auto-collapse global app-header');
 assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
   'buffering animations must respect prefers-reduced-motion');
 
@@ -166,15 +172,25 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
   assert.equal(fs4.wrap.style.width, '', 'fullscreen keeps .vwrap full-bleed');
   assert.equal(fs4.grid.style.width, '1439px', 'fullscreen 4-cam centers tight 4:3 grid with zero center black chasm');
 
-  // 3e. Landscape phone leaves .vwrap/.vgrid widths under CSS 2-column grid control
+  // 3e. Landscape phone tight-wraps .vwrap to exact 4:3 inside col 1 (zero 32% top/bottom crop) & stays idempotent
   const lPhone = makeLayoutEnv({
-    count: 4, innerWidth: 844, innerHeight: 390, landscapePhone: true,
+    count: 4, innerWidth: 874, innerHeight: 402, landscapePhone: true,
     videos: [{videoWidth: 480, videoHeight: 352}],
   });
-  lPhone.wrap.style.width = '791px';
+  // Simulate collapsed mobile header (ptop bottom = 41px) and col 1 track width = 525px when style.width === ''
+  lPhone.ctx.document.querySelector = sel => {
+    if (sel === '.player .ptop') return {getBoundingClientRect: () => ({bottom: 41})};
+    if (sel === '.transport') return {offsetHeight: 118};
+    return null;
+  };
+  Object.defineProperty(lPhone.wrap, 'clientWidth', {
+    get() { return this.style.width ? parseInt(this.style.width, 10) : 525; },
+  });
   lPhone.ctx.layoutPlayer();
-  assert.equal(lPhone.wrap.style.width, '', 'landscape phone clears .vwrap inline width');
-  assert.equal(lPhone.grid.style.width, '', 'landscape phone clears .vgrid inline width');
+  assert.equal(lPhone.wrap.style.width, '459px', 'landscape phone 4-cam must tight-wrap to exact 4:3 width (0% crop)');
+  assert.equal(lPhone.grid.style.width, '', 'landscape phone keeps .vgrid inline width clear');
+  lPhone.ctx.layoutPlayer();
+  assert.equal(lPhone.wrap.style.width, '459px', 'landscape phone layoutPlayer must remain idempotent');
 }
 
 // 4. markCellFrameState + syncStageBuffering: progressive first-frame reveal & unified pill/bar states
@@ -267,4 +283,79 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
   assert.equal(pill.hidden, true, 'single-cam must keep #vload-pill hidden so .cload.buffering renders once');
 }
 
-console.log('PASS: 360P anti-jitter ratio, tight-wrap video stage, progressive reveal, and unified stage buffering indicator');
+// 5. Direct click-to-toggle camera UX: corner pill visibility, Live front default, and fullscreen fs-idle tap guard
+{
+  const camAllPill = {hidden: true};
+  const camAllTxt = {textContent: ''};
+  const grid = {classList: makeClassList()};
+  const startmask = {classList: makeClassList()};
+  const player = {classList: makeClassList(['open', 'expanded', 'fs-idle'])};
+  let now = 5000;
+  let shownClips = [];
+  const ctx = vm.createContext({
+    LANG: 'zh',
+    t: s => s,
+    allCameras: ['front', 'back', 'left_repeater', 'right_repeater'],
+    camSel: 'front',
+    cameraBarSignature: '',
+    curClips: [{vids: [{cam: 'back'}, {cam: 'front'}, {cam: 'left_repeater'}, {cam: 'right_repeater'}]}],
+    wantedPlay: true,
+    atEnd: false,
+    editingSeek: false,
+    fsIdleTimer: null,
+    fsWokeAt: 0,
+    performance: {now: () => now},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    isImmersivePlayer: () => player.classList.contains('expanded'),
+    showClip: (ix, off) => shownClips.push({ix, off, camSel: ctx.camSel}),
+    byId: id => ({'cam-all-pill': camAllPill, 'cam-all-txt': camAllTxt, vgrid: grid, startmask, player}[id] || null),
+    console,
+  });
+  vm.runInContext([
+    fn('cameraBar'),
+    fn('startLivePreview'),
+    fn('shouldIgnoreStageToggleClick'),
+    fn('bumpFullscreenControls'),
+  ].join('\n'), ctx);
+
+  // Corner overview pill shows 4路全览 in single-cam, 6路全览 for 6-cam, hides in overview or startmask
+  ctx.cameraBar();
+  assert.equal(camAllPill.hidden, false);
+  assert.equal(camAllTxt.textContent, '4路全览');
+  ctx.allCameras = ['left_pillar', 'front', 'right_pillar', 'left_repeater', 'back', 'right_repeater'];
+  ctx.cameraBar();
+  assert.equal(camAllTxt.textContent, '6路全览');
+  ctx.camSel = 'all';
+  ctx.cameraBar();
+  assert.equal(camAllPill.hidden, true, 'overview pill must hide while already in overview');
+  ctx.camSel = 'front';
+  startmask.classList.add('show');
+  ctx.cameraBar();
+  assert.equal(camAllPill.hidden, true, 'overview pill must hide while startmask is visible');
+
+  // Live preview always defaults to front camera
+  ctx.startLivePreview();
+  assert.equal(ctx.camSel, 'front', 'live preview must default to front camera');
+  assert.equal(shownClips[0].camSel, 'front');
+
+  // Fullscreen tap waking hidden HUD (.fs-idle) must NOT toggle camera view on the same tap
+  ctx.bumpFullscreenControls(true);
+  assert.equal(player.classList.contains('fs-idle'), false);
+  assert.equal(ctx.shouldIgnoreStageToggleClick({target: {closest: () => null}}), true,
+    'first tap waking hidden fullscreen HUD must not toggle overview');
+  now += 500;
+  assert.equal(ctx.shouldIgnoreStageToggleClick({target: {closest: () => null}}), false,
+    'subsequent tap while fullscreen HUD is visible toggles overview');
+
+  // Desktop mouse move waking .fs-idle must NOT block an immediate click
+  player.classList.add('fs-idle');
+  ctx.bumpFullscreenControls(false);
+  assert.equal(ctx.shouldIgnoreStageToggleClick({target: {closest: () => null}}), false,
+    'mouse pointermove waking HUD must allow immediate click toggle');
+
+  // Clicking inner button or G-force HUD must never toggle camera view
+  assert.equal(ctx.shouldIgnoreStageToggleClick({target: {closest: sel => sel.includes('.ghud-wrap') ? {} : null}}), true);
+}
+
+console.log('PASS: 360P anti-jitter ratio, tight-wrap video stage, progressive reveal, unified buffering, and direct click-to-toggle camera UX');

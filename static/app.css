@@ -779,7 +779,22 @@ body.watching { overflow:hidden; }
 .player .vgrid.loading { display:flex; align-items:center; justify-content:center; gap:10px; min-height:26vh; color:#d0d6dc; }
 .player .vcell { aspect-ratio:auto; min-width:0; min-height:0; }
 .player .vcell video { object-fit:cover; transition:opacity .16s cubic-bezier(0.22,1,0.36,1); }
-.player .vgrid.one .vcell { cursor:default; }
+.player .vgrid.one.can-overview .vcell { cursor:zoom-out; }
+.player .vgrid.one:not(.can-overview) .vcell { cursor:default; }
+.player .cam-all-pill {
+  position:absolute; top:10px; right:10px; z-index:4;
+  display:inline-flex; align-items:center; gap:5px;
+  height:28px; padding:0 10px 0 8px; border-radius:999px;
+  border:1px solid rgba(255,255,255,.18);
+  background:rgba(14,17,22,.62); color:#eef3f8;
+  font-size:12px; font-weight:500; line-height:1; white-space:nowrap;
+  backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px);
+  box-shadow:0 2px 8px rgba(0,0,0,.26); cursor:pointer;
+  transition:background-color .16s ease, border-color .16s ease, opacity .2s ease;
+}
+.player .cam-all-pill svg { width:13px; height:13px; flex:none; opacity:.92; }
+.player .cam-all-pill:hover { background:rgba(14,17,22,.82); border-color:rgba(255,255,255,.36); color:#fff; }
+.player .vwrap:has(#ghud-wrap:not([hidden])[data-pos="tr"]) .cam-all-pill { right:auto; left:62px; }
 .player .clabel { z-index:2; left:10px; top:10px; right:auto; bottom:auto; letter-spacing:.05em; }
 /* Progressive first-frame reveal + unified stage buffering indicator. */
 .player .cload { z-index:2; }
@@ -1382,6 +1397,8 @@ html[data-theme="dark"] .nt-badge.warn { background:rgba(251,191,36,.18); color:
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .pscroll,.player.expanded .pscroll { display:flex; position:relative; width:100%; height:100%; padding:0; gap:0; overflow:hidden; background:#000; align-items:center; justify-content:center; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .vwrap,.player.expanded .vwrap { max-width:none; width:100%; height:100%; margin:0; border-radius:0; background:#000; display:flex; align-items:center; justify-content:center; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .vgrid,.player.expanded .vgrid { width:100%; height:100%; align-content:center; background:#000; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .cam-all-pill,.player.expanded .cam-all-pill { top:60px; right:16px; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player.fs-idle .cam-all-pill,.player.expanded.fs-idle .cam-all-pill { opacity:0; pointer-events:none; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .vload-pill,.player.expanded .vload-pill,
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .vgrid.one .cload.buffering,.player.expanded .vgrid.one .cload.buffering { bottom:112px; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player.fs-idle .vload-pill,.player.expanded.fs-idle .vload-pill,
@@ -1611,7 +1628,7 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .tp-fold { min-height:30px; height:30px; padding:0 7px; font-size:11px; }
   .tp-fold .ic { display:none; }
   .player .pscroll { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(260px,1fr); padding:6px 10px; gap:6px 12px; }
-  .player .vwrap { grid-column:1; grid-row:1 / span 4; }
+  .player .vwrap { grid-column:1; grid-row:1 / span 4; align-self:center; }
   .player .transport { grid-column:2; grid-row:1; }
   .player .infocard { grid-column:2; grid-row:2; }
   .playtools { grid-template-columns:1fr auto; gap:6px; }
@@ -1639,6 +1656,7 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   #seek::-moz-range-thumb { width:18px; height:18px; }
   .storage-row { grid-template-columns:minmax(0,1fr) 96px 44px; }
   .storage-help { width:44px; height:44px; }
+  .player .cam-all-pill { height:30px; padding:0 11px 0 9px; }
 }
 @media (max-width:360px) {
   .app-header .tabs { gap:0; }
@@ -1790,8 +1808,13 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
   :is(:root:fullscreen,:root:-webkit-full-screen) .player .ghud-wrap[data-pos="bl"],.player.expanded .ghud-wrap[data-pos="bl"] { left:10px; bottom:114px; }
   :is(:root:fullscreen,:root:-webkit-full-screen) .player .ghud-wrap[data-pos="tr"],.player.expanded .ghud-wrap[data-pos="tr"] { right:10px; top:70px; }
 }
+@media (max-width:999px), (orientation:landscape) and (max-height:550px) {
+  body.watching .app-header { display:none; }
+  body.watching .player { top:0; height:100vh; height:100dvh; }
+  body.watching .player .ptop { padding-top:max(6px, env(safe-area-inset-top)); }
+}
 @media (prefers-reduced-motion:reduce) {
-  .ghud-wrap,.ghud,.ghud-pill,.ghud-dot,.ghud-btn,.ghud-unit { transition:none; }
+  .ghud-wrap,.ghud,.ghud-pill,.ghud-dot,.ghud-btn,.ghud-unit,.cam-all-pill { transition:none; }
 }
 
 /* === 40-diag-panel.css === */

@@ -1161,7 +1161,9 @@ function layoutPlayer() {
   let width = grid.clientWidth;
   if (immersive) {
     width = Math.max(wrap ? wrap.clientWidth : 0, innerWidth);
-  } else if (!landscapePhone && scroller) {
+  } else if (landscapePhone) {
+    width = wrap && wrap.clientWidth > 0 ? wrap.clientWidth : grid.clientWidth;
+  } else if (scroller) {
     const cs = typeof getComputedStyle === 'function' ? getComputedStyle(scroller) : null;
     const padX = cs ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) : 0;
     const innerW = Math.max(0, scroller.clientWidth - padX);
@@ -1194,7 +1196,7 @@ function layoutPlayer() {
   if (immersive) {
     if (wrap) wrap.style.width = '';
     grid.style.width = Math.min(width, idealWidth) + 'px';
-  } else if (!landscapePhone) {
+  } else {
     grid.style.width = '';
     if (wrap) wrap.style.width = Math.min(width, idealWidth) + 'px';
   }
@@ -1509,7 +1511,26 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
 
 let cameraBarSignature = '';
 function cameraBar() {
-  const bar = byId('cambar');
+  const pill = typeof byId === 'function' ? byId('cam-all-pill') : null;
+  if (pill) {
+    const grid = typeof byId === 'function' ? byId('vgrid') : null;
+    const mask = typeof byId === 'function' ? byId('startmask') : null;
+    const loading = !!(grid && grid.classList && grid.classList.contains('loading'));
+    const maskShown = !!(mask && mask.classList && mask.classList.contains('show'));
+    const show = !loading && !maskShown && allCameras.length > 1 && camSel !== 'all';
+    pill.hidden = !show;
+    if (show) {
+      const txt = typeof byId === 'function' ? byId('cam-all-txt') : null;
+      if (txt) {
+        const n = allCameras.length;
+        txt.textContent = (typeof LANG === 'undefined' || LANG === 'zh')
+          ? (n + '路全览')
+          : (n + ' ' + t('全览'));
+      }
+    }
+  }
+  const bar = typeof byId === 'function' ? byId('cambar') : null;
+  if (!bar) return;
   const cams = [...allCameras, 'all'];
   const sig = LANG + '|' + cams.join(',');
   bar.classList.toggle('show', allCameras.length > 1);
@@ -1535,7 +1556,6 @@ function setCam(cam) {
   if (!curClips.length || cam === camSel || (cam !== 'all' && !allCameras.includes(cam))) return;
   const position = playbackOffset();
   camSel = cam;
-  if (liveMode) localStorage.setItem('tsflivecam', cam);
   showClip(curClipIx, position, false, false, true);
 }
 
@@ -2925,6 +2945,7 @@ function showAutoplayFallback() {
   });
   const mask = byId('startmask');
   if (mask) mask.classList.add('show');
+  if (typeof cameraBar === 'function') cameraBar();
   if (typeof syncStageBuffering === 'function') syncStageBuffering();
 }
 
@@ -3096,7 +3117,18 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   label.className = 'clabel'; label.textContent = camLabel(cam);
   status.className = 'cload';
   cell.append(label, status);
-  if (camSel === 'all') cell.onclick = () => setCam(cam);
+  if (camSel === 'all') {
+    cell.onclick = e => {
+      if (typeof shouldIgnoreStageToggleClick === 'function' && shouldIgnoreStageToggleClick(e)) return;
+      setCam(cam);
+    };
+  } else {
+    cell.onclick = e => {
+      if (typeof allCameras === 'undefined' || allCameras.length <= 1) return;
+      if (typeof shouldIgnoreStageToggleClick === 'function' && shouldIgnoreStageToggleClick(e)) return;
+      setCam('all');
+    };
+  }
   if (!file || (file.duration > 0 && offset >= file.duration)) {
     status.hidden = true;
     return cell;
@@ -3489,6 +3521,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   grid.replaceChildren(...cells);
   grid.classList.remove('loading');
   grid.classList.toggle('one', cells.length === 1);
+  grid.classList.toggle('can-overview', typeof allCameras !== 'undefined' && allCameras.length > 1);
   const incomingVideos = cells.map(c => c.querySelector?.('video')).filter(Boolean);
   const needCurtain = camSel === 'all' && curQ !== 'orig' && incomingVideos.length > 1 &&
     incomingVideos.some(v => !v.error && !v.dataset.loadFailed && !v.dataset.outside && (v.readyState < 2 || v.dataset.positioning));
@@ -3506,6 +3539,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   if (typeof scheduleTelemetry === 'function') scheduleTelemetry(metaFile.url, cur.meta);
   else loadTelemetry(metaFile.url, cur.meta);
   byId('startmask').classList.remove('show');
+  cameraBar();
   if (typeof syncStageBuffering === 'function') syncStageBuffering();
 }
 
@@ -4596,10 +4630,8 @@ function openLive() {
 
 function startLivePreview() {
   const ix = curClips.length - 1, files = curClips[ix].vids;
-  const preferred = localStorage.getItem('tsflivecam');
-  const all = preferred === 'all' || preferred === '__all';
-  const camera = files.find(v => v.cam === preferred) || files.find(v => v.cam === 'front') || files[0];
-  camSel = all ? 'all' : camera.cam;
+  const camera = files.find(v => v.cam === 'front') || files[0];
+  camSel = camera ? camera.cam : 'front';
   showClip(ix, 0);
 }
 
@@ -4635,6 +4667,8 @@ function addLiveCameras(previous) {
   }
   cur = group.event;
   grid.classList.toggle('one', channels.length === 1);
+  grid.classList.toggle('can-overview', allCameras.length > 1);
+  cameraBar();
   updateDemand();
   renderInfo();
   layoutPlayer();
@@ -5717,6 +5751,7 @@ function playAll() {
   });
   if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(videos);
   else videos.forEach(v => tryPlay(v));
+  if (typeof cameraBar === 'function') cameraBar();
   if (typeof syncStageBuffering === 'function') syncStageBuffering();
   updateControls();
   if (isImmersivePlayer()) bumpFullscreenControls();
@@ -5794,7 +5829,9 @@ function closePlayback() {
   updateRecordingActions();
   seekPointerStart = null; byId('seek').removeAttribute('title');
   cameraBarSignature = '';
-  byId('cambar').replaceChildren(); byId('track-bands').replaceChildren(); bufferedTimelineSignature = null;
+  if (byId('cambar')) byId('cambar').replaceChildren();
+  if (byId('cam-all-pill')) byId('cam-all-pill').hidden = true;
+  byId('track-bands').replaceChildren(); bufferedTimelineSignature = null;
   byId('ic-rows').replaceChildren(); if (typeof closeFileInfo === 'function') closeFileInfo(); else byId('ic-rows').classList.remove('open');
   closeTelDetails();
   byId('tpanel').classList.remove('show'); resetHud();
@@ -5981,6 +6018,16 @@ seekEl.onchange = function() {
 };
 seekEl.onblur = () => { if (seekTouchId === null && seekPointerId === null) finishSeek(); };
 let fsIdleTimer = null;
+let fsWokeAt = 0;
+function shouldIgnoreStageToggleClick(e) {
+  if (e && e.target && typeof e.target.closest === 'function' &&
+      e.target.closest('button, a, input, .ghud-wrap, .cload:not(.buffering)')) return true;
+  if (typeof isImmersivePlayer === 'function' && isImmersivePlayer()) {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (fsWokeAt && now - fsWokeAt < 450) return true;
+  }
+  return false;
+}
 function updateFullscreenButton() {
   const btn = byId('screenbtn');
   if (!btn) return;
@@ -5995,10 +6042,13 @@ function updateFullscreenButton() {
       : 'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5');
   }
 }
-function bumpFullscreenControls() {
+function bumpFullscreenControls(fromTap = false) {
   const player = byId('player');
   if (!player) return;
   clearTimeout(fsIdleTimer);
+  if (fromTap && player.classList.contains('fs-idle')) {
+    fsWokeAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  }
   player.classList.remove('fs-idle');
   if (!isImmersivePlayer()) return;
   fsIdleTimer = setTimeout(() => {
@@ -6066,13 +6116,10 @@ async function toggleFullscreen() {
 document.addEventListener('fullscreenchange', onFullscreenSync);
 document.addEventListener('webkitfullscreenchange', onFullscreenSync);
 byId('screenbtn').onclick = toggleFullscreen;
-byId('player').addEventListener('pointermove', () => { if (isImmersivePlayer()) bumpFullscreenControls(); });
-byId('player').addEventListener('pointerdown', () => { if (isImmersivePlayer()) bumpFullscreenControls(); });
-byId('player').addEventListener('touchstart', () => { if (isImmersivePlayer()) bumpFullscreenControls(); }, { passive: true });
-byId('vgrid').addEventListener('dblclick', e => {
-  if (e.target.closest('button')) return;
-  toggleFullscreen();
-});
+if (byId('cam-all-pill')) byId('cam-all-pill').onclick = e => { e.stopPropagation(); setCam('all'); };
+byId('player').addEventListener('pointermove', () => { if (isImmersivePlayer()) bumpFullscreenControls(false); });
+byId('player').addEventListener('pointerdown', () => { if (isImmersivePlayer()) bumpFullscreenControls(true); });
+byId('player').addEventListener('touchstart', () => { if (isImmersivePlayer()) bumpFullscreenControls(true); }, { passive: true });
 document.addEventListener('keydown', e => {
   if (byId('tp-details').classList.contains('open') && e.key === 'Tab' && matchMedia('(max-width:999px)').matches) {
     const buttons = [...byId('tp-details').querySelectorAll('button:not([disabled])')];

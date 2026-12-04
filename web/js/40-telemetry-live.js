@@ -850,10 +850,8 @@ function openLive() {
 
 function startLivePreview() {
   const ix = curClips.length - 1, files = curClips[ix].vids;
-  const preferred = localStorage.getItem('tsflivecam');
-  const all = preferred === 'all' || preferred === '__all';
-  const camera = files.find(v => v.cam === preferred) || files.find(v => v.cam === 'front') || files[0];
-  camSel = all ? 'all' : camera.cam;
+  const camera = files.find(v => v.cam === 'front') || files[0];
+  camSel = camera ? camera.cam : 'front';
   showClip(ix, 0);
 }
 
@@ -889,6 +887,8 @@ function addLiveCameras(previous) {
   }
   cur = group.event;
   grid.classList.toggle('one', channels.length === 1);
+  grid.classList.toggle('can-overview', allCameras.length > 1);
+  cameraBar();
   updateDemand();
   renderInfo();
   layoutPlayer();

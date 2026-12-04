@@ -86,7 +86,26 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
 
 let cameraBarSignature = '';
 function cameraBar() {
-  const bar = byId('cambar');
+  const pill = typeof byId === 'function' ? byId('cam-all-pill') : null;
+  if (pill) {
+    const grid = typeof byId === 'function' ? byId('vgrid') : null;
+    const mask = typeof byId === 'function' ? byId('startmask') : null;
+    const loading = !!(grid && grid.classList && grid.classList.contains('loading'));
+    const maskShown = !!(mask && mask.classList && mask.classList.contains('show'));
+    const show = !loading && !maskShown && allCameras.length > 1 && camSel !== 'all';
+    pill.hidden = !show;
+    if (show) {
+      const txt = typeof byId === 'function' ? byId('cam-all-txt') : null;
+      if (txt) {
+        const n = allCameras.length;
+        txt.textContent = (typeof LANG === 'undefined' || LANG === 'zh')
+          ? (n + '路全览')
+          : (n + ' ' + t('全览'));
+      }
+    }
+  }
+  const bar = typeof byId === 'function' ? byId('cambar') : null;
+  if (!bar) return;
   const cams = [...allCameras, 'all'];
   const sig = LANG + '|' + cams.join(',');
   bar.classList.toggle('show', allCameras.length > 1);
@@ -112,7 +131,6 @@ function setCam(cam) {
   if (!curClips.length || cam === camSel || (cam !== 'all' && !allCameras.includes(cam))) return;
   const position = playbackOffset();
   camSel = cam;
-  if (liveMode) localStorage.setItem('tsflivecam', cam);
   showClip(curClipIx, position, false, false, true);
 }
 

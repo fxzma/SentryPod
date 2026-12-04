@@ -132,6 +132,7 @@ function showAutoplayFallback() {
   });
   const mask = byId('startmask');
   if (mask) mask.classList.add('show');
+  if (typeof cameraBar === 'function') cameraBar();
   if (typeof syncStageBuffering === 'function') syncStageBuffering();
 }
 
@@ -303,7 +304,18 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   label.className = 'clabel'; label.textContent = camLabel(cam);
   status.className = 'cload';
   cell.append(label, status);
-  if (camSel === 'all') cell.onclick = () => setCam(cam);
+  if (camSel === 'all') {
+    cell.onclick = e => {
+      if (typeof shouldIgnoreStageToggleClick === 'function' && shouldIgnoreStageToggleClick(e)) return;
+      setCam(cam);
+    };
+  } else {
+    cell.onclick = e => {
+      if (typeof allCameras === 'undefined' || allCameras.length <= 1) return;
+      if (typeof shouldIgnoreStageToggleClick === 'function' && shouldIgnoreStageToggleClick(e)) return;
+      setCam('all');
+    };
+  }
   if (!file || (file.duration > 0 && offset >= file.duration)) {
     status.hidden = true;
     return cell;
@@ -696,6 +708,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   grid.replaceChildren(...cells);
   grid.classList.remove('loading');
   grid.classList.toggle('one', cells.length === 1);
+  grid.classList.toggle('can-overview', typeof allCameras !== 'undefined' && allCameras.length > 1);
   const incomingVideos = cells.map(c => c.querySelector?.('video')).filter(Boolean);
   const needCurtain = camSel === 'all' && curQ !== 'orig' && incomingVideos.length > 1 &&
     incomingVideos.some(v => !v.error && !v.dataset.loadFailed && !v.dataset.outside && (v.readyState < 2 || v.dataset.positioning));
@@ -713,6 +726,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   if (typeof scheduleTelemetry === 'function') scheduleTelemetry(metaFile.url, cur.meta);
   else loadTelemetry(metaFile.url, cur.meta);
   byId('startmask').classList.remove('show');
+  cameraBar();
   if (typeof syncStageBuffering === 'function') syncStageBuffering();
 }
 

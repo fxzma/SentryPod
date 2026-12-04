@@ -958,6 +958,7 @@ function playAll() {
   });
   if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(videos);
   else videos.forEach(v => tryPlay(v));
+  if (typeof cameraBar === 'function') cameraBar();
   if (typeof syncStageBuffering === 'function') syncStageBuffering();
   updateControls();
   if (isImmersivePlayer()) bumpFullscreenControls();
@@ -1035,7 +1036,9 @@ function closePlayback() {
   updateRecordingActions();
   seekPointerStart = null; byId('seek').removeAttribute('title');
   cameraBarSignature = '';
-  byId('cambar').replaceChildren(); byId('track-bands').replaceChildren(); bufferedTimelineSignature = null;
+  if (byId('cambar')) byId('cambar').replaceChildren();
+  if (byId('cam-all-pill')) byId('cam-all-pill').hidden = true;
+  byId('track-bands').replaceChildren(); bufferedTimelineSignature = null;
   byId('ic-rows').replaceChildren(); if (typeof closeFileInfo === 'function') closeFileInfo(); else byId('ic-rows').classList.remove('open');
   closeTelDetails();
   byId('tpanel').classList.remove('show'); resetHud();
@@ -1222,6 +1225,16 @@ seekEl.onchange = function() {
 };
 seekEl.onblur = () => { if (seekTouchId === null && seekPointerId === null) finishSeek(); };
 let fsIdleTimer = null;
+let fsWokeAt = 0;
+function shouldIgnoreStageToggleClick(e) {
+  if (e && e.target && typeof e.target.closest === 'function' &&
+      e.target.closest('button, a, input, .ghud-wrap, .cload:not(.buffering)')) return true;
+  if (typeof isImmersivePlayer === 'function' && isImmersivePlayer()) {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (fsWokeAt && now - fsWokeAt < 450) return true;
+  }
+  return false;
+}
 function updateFullscreenButton() {
   const btn = byId('screenbtn');
   if (!btn) return;
@@ -1236,10 +1249,13 @@ function updateFullscreenButton() {
       : 'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5');
   }
 }
-function bumpFullscreenControls() {
+function bumpFullscreenControls(fromTap = false) {
   const player = byId('player');
   if (!player) return;
   clearTimeout(fsIdleTimer);
+  if (fromTap && player.classList.contains('fs-idle')) {
+    fsWokeAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  }
   player.classList.remove('fs-idle');
   if (!isImmersivePlayer()) return;
   fsIdleTimer = setTimeout(() => {
@@ -1307,13 +1323,10 @@ async function toggleFullscreen() {
 document.addEventListener('fullscreenchange', onFullscreenSync);
 document.addEventListener('webkitfullscreenchange', onFullscreenSync);
 byId('screenbtn').onclick = toggleFullscreen;
-byId('player').addEventListener('pointermove', () => { if (isImmersivePlayer()) bumpFullscreenControls(); });
-byId('player').addEventListener('pointerdown', () => { if (isImmersivePlayer()) bumpFullscreenControls(); });
-byId('player').addEventListener('touchstart', () => { if (isImmersivePlayer()) bumpFullscreenControls(); }, { passive: true });
-byId('vgrid').addEventListener('dblclick', e => {
-  if (e.target.closest('button')) return;
-  toggleFullscreen();
-});
+if (byId('cam-all-pill')) byId('cam-all-pill').onclick = e => { e.stopPropagation(); setCam('all'); };
+byId('player').addEventListener('pointermove', () => { if (isImmersivePlayer()) bumpFullscreenControls(false); });
+byId('player').addEventListener('pointerdown', () => { if (isImmersivePlayer()) bumpFullscreenControls(true); });
+byId('player').addEventListener('touchstart', () => { if (isImmersivePlayer()) bumpFullscreenControls(true); }, { passive: true });
 document.addEventListener('keydown', e => {
   if (byId('tp-details').classList.contains('open') && e.key === 'Tab' && matchMedia('(max-width:999px)').matches) {
     const buttons = [...byId('tp-details').querySelectorAll('button:not([disabled])')];

@@ -144,7 +144,22 @@ body.watching { overflow:hidden; }
 .player .vgrid.loading { display:flex; align-items:center; justify-content:center; gap:10px; min-height:26vh; color:#d0d6dc; }
 .player .vcell { aspect-ratio:auto; min-width:0; min-height:0; }
 .player .vcell video { object-fit:cover; transition:opacity .16s cubic-bezier(0.22,1,0.36,1); }
-.player .vgrid.one .vcell { cursor:default; }
+.player .vgrid.one.can-overview .vcell { cursor:zoom-out; }
+.player .vgrid.one:not(.can-overview) .vcell { cursor:default; }
+.player .cam-all-pill {
+  position:absolute; top:10px; right:10px; z-index:4;
+  display:inline-flex; align-items:center; gap:5px;
+  height:28px; padding:0 10px 0 8px; border-radius:999px;
+  border:1px solid rgba(255,255,255,.18);
+  background:rgba(14,17,22,.62); color:#eef3f8;
+  font-size:12px; font-weight:500; line-height:1; white-space:nowrap;
+  backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px);
+  box-shadow:0 2px 8px rgba(0,0,0,.26); cursor:pointer;
+  transition:background-color .16s ease, border-color .16s ease, opacity .2s ease;
+}
+.player .cam-all-pill svg { width:13px; height:13px; flex:none; opacity:.92; }
+.player .cam-all-pill:hover { background:rgba(14,17,22,.82); border-color:rgba(255,255,255,.36); color:#fff; }
+.player .vwrap:has(#ghud-wrap:not([hidden])[data-pos="tr"]) .cam-all-pill { right:auto; left:62px; }
 .player .clabel { z-index:2; left:10px; top:10px; right:auto; bottom:auto; letter-spacing:.05em; }
 /* Progressive first-frame reveal + unified stage buffering indicator. */
 .player .cload { z-index:2; }
