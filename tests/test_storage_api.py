@@ -205,14 +205,15 @@ class StorageIntegrationTest(unittest.TestCase):
 
     def test_storage_bar_uses_two_zone_direct_manipulation_draggable_handles(self):
         html = self.viewer.HTML
+        app_js = (REPO / 'static/app.js').read_text(encoding='utf-8')
         self.assertIn('class="sb-track" id="storage-bar"', html)
         self.assertIn('data-handle="usb"', html)
         self.assertIn('data-handle="archive"', html)
         self.assertNotIn('data-handle="sentry"', html)
         self.assertNotIn('id="storage-policy"', html)
         self.assertIn('id="storage-os-lock"', html)
-        self.assertIn('function storageMoveHandle(', html)
-        self.assertIn('function storageApplyAll(', html)
+        self.assertIn('function storageMoveHandle(', app_js)
+        self.assertIn('function storageApplyAll(', app_js)
         self.assertIn('实色 = 实际已用', html)
         self.assertIn('浅槽 = 分配上限', html)
         self.assertNotIn('安全预留（清理目标）', html)

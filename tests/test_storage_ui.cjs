@@ -12,7 +12,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'sentry-viewer.py'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
+const cssSource = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.css'), 'utf8');
+const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'static', 'index.html'), 'utf8');
 
 function fn(name) {
   const start = source.indexOf(`function ${name}(`);
@@ -335,17 +337,17 @@ function makeHarness() {
 
 // 9. Zero-layout-shift & mobile layout guardrails (iPhone 17 Pro 402px) + legacy removal
 {
-  assert.match(source, /\.sb-pool-label\[hidden\][^{]*\{[^}]*display:none/);
-  assert.match(source, /\.sb-zone-note\s*\{[^}]*height:20px/);
-  assert.match(source, /\.sb-budget-row\s*\{[^}]*height:20px/);
-  assert.match(source, /\.sb-change-summary\s*\{[^}]*height:20px/);
-  assert.match(source, /\.sb-action-info #storage-msg\s*\{[^}]*height:18px/);
-  assert.match(source, /\.storage-help\s*\{[^}]*display:inline-flex/);
-  assert.match(source, /\.sb-action-info\s*\{[^}]*flex:none;[^}]*width:100%/);
-  assert.match(source, /\.sb-scale-row\s*\{[^}]*display:grid;[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
-  assert.equal(source.includes('id="storage-policy"'), false, 'legacy policy switches must be removed');
-  assert.equal(source.includes('id="sb-card-sentry"'), false, 'legacy sentry storage zone card must be removed');
-  assert.equal(source.includes('data-sb-seg="sentry"'), false, 'legacy sentry bar segment must be removed');
+  assert.match(cssSource, /\.sb-pool-label\[hidden\][^{]*\{[^}]*display:none/);
+  assert.match(cssSource, /\.sb-zone-note\s*\{[^}]*height:20px/);
+  assert.match(cssSource, /\.sb-budget-row\s*\{[^}]*height:20px/);
+  assert.match(cssSource, /\.sb-change-summary\s*\{[^}]*height:20px/);
+  assert.match(cssSource, /\.sb-action-info #storage-msg\s*\{[^}]*height:18px/);
+  assert.match(cssSource, /\.storage-help\s*\{[^}]*display:inline-flex/);
+  assert.match(cssSource, /\.sb-action-info\s*\{[^}]*flex:none;[^}]*width:100%/);
+  assert.match(cssSource, /\.sb-scale-row\s*\{[^}]*display:grid;[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.equal(htmlSource.includes('id="storage-policy"'), false, 'legacy policy switches must be removed');
+  assert.equal(htmlSource.includes('id="sb-card-sentry"'), false, 'legacy sentry storage zone card must be removed');
+  assert.equal(htmlSource.includes('data-sb-seg="sentry"'), false, 'legacy sentry bar segment must be removed');
 
   // Narrow mobile track (352px): 16G renders compact "16G" instead of truncating "U ...", tiny 3.4G reserve hides cleanly
   const {ctx, segs, lbls} = makeHarness();

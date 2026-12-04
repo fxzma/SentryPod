@@ -288,7 +288,7 @@ class VirtualFastStartTest(unittest.TestCase):
             th.join(timeout=3)
 
     def test_frontend_recover_native_stall_and_sync_overview_with_node(self):
-        src = (REPO / "sentry-viewer.py").read_text(encoding="utf-8")
+        src = (REPO / "static/app.js").read_text(encoding="utf-8")
 
         def extract(name):
             start = src.index(f"function {name}(")
@@ -614,7 +614,7 @@ console.log('IOS_ORIG_SYNC_OK');
             th.join(timeout=3)
 
     def test_frontend_orig_hls_stream_ios_and_fallback_with_node(self):
-        src = (REPO / "sentry-viewer.py").read_text(encoding="utf-8")
+        src = (REPO / "static/app.js").read_text(encoding="utf-8")
         start = src.index("function origHlsStream(")
         end = src.index("\n}", start) + 2
         fn_src = src[start:end]

@@ -104,7 +104,7 @@ class WatermarkSpeedTest(unittest.TestCase):
         self.assertLessEqual(max(abs(b - a) for a, b in zip(speeds, speeds[1:])), 2)
 
     def test_exit_fullscreen_svg_icon_is_four_corner_inward_symmetric(self):
-        src = self.viewer_path.read_text(encoding="utf-8")
+        src = (self.viewer_path.parent / "static" / "app.js").read_text(encoding="utf-8")
         self.assertIn("'M4 9H9V4M20 9H15V4M4 15H9V20M20 15H15V20'", src)
         self.assertNotIn("'M9 9H4V4m11 5h5V4M4 15h5v5m11-5h-5v5'", src)
 

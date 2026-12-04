@@ -23,6 +23,7 @@ jobs:
         run: sudo python3 -B tests/install_shell_linux.py /bin/busybox
       - name: Playback request and timeline checks
         run: |
+          python3 -B scripts/build-web.py --check --check-js
           for f in tests/*.cjs; do
             echo "=== $f ==="
             node "$f"

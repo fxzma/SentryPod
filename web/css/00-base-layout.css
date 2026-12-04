@@ -1,0 +1,181 @@
+.language-pending body { visibility:hidden; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background:var(--bg); color:var(--text); font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+  transition:background .25s,color .25s; }
+/* 内联 SVG 图标: 尺寸跟字号走 (1em), 颜色吃 currentColor, 所以深浅色/四套风格都不用单独改 */
+.ic { width:1.15em; height:1.15em; flex:0 0 auto; fill:none; stroke:currentColor; stroke-width:1.85;
+  stroke-linecap:round; stroke-linejoin:round; vertical-align:-.15em; pointer-events:none; }
+button svg { pointer-events:none; }
+header h1 .ic { width:22px; height:22px; margin-right:6px; color:var(--accent); }
+/* 标题栏图标: 圆形头像, 尺寸固定不随字号走 (换图后不用改样式) */
+header h1 .blogo { width:34px; height:34px; border-radius:50%; flex:0 0 auto; object-fit:cover;
+  background:var(--panel2); box-shadow:0 0 0 1px var(--line); }
+#theme .ic, #gear .ic { width:19px; height:19px; }
+.panel h2 .ic { width:16px; height:16px; margin-right:7px; color:var(--accent); }
+.stab .ic { width:14px; height:14px; margin-right:5px; }
+.fm-bar button .ic, .mini .ic { width:13px; height:13px; margin-right:4px; }
+button.stab { display:inline-flex; align-items:center; justify-content:center; }
+.pdl .ic { width:19px; height:19px; }
+header { padding:12px 16px; background:var(--headbg); display:flex; flex-wrap:wrap; align-items:center; gap:10px; position:sticky; top:0; z-index:10; box-shadow:0 1px 0 var(--headline); }
+header h1 { font-size:16px; font-weight:700; white-space:nowrap; letter-spacing:.5px; flex:0 0 auto;
+  display:flex; align-items:center; gap:8px; }
+header .sub { font-size:12px; color:var(--muted); white-space:nowrap; }
+#live { margin-left:auto; min-width:0; flex:0 1 auto; }
+#livedot { flex:0 0 7px; }
+#livetxt { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tabs { display:flex; gap:6px; overflow-x:auto; scrollbar-width:none; }
+.tabs::-webkit-scrollbar { display:none; }
+.tab { padding:7px 14px; border-radius:18px; background:var(--panel2); color:var(--muted); cursor:pointer; font-size:12.5px; font-weight:600; border:1px solid transparent; white-space:nowrap; flex:0 0 auto; transition:background .15s,color .15s; }
+.tab .tn { margin-left:5px; opacity:.62; font-variant-numeric:tabular-nums; }
+.tab .tn::before { content:'('; } .tab .tn::after { content:')'; }
+.tab:hover { color:var(--text); }
+.tab.active { background:var(--text); color:var(--bg); box-shadow:none; }
+html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
+.filters { display:none; gap:6px; overflow-x:auto; padding:10px 16px 0; scrollbar-width:none; align-items:center; }
+.filters.show { display:flex; }
+.filters + .filters { padding-top:8px; }
+.filters::-webkit-scrollbar { display:none; }
+/* 窄屏: 两行筛选本来就是横向滚动 (不是换行), 右侧常被切一半看着像坏了;
+   加一层渐隐遮罩提示"还能往右滑", 并留出尾部留白让最后一颗胶囊能完整滚出来 */
+@media (max-width:640px){
+  .filters.show { padding-right:28px;
+    -webkit-mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent);
+    mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent); }
+}
+.flab { font-size:11.5px; color:var(--muted2); flex:0 0 auto; letter-spacing:.5px; }
+.chip.d.on { background:var(--blue); border-color:var(--blue); }
+.chip.pick { border-style:dashed; background:var(--chipbg); color:var(--muted);
+  position:sticky; right:0; z-index:2; box-shadow:-10px 0 12px var(--bg); }
+.chip.pick:hover { color:var(--text); }
+/* 原生日期选择器本体: 仅作兜底保留 */
+.dpick { position:absolute; left:0; top:0; width:1px; height:1px; opacity:0; border:0; padding:0;
+  pointer-events:none; }
+/* 跨端内置日历弹窗: 解决 iOS/微信 WebView 经 select onchange 无法唤起隐藏 input[type=date] 的问题 */
+.dpick-modal { display:none; position:fixed; inset:0; z-index:270; background:rgba(0,0,0,.48); align-items:center; justify-content:center; padding:16px; box-sizing:border-box; }
+.dpick-modal.open { display:flex; }
+.dpick-card { width:min(340px,100%); background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:14px; box-shadow:0 18px 50px rgba(0,0,0,.36); padding:14px 14px 12px; display:flex; flex-direction:column; gap:10px; box-sizing:border-box; }
+.dpick-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.dpick-nav { display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; min-height:36px; border:1px solid var(--line); border-radius:8px; background:var(--panel2); color:var(--text); font-size:18px; line-height:1; cursor:pointer; padding:0; }
+.dpick-nav:disabled { opacity:.35; cursor:not-allowed; }
+.dpick-nav:not(:disabled):hover { border-color:var(--muted2); }
+.dpick-month { font-size:15px; font-weight:700; color:var(--text); font-variant-numeric:tabular-nums; }
+.dpick-wk { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:2px; text-align:center; font-size:11.5px; color:var(--muted2); padding:2px 0; }
+.dpick-days { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:3px; }
+.dpick-day { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; height:40px; min-height:40px; padding:0; border:1px solid transparent; border-radius:9px; background:transparent; color:var(--text); font-size:13.5px; font-variant-numeric:tabular-nums; cursor:pointer; }
+.dpick-day:not(:disabled):hover { background:var(--panel2); border-color:var(--line); }
+.dpick-day.has-rec { font-weight:700; }
+.dpick-day.has-rec::after { content:""; position:absolute; bottom:4px; width:4px; height:4px; border-radius:50%; background:var(--accent); }
+.dpick-day.has-other::after { content:""; position:absolute; bottom:4px; width:4px; height:4px; border-radius:50%; background:var(--muted2); opacity:.7; }
+.dpick-day.today { border-color:var(--accent); color:var(--accent-text); }
+.dpick-day.selected { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:700; }
+.dpick-day.selected::after { background:#fff; opacity:1; }
+.dpick-day:disabled { opacity:.3; cursor:not-allowed; }
+.dpick-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:8px; border-top:1px solid var(--line); }
+.dpick-foot-left { display:flex; gap:6px; }
+.dpick-foot button { min-height:36px; padding:0 12px; border-radius:8px; border:1px solid var(--line); background:var(--panel2); color:var(--text); font-size:13px; cursor:pointer; }
+.dpick-foot button.primary { color:var(--accent-text); border-color:var(--accent); background:var(--selected); font-weight:600; }
+@media (max-width:600px) {
+  .dpick-day { height:42px; min-height:42px; font-size:14px; }
+  .dpick-nav { width:40px; height:40px; min-height:40px; }
+  .dpick-foot button { min-height:40px; padding:0 14px; }
+}
+.chip { padding:8px 13px; border-radius:14px; background:var(--chipbg); color:var(--muted); border:1px solid var(--line2);
+  font-size:12px; cursor:pointer; white-space:nowrap; flex:0 0 auto; transition:background .15s,color .15s; }
+.chip:hover { color:var(--text); border-color:var(--muted2); }
+.chip.on { background:var(--accent-text); border-color:var(--accent-text); color:var(--panel); }
+.chip .n { opacity:.62; margin-left:4px; font-variant-numeric:tabular-nums; }
+/* 存储卡: 默认只露「虚拟U盘」一行, 右下角小箭头展开归档区/总占用
+   (行距刻意压紧, 收起时约 40px, 手机首屏别占太多) */
+.storwrap { padding:8px 16px 0; }
+.storcard { position:relative; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:8px 13px 9px; box-shadow:var(--shadow); }
+.storrow { display:flex; justify-content:space-between; align-items:baseline; gap:10px; margin-bottom:4px; }
+.storrow + .storbar { margin-bottom:7px; }
+.storbar:last-child { margin-bottom:0; }
+.storlab { font-size:12px; color:var(--text); font-weight:600; }
+.storval { font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+/* 进度条右侧留出小箭头的位子, 三行等宽 */
+.storbar { height:4px; margin-right:24px; border-radius:2px; background:var(--line2); overflow:hidden; }
+.storbar i { display:block; height:100%; width:0; background:var(--blue); border-radius:2px; transition:width .4s; }
+.storextra { display:none; }
+.storcard.open .storextra { display:block; }
+/* 系统状态: 与三条占用行分层 —— 细分隔线 + 三等分指标格 (标签在上/数值在下),
+   不再把三个值挤成一串灰字; 右侧同样留 24px 给折叠箭头, 与进度条右边缘对齐 */
+.storsys { margin-top:9px; padding-top:8px; border-top:1px solid var(--line2); }
+.storsys .storlab { display:block; margin-bottom:6px; }
+.sysgrid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin-right:24px; }
+.syscell { min-width:0; background:var(--panel2); border:1px solid var(--line);
+  border-radius:8px; padding:5px 7px 6px; }
+.syscell .k { display:block; font-size:10px; line-height:1.3; color:var(--muted2); }
+.syscell .v { display:block; margin-top:2px; font-size:12.5px; line-height:1.35; font-weight:600;
+  color:var(--text); font-variant-numeric:tabular-nums; white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis; }
+.syscell .v .u { font-size:10px; font-weight:400; color:var(--muted2); margin-left:1px; }
+.stortog { position:absolute; right:4px; bottom:3px; width:22px; height:20px; padding:0; border:0; border-radius:6px;
+  background:transparent; color:var(--muted2); cursor:pointer; display:flex; align-items:center; justify-content:center;
+  -webkit-tap-highlight-color:transparent; }
+.stortog svg { width:13px; height:13px; transition:transform .2s; }
+.stortog:hover { color:var(--text); background:var(--panel2); }
+.storcard.open .stortog svg { transform:rotate(180deg); }
+/* 主题切换按钮: 自动/浅色/深色 循环 */
+#theme { background:var(--panel2); border:none; color:var(--muted); font-size:15px; cursor:pointer; border-radius:10px; width:36px; height:32px; }
+#theme:hover { color:var(--text); }
+@media (max-width:640px){
+  /* 顶栏压成两行: 第一行 标题+同步状态+主题/设置, 第二行 4 个等宽页签 */
+  header { padding:9px 12px 8px; gap:8px; }
+  header h1 { font-size:15px; }
+  header h1 .blogo { width:28px; height:28px; }
+  header .sub { display:none; }
+  #live { order:3; margin-left:0; max-width:108px; padding:4px 8px; }
+  #theme { order:4; margin-left:auto; } #gear { order:5; margin-left:0; } #out { order:6; margin-left:0; }
+  /* 页签: 单行「分段控件」—— 灰槽里浮起一块选中的, 比两行卡片矮一半;
+     计数收成右侧小徽章, 「实时预览」没有计数也不会跟旁边几个对不齐 */
+  .tabs { order:10; width:100%; margin-left:0; gap:2px; overflow:visible;
+    background:var(--panel2); border:1px solid var(--line); border-radius:13px; padding:3px; }
+  .tab { flex:1 1 0; min-width:0; display:flex; flex-direction:row; align-items:center;
+    justify-content:center; gap:4px; padding:7px 2px; font-size:12px; line-height:1.2;
+    border-radius:10px; background:transparent; border:none; overflow:hidden; }
+  .tab .tl { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .tab .tn { flex:0 0 auto; display:inline-block; margin-left:0; padding:0 5px;
+    font-size:10.5px; line-height:1.4; font-weight:700; border-radius:7px;
+    background:#ffffff14; color:var(--muted); opacity:1; }
+  html[data-theme="light"] .tab .tn { background:#0f172a10; }
+  .tab .tn::before, .tab .tn::after { content:none; }
+  .tab.active { box-shadow:0 1px 4px #0000004d; }
+  html[data-theme="light"] .tab.active { box-shadow:0 1px 4px #0f172a29; }
+  .tab.active .tn { background:#ffffff26; color:inherit; }
+  .filters { padding-left:12px; padding-right:12px; }
+  .chip { padding:8px 12px; }
+  /* 播放器手机端紧凑化: 面板/卡片占高更小, 视频尽量多露 */
+  .pscroll { padding:2px 8px 10px; gap:8px; }
+  .infocard { padding:10px 12px 8px; }
+  .ptop { padding:6px 10px; }
+  /* 底部控制栏: 手机宽度紧张, 全面紧凑化 */
+  .pbar { gap:8px; padding-left:10px; padding-right:10px; }
+  .pp { width:38px; height:38px; font-size:14px; }
+  .pbar .t { min-width:38px; font-size:12.5px; }
+  .spd { padding:8px 11px; font-size:13px; }
+  .qbtn { padding:8px 10px; font-size:12.5px; }
+}
+#gear { background:var(--panel2); border:none; color:var(--muted); font-size:18px; cursor:pointer; border-radius:10px; width:36px; height:32px; }
+#gear:hover { color:var(--text); }
+#out { background:var(--panel2); border:none; color:var(--muted); font-size:15px; cursor:pointer; border-radius:10px; width:36px; height:32px; }
+#out:hover { color:var(--text); }
+.grid-wrap { padding:14px 16px 20px; display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:10px; max-width:1180px; margin:0 auto; }
+/* 事件卡片: 官方App横排列表 (封面左, 信息右) */
+.card { display:flex; gap:12px; align-items:center; background:var(--panel); border-radius:14px; overflow:hidden; cursor:pointer; transition:transform .15s,box-shadow .15s; border:1px solid var(--line); box-shadow:var(--shadow); padding:9px; }
+.card:hover { transform:translateY(-2px); }
+.thumb { flex:0 0 132px; width:132px; height:76px; border-radius:10px; overflow:hidden; background:#000; position:relative; }
+.thumb img { width:100%; height:100%; object-fit:cover; display:block; }
+.cnum { position:absolute; right:5px; bottom:5px; background:#000000b8; color:#fff; font-size:10.5px; line-height:1; padding:3px 6px; border-radius:8px; }
+.thumb .ph { background:var(--panel2); height:100%; display:flex; align-items:center; justify-content:center; color:var(--muted2); font-size:20px; }
+.meta { flex:1; min-width:0; }
+.meta .l1 { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+.meta .rt { font-size:13.5px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.meta .tm { font-size:12px; color:var(--muted); white-space:nowrap; flex:0 0 auto; font-variant-numeric:tabular-nums; }
+.meta .l2 { display:flex; justify-content:space-between; gap:8px; margin-top:4px; font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; }
+.meta .l2 span { overflow:hidden; text-overflow:ellipsis; }
+.meta .l2 .sz { flex:0 0 auto; font-variant-numeric:tabular-nums; }
+/* 日期分组小标题 (全部日期视图) */
+.dhead { grid-column:1/-1; display:flex; align-items:baseline; gap:8px; padding:8px 2px 0; }
+.dhead b { font-size:13px; font-weight:700; }
+.dhead .n { font-size:11.5px; color:var(--muted2); }

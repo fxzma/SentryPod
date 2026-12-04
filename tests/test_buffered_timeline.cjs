@@ -2,7 +2,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync(require('node:path').join(__dirname, '..', 'sentry-viewer.py'), 'utf8');
+const source = fs.readFileSync(require('node:path').join(__dirname, '..', 'static', 'app.js'), 'utf8');
+const cssSource = fs.readFileSync(require('node:path').join(__dirname, '..', 'static', 'app.css'), 'utf8');
 
 function fn(name) {
   const start = source.indexOf(`function ${name}(`);
@@ -78,13 +79,13 @@ assert.equal(bands.items[0].style.left, (27 / 35 * 100) + '%',
   'DOM placement uses timeline-relative seconds instead of subtracting an epoch twice');
 assert.equal(bands.items[0].style.width, (3 / 35 * 100) + '%');
 
-assert.match(source, /#track-bands \{[^}]*height:6px;[^}]*background:var\(--line\)/,
+assert.match(cssSource, /#track-bands \{[^}]*height:6px;[^}]*background:var\(--line\)/,
   'the timeline base remains six pixels and uses the theme track color');
-assert.match(source, /#track-bands \.buffered \{ z-index:1; background:var\(--muted2\); \}/,
+assert.match(cssSource, /#track-bands \.buffered \{ z-index:1; background:var\(--muted2\); \}/,
   'buffered sections use the theme-adapted middle gray');
-assert.match(source, /#track-bands \.gap \{ z-index:3;/);
-assert.match(source, /#track-bands \.trigger \{ z-index:3;/);
-assert.match(source, /#seek \{ position:relative; z-index:1;/,
+assert.match(cssSource, /#track-bands \.gap \{ z-index:3;/);
+assert.match(cssSource, /#track-bands \.trigger \{ z-index:3;/);
+assert.match(cssSource, /#seek \{ position:relative; z-index:1;/,
   'the seek thumb stays above the track overlays');
 
 // The production caller supplies activeVideos(), which only reads the current vgrid.

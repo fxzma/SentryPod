@@ -103,7 +103,7 @@ class OtaHistoryTest(unittest.TestCase):
         self.assertTrue(any(h["is_current"] for h in res["history"]))
 
     def test_frontend_render_ota_history_with_node(self):
-        src = (REPO / "sentry-viewer.py").read_text(encoding="utf-8")
+        src = (REPO / "static/app.js").read_text(encoding="utf-8")
         m_cmp = re.search(r"function cmpVer\(a, b\) \{.*?\n\}", src, re.S)
         m_ren = re.search(r"function renderOtaHistory\(j\) \{.*?\n\}", src, re.S)
         self.assertIsNotNone(m_cmp)
@@ -168,9 +168,15 @@ console.log('NODE_OTA_HISTORY_OK');
         self.assertIn("NODE_OTA_HISTORY_OK", proc.stdout)
 
     def test_embedded_js_syntax_all_blocks(self):
-        src = (REPO / "sentry-viewer.py").read_text(encoding="utf-8")
-        scripts = re.findall(r"<script[^>]*>(.*?)</script>", src, re.S)
-        self.assertGreaterEqual(len(scripts), 2)
+        # 1. Check built static/app.js directly with `node --check`
+        app_js = REPO / "static/app.js"
+        self.assertTrue(app_js.is_file())
+        proc_app = subprocess.run(["node", "--check", str(app_js)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc_app.returncode, 0, f"static/app.js syntax error:\n{proc_app.stderr}")
+        # 2. Check all inline <script> blocks in static/index.html and sentry-viewer.py (THEME_HEAD/LOGIN_HTML)
+        combined = (REPO / "static/index.html").read_text(encoding="utf-8") + "\n" + (REPO / "sentry-viewer.py").read_text(encoding="utf-8")
+        scripts = [b for b in re.findall(r"<script[^>]*>(.*?)</script>", combined, re.S) if b.strip()]
+        self.assertGreaterEqual(len(scripts), 3)
         for idx, block in enumerate(scripts):
             cleaned = re.sub(r"'__[A-Z0-9_]+__'", "'x'", block)
             cleaned = re.sub(r'"__[A-Z0-9_]+__"', '"x"', cleaned)

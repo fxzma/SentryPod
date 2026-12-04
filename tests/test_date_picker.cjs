@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'sentry-viewer.py'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
+const cssSource = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.css'), 'utf8');
 
 function fn(name) {
   const start = source.indexOf(`function ${name}(`);
@@ -150,7 +151,7 @@ function makeHarness() {
 // 5. CSS regression guard: mobile <= 640px -webkit-mask-image must be cleared on .library-filters .filters
 //    so the right chevron of date/reason <select> is never faded out on iOS WebKit.
 assert.match(
-  source,
+  cssSource,
   /\.library-filters \.filters \{[^}]*-webkit-mask-image:none;\s*mask-image:none;/,
   '.library-filters .filters must clear -webkit-mask-image for iOS WebKit'
 );

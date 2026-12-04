@@ -8,7 +8,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'sentry-viewer.py'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
+const cssAll = fs.readFileSync(path.join(__dirname, '..', 'sentry-viewer.py'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(__dirname, '..', 'static', 'app.css'), 'utf8');
 
 function fn(name) {
   const start = source.indexOf(`function ${name}(`);
@@ -20,31 +22,31 @@ function fn(name) {
 
 // 1. html.overlay-open must NOT set overflow:hidden (which drops scrollbar-gutter:stable per CSS Overflow 4).
 assert.match(
-  source,
+  cssAll,
   /html\.overlay-open\s*\{\s*overflow-y:auto;\s*scrollbar-gutter:stable;\s*overscroll-behavior:none;\s*\}/,
   'html.overlay-open must preserve overflow-y:auto and scrollbar-gutter:stable'
 );
 assert.doesNotMatch(
-  source,
+  cssAll,
   /html\.overlay-open\s*\{[^}]*overflow:\s*hidden/,
   'html.overlay-open must not switch html to overflow:hidden'
 );
 
 // 2. Fullscreen / expanded mode still hides scrollbar gutter so video fills 100% edge-to-edge.
 assert.match(
-  source,
+  cssAll,
   /:is\(:root:fullscreen,:root:-webkit-full-screen,:root:has\(\.player\.expanded\)\)\s*\{\s*overflow:hidden;\s*scrollbar-gutter:auto;\s*\}/,
   'fullscreen/expanded mode must collapse scrollbar-gutter cleanly'
 );
 
 // 3. .system-status strong must keep fixed var(--number-width) column even when .is-empty ('—').
 assert.match(
-  source,
+  cssAll,
   /\.system-status strong\s*\{\s*display:inline-grid;\s*grid-template-columns:var\(--number-width\) max-content;/,
   '.system-status strong must use fixed var(--number-width) column'
 );
 assert.doesNotMatch(
-  source,
+  cssAll,
   /\.system-status strong\.is-empty\b[^{]*\{[^}]*grid-template-columns:\s*max-content/,
   '.system-status strong.is-empty must not shrink column width to max-content'
 );

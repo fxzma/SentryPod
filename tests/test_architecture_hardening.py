@@ -272,7 +272,8 @@ class ArchitectureHardeningTest(unittest.TestCase):
             self.assertEqual(self.viewer.preview_cores(), 2)
 
         # 4) Frontend mountCell reused <video> keeps all 5 event listeners alive after camera toggle
-        m = re.search(r"function mountCell\([^\n]*\n.*?\n\}", src, re.S)
+        app_js_src = (REPO / "static/app.js").read_text(encoding="utf-8")
+        m = re.search(r"function mountCell\([^\n]*\n.*?\n\}", app_js_src, re.S)
         self.assertIsNotNone(m)
         if subprocess.run(["node", "-v"], capture_output=True).returncode == 0:
             js = r"""
@@ -490,6 +491,73 @@ console.log('REUSED_LISTENER_OK');
              patch.object(self.viewer.subprocess, "run", return_value=types.SimpleNamespace(returncode=1)):
             with self.assertRaisesRegex(RuntimeError, "数字签名校验失败"):
                 self.viewer._ota_verify_manifest_sig(manifest, "https://m")
+
+    def test_7_external_static_web_assets_caching_builder_sync_and_ota_self_heal(self):
+        # 1) scripts/build-web.py --check --check-js passes cleanly (web/ <-> static/ in sync)
+        r = subprocess.run([sys.executable, "-B", str(REPO / "scripts/build-web.py"), "--check", "--check-js"],
+                           cwd=str(REPO), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+
+        # 2) Homepage serves compact HTML shell referencing hashed /static/app.css & /static/app.js with immutable cache
+        srv = self.viewer.BoundedServer(("127.0.0.1", 0), self.viewer.Handler)
+        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        t.start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(t.join)
+        self.addCleanup(srv.shutdown)
+        conn = HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+        try:
+            conn.request("GET", "/", headers={"Accept-Encoding": "identity"})
+            resp = conn.getresponse()
+            html = resp.read().decode("utf-8")
+            self.assertEqual(resp.status, 200)
+            self.assertLess(len(html), 90000, "Externalized homepage HTML should stay compact (<90 KB)")
+            m_css = re.search(r'/static/app\.css\?v=([0-9a-f]{12})', html)
+            m_js = re.search(r'/static/app\.js\?v=([0-9a-f]{12})', html)
+            self.assertIsNotNone(m_css, "Missing hashed /static/app.css link")
+            self.assertIsNotNone(m_js, "Missing hashed /static/app.js script")
+
+            for url, expected_ct in ((m_css.group(0), "text/css"), (m_js.group(0), "application/javascript")):
+                conn.request("GET", url, headers={"Accept-Encoding": "gzip"})
+                r1 = conn.getresponse()
+                body1 = r1.read()
+                self.assertEqual(r1.status, 200)
+                self.assertIn(expected_ct, r1.getheader("Content-Type") or "")
+                self.assertEqual(r1.getheader("Content-Encoding"), "gzip")
+                self.assertEqual(r1.getheader("Cache-Control"), "public, max-age=31536000, immutable")
+                self.assertGreater(len(body1), 1000)
+                etag = r1.getheader("ETag")
+                conn.request("GET", url, headers={"Accept-Encoding": "gzip", "If-None-Match": etag})
+                r2 = conn.getresponse()
+                self.assertEqual(r2.status, 304)
+                self.assertEqual(r2.read(), b"")
+        finally:
+            conn.close()
+
+        # 3) _ota_ensure_web_assets() auto-heals missing static/{index.html,app.css,app.js,i18n.json} for legacy OTA clients
+        tsf_heal = self.tmp / "heal_tsf"
+        tsf_heal.mkdir()
+        fake_map = {
+            "static/index.html": (REPO / "static/index.html").read_bytes(),
+            "static/app.css": (REPO / "static/app.css").read_bytes(),
+            "static/app.js": (REPO / "static/app.js").read_bytes(),
+            "static/i18n.json": (REPO / "static/i18n.json").read_bytes(),
+        }
+
+        def fake_fetch(rel, base, timeout, limit, validate):
+            raw = fake_map[rel]
+            self.assertTrue(validate(raw), rel)
+            return raw, "https://mirror.example"
+
+        with patch.dict(os.environ, {"TSF_DIR": str(tsf_heal)}), \
+             patch.object(self.viewer, "_ota_fetch_rel", side_effect=fake_fetch) as mock_fetch:
+            self.assertTrue(self.viewer._ota_ensure_web_assets(check_script_dir=False))
+            self.assertEqual(mock_fetch.call_count, 4)
+            for rel, raw in fake_map.items():
+                self.assertEqual((tsf_heal / rel).read_bytes(), raw)
+            # Idempotent second call makes zero network requests
+            self.assertFalse(self.viewer._ota_ensure_web_assets(check_script_dir=False))
+            self.assertEqual(mock_fetch.call_count, 4)
 
 
 if __name__ == "__main__":

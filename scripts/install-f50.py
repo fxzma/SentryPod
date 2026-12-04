@@ -475,8 +475,10 @@ class Installer:
         result = {APP + '/' + name: self.source / name
                   for name in ('sentry-viewer.py', 'tesla-live-sync.py', 'storage_allocation.py',
                                'storage_resize.py', 'exfat_volume.py', 'image_media.py', 'vpu_codec.py')}
-        if (self.source / 'static/hls.light.min.js').is_file():
-            result[APP + '/static/hls.light.min.js'] = self.source / 'static/hls.light.min.js'
+        for static_name in ('hls.light.min.js', 'index.html', 'app.css', 'app.js', 'i18n.json'):
+            sp = self.source / 'static' / static_name
+            if sp.is_file():
+                result[APP + '/static/' + static_name] = sp
         result.update({APP + '/' + name: self.source / 'scripts' / name for name in SCRIPTS})
         result.update({'/etc/init.d/' + name: self.source / 'openwrt/init.d' / name
                        for name in SERVICES})
@@ -1041,7 +1043,7 @@ class Installer:
                 target = self.path(dest)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 tmp = target.with_name('.' + target.name + '.new-' + secrets.token_hex(4))
-                write(tmp, src.read_text(encoding='utf-8'), 0o755)
+                write(tmp, src.read_text(encoding='utf-8'), 0o644 if '/static/' in dest else 0o755)
                 tmp.replace(target)
             self.deploy_vpu_runtime(app_dir)
 
@@ -1457,7 +1459,7 @@ class Installer:
                     target = self.path(dest)
                     target.parent.mkdir(parents=True, exist_ok=True)
                     tmp = target.with_name('.' + target.name + '.new-' + secrets.token_hex(4))
-                    write(tmp, src.read_text(encoding='utf-8'), 0o644 if dest.endswith('.js') else 0o755)
+                    write(tmp, src.read_text(encoding='utf-8'), 0o644 if '/static/' in dest else 0o755)
                     tmp.replace(target)
                     updated.append(dest)
                 elif dest.startswith('/etc/init.d/') and (getattr(self.args, 'update_init', False) or (app_dir / MARKER).is_file()):

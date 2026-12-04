@@ -3,7 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'sentry-viewer.py'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
+const cssSource = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.css'), 'utf8');
 
 function extractFunction(name) {
   const start = source.indexOf(`function ${name}(`);
@@ -29,20 +30,20 @@ function extractSeekWiring() {
 }
 
 // 1. CSS regression assertions for iOS touch scrubbing & fullscreen safe areas
-assert.match(source, /\.timeline\s*\{[^}]*touch-action:none;/, '.timeline must set touch-action:none');
-assert.match(source, /#seek\s*\{[^}]*touch-action:none;/, '#seek must set touch-action:none');
+assert.match(cssSource, /\.timeline\s*\{[^}]*touch-action:none;/, '.timeline must set touch-action:none');
+assert.match(cssSource, /#seek\s*\{[^}]*touch-action:none;/, '#seek must set touch-action:none');
 assert.match(
-  source,
+  cssSource,
   /\.player\.expanded \.transport\s*\{[^}]*position:absolute;[^}]*env\(safe-area-inset-right\)[^}]*env\(safe-area-inset-bottom\)[^}]*env\(safe-area-inset-left\)/,
   'fullscreen .transport must use position:absolute with safe-area insets'
 );
 assert.match(
-  source,
+  cssSource,
   /@media \(pointer:coarse\)\s*\{[^}]*\.timeline\s*\{\s*height:44px;\s*\}[^}]*#seek\s*\{\s*height:44px;\s*\}/,
   'coarse pointer devices must enlarge timeline hit area to 44px'
 );
 assert.match(
-  source,
+  cssSource,
   /\.player\.expanded \.playtools\s*\{\s*grid-template-columns:minmax\(0,1fr\) auto auto;/,
   'landscape fullscreen playtools must stay single-row'
 );
