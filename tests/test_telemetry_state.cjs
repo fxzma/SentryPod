@@ -158,11 +158,14 @@ async function flush() {
   assert(htmlSource.includes('<div class="tpanel sxh" id="tpanel"'), '#tpanel must be SpaceX S2 dual-mist HUD');
   assert(htmlSource.indexOf('id="vwrap"') < htmlSource.indexOf('id="tpanel"'), '#tpanel must reside inside #vwrap');
   assert(cssSource.includes('grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)'), 'bottom strip must lock center slot via 3-column grid');
-  for (const rule of ['.sxh-cam { display:inline-block; width:46px;', '.sxh-time { display:inline-block; width:136px;',
-    '.sxh-gtog { width:68px;', '.sxh-aptag {\n  display:inline-block; width:38px;',
-    '.sxh-ang { display:inline-block; width:38px;', '.sxh-gnums b { display:inline-block; width:38px;']) {
-    assert(cssSource.includes(rule), `missing fixed-width zero-shift CSS lock: ${rule}`);
+  for (const rule of ['.sxh-cam { display:inline-block; width:46px;', '.sxh-time { display:inline-block; width:126px;',
+    '.sxh-gtog { width:64px;', 'width:38px; height:19px;',
+    '.sxh-ang { display:inline-block; width:36px;', '.sxh-gnums b { display:inline-block; width:36px;',
+    '-webkit-text-size-adjust:100%', '.timeline { position:relative; height:20px;']) {
+    assert(cssSource.includes(rule), `missing fixed-width/polish CSS rule: ${rule}`);
   }
+  assert(htmlSource.includes('<text class="arc-v" id="tp-spd"'), 'speed arc must use proportional SVG text to prevent mobile font clamp collision');
+  assert(htmlSource.includes('<text class="arc-u" id="sxh-ped-lbl"'), 'pedal unit must use proportional SVG text to prevent arc overlap');
   const s2 = player();
   setClip(s2.ctx, {key:'clip-s2', url:'/media/front-2026-12-04_19-30-18.mp4'});
   s2.ctx.loadTelemetry('/media/front-2026-12-04_19-30-18.mp4', {city:'朝阳区', street:'建国路', est_lat:39.9087, est_lon:116.4612});

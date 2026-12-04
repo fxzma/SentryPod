@@ -3897,10 +3897,13 @@ function resetHud() {
   const stSvg = q('tp-st').querySelector('svg');
   if (stSvg) stSvg.style.transform = '';
   const spdArc = q('sxh-spd-arc'), pedArc = q('sxh-ped-arc'), pedLbl = q('sxh-ped-lbl');
-  if (spdArc && spdArc.style) spdArc.style.strokeDashoffset = '100';
+  if (spdArc) {
+    if (spdArc.style) spdArc.style.strokeDashoffset = '100';
+    if (spdArc.classList) spdArc.classList.add('zero');
+  }
   if (pedArc) {
     if (pedArc.style) pedArc.style.strokeDashoffset = '100';
-    if (pedArc.classList) pedArc.classList.remove('brake');
+    if (pedArc.classList) { pedArc.classList.remove('brake'); pedArc.classList.add('zero'); }
   }
   if (pedLbl) pedLbl.textContent = 'THR %';
   const rpin = q('sxh-rpin'), angEl = q('sxh-ang');
@@ -3997,9 +4000,10 @@ function renderHud(f) {
   const spd = Math.max(0, Math.round(f[2]));
   q('tp-spd').textContent = spd;   // 停车时 SEI 可能给微负值
   const spdArc = q('sxh-spd-arc');
-  if (spdArc && spdArc.style) {
+  if (spdArc) {
     const spdPct = Math.min(100, Math.max(0, spd / 150 * 100));
-    spdArc.style.strokeDashoffset = (100 - spdPct).toFixed(1);
+    if (spdArc.style) spdArc.style.strokeDashoffset = (100 - spdPct).toFixed(1);
+    if (spdArc.classList) spdArc.classList.toggle('zero', spdPct <= 0);
   }
   const thrPct = Math.max(0, Math.min(100, Number(f[3]) || 0));
   const brkOn = !!f[5];
@@ -4008,8 +4012,12 @@ function renderHud(f) {
   if (pedLbl) pedLbl.textContent = brkOn ? 'BRAKE' : 'THR %';
   const pedArc = q('sxh-ped-arc');
   if (pedArc) {
-    if (pedArc.style) pedArc.style.strokeDashoffset = (100 - (brkOn ? 100 : thrPct)).toFixed(1);
-    if (pedArc.classList) pedArc.classList.toggle('brake', brkOn);
+    const pedPct = brkOn ? 100 : thrPct;
+    if (pedArc.style) pedArc.style.strokeDashoffset = (100 - pedPct).toFixed(1);
+    if (pedArc.classList) {
+      pedArc.classList.toggle('brake', brkOn);
+      pedArc.classList.toggle('zero', pedPct <= 0);
+    }
   }
   if (thr) {
     thr.classList.remove('idle');
