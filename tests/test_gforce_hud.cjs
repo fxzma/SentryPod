@@ -152,12 +152,20 @@ function makeHarness(category = 'DriveClips') {
   };
   h.ctx.wantedPlay = true;
   h.ctx.syncGforceHud(0.1);
+  // Default state is collapsed (pill shown, gauge closed, no rAF loop running)
   assert.equal(h.nodes.get('ghud-wrap').hidden, false);
+  assert.equal(h.nodes.get('ghud').hidden, true, 'G-Force gauge must default to closed');
+  assert.equal(h.nodes.get('ghud-pill').hidden, false, 'compact G pill shown when gauge is closed');
+  assert.equal(h.stats().rafCount, 0, 'does not start 60fps rAF loop while closed by default');
+
+  // Expand HUD explicitly -> shows gauge, hides pill, starts rAF loop
+  h.ctx.toggleGforceHud(true);
+  assert.equal(h.store.get('tsf_ghud'), 'on');
   assert.equal(h.nodes.get('ghud').hidden, false);
   assert.equal(h.nodes.get('ghud-pill').hidden, true);
   assert.match(h.nodes.get('ghud-total').textContent, /^\d+\.\d{2}$/, 'total value has no duplicate unit suffix');
   assert.equal(h.nodes.get('ghud-unit').textContent, 'G', 'unit button acts as the sole unit indicator');
-  assert.equal(h.stats().rafCount, 1, 'starts 60fps rAF loop while playing');
+  assert.equal(h.stats().rafCount, 1, 'starts 60fps rAF loop while playing and expanded');
 
   // Unit switch G -> m/s²
   h.ctx.toggleGforceUnit();

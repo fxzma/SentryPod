@@ -196,6 +196,7 @@ const CAM_NAME = { front:'前视', back:'后视', left_repeater:'左前翼', rig
    这样左右对称, 前后同一排, 一眼能看出方位 */
 const CAM_ORDER_4 = ['front','back','left_repeater','right_repeater','left_pillar','right_pillar'];
 const CAM_ORDER_6 = ['left_pillar','front','right_pillar','left_repeater','back','right_repeater'];
+const CAM_ORDER_6_PORTRAIT = ['front','back','left_pillar','right_pillar','left_repeater','right_repeater'];
 function camLabel(c) { return t(CAM_NAME[c] || c || '画面'); }
 function fmtFull(n) {
   const m = (n || '').match(/^(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})/);
@@ -1150,6 +1151,18 @@ function layoutPlayer() {
   player.querySelector('.list-toggle').setAttribute('aria-expanded', String(listVisible));
   if (!count || grid.classList.contains('loading')) return;
   const [cols, rows] = gridDims(count);
+  if (count > 4 && typeof CAM_ORDER_6_PORTRAIT !== 'undefined' && typeof CAM_ORDER_6 !== 'undefined') {
+    const order = cols === 2 ? CAM_ORDER_6_PORTRAIT : CAM_ORDER_6;
+    for (const cell of grid.children) {
+      if (!cell || !cell.style || !cell.dataset) continue;
+      const idx = order.indexOf(cell.dataset.cam);
+      cell.style.order = idx >= 0 ? String(idx) : '';
+    }
+  } else {
+    for (const cell of grid.children) {
+      if (cell && cell.style && cell.style.order) cell.style.order = '';
+    }
+  }
   const immersive = isImmersivePlayer();
   const landscapePhone = matchMedia('(orientation:landscape) and (max-height:550px)').matches;
   const wrap = (typeof byId === 'function' && byId('vwrap')) || (grid.closest ? grid.closest('.vwrap') : null);
@@ -4113,7 +4126,7 @@ function updateHud(t) {
 /* ---------- F1 悬浮三轴加速度 HUD (摩擦圆 + 垂直冲击标尺 + 5s 颠簸波形) ---------- */
 const G_ACCEL = 9.80665;
 const GHUD_POSITIONS = ['br', 'bl', 'tr'];
-let ghudEnabled = (typeof localStorage !== 'undefined' && localStorage.getItem('tsf_ghud')) !== 'off';
+let ghudEnabled = (typeof localStorage !== 'undefined' && localStorage.getItem('tsf_ghud')) === 'on';
 let ghudUnit = (typeof localStorage !== 'undefined' && localStorage.getItem('tsf_ghud_unit')) === 'mps2' ? 'mps2' : 'g';
 let ghudPos = (typeof localStorage !== 'undefined' && GHUD_POSITIONS.includes(localStorage.getItem('tsf_ghud_pos'))) ? localStorage.getItem('tsf_ghud_pos') : 'br';
 let ghudRaf = 0, ghudRippleAt = 0, ghudLastShock = 0, ghudLastTime = 0;

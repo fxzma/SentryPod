@@ -195,6 +195,7 @@ const CAM_NAME = { front:'前视', back:'后视', left_repeater:'左前翼', rig
    这样左右对称, 前后同一排, 一眼能看出方位 */
 const CAM_ORDER_4 = ['front','back','left_repeater','right_repeater','left_pillar','right_pillar'];
 const CAM_ORDER_6 = ['left_pillar','front','right_pillar','left_repeater','back','right_repeater'];
+const CAM_ORDER_6_PORTRAIT = ['front','back','left_pillar','right_pillar','left_repeater','right_repeater'];
 function camLabel(c) { return t(CAM_NAME[c] || c || '画面'); }
 function fmtFull(n) {
   const m = (n || '').match(/^(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})/);

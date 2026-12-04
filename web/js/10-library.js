@@ -860,6 +860,18 @@ function layoutPlayer() {
   player.querySelector('.list-toggle').setAttribute('aria-expanded', String(listVisible));
   if (!count || grid.classList.contains('loading')) return;
   const [cols, rows] = gridDims(count);
+  if (count > 4 && typeof CAM_ORDER_6_PORTRAIT !== 'undefined' && typeof CAM_ORDER_6 !== 'undefined') {
+    const order = cols === 2 ? CAM_ORDER_6_PORTRAIT : CAM_ORDER_6;
+    for (const cell of grid.children) {
+      if (!cell || !cell.style || !cell.dataset) continue;
+      const idx = order.indexOf(cell.dataset.cam);
+      cell.style.order = idx >= 0 ? String(idx) : '';
+    }
+  } else {
+    for (const cell of grid.children) {
+      if (cell && cell.style && cell.style.order) cell.style.order = '';
+    }
+  }
   const immersive = isImmersivePlayer();
   const landscapePhone = matchMedia('(orientation:landscape) and (max-height:550px)').matches;
   const wrap = (typeof byId === 'function' && byId('vwrap')) || (grid.closest ? grid.closest('.vwrap') : null);

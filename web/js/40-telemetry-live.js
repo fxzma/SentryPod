@@ -333,7 +333,7 @@ function updateHud(t) {
 /* ---------- F1 悬浮三轴加速度 HUD (摩擦圆 + 垂直冲击标尺 + 5s 颠簸波形) ---------- */
 const G_ACCEL = 9.80665;
 const GHUD_POSITIONS = ['br', 'bl', 'tr'];
-let ghudEnabled = (typeof localStorage !== 'undefined' && localStorage.getItem('tsf_ghud')) !== 'off';
+let ghudEnabled = (typeof localStorage !== 'undefined' && localStorage.getItem('tsf_ghud')) === 'on';
 let ghudUnit = (typeof localStorage !== 'undefined' && localStorage.getItem('tsf_ghud_unit')) === 'mps2' ? 'mps2' : 'g';
 let ghudPos = (typeof localStorage !== 'undefined' && GHUD_POSITIONS.includes(localStorage.getItem('tsf_ghud_pos'))) ? localStorage.getItem('tsf_ghud_pos') : 'br';
 let ghudRaf = 0, ghudRippleAt = 0, ghudLastShock = 0, ghudLastTime = 0;

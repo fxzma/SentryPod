@@ -160,8 +160,28 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
 
   // 3c. Desktop 6-cam (3x2): fits cleanly within 1200px max width with zero pillarboxes
   const desktop6 = makeLayoutEnv({count: 6, videos: [{videoWidth: 640, videoHeight: 480}]});
+  desktop6.ctx.CAM_ORDER_6 = ['left_pillar', 'front', 'right_pillar', 'left_repeater', 'back', 'right_repeater'];
+  desktop6.ctx.CAM_ORDER_6_PORTRAIT = ['front', 'back', 'left_pillar', 'right_pillar', 'left_repeater', 'right_repeater'];
+  desktop6.grid.children = desktop6.ctx.CAM_ORDER_6.map(cam => ({dataset: {cam}, style: {order: ''}}));
   desktop6.ctx.layoutPlayer();
   assert.equal(desktop6.wrap.style.width, '1188px', 'desktop 6-cam 3x2 tight-wraps to exact 3x2 4:3 width');
+  assert.deepEqual(desktop6.grid.children.map(c => Number(c.style.order)), [0, 1, 2, 3, 4, 5],
+    'wide 3x2 keeps [left_pillar, front, right_pillar / left_repeater, back, right_repeater]');
+
+  // Portrait 6-cam (2x3, <=700px): dynamically pairs Front|Back, L-Pillar|R-Pillar, L-Repeater|R-Repeater
+  const portrait6 = makeLayoutEnv({
+    count: 6, scrollerWidth: 402, padX: 20, innerWidth: 402, innerHeight: 874,
+    videos: [{videoWidth: 640, videoHeight: 480}],
+  });
+  portrait6.ctx.CAM_ORDER_6 = ['left_pillar', 'front', 'right_pillar', 'left_repeater', 'back', 'right_repeater'];
+  portrait6.ctx.CAM_ORDER_6_PORTRAIT = ['front', 'back', 'left_pillar', 'right_pillar', 'left_repeater', 'right_repeater'];
+  portrait6.grid.children = portrait6.ctx.CAM_ORDER_6.map(cam => ({dataset: {cam}, style: {order: ''}}));
+  portrait6.ctx.layoutPlayer();
+  const orderedPortrait = [...portrait6.grid.children]
+    .sort((a, b) => Number(a.style.order) - Number(b.style.order))
+    .map(c => c.dataset.cam);
+  assert.deepEqual(orderedPortrait, ['front', 'back', 'left_pillar', 'right_pillar', 'left_repeater', 'right_repeater'],
+    'portrait 2x3 must pair Front|Back, L-Pillar|R-Pillar, L-Repeater|R-Repeater');
 
   // 3d. Fullscreen 4-cam on 1920x1080: keeps .vwrap unstyled (100% black canvas) and tight-wraps .vgrid to 1439px
   const fs4 = makeLayoutEnv({
