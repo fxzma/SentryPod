@@ -26,6 +26,7 @@ INCLUDE_FILES = (
     'ota_updater.py',
     'export_worker.py',
     'preview_engine.py',
+    'diag_logger.py',
     'static/hls.light.min.js',
     'static/index.html',
     'static/app.css',

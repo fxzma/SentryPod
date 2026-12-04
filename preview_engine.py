@@ -680,6 +680,7 @@ def run_variant(host, cmd, wanted, jobs=None, key=None, preferred=None, hd_previ
     if jobs is not None and key in jobs.stopped and jobs.stopped[key][1] != cmd[-1]:
         jobs.discard(key)
     saved = jobs.stopped.pop(key, None) if jobs is not None else None
+    stderr_cap_path = None
     if saved:
         proc, _tmp, mask, deadline = saved
     else:
@@ -698,15 +699,35 @@ def run_variant(host, cmd, wanted, jobs=None, key=None, preferred=None, hd_previ
         popen_kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if os.name == "posix":
             popen_kw["start_new_session"] = True
+        stderr_cap_path = None
+        stderr_cap_fp = None
+        if not jobs and host.diag_is_recording():
+            try:
+                tdir = host.diag_logger.diag_tmp_dir()
+                os.makedirs(tdir, exist_ok=True)
+                stderr_cap_path = os.path.join(tdir, "err-%d-%d.log" % (os.getpid(), threading.get_ident()))
+                stderr_cap_fp = open(stderr_cap_path, "wb")
+                popen_kw["stderr"] = stderr_cap_fp
+            except Exception:
+                stderr_cap_path = None
+                stderr_cap_fp = None
         proc = subprocess.Popen(pin + cmd, **popen_kw)
+        if stderr_cap_fp is not None:
+            try:
+                stderr_cap_fp.close()
+            except OSError:
+                pass
         deadline = time.monotonic() + 900
     parked = False
+    _rv_t0 = time.monotonic()
+    _rv_rc = None
     try:
         if saved:
             host.vpu_codec.kill_proc_tree(proc, host.signal.SIGCONT)
         while time.monotonic() < deadline:
             try:
-                return proc.wait(timeout=poll_interval) == 0
+                _rv_rc = proc.wait(timeout=poll_interval)
+                return _rv_rc == 0
             except subprocess.TimeoutExpired:
                 if on_poll is not None:
                     on_poll(False)
@@ -732,6 +753,23 @@ def run_variant(host, cmd, wanted, jobs=None, key=None, preferred=None, hd_previ
         if not parked and proc.poll() is None:
             host.vpu_codec.kill_proc_tree(proc)
             proc.wait()
+        if not saved and stderr_cap_path:
+            try:
+                rc_fin = _rv_rc if _rv_rc is not None else proc.poll()
+                if rc_fin not in (0, None):
+                    tail = host.diag_logger.read_stderr_tail(stderr_cap_path) if host.diag_logger else ""
+                    host.diag_log("WARN", "preview", "proc_fail", tail[:320],
+                                  hw=hw_pipeline, rc=rc_fin, ms=int((time.monotonic() - _rv_t0) * 1000),
+                                  bin=os.path.basename(cmd[0]) if cmd else "")
+                elif host.diag_is_recording():
+                    host.diag_log("DEBUG", "preview", "proc_done",
+                                  hw=hw_pipeline, rc=rc_fin, ms=int((time.monotonic() - _rv_t0) * 1000),
+                                  bin=os.path.basename(cmd[0]) if cmd else "")
+            finally:
+                try:
+                    os.unlink(stderr_cap_path)
+                except OSError:
+                    pass
 
 
 def get_variant(host, fp, qv, slot=True, wanted=None, jobs=None):
@@ -1457,6 +1495,7 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
             with host._part_ready_changed:
                 host._part_ready_changed.notify_all()
 
+    _enc_t0 = time.monotonic()
     try:
         cam = host.cam_of(host._media_basename(fp))
         camera_index = host.CAM_ORDER6.index(cam) if cam in host.CAM_ORDER6 else 0
@@ -1467,7 +1506,18 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
                                     hw_pipeline=used_hw, hw_affinity=(hw_affinity if used_hw else None))
         publish(complete)
         cancelled = bool(stream_meta and stream_meta.get("cancelled"))
+        enc_ms = int((time.monotonic() - _enc_t0) * 1000)
+        if published:
+            host.diag_incr("preview_hw_ok" if used_hw else "preview_sw_ok")
+            host.diag_log("DEBUG", "preview", "encode_batch",
+                          q=quality, mode=("hw" if used_hw else "sw"), codec=out_codec,
+                          idx=index, parts=len(published), ms=enc_ms, cancelled=cancelled)
+        elif not cancelled and connected():
+            host.diag_incr("preview_hw_fail" if used_hw else "preview_sw_fail")
         if used_hw and not published and not cancelled and connected() and host.hw_thermal_tier():
+            host.diag_incr("preview_fallback_sw")
+            host.diag_log("WARN", "preview", "hw_fallback_sw",
+                          q=quality, codec=out_codec, idx=index, transport=transport, ms=enc_ms)
             if transport == "m4s":
                 if stream_meta is not None:
                     stream_meta["hw_fallback"] = True

@@ -96,7 +96,7 @@ function stab(which) {
   storageHelpClose();
   document.getElementById('panel').classList.add('settings-detail');
   document.getElementById('st-archive').classList.remove('active');
-  ['files', 'storage', 'audio', 'wraps', 'video', 'notify', 'auth', 'adb', 'lang', 'skin', 'brand', 'update'].forEach(k => {
+  ['files', 'storage', 'audio', 'wraps', 'video', 'notify', 'auth', 'adb', 'lang', 'skin', 'brand', 'update', 'diag'].forEach(k => {
     const b = document.getElementById('st-' + k), t = document.getElementById('tab-' + k);
     if (b) b.classList.toggle('active', k === which);
     if (t) t.style.display = k === which ? '' : 'none';
@@ -106,6 +106,7 @@ function stab(which) {
   if (which === 'audio') refreshAudio();
   if (which === 'video') vcLoad(false);
   if (which === 'update') { otaCheck(false); autoLoad(); }
+  if (which === 'diag' && typeof diagLoad === 'function') diagLoad();
   if (which === 'notify') ntLoad();
   if (which === 'auth') pwLoad();
   if (which === 'adb') adbLoad();

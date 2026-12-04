@@ -97,6 +97,7 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
 <symbol id="i-link" viewBox="0 0 24 24"><path d="M9.6 14.4a4.2 4.2 0 0 0 6 0l2.6-2.6a4.2 4.2 0 0 0-6-6l-1.5 1.5"/><path d="M14.4 9.6a4.2 4.2 0 0 0-6 0L5.8 12.2a4.2 4.2 0 0 0 6 6l1.5-1.5"/></symbol>
 <symbol id="i-brand" viewBox="0 0 24 24"><path d="M12 3.6l2.35 4.05 4.55.7-3.3 3.2.8 4.55L12 13.95 7.6 16.1l.8-4.55-3.3-3.2 4.55-.7z"/></symbol>
 <symbol id="i-video" viewBox="0 0 24 24"><rect x="3.2" y="5.6" width="13.2" height="12.8" rx="2"/><path d="m16.4 10 4.4-2.6v9.2L16.4 14"/></symbol>
+<symbol id="i-diag" viewBox="0 0 24 24"><path d="M3.2 12h3.8l2.2-5.4 3.4 10.8 2.4-5.4h5.8"/></symbol>
 </defs></svg>
 <header class="app-header"><h1><img class="blogo" id="blogo" src="/api/brand/logo__LOGO_Q__" alt=""><span id="bname">__L_BRAND__</span></h1><span class="sub" id="stat"></span>
 <div class="system-status" aria-label="系统状态">
@@ -366,6 +367,7 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
     <button class="stab" id="st-skin" onclick="stab('skin')"><svg class="ic"><use href="#i-image"/></svg>外观与背景</button>
     <button class="stab" id="st-brand" onclick="stab('brand')"><svg class="ic"><use href="#i-brand"/></svg>品牌</button>
     <button class="stab" id="st-update" onclick="stab('update')"><svg class="ic"><use href="#i-refresh"/></svg>更新</button>
+    <button class="stab" id="st-diag" onclick="stab('diag')"><svg class="ic"><use href="#i-diag"/></svg>详细日志录制</button>
   </nav></aside>
   <div class="settings-content"><button class="settings-back" onclick="settingsBack()">‹ 设置</button><h2 id="settings-title">存储分配</h2>
   <div id="tab-storage" style="display:none">
@@ -873,6 +875,47 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
     </div>
     <div class="hint">升级会从 GitHub 及多个镜像并发竞速拉取最新程序, 覆盖本机文件并自动重启服务 (约5秒); 配置、录像、登录信息不受影响。</div>
   </div>
+  <div id="tab-diag" style="display:none">
+    <div class="diag-head">
+      <div class="diag-head-title">
+        <small>按需复现排查：平时零开销，打开记录现象，关闭自动打包下载</small>
+      </div>
+      <button type="button" class="mini diag-now-btn" id="diag-now-btn" onclick="diagSnapshotNow()">下载当前诊断包</button>
+    </div>
+    <div class="diag-card">
+      <div class="policy-row">
+        <div class="policy-copy">
+          <strong>开启详细日志录制</strong>
+          <small>零重启热切换为 DEBUG 详细记录并打入时间标记；关闭后立即切回 INFO 恢复零开销并打包 .tar.gz（满 30 分钟自动停止并保留包）。</small>
+        </div>
+        <div class="policy-ctrl">
+          <span class="policy-lock-tag diag-badge" id="diag-badge">待机 · INFO</span>
+          <input class="diag-switch" id="diag-toggle" type="checkbox" onchange="diagToggle(this.checked)" aria-label="开启或关闭详细日志录制">
+        </div>
+      </div>
+      <div class="diag-live-bar" id="diag-live-bar" role="status" aria-live="polite">
+        <span class="diag-dot" aria-hidden="true"></span>
+        <span id="diag-live-txt">当前为标准模式（INFO），平时零额外写卡；开启后零重启热切为详细录制</span>
+      </div>
+      <div class="diag-note-wrap">
+        <input class="diag-note-input" id="diag-note" type="text" maxlength="200" autocomplete="off" oninput="diagNoteInput(this.value)" placeholder="可选：简述故障现象（如：切 720P 四路一直转圈），留空也可" aria-label="故障现象备注">
+      </div>
+      <div class="diag-dl-bar" id="diag-dl-bar" role="status" aria-live="polite">
+        <div class="diag-dl-copy">
+          <div class="diag-dl-title" id="diag-dl-title">暂无待下载的诊断包</div>
+          <div class="diag-dl-meta" id="diag-dl-meta">关闭录制开关或点击右上角按钮后，此处会常驻原生手动下载链接（兼容 iOS Safari / 车载浏览器）</div>
+        </div>
+        <a class="diag-dl-btn" id="diag-dl-link" href="#" download hidden>若未自动弹出下载，请点此手动下载诊断包</a>
+      </div>
+    </div>
+    <div class="diag-info-box">
+      <strong>包内结构与隐私安全说明</strong>
+      <ul class="diag-info-list">
+        <li><b>包含内容</b>：10 秒体检摘要（<code>00-SUMMARY.md</code>）、详细录制轨迹、前后系统/VPU/存储/USB 快照、脱敏配置、服务与精选内核日志、浏览器播放记录。</li>
+        <li><b>隐私保护</b>：已强制自动隐藏所有登录密码、Cookie、飞书/PushPlus/Bark 推送密钥及位置字段，<b>绝不包含任何录像画面、缩略图或个人文件</b>，可放心发送用于排查。</li>
+      </ul>
+    </div>
+  </div>
   <div id="tab-lang" style="display:none">
     <div class="hint" style="margin-bottom:8px">选择语言</div>
     <div class="langgrid" id="lang-grid"></div>
@@ -931,6 +974,13 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
   </div>
   <button type="button" class="exp-mini-btn" id="exp-mini-dl" onclick="triggerExportDownload()" hidden>下载</button>
   <button type="button" class="exp-mini-x" id="exp-mini-x" onclick="dismissExportJob()" aria-label="关闭导出提示" hidden>✕</button>
+</div>
+<div class="diag-mini" id="diag-mini" role="status" aria-live="polite">
+  <span class="diag-mini-dot" aria-hidden="true"></span>
+  <span class="diag-mini-txt" id="diag-mini-txt" onclick="diagOpenTab()">详细日志录制中 00:00 / 30:00</span>
+  <button type="button" class="diag-mini-btn" id="diag-mini-stop" onclick="diagStopFromMini()">停止并下载</button>
+  <a class="diag-mini-btn dl" id="diag-mini-dl" href="#" download hidden>手动下载</a>
+  <button type="button" class="diag-mini-x" id="diag-mini-x" onclick="diagDismissMini()" aria-label="关闭诊断提示" hidden>✕</button>
 </div>
 
 <script src="/static/app.js?v=__JS_VER__"></script></body></html>

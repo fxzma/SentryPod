@@ -131,6 +131,8 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
                     job["stage"] = stage
 
     def fail(msg):
+        host.diag_incr("export_fail")
+        host.diag_log("ERROR", "export", "export_fail", (msg or "ffmpeg 失败")[:300], job_id=job_id, q=q, wm=bool(wm), cams=n)
         with host.STITCH_LOCK:
             job = host.STITCH_JOBS.get(job_id)
             if job and job.get("state") != "cancelled":
@@ -154,6 +156,8 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
                         "concat=n=%d:v=1:a=0[vcat]" % len(segs))
         return in_args, fc_parts, "[vcat]"
 
+    _exp_t0 = time.monotonic()
+    host.diag_log("INFO", "export", "export_start", job_id=job_id, q=q, wm=bool(wm), cams=n, dur=round(float(total or 0), 1))
     try:
         if is_cancelled() or not cam_segs or not cam_segs[0]:
             return
@@ -408,6 +412,9 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
                 job["stage"] = "已完成"
                 job["msg"] = done_msg
                 job["done_at"] = time.time()
+                host.diag_incr("export_ok")
+                host.diag_log("INFO", "export", "export_done", job_id=job_id, q=q, size=out_size,
+                              ms=int((time.monotonic() - _exp_t0) * 1000))
     except Exception as ex:
         fail(str(ex))
     finally:

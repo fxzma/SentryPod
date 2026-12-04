@@ -927,18 +927,27 @@ def feishu_send_dm(host, conf, card):
 
 def notify_push(host, cat, name, test=False, channel=None, meta_override=None, cam_count=None, has_thumb=None):
     """推送一条告警到已启用通道 (微信 PushPlus / Bark / 飞书); channel 可指定单通道测试"""
+    t0 = time.monotonic()
+
+    def _finish(res):
+        ok, msg = res
+        host.diag_incr("notify_ok" if ok else "notify_fail")
+        host.diag_log("INFO" if ok else "WARN", "notify", "push_done" if ok else "push_fail", msg,
+                      channel=channel or "all", cat=cat, test=bool(test), ms=int((time.monotonic() - t0) * 1000))
+        return res
+
     conf = host.notify_conf()
     if channel == "pushplus":
-        return host._pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
+        return _finish(host._pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
     if channel == "bark":
-        return host._bark_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
+        return _finish(host._bark_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
     if channel == "feishu":
-        return host._feishu_push_one(conf, cat, name, test=test)
+        return _finish(host._feishu_push_one(conf, cat, name, test=test))
     do_pp = host._pushplus_ready(conf)
     do_bark = host._bark_ready(conf)
     do_fs = host._feishu_active(conf)
     if not do_pp and not do_bark and not do_fs:
-        return False, "未配置可用推送通道: 请先开启并配置微信 (PushPlus)、Bark 或飞书"
+        return _finish((False, "未配置可用推送通道: 请先开启并配置微信 (PushPlus)、Bark 或飞书"))
     results = []
     if do_pp:
         results.append(host._pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
@@ -947,10 +956,10 @@ def notify_push(host, cat, name, test=False, channel=None, meta_override=None, c
     if do_fs:
         results.append(host._feishu_push_one(conf, cat, name, test=test))
     if len(results) == 1:
-        return results[0]
+        return _finish(results[0])
     any_ok = any(ok for ok, _m in results)
     summary = "；".join(msg for _ok, msg in results)
-    return any_ok, summary
+    return _finish((any_ok, summary))
 
 
 def ev_ts(name):

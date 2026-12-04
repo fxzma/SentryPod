@@ -115,6 +115,48 @@ notify_service = _try_import_sidecar("notify_service")
 ota_updater = _try_import_sidecar("ota_updater")
 export_worker = _try_import_sidecar("export_worker")
 preview_engine = _try_import_sidecar("preview_engine")
+diag_logger = _try_import_sidecar("diag_logger")
+
+
+def diag_is_recording():
+    mod = diag_logger
+    return bool(mod is not None and mod.is_recording())
+
+
+def diag_log(level, domain, event, msg="", **kv):
+    mod = diag_logger
+    if mod is not None:
+        try:
+            mod.log_event(_SELF, level, domain, event, msg, **kv)
+        except Exception:
+            pass
+
+
+def diag_log_exception(domain, event, exc=None, msg="", **kv):
+    mod = diag_logger
+    if mod is not None:
+        try:
+            mod.log_exception(_SELF, domain, event, exc=exc, msg=msg, **kv)
+        except Exception:
+            pass
+
+
+def diag_incr(name, delta=1):
+    mod = diag_logger
+    if mod is not None:
+        try:
+            mod.incr(name, delta=delta)
+        except Exception:
+            pass
+
+
+def diag_log_http(method, raw_path, status, elapsed_ms, err=""):
+    mod = diag_logger
+    if mod is not None:
+        try:
+            mod.log_http(_SELF, method, raw_path, status, elapsed_ms, err=err)
+        except Exception:
+            pass
 
 # 路径/端口优先取环境变量 (缺失时已由 _load_conf 从 conf 补齐), 便于装到非 F50 设备上时改归档区、端口等
 CONF_FILE = os.environ.get("TSF_CONF", "/etc/tesla-sentry.conf")
@@ -391,6 +433,7 @@ OTA_SIDECARS = (
     ("ota_updater.py", "ota_updater.py", b"def ota_apply", 2000),
     ("export_worker.py", "export_worker.py", b"def start_export", 2000),
     ("preview_engine.py", "preview_engine.py", b"def preview_part", 2000),
+    ("diag_logger.py", "diag_logger.py", b"def start_recording", 2000),
     ("scripts/vpu-load.sh", "vpu-load.sh", b"#!/bin/sh", 200),
     ("scripts/prepare-card.py", "prepare-card.py", b"def discover_cards", 2000),
     ("scripts/mu300-usb-boot.py", "mu300-usb-boot.py", b"def apply", 1000),
@@ -413,7 +456,7 @@ OTA_SIDECARS = (
 )
 OTA_SIDECAR_ALLOW_CREATE = frozenset((
     "exfat_volume.py", "image_media.py", "storage_resize.py", "vpu_codec.py", "vpu-load.sh",
-    "watermark_ass.py", "notify_service.py", "ota_updater.py", "export_worker.py", "preview_engine.py",
+    "watermark_ass.py", "notify_service.py", "ota_updater.py", "export_worker.py", "preview_engine.py", "diag_logger.py",
     "prepare-card.py", "mu300-usb-boot.py", "tesla-usb-start.sh", "static/hls.light.min.js",
     "static/index.html", "static/app.css", "static/app.js", "static/i18n.json",
     "static/brand-logo.png", "static/apple-touch-icon.png",
@@ -485,6 +528,7 @@ _OTA_PY_SIDECAR_SPECS = (
     ("ota_updater", b"def ota_apply", 2000),
     ("export_worker", b"def start_export", 2000),
     ("preview_engine", b"def preview_part", 2000),
+    ("diag_logger", b"def start_recording", 2000),
 )
 
 
@@ -5999,7 +6043,24 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 self.send_error(501, "Unsupported method (%r)" % self.command)
                 return
-            getattr(self, mname)()
+            req_t0 = time.monotonic()
+            req_err = ""
+            try:
+                getattr(self, mname)()
+            except (socket.timeout, TimeoutError, BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                raise
+            except Exception as ex:
+                req_err = "%s: %s" % (type(ex).__name__, ex)
+                diag_log_exception("http", "handler_exception", ex, method=self.command, path=getattr(self, "path", ""))
+                raise
+            finally:
+                diag_log_http(
+                    getattr(self, "command", ""),
+                    getattr(self, "path", ""),
+                    getattr(self, "_resp_status", 0),
+                    (time.monotonic() - req_t0) * 1000.0,
+                    err=req_err,
+                )
             if self._req_body_incomplete():
                 self.close_connection = True
             self.wfile.flush()
@@ -7319,6 +7380,29 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/ota/check":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             self._json(ota_check(force=q.get("force", ["0"])[0] == "1"))
+        elif path == "/api/diag/status":
+            self._json(_sidecar_mod("diag_logger").get_status(_SELF))
+        elif path == "/api/diag/download":
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            bid = q.get("id", [""])[0]
+            hit = _sidecar_mod("diag_logger").resolve_download(bid)
+            if not hit:
+                self._json({"ok": False, "msg": "诊断包不存在或已过期，请重新生成"}, 404)
+                return
+            fp_dl, fname, fsize = hit
+            self.send_response(200)
+            self.send_header("Content-Type", "application/gzip")
+            self.send_header("Content-Disposition", 'attachment; filename="%s"' % fname)
+            self.send_header("Content-Length", str(fsize))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            with open(fp_dl, "rb") as f:
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
         elif path in ("/api/storage", "/api/storage/job"):
             try:
                 self._json(dict(ok=True, job=storage_job()) if path.endswith('/job') else storage_status())
@@ -8065,6 +8149,47 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg = ota_rollback()
             self._json({"ok": ok, "msg": msg})
             return
+        if path == "/api/diag/start":
+            body = self._read_json()
+            if body == "TOOBIG" or not isinstance(body, dict):
+                body = {}
+            res = _sidecar_mod("diag_logger").start_recording(
+                _SELF,
+                note=str(body.get("note") or ""),
+                max_sec=body.get("max_sec") or 1800,
+            )
+            self._json(res)
+            return
+        if path == "/api/diag/stop":
+            body = self._read_json()
+            if body == "TOOBIG" or not isinstance(body, dict):
+                body = {}
+            res = _sidecar_mod("diag_logger").stop_recording(
+                _SELF,
+                note=(body.get("note") if "note" in body else None),
+                client_log=body.get("client_log"),
+            )
+            self._json(res)
+            return
+        if path == "/api/diag/note":
+            body = self._read_json()
+            if body == "TOOBIG" or not isinstance(body, dict):
+                self._json({"ok": False, "msg": "参数错误"}, 400)
+                return
+            res = _sidecar_mod("diag_logger").update_note(_SELF, note=str(body.get("note") or ""))
+            self._json(res)
+            return
+        if path == "/api/diag/snapshot":
+            body = self._read_json()
+            if body == "TOOBIG" or not isinstance(body, dict):
+                body = {}
+            res = _sidecar_mod("diag_logger").build_snapshot_bundle(
+                _SELF,
+                note=str(body.get("note") or ""),
+                client_log=body.get("client_log"),
+            )
+            self._json(res)
+            return
         if path == "/api/ui/style":
             body = self._read_json()
             if body == "TOOBIG" or not isinstance(body, dict):
@@ -8469,6 +8594,9 @@ if __name__ == "__main__":
         sys.exit(0)
     print(f"Sentry viewer on 0.0.0.0:{PORT}")
     print("auth: %s (%s)" % ("ON, user=" + AUTH_USER if AUTH_ON else "OFF - 公网可直接访问!", AUTH_FILE))
+    if diag_logger is not None:
+        diag_logger.install_excepthooks(_SELF)
+    diag_log("INFO", "boot", "viewer_start", version=APP_VERSION, port=PORT, storage_mode=STORAGE_MODE or "card", auth=AUTH_ON)
     # 启动自愈: 仅在 TF 存储卡与虚拟镜像已就绪时检查, 避免无卡待机态误触 UDC 或循环设备。
     if storage_card_ready():
         # 若上次退出时镜像仍处于管理挂载状态或扩容中途断电残留 .resize-*，先在排他锁下安全自愈。

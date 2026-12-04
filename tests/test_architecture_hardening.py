@@ -633,13 +633,14 @@ console.log('REUSED_LISTENER_OK');
         self.assertIn("ok", chk.stdout.lower())
 
     def test_9_step3_domain_modules_and_legacy_py_sidecar_self_heal(self):
+        import diag_logger
         import export_worker
         import notify_service
         import ota_updater
         import preview_engine
         import watermark_ass
 
-        # 1) All 5 extracted domain modules expose expected entrypoints and are registered in OTA & installers
+        # 1) All 6 extracted domain modules expose expected entrypoints and are registered in OTA & installers
         self.assertTrue(callable(watermark_ass.wm_ass_multi))
         self.assertTrue(callable(notify_service.notify_scan))
         self.assertTrue(callable(ota_updater.ota_apply))
@@ -648,20 +649,23 @@ console.log('REUSED_LISTENER_OK');
         self.assertTrue(callable(preview_engine.res_cleanup))
         self.assertTrue(callable(preview_engine.live_demand))
         self.assertTrue(callable(preview_engine.start_stitch))
+        self.assertTrue(callable(diag_logger.start_recording))
+        self.assertTrue(callable(diag_logger.stop_recording))
+        self.assertTrue(callable(diag_logger.build_snapshot_bundle))
 
         sidecar_names = {name for _rel, name, _sig, _min in self.viewer.OTA_SIDECARS}
         inst_src = (REPO / "scripts/install-f50.py").read_text(encoding="utf-8")
         run_src = (REPO / "scripts/build-run-installer.py").read_text(encoding="utf-8")
         for mod_file in (
             "watermark_ass.py", "notify_service.py", "ota_updater.py",
-            "export_worker.py", "preview_engine.py",
+            "export_worker.py", "preview_engine.py", "diag_logger.py",
         ):
             self.assertIn(mod_file, sidecar_names)
             self.assertIn(mod_file, self.viewer.OTA_SIDECAR_ALLOW_CREATE)
             self.assertIn(mod_file, inst_src)
             self.assertIn(mod_file, run_src)
 
-        # 2) _ota_ensure_py_sidecars() self-heals all 5 missing Python sidecars & rejects syntax errors
+        # 2) _ota_ensure_py_sidecars() self-heals all 6 missing Python sidecars & rejects syntax errors
         tsf_heal = self.tmp / "heal_py_tsf"
         tsf_heal.mkdir()
         fake_py = {
@@ -670,6 +674,7 @@ console.log('REUSED_LISTENER_OK');
             "ota_updater.py": (REPO / "ota_updater.py").read_bytes(),
             "export_worker.py": (REPO / "export_worker.py").read_bytes(),
             "preview_engine.py": (REPO / "preview_engine.py").read_bytes(),
+            "diag_logger.py": (REPO / "diag_logger.py").read_bytes(),
         }
 
         def fake_fetch(rel, base, timeout, limit, validate):
@@ -682,12 +687,12 @@ console.log('REUSED_LISTENER_OK');
         with patch.dict(os.environ, {"TSF_DIR": str(tsf_heal)}), \
              patch.object(self.viewer, "_ota_fetch_rel", side_effect=fake_fetch) as mock_fetch:
             self.assertTrue(self.viewer._ota_ensure_py_sidecars(check_script_dir=False))
-            self.assertEqual(mock_fetch.call_count, 5)
+            self.assertEqual(mock_fetch.call_count, 6)
             for rel, raw in fake_py.items():
                 self.assertEqual((tsf_heal / rel).read_bytes(), raw)
             # Idempotent second call makes zero network requests
             self.assertFalse(self.viewer._ota_ensure_py_sidecars(check_script_dir=False))
-            self.assertEqual(mock_fetch.call_count, 5)
+            self.assertEqual(mock_fetch.call_count, 6)
 
 
 if __name__ == "__main__":

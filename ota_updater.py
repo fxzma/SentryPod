@@ -886,11 +886,15 @@ def ota_apply(host):
     """下载、校验、暂存并原子安装最新版; 返回 (成功?, 提示/错误)"""
     if not host._OTA_APPLY_LOCK.acquire(blocking=False):
         return False, "已有升级任务正在进行，请稍候"
+    host.diag_incr("ota_apply")
+    host.diag_log("INFO", "ota", "apply_start", current=host.APP_VERSION)
     stage_dir = None
     try:
         try:
             j = host.ota_latest(True)
         except Exception as ex:
+            host.diag_incr("ota_fail")
+            host.diag_log("ERROR", "ota", "apply_fail", str(ex), stage="manifest")
             return False, "检查更新失败: %s" % ex
         latest = str(j.get("version"))
         if not vtuple(latest) > vtuple(host.APP_VERSION):
@@ -898,6 +902,8 @@ def ota_apply(host):
         try:
             sig_verified = host._ota_verify_manifest_sig(j, j.get("_base"))
         except Exception as ex:
+            host.diag_incr("ota_fail")
+            host.diag_log("ERROR", "ota", "apply_fail", str(ex), stage="verify_sig", target=latest)
             return False, str(ex)
         sha_map = j.get("files_sha256") if isinstance(j.get("files_sha256"), dict) else {}
         viewer_sha = sha_map.get("sentry-viewer.py")
@@ -1031,6 +1037,7 @@ def ota_apply(host):
             msg += " 配套组件已更新: " + ", ".join(shown)
         if skipped:
             msg += " (%d 项源不可用, 保持原文件)" % skipped
+        host.diag_log("INFO", "ota", "apply_done", target=latest, prev=prev, updated=len(upd), skipped=skipped)
         threading.Timer(1.2, host._ota_restart).start()
         return True, msg
     finally:
@@ -1042,6 +1049,7 @@ def ota_apply(host):
 def ota_rollback(host):
     if not host._OTA_APPLY_LOCK.acquire(blocking=False):
         return False, "已有升级或回滚任务正在进行，请稍候"
+    host.diag_log("WARN", "ota", "rollback", current=host.APP_VERSION)
     try:
         if not os.path.isfile(host.OTA_BACKUP):
             return False, "没有可用的备份 (还没升级过)"

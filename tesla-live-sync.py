@@ -115,10 +115,18 @@ CATS = ("SentryClips", "SavedClips", "RecentClips")
 TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-")
 
 
+LOG_MAX_BYTES = int(os.environ.get("TSF_LIVE_LOG_MAX_BYTES", str(512 * 1024)))
+
+
 def log(msg):
     line = "[%s] %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg)
     print(line, flush=True)
     try:
+        if os.path.isfile(LOG) and os.path.getsize(LOG) >= LOG_MAX_BYTES:
+            try:
+                os.replace(LOG, LOG + ".1")
+            except OSError:
+                pass
         with open(LOG, "a") as f:
             f.write(line + "\n")
     except Exception:

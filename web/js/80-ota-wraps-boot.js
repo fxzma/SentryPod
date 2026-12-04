@@ -733,4 +733,5 @@ setInterval(refreshLive, 10000);
 setTimeout(() => {
   loadFontInfo().then(paintFont);
   loadFeishuReady();
+  if (typeof diagBootSync === 'function') diagBootSync();
 }, 1500);
