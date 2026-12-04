@@ -1,5 +1,5 @@
 {
-  "version": "26.4.5",
+  "version": "26.4.6",
   "date": "2026-12-04",
   "files": [
     "sentry-viewer.py",
@@ -16,9 +16,20 @@
     "static/i18n.json"
   ],
   "notes": [
-    "修复 Model S / X 与 HW4 等 6 路车型在 480P / 360P 全览回看时后两路画面长时间等待或加载超时的问题，现可快速同步出画并流畅拖动续播"
+    "取消固定镜头切换栏，支持点击画面在单路与四/六宫格间直接切换（哨兵优先打开触发镜头，其余默认前视，角落保留轻量全览入口）",
+    "6 路车型手机竖屏六宫格自动对称成对排列，G 值悬浮仪表默认收起为角落小胶囊不遮挡画面",
+    "消除播放画面多余大黑边并修复手机横屏上下裁切，优化缓冲流光提示、多路渐进出画与 360P 切进度防抖"
   ],
   "history": [
+    {
+      "version": "26.4.6",
+      "date": "2026-12-04",
+      "notes": [
+        "取消固定镜头切换栏，支持点击画面在单路与四/六宫格间直接切换（哨兵优先打开触发镜头，其余默认前视，角落保留轻量全览入口）",
+        "6 路车型手机竖屏六宫格自动对称成对排列，G 值悬浮仪表默认收起为角落小胶囊不遮挡画面",
+        "消除播放画面多余大黑边并修复手机横屏上下裁切，优化缓冲流光提示、多路渐进出画与 360P 切进度防抖"
+      ]
+    },
     {
       "version": "26.4.5",
       "date": "2026-12-04",
@@ -75,19 +86,10 @@
         "修复从 480P 等画质反复跳转后切回原画偶发长时间缓冲或卡住的问题，改善桌面端与 iPhone 原画衔接稳定性",
         "首次安装及安装向导未自定义密码时，默认登录密码统一设为 admin（建议登录后修改）"
       ]
-    },
-    {
-      "version": "26.3.1",
-      "date": "2026-12-03",
-      "notes": [
-        "设置页「视频编解码」细分为性能最强 / 均衡推荐 / 温度最低 / 纯软解四档，默认均衡模式兼顾流畅起播与更低发热",
-        "显著减少在线回看对 TF 存储卡的反复擦写并自动清理旧临时文件，延长卡寿命并释放可用空间",
-        "进一步加快点开录像、切换画质与跨段跳转的起播响应，回看更跟手"
-      ]
     }
   ],
   "files_sha256": {
-    "sentry-viewer.py": "aaf54917cfa90cfc2ea9fe062361e65378e6a63ddbbe9de4b38a4df7a3126c99",
+    "sentry-viewer.py": "10c6e40d40bea969ede83bea515cc17e43bdd5ede96aeab545a1895697b2eb38",
     "exfat_volume.py": "f899ed1edfeaccc3e0acf96c8e5995b83baa88cc5ef46b295094fbc782f2583c",
     "image_media.py": "51cf3edab35edaad47a84a449352048c76e7e847b57893d991ddc676a3f7ac70",
     "storage_allocation.py": "e59e2a13896ab1e917fc12a4bc0fef3461324a8fcc248ebcea658c027085c9c5",
@@ -95,7 +97,7 @@
     "vpu_codec.py": "543089e3b71bef2d7d967b14ca542f9b7e406ada47072f729b4e182801fcd5db",
     "watermark_ass.py": "210f4558a3d38f5948aaf88d409fd754c249d988d86e899f360f588fbd09fc4f",
     "notify_service.py": "548a6c110a0193f044666de01043020998e7700af1d64c334635ddc4aefd0126",
-    "ota_updater.py": "d6d02b1a232e0017d364fe44c12a358ad2dc40a009f838fc8f3d41bbabe34bff",
+    "ota_updater.py": "f90974bc6153250e10556ddfc7904e6ac6d0412a0dc1047f7a4964373b220886",
     "export_worker.py": "fc812f613aaaac16c21a451d7cdec6d7f281d59c4050017e63013dc867a60c94",
     "preview_engine.py": "cc6e79d9ab31c81d62e7fd9ee20d8a37ab72d2e54b75cd48e9ba714495f3c1b8",
     "diag_logger.py": "1b1238d403a11195af52e0aadf93ca06cc7498b24ad6dd1f6dee02f11c640504",
@@ -112,9 +114,9 @@
     "scripts/tsf-maintenance.sh": "e271460f6ed949f938e9c47240a16fe1f3651a2a694475fa3319f6fadfbaba08",
     "tesla-live-sync.py": "e60fdbc5e535feccb5bf7e004985564d64a387513345b131343954df5d9a147a",
     "static/hls.light.min.js": "482cccb3a224554f64d8c2cf0d335dba4a3819bdb726afbfddfe15de4c277d82",
-    "static/index.html": "aae11f3945643b113c0abddd5068deff6335d6bf9134503683a292b5db0bad45",
-    "static/app.css": "fc369ac102be59cd869dafe0ef5f789bca40afe574c65d7d10675aa9836c5551",
-    "static/app.js": "f886439addfe150c8506707a1579795506e37ead0d695ae38d9ed54c7f393743",
+    "static/index.html": "2c8633de0d581d98479a3cc155d92e67ef6a884e1552f9ff73027438104a58df",
+    "static/app.css": "dfbb70151d2aac0d72a77895b3a8ece7599f2eda77fa854ad15ac90a10aa1ab4",
+    "static/app.js": "01b599f28d043a77de952c21b6bad35f2dea1f0a6d9498cd823563e0020ab97c",
     "static/i18n.json": "2bfe897ed355a9ef3f63defaa938bf238cf2bcfcb1e8d10897fe8da6647141c3",
     "static/brand-logo.png": "ca94efc1bb4e05cc61bea61044d9791d7aceb08969d613c805cd8471ef0f240e",
     "static/apple-touch-icon.png": "4d1c517360a704b63f5cf08da7d95b3db10b90adf9a80647f3b4c090988a2546",
