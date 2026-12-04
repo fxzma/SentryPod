@@ -307,6 +307,121 @@ class DriveRetentionTest(unittest.TestCase):
             res2 = self.viewer.telemetry_cached(str(fp_none))
         self.assertIsNone(res2)
 
+    def test_six_camera_clip_retains_and_backfills_pillar_cameras(self):
+        # 1. Six-camera clip from archive RecentClips links all 6 cameras (including left/right_pillar)
+        self.viewer.DRIVE_MAX_GB = 4096 / (1 << 30)
+        name_arch = "2026-11-20_11-00-00"
+        src_dir = self.recent / name_arch
+        src_dir.mkdir()
+        for cam in self.viewer.DRIVE_ALL_CAMERAS:
+            (src_dir / (name_arch + "-" + cam + ".mp4")).write_bytes(b"p" * 64)
+        self.viewer.DriveArchive().review()
+        got_arch = sorted(p.name for p in (self.retained / name_arch).iterdir())
+        expected_arch = sorted(name_arch + "-" + c + ".mp4" for c in self.viewer.DRIVE_ALL_CAMERAS)
+        self.assertEqual(got_arch, expected_arch)
+
+        # 2. Pre-existing 4-cam DriveClips folder auto-backfills missing pillar cameras from archive RecentClips
+        name_bf = "2026-11-20_11-01-00"
+        bf_src = self.recent / name_bf
+        bf_src.mkdir()
+        bf_dst = self.retained / name_bf
+        bf_dst.mkdir()
+        for cam in self.viewer.DRIVE_ALL_CAMERAS:
+            (bf_src / (name_bf + "-" + cam + ".mp4")).write_bytes(b"a" * 64)
+        for cam in self.viewer.DRIVE_CAMERAS:
+            (bf_dst / (name_bf + "-" + cam + ".mp4")).write_bytes(b"a" * 64)
+        self.viewer.DriveArchive().review()
+        got_bf = sorted(p.name for p in bf_dst.iterdir())
+        self.assertEqual(got_bf, sorted(name_bf + "-" + c + ".mp4" for c in self.viewer.DRIVE_ALL_CAMERAS))
+
+        # 3. Direct-read image source copies all 6 cameras AND backfills legacy 4-cam DriveClips folder
+        name_img_new = "2026-11-20_11-02-00"
+        name_img_bf = "2026-11-20_11-03-00"
+        bf_img_dst = self.retained / name_img_bf
+        bf_img_dst.mkdir()
+        for cam in self.viewer.DRIVE_CAMERAS:
+            (bf_img_dst / (name_img_bf + "-" + cam + ".mp4")).write_bytes(b"i" * 64)
+
+        def make_entry(ev_name, cam):
+            fn = f"{ev_name}-{cam}.mp4"
+            return types.SimpleNamespace(
+                name=fn, size=64, vol_id=1, first_cluster=10, mtime=1795000000.0,
+                payload=(cam + "-data").encode("ascii").ljust(64, b"x"),
+            )
+
+        fake_img_recent = {
+            name_img_new: {"videos": {f"{name_img_new}-{c}.mp4": make_entry(name_img_new, c) for c in self.viewer.DRIVE_ALL_CAMERAS}},
+            name_img_bf: {"videos": {f"{name_img_bf}-{c}.mp4": make_entry(name_img_bf, c) for c in self.viewer.DRIVE_ALL_CAMERAS}},
+        }
+
+        def fake_copy(entry, dst_path):
+            Path(dst_path).write_bytes(entry.payload)
+
+        with patch.object(self.viewer.IMAGE_INDEX, "list_category", return_value=fake_img_recent), \
+             patch.object(self.viewer.IMAGE_INDEX, "copy_to_file", side_effect=fake_copy), \
+             patch.object(self.viewer, "free_mb", return_value=2048):
+            self.viewer.DriveArchive().review()
+
+        self.assertEqual(
+            sorted(p.name for p in (self.retained / name_img_new).iterdir()),
+            sorted(f"{name_img_new}-{c}.mp4" for c in self.viewer.DRIVE_ALL_CAMERAS),
+        )
+        self.assertEqual(
+            sorted(p.name for p in bf_img_dst.iterdir()),
+            sorted(f"{name_img_bf}-{c}.mp4" for c in self.viewer.DRIVE_ALL_CAMERAS),
+        )
+        self.assertTrue((bf_img_dst / f"{name_img_bf}-left_pillar.mp4").read_bytes().startswith(b"left_pillar-data"))
+
+    def test_live_sync_recent_schedule_handles_six_cameras_and_grace_fallback(self):
+        sync_src = Path(__file__).resolve().parents[1] / "tesla-live-sync.py"
+        spec = importlib.util.spec_from_file_location("live_sync_6cam_test", sync_src)
+        sync_mod = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"fcntl": types.ModuleType("fcntl")} if os.name == "nt" else {}):
+            spec.loader.exec_module(sync_mod)
+
+        sched = sync_mod.RecentSchedule()
+        published = []
+        logs = []
+
+        def fake_entry(cluster, size=100):
+            return types.SimpleNamespace(cluster=cluster, size=size, vdl=size, mtime=1795000000)
+
+        g1 = "2026-11-20_12-00-00"
+        scan_6 = {("RecentClips", g1, f"{g1}-{c}.mp4"): fake_entry(i + 1) for i, c in enumerate(sync_mod.RECENT_ALL_CAMERAS)}
+
+        with patch.object(sync_mod, "source_has_mp4_index", return_value=True), \
+             patch.object(sync_mod, "ARCHIVE_RECENT", False), \
+             patch.object(sync_mod, "log", side_effect=logs.append), \
+             patch.object(sched, "_send_live_ready", side_effect=lambda grp: published.append(grp) or True):
+            sched.observe(None, scan_6, 100.0)
+            self.assertEqual(published, [])
+            sched.observe(None, scan_6, 101.5)
+            self.assertEqual(published, [g1])
+            self.assertEqual(sched.seen_optional, {"left_pillar", "right_pillar"})
+            self.assertTrue(any("6路首次扫齐" in ln for ln in logs), logs)
+
+            # Next minute arrives with only 4 base cameras first: waits briefly for pillars, then publishes after grace
+            g2 = "2026-11-20_12-01-00"
+            scan_g2_4 = {("RecentClips", g2, f"{g2}-{c}.mp4"): fake_entry(20 + i) for i, c in enumerate(sync_mod.RECENT_CAMERAS)}
+            sched.observe(None, scan_g2_4, 160.0)
+            sched.observe(None, scan_g2_4, 162.0)
+            self.assertEqual(published, [g1])  # still waiting inside grace window
+            # Pillars arrive at t=162.5 -> stabilizes & publishes all 6!
+            scan_g2_6 = dict(scan_g2_4)
+            for j, c in enumerate(sync_mod.RECENT_OPTIONAL_CAMERAS):
+                scan_g2_6[("RecentClips", g2, f"{g2}-{c}.mp4")] = fake_entry(30 + j)
+            sched.observe(None, scan_g2_6, 162.5)
+            sched.observe(None, scan_g2_6, 163.8)
+            self.assertEqual(published, [g1, g2])
+
+            # Third minute genuinely drops pillar cameras: after RECENT_EXTRA_WAIT_SECONDS grace, falls back cleanly
+            g3 = "2026-11-20_12-02-00"
+            scan_g3_4 = {("RecentClips", g3, f"{g3}-{c}.mp4"): fake_entry(40 + i) for i, c in enumerate(sync_mod.RECENT_CAMERAS)}
+            sched.observe(None, scan_g3_4, 220.0)
+            sched.observe(None, scan_g3_4, 224.5)  # passes 4s grace -> registers candidate
+            sched.observe(None, scan_g3_4, 225.8)  # passes 1s stability -> publishes 4-cam fallback
+            self.assertEqual(published, [g1, g2, g3])
+
 
 if __name__ == "__main__":
     unittest.main()

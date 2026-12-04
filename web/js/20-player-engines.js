@@ -51,6 +51,11 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
       return false;
     }
     updateCameras();
+    if (typeof window.diagMark === 'function') {
+      window.diagMark('player_open', 'cat=' + libraryCat + ' clips=' + curClips.length +
+        ' cam_n=' + allCameras.length + ' cams=' + allCameras.join(',') +
+        ' q=' + curQ + ' live=' + (live ? 1 : 0));
+    }
     if (live) {
       startLivePreview();
     } else {

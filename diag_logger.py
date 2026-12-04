@@ -39,6 +39,7 @@ CLIENT_EVENTS_MAX = 400
 CLIENT_PAYLOAD_MAX_BYTES = 256 * 1024
 
 _LOCK = threading.RLock()
+_SPOOL_LOCK = threading.Lock()
 _BOOT_MONO = time.monotonic()
 _BOOT_WALL = time.time()
 
@@ -318,6 +319,7 @@ def log_event(host, level, domain, event, msg="", **kv):
     )
     global _DEBUG_BYTES
     write_blackbox = (lvl in ("ERROR", "CRITICAL")) or ((domain, event) in _BLACKBOX_DOMAINS_EVENTS)
+    spool_debug = False
     with _LOCK:
         if lvl in ("ERROR", "CRITICAL"):
             _COUNTERS["errors"] = _COUNTERS.get("errors", 0) + 1
@@ -326,12 +328,15 @@ def log_event(host, level, domain, event, msg="", **kv):
         if lvl != "DEBUG":
             _INFO_RING.append(line)
         if _REC_STATE["active"]:
+            spool_debug = True
             bsize = len(line.encode("utf-8", "replace")) + 1
             _DEBUG_RING.append((bsize, line))
             _DEBUG_BYTES += bsize
             while (len(_DEBUG_RING) > DEBUG_RING_MAX or _DEBUG_BYTES > DEBUG_MAX_BYTES) and _DEBUG_RING:
                 old_sz, _ = _DEBUG_RING.popleft()
                 _DEBUG_BYTES -= old_sz
+    if spool_debug:
+        _append_session_trace(line)
     if write_blackbox:
         _append_rotated(_blackbox_path(host), line)
 
@@ -644,6 +649,45 @@ def _preview_cache_stats(host=None):
     }
 
 
+def _collect_media_summary(host=None):
+    """Privacy-safe per-category camera count & lens summary (no filenames, timestamps, or GPS)."""
+    if host is None or not hasattr(host, "list_events"):
+        return {}
+    try:
+        ev_map = host.list_events(durations=False, trips=False)
+    except Exception:
+        return {}
+    if not isinstance(ev_map, dict):
+        return {}
+    summary = {}
+    for cat in ("RecentClips", "DriveClips", "SentryClips", "SavedClips"):
+        items = ev_map.get(cat) or []
+        if not isinstance(items, list):
+            continue
+        cam_hist = {}
+        sources = set()
+        latest_cams = []
+        for idx, ev in enumerate(items):
+            if not isinstance(ev, dict):
+                continue
+            vids = ev.get("videos") or []
+            cams = sorted({str(v.get("cam") or "") for v in vids if isinstance(v, dict) and v.get("cam")})
+            key = str(len(cams))
+            cam_hist[key] = cam_hist.get(key, 0) + 1
+            for v in vids:
+                if isinstance(v, dict) and v.get("source"):
+                    sources.add(str(v["source"]))
+            if idx == 0:
+                latest_cams = cams
+        summary[cat] = {
+            "events": len(items),
+            "cam_counts": cam_hist,
+            "latest_cams": latest_cams,
+            "sources": sorted(sources),
+        }
+    return summary
+
+
 def collect_system_snapshot(host=None):
     """Collect a safe, fast, redacted system snapshot for diagnostics."""
     now = time.time()
@@ -749,6 +793,7 @@ def collect_system_snapshot(host=None):
             "mounts": mounts_filtered,
         },
         "usb_gadget": _collect_udc_info(host),
+        "media_summary": _collect_media_summary(host),
         "processes": _collect_processes(),
         "integrity": _collect_integrity(host),
         "counters": counters_copy,
@@ -969,6 +1014,28 @@ def _build_summary_md(meta, before_snap, after_snap, session_lines, client_data)
             for k, v in du.items()
         ))
 
+    # Media camera-count summary (privacy-safe: only counts & lens slots)
+    msum = snap.get("media_summary") or {}
+    if msum:
+        mparts = []
+        for cat in ("RecentClips", "DriveClips", "SentryClips", "SavedClips"):
+            info = msum.get(cat)
+            if not isinstance(info, dict):
+                continue
+            cnt = int(info.get("events") or 0)
+            lc = info.get("latest_cams") or []
+            hist = info.get("cam_counts") or {}
+            srcs = "/".join(info.get("sources") or []) or "-"
+            if cnt > 0:
+                mparts.append("%s=%d(最新%d路:%s 分布:%s 源:%s)" % (
+                    cat, cnt, len(lc), ",".join(lc) or "-",
+                    ",".join("%s路x%d" % (k, v) for k, v in sorted(hist.items())), srcs,
+                ))
+            else:
+                mparts.append("%s=0" % cat)
+        if mparts:
+            lines.append("- **录像镜头概览**: " + " | ".join(mparts))
+
     # Missing core files highlight
     integ = (snap.get("integrity") or {}).get("files") or {}
     missing = [k for k, v in integ.items() if not v.get("ok")]
@@ -1173,6 +1240,72 @@ def _build_bundle_file(host, mode, duration_sec, auto_stopped, note, before_snap
 
 # ---------------- Recording Session Control API ----------------
 
+def _session_meta_path():
+    return os.path.join(diag_tmp_dir(), "session.json")
+
+
+def _session_trace_path():
+    return os.path.join(diag_tmp_dir(), "session-trace.log")
+
+
+def _append_session_trace(line):
+    """Spool active DEBUG session lines into tmpfs so mid-recording restarts keep prior logs."""
+    p = _session_trace_path()
+    try:
+        with _SPOOL_LOCK:
+            _ensure_dir(os.path.dirname(p))
+            try:
+                if os.path.isfile(p) and os.path.getsize(p) >= DEBUG_MAX_BYTES:
+                    with open(p, "rb") as rf:
+                        rf.seek(-min(os.path.getsize(p), DEBUG_MAX_BYTES // 2), os.SEEK_END)
+                        tail = rf.read()
+                    nl = tail.find(b"\n")
+                    if nl >= 0:
+                        tail = tail[nl + 1:]
+                    tmp = p + ".trim"
+                    with open(tmp, "wb") as wf:
+                        wf.write(tail)
+                    os.replace(tmp, p)
+            except OSError:
+                pass
+            with open(p, "a", encoding="utf-8", errors="replace", newline="\n") as f:
+                f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def _clear_session_trace_file():
+    p = _session_trace_path()
+    try:
+        with _SPOOL_LOCK:
+            if os.path.isfile(p):
+                os.unlink(p)
+    except OSError:
+        pass
+
+
+def _load_session_trace_lines():
+    p = _session_trace_path()
+    lines = []
+    total = 0
+    try:
+        with _SPOOL_LOCK:
+            if not os.path.isfile(p):
+                return []
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                raw_lines = [ln.rstrip("\r\n") for ln in f if ln.strip()]
+        for ln in raw_lines[-DEBUG_RING_MAX:]:
+            bsz = len(ln.encode("utf-8", "replace")) + 1
+            lines.append((bsz, ln))
+            total += bsz
+        while total > DEBUG_MAX_BYTES and lines:
+            old_sz, _ = lines.pop(0)
+            total -= old_sz
+    except OSError:
+        return []
+    return lines
+
+
 def _save_session_meta():
     try:
         tdir = _ensure_dir(diag_tmp_dir())
@@ -1188,10 +1321,84 @@ def _save_session_meta():
             "max_sec": _REC_STATE["max_sec"],
             "note": _REC_STATE["note"],
         }
-        with open(p, "w", encoding="utf-8", newline="\n") as f:
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp, p)
     except OSError:
         pass
+
+
+def restore_recording_if_active(host):
+    """Resume an interrupted DEBUG recording session after a mid-recording viewer restart."""
+    global _DEBUG_BYTES
+    p = _session_meta_path()
+    if not os.path.isfile(p):
+        return False
+    try:
+        with open(p, encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(meta, dict) or not meta.get("active"):
+        return False
+
+    now_wall = time.time()
+    now_mono = time.monotonic()
+    started_wall = float(meta.get("started_wall") or 0.0)
+    max_sec = max(10, min(MAX_RECORD_SEC, int(meta.get("max_sec") or MAX_RECORD_SEC)))
+    elapsed = max(0.0, now_wall - started_wall) if started_wall > 0 else 0.0
+    # Guard against clock jumps > 24h on boot without RTC/NTP
+    if elapsed > 86400.0:
+        elapsed = 0.0
+    remaining = max_sec - elapsed
+    sid = str(meta.get("session_id") or time.strftime("%Y%m%d-%H%M%S", time.localtime(now_wall)))
+    clean_note = redact_text(str(meta.get("note") or "").strip())[:300]
+    restored = _load_session_trace_lines()
+
+    with _LOCK:
+        if _REC_STATE["active"]:
+            return True
+        _DEBUG_RING.clear()
+        _DEBUG_BYTES = 0
+        for bsz, ln in restored:
+            _DEBUG_RING.append((bsz, ln))
+            _DEBUG_BYTES += bsz
+        _REC_STATE.update({
+            "active": True,
+            "session_id": sid,
+            "started_wall": started_wall or now_wall,
+            "started_mono": now_mono - min(elapsed, float(max_sec)),
+            "max_sec": max_sec,
+            "note": clean_note,
+            "before_snapshot": None,
+            "before_counters": None,
+            "timer": None,
+        })
+
+    log_event(
+        host, "WARN", "diag", "session_resumed",
+        "viewer restarted during active recording; restored prior trace",
+        session_id=sid, restored_lines=len(restored), elapsed_sec=int(round(elapsed)),
+        remaining_sec=max(0, int(round(remaining))),
+    )
+    if remaining <= 5.0:
+        stop_recording(host, auto_stopped=True)
+        return False
+
+    def _on_timeout():
+        try:
+            stop_recording(host, auto_stopped=True)
+        except Exception:
+            pass
+
+    with _LOCK:
+        if _REC_STATE["active"] and _REC_STATE.get("timer") is None:
+            t = threading.Timer(remaining, _on_timeout)
+            t.daemon = True
+            _REC_STATE["timer"] = t
+            t.start()
+    return True
 
 
 def start_recording(host, note="", max_sec=MAX_RECORD_SEC):
@@ -1222,6 +1429,7 @@ def start_recording(host, note="", max_sec=MAX_RECORD_SEC):
         sid = time.strftime("%Y%m%d-%H%M%S", time.localtime(now_wall))
         _DEBUG_RING.clear()
         _DEBUG_BYTES = 0
+        _clear_session_trace_file()
         _REC_STATE.update({
             "active": True,
             "session_id": sid,
@@ -1306,6 +1514,7 @@ def stop_recording(host, note=None, client_log=None, auto_stopped=False):
         _DEBUG_RING.clear()
         _DEBUG_BYTES = 0
         _save_session_meta()
+        _clear_session_trace_file()
 
     bundle_info = _build_bundle_file(
         host=host,

@@ -303,6 +303,65 @@ class DiagLoggerTest(unittest.TestCase):
         self.assertIn('id="diag-dl-link"', html_src)
         self.assertNotIn('id="diag-mini"', html_src)
 
+    def test_5_restart_resumes_recording_and_logs_media_and_timeline_cameras(self):
+        # Create a 6-cam DriveClips event and a 4-cam RecentClips event
+        ev6 = self.archive_dir / "DriveClips" / "2026-12-04_14-11-21"
+        ev6.mkdir(parents=True)
+        for cam in ("front", "back", "left_repeater", "right_repeater", "left_pillar", "right_pillar"):
+            (ev6 / f"2026-12-04_14-11-21-{cam}.mp4").write_bytes(b"0" * 128)
+        ev4 = self.archive_dir / "RecentClips" / "2026-12-04_18-43-31"
+        ev4.mkdir(parents=True)
+        for cam in ("front", "back", "left_repeater", "right_repeater"):
+            (ev4 / f"2026-12-04_18-43-31-{cam}.mp4").write_bytes(b"0" * 128)
+
+        # 1) Start recording and emit a pre-restart DEBUG event
+        st, _, _ = self._req("POST", "/api/diag/start", {"note": "测试服务重启续录"})
+        self.assertEqual(st, 200)
+        self.viewer.diag_log("DEBUG", "drive", "pre_restart_marker", cam_n=6)
+
+        # 2) Simulate mid-recording viewer restart (clear RAM state, keep /tmp/tsf-diag spool files)
+        diag_logger.reset_state_for_tests()
+        self.assertFalse(diag_logger.is_recording())
+        resumed = diag_logger.restore_recording_if_active(self.viewer._SELF)
+        self.assertTrue(resumed)
+        self.assertTrue(diag_logger.is_recording())
+
+        # 3) Hit /api/timeline for DriveClips -> should record cam_n=6 & pillar names in DEBUG trace
+        with patch.object(self.viewer, "storage_card_ready", return_value=True), \
+             patch.object(self.viewer, "movie_duration", return_value=60.0):
+            st_tl, _, _ = self._req("GET", "/api/timeline?cat=DriveClips&event=2026-12-04_14-11-21&gaps=0")
+            self.assertEqual(st_tl, 200)
+            st_stop, _, raw_stop = self._req("POST", "/api/diag/stop", {"note": "测试服务重启续录"})
+        self.assertEqual(st_stop, 200)
+        bundle = json.loads(raw_stop)["bundle"]
+        self.assertEqual(bundle["mode"], "recording")
+
+        st_dl, _, tar_bytes = self._req("GET", bundle["download_url"])
+        self.assertEqual(st_dl, 200)
+        members = {}
+        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
+            for m in tf.getmembers():
+                if m.isfile():
+                    rel = m.name.split("/", 1)[1] if "/" in m.name else m.name
+                    members[rel] = tf.extractfile(m).read().decode("utf-8", "replace")
+
+        trace = members["01-session-trace.log"]
+        self.assertIn("pre_restart_marker", trace)
+        self.assertIn("diag:session_resumed", trace)
+        self.assertIn("timeline:serve", trace)
+        self.assertIn("cam_n=6", trace)
+        self.assertIn("left_pillar", trace)
+        self.assertIn("right_pillar", trace)
+
+        snap = json.loads(members["02-system-snapshot.json"])["after"]
+        msum = snap.get("media_summary") or {}
+        self.assertEqual(msum["DriveClips"]["events"], 1)
+        self.assertEqual(msum["DriveClips"]["cam_counts"], {"6": 1})
+        self.assertIn("left_pillar", msum["DriveClips"]["latest_cams"])
+        self.assertEqual(msum["RecentClips"]["cam_counts"], {"4": 1})
+        self.assertIn("录像镜头概览", members["00-SUMMARY.md"])
+        self.assertIn("DriveClips=1(最新6路:", members["00-SUMMARY.md"])
+
 
 if __name__ == "__main__":
     unittest.main()

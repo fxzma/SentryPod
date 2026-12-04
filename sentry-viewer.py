@@ -3454,6 +3454,8 @@ DISK_GUARD_INTERVAL = max(30, int(os.environ.get("TSF_DISK_GUARD_INTERVAL", "60"
 PRUNED_FILE = os.path.join(ARCHIVE, ".pruned")                        # 墓碑: 每行 "分类/事件名", 同步端跳过
 DRIVE_STATE = os.path.join(ARCHIVE, ".drive-retention.json")
 DRIVE_CAMERAS = ("front", "back", "left_repeater", "right_repeater")
+DRIVE_OPTIONAL_CAMERAS = ("left_pillar", "right_pillar")
+DRIVE_ALL_CAMERAS = DRIVE_CAMERAS + DRIVE_OPTIONAL_CAMERAS
 DRIVE_PARK_SECONDS = 300
 DRIVE_MAX_GAP = 10
 DRIVE_MOVING_KMH = 0.5
@@ -4255,13 +4257,27 @@ class DriveArchive:
         changed = False
         full = False
         for name in names:
-            files = [os.path.join(recent, name, "%s-%s.mp4" % (name, cam)) for cam in DRIVE_CAMERAS]
+            base_files = [os.path.join(recent, name, "%s-%s.mp4" % (name, cam)) for cam in DRIVE_CAMERAS]
+            files = []
+            cams_found = []
             stats = None
             from_image = False
             try:
-                cand_stats = [os.stat(p) for p in files]
+                cand_stats = [os.stat(p) for p in base_files]
                 if all(stat.S_ISREG(st.st_mode) and st.st_size > 0 for st in cand_stats):
-                    stats = cand_stats
+                    files = list(base_files)
+                    cams_found = list(DRIVE_CAMERAS)
+                    stats = list(cand_stats)
+                    for cam in DRIVE_OPTIONAL_CAMERAS:
+                        opt_p = os.path.join(recent, name, "%s-%s.mp4" % (name, cam))
+                        try:
+                            opt_st = os.stat(opt_p)
+                        except OSError:
+                            continue
+                        if stat.S_ISREG(opt_st.st_mode) and opt_st.st_size > 0:
+                            files.append(opt_p)
+                            cams_found.append(cam)
+                            stats.append(opt_st)
             except FileNotFoundError:
                 stats = None
             if stats is not None:
@@ -4273,9 +4289,16 @@ class DriveArchive:
                 if not img_ev:
                     continue
                 vids = img_ev["videos"]
-                entries = [vids.get("%s-%s.mp4" % (name, cam)) for cam in DRIVE_CAMERAS]
-                if not all(e is not None and e.size > 0 for e in entries):
+                base_entries = [vids.get("%s-%s.mp4" % (name, cam)) for cam in DRIVE_CAMERAS]
+                if not all(e is not None and e.size > 0 for e in base_entries):
                     continue
+                entries = list(base_entries)
+                cams_found = list(DRIVE_CAMERAS)
+                for cam in DRIVE_OPTIONAL_CAMERAS:
+                    opt_e = vids.get("%s-%s.mp4" % (name, cam))
+                    if opt_e is not None and opt_e.size > 0:
+                        entries.append(opt_e)
+                        cams_found.append(cam)
                 from_image = True
                 signature = [["img", e.vol_id, e.first_cluster, e.size, e.mtime] for e in entries]
                 front_src = entries[0]
@@ -4289,10 +4312,95 @@ class DriveArchive:
             kind, previous = drive_classify(start, duration, gears, previous)
             records[name] = {"v": DRIVE_STATE_VERSION, "files": signature, "info": [duration, gears],
                              "end": list(previous), "kind": kind}
-            if (kind != "drive" or "DriveClips/" + name in pruned
-                    or os.path.exists(os.path.join(retained, name))):
+            if kind != "drive" or "DriveClips/" + name in pruned:
                 continue
-            if DRIVE_MAX_GB <= 0 or size > int(round(float(DRIVE_MAX_GB) * (1 << 30))):
+            dest_dir = os.path.join(retained, name)
+            max_bytes = int(round(float(DRIVE_MAX_GB) * (1 << 30))) if DRIVE_MAX_GB > 0 else 0
+            if os.path.exists(dest_dir):
+                # 已有旧 4 路归档目录且源片段仍在 RecentClips 时，自动补齐缺失的可选镜头（如 HW4 左右 B 柱）
+                if not os.path.isdir(dest_dir) or len(cams_found) <= len(DRIVE_CAMERAS):
+                    continue
+                if from_image:
+                    missing_entries = [
+                        e for e in entries
+                        if not (os.path.isfile(os.path.join(dest_dir, e.name))
+                                and os.path.getsize(os.path.join(dest_dir, e.name)) > 0)
+                    ]
+                    if not missing_entries:
+                        continue
+                    extra_size = sum(e.size for e in missing_entries)
+                    if max_bytes <= 0 or (_dir_size(dest_dir) + extra_size) > max_bytes:
+                        full = True
+                        continue
+                    avail_mb = free_mb(ARCHIVE)
+                    if 0 <= avail_mb < FREE_MIN_MB:
+                        continue
+                    added_cams = []
+                    for entry in missing_entries:
+                        target = os.path.join(dest_dir, entry.name)
+                        tmp_path = os.path.join(dest_dir, ".tmp.%d.%s" % (os.getpid(), entry.name))
+                        try:
+                            IMAGE_INDEX.copy_to_file(entry, tmp_path)
+                            os.replace(tmp_path, target)
+                            added_cams.append(cam_of(entry.name))
+                        finally:
+                            if os.path.exists(tmp_path):
+                                try:
+                                    os.unlink(tmp_path)
+                                except OSError:
+                                    pass
+                    fd = os.open(dest_dir, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                    used += extra_size
+                    changed = True
+                    diag_log("DEBUG", "drive", "backfill_cams", name=name, src="image",
+                             added=",".join(added_cams), cam_n=len(cams_found), bytes=extra_size)
+                else:
+                    missing_pairs = [
+                        (p, st) for p, st in zip(files, stats)
+                        if not (os.path.isfile(os.path.join(dest_dir, os.path.basename(p)))
+                                and os.path.getsize(os.path.join(dest_dir, os.path.basename(p))) > 0)
+                    ]
+                    if not missing_pairs:
+                        continue
+                    extra_size = sum(st.st_size for _, st in missing_pairs)
+                    if max_bytes <= 0 or (_dir_size(dest_dir) + extra_size) > max_bytes:
+                        full = True
+                        continue
+                    added_cams = []
+                    linked_targets = []
+                    try:
+                        for p, source_stat in missing_pairs:
+                            target = os.path.join(dest_dir, os.path.basename(p))
+                            os.link(p, target)
+                            linked_targets.append(target)
+                            linked_stat = os.stat(target)
+                            if (not os.path.samestat(linked_stat, source_stat)
+                                    or (linked_stat.st_size, linked_stat.st_mtime_ns)
+                                    != (source_stat.st_size, source_stat.st_mtime_ns)):
+                                raise OSError("行车片段正在更新")
+                            added_cams.append(cam_of(os.path.basename(p)))
+                        fd = os.open(dest_dir, os.O_RDONLY | os.O_DIRECTORY)
+                        try:
+                            os.fsync(fd)
+                        finally:
+                            os.close(fd)
+                    except OSError:
+                        for target in linked_targets:
+                            try:
+                                os.unlink(target)
+                            except OSError:
+                                pass
+                        raise
+                    used += extra_size
+                    changed = True
+                    diag_log("DEBUG", "drive", "backfill_cams", name=name, src="archive",
+                             added=",".join(added_cams), cam_n=len(cams_found), bytes=extra_size)
+                continue
+            if max_bytes <= 0 or size > max_bytes:
                 full = True
                 continue
             if from_image:
@@ -4308,7 +4416,7 @@ class DriveArchive:
                         os.fsync(fd)
                     finally:
                         os.close(fd)
-                    os.rename(staging, os.path.join(retained, name))
+                    os.rename(staging, dest_dir)
                 finally:
                     if os.path.isdir(staging):
                         shutil.rmtree(staging)
@@ -4330,12 +4438,14 @@ class DriveArchive:
                         os.fsync(fd)
                     finally:
                         os.close(fd)
-                    os.rename(staging, os.path.join(retained, name))
+                    os.rename(staging, dest_dir)
                 finally:
                     if os.path.isdir(staging):
                         shutil.rmtree(staging)
             used += size
             changed = True
+            diag_log("DEBUG", "drive", "archive_clip", name=name, src=("image" if from_image else "archive"),
+                     cam_n=len(cams_found), cams=",".join(cams_found), bytes=size)
         if changed:
             fd = os.open(retained, os.O_RDONLY | os.O_DIRECTORY)
             try:
@@ -7301,6 +7411,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not complete:
                     self._json({"pending": True}, 202)
                     return
+            if diag_is_recording():
+                _cams = sorted({v.get("cam", "") for ev in events for v in (ev.get("videos") or []) if v.get("cam")})
+                _srcs = sorted({v.get("source", "") for ev in events for v in (ev.get("videos") or []) if v.get("source")})
+                diag_log("DEBUG", "timeline", "serve", cat=cat, ev=event or "-", clips=len(events),
+                         cam_n=len(_cams), cams=",".join(_cams), src=",".join(_srcs), gaps=query.get("gaps", ["1"])[0])
             self._json(events)
         elif re.fullmatch(r"/api/(?:playback-preview|sentry-preview)/(?:init\.mp4|part\.m4s|part\.mp4|part\.ts|index\.m3u8|warm-next)", path):
             try:
@@ -8596,6 +8711,10 @@ if __name__ == "__main__":
     print("auth: %s (%s)" % ("ON, user=" + AUTH_USER if AUTH_ON else "OFF - 公网可直接访问!", AUTH_FILE))
     if diag_logger is not None:
         diag_logger.install_excepthooks(_SELF)
+        try:
+            diag_logger.restore_recording_if_active(_SELF)
+        except Exception as ex:
+            print("diag restore skip:", ex)
     diag_log("INFO", "boot", "viewer_start", version=APP_VERSION, port=PORT, storage_mode=STORAGE_MODE or "card", auth=AUTH_ON)
     # 启动自愈: 仅在 TF 存储卡与虚拟镜像已就绪时检查, 避免无卡待机态误触 UDC 或循环设备。
     if storage_card_ready():
