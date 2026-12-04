@@ -1929,40 +1929,64 @@ def preview_part(host, fp, quality, index, duration, transport, ahead, connected
                         if q[0] == 0 and not q[6] and q[2] == prefix and q[3] == transport and not (stream["start"] <= q[4] < stream["end"]):
                             stream["cancelled"] = True
                             return False
-                    head = next(
-                        (q for q in host._part_waiters
-                         if not any(s is not stream and stream_covers(s, q[2], q[3], q[4], q[0], want_init=q[6]) for s in live)),
-                        None,
-                    )
-                if head is None:
-                    return True
-                if head[2] == prefix and head[3] == transport and (head[6] or index <= head[4] < stream["end"]):
-                    return True
-                if not stream["hw"]:
-                    sw_min = max(2, 4 // host.PREVIEW_PART_SECONDS)
-                    if head[0] > 0 and stream["published_count"] < sw_min and head[0] >= stream["priority"]:
+                    head = None
+                    uncovered_p0 = set()
+                    uncovered_p2 = set()
+                    for q in host._part_waiters:
+                        if any(s is not stream and stream_covers(s, q[2], q[3], q[4], q[0], want_init=q[6]) for s in live):
+                            continue
+                        if head is None:
+                            head = q
+                        if q[2] == prefix and q[3] == transport and (q[6] or index <= q[4] < stream["end"]):
+                            continue
+                        if q[0] == 0:
+                            uncovered_p0.add((q[2], q[3]))
+                        if q[0] <= 2:
+                            uncovered_p2.add((q[2], q[3]))
+                    if head is None:
                         return True
-                    stream["cancelled"] = True
-                    return False
-                max_for_head = host._hw_preview_slots(eff_mode_now, quality, head[0])
-                hw_start_min = max(2, 4 // host.PREVIEW_PART_SECONDS)
-                hw_fair_min = max(4, 8 // host.PREVIEW_PART_SECONDS)
-                if head[0] == 0:
-                    if running >= max_for_head and (
-                        stream["priority"] > 0
-                        or (head[7] and stream["gen"] and head[7] > stream["gen"])
-                        or (max_for_head < 4 and stream["published_count"] >= hw_start_min)
+                    if head[2] == prefix and head[3] == transport and (head[6] or index <= head[4] < stream["end"]):
+                        return True
+                    if not stream["hw"]:
+                        sw_min = max(2, 4 // host.PREVIEW_PART_SECONDS)
+                        if head[0] > 0 and stream["published_count"] < sw_min and head[0] >= stream["priority"]:
+                            return True
+                        stream["cancelled"] = True
+                        return False
+                    max_for_head = host._hw_preview_slots(eff_mode_now, quality, head[0])
+                    hw_start_min = max(2, 4 // host.PREVIEW_PART_SECONDS)
+                    hw_fair_min = max(4, 8 // host.PREVIEW_PART_SECONDS)
+                    # Count peer streams already cancelling under the queue lock so N running slots
+                    # only yield as many slots as distinct waiting cameras need (e.g. 2 slots for 6-cam overview).
+                    yielding_peers = sum(
+                        1 for s in live
+                        if s is not stream and not s.get("done") and s.get("cancelled")
+                    )
+                    effective_running = max(0, running - yielding_peers)
+                    if head[0] == 0:
+                        if running >= max_for_head and (
+                            stream["priority"] > 0
+                            or (head[7] and stream["gen"] and head[7] > stream["gen"])
+                            or (
+                                stream["published_count"] >= hw_start_min
+                                and yielding_peers < len(uncovered_p0)
+                            )
+                        ):
+                            stream["cancelled"] = True
+                            return False
+                        return True
+                    if (
+                        running >= max_for_head
+                        and head[0] <= 2
+                        and stream["published_count"] >= hw_fair_min
+                        and yielding_peers < len(uncovered_p2)
                     ):
                         stream["cancelled"] = True
                         return False
-                    return True
-                if running >= max_for_head and max_for_head < 4 and head[0] <= 2 and stream["published_count"] >= hw_fair_min:
+                    if head[0] >= stream["priority"] or effective_running < max_for_head:
+                        return True
                     stream["cancelled"] = True
                     return False
-                if head[0] >= stream["priority"] or running < max_for_head:
-                    return True
-                stream["cancelled"] = True
-                return False
 
             host.USER_TRANS[0] += 1
 

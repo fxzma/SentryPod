@@ -1278,6 +1278,102 @@ class VideoCodecApiTest(unittest.TestCase):
                                      "2-slot HW Pair B must yield around 8s instead of encoding all 40s to clip end")
             self.viewer._record_watch_gen("w720", 2)
 
+    def test_six_cam_quad_slot_hw_fair_yield_prevents_starvation(self):
+        """6-cam overview regression (Model S/X & HW4): when 4 HW slots are full at 480p,
+        cameras 5 & 6 (left_pillar / right_pillar) must NOT starve behind 60s continuous batches;
+        exactly 2 running streams yield at hw_start_min=4s for pri=0 startup and around hw_fair_min=8s
+        for pri=2 read-ahead while the remaining 2 keep cruising cleanly.
+        """
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _b(kind, payload):
+            return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+        seg24 = (
+            _b(b"styp", b"msdh\x00\x00\x00\x00msdh")
+            + _b(b"moof", _b(b"mfhd", b"\x00\x00\x00\x00" + struct.pack(">I", 1))
+                 + _b(b"traf", _b(b"tfdt", b"\x00\x00\x00\x00" + struct.pack(">I", 0))
+                      + _b(b"trun", b"\x00\x00\x00\x00" + struct.pack(">I", 24))))
+            + _b(b"mdat", b"\x00\x00\x00\x04\x65\x88\x84\x00")
+        )
+        ev = self.root / "rr6cam"
+        ev.mkdir()
+        cam_names = ("front", "back", "left_repeater", "right_repeater", "left_pillar", "right_pillar")
+        cams = [ev / f"2026-12-01_12-00-00-{c}.mp4" for c in cam_names]
+        for cf in cams:
+            cf.write_bytes(b"src")
+
+        published_by_cam = {}
+        yielded_early = []
+        yield_lock = threading.Lock()
+
+        def fake_6cam_encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
+            with self.viewer._part_ready_changed:
+                st = next((s for s in self.viewer._active_streams if s["prefix"] == prefix), None)
+            count = 0
+            for p in range(index, 60):
+                if p > index and not connected():
+                    with yield_lock:
+                        yielded_early.append((fp, index, count))
+                    break
+                tmp_p = Path(f"{prefix}{p}.{transport}.tmp")
+                tmp_p.write_bytes(seg24)
+                os.replace(tmp_p, f"{prefix}{p}.{transport}")
+                count += 1
+                if st is not None:
+                    st["published_count"] = count
+                with self.viewer._part_ready_changed:
+                    self.viewer._part_ready_changed.notify_all()
+                time.sleep(0.015)
+            with yield_lock:
+                published_by_cam[(fp, index)] = count
+
+        with patch.object(self.viewer, "preview_cores", return_value=3), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
+             patch.object(self.viewer, "_hw_preview_slots", return_value=4), \
+             patch.object(self.viewer, "_encode_preview_parts", side_effect=fake_6cam_encode), \
+             ThreadPoolExecutor(max_workers=6) as pool:
+            # 1. First 4 cameras occupy all 4 HW slots at pri=0
+            first4 = [
+                pool.submit(self.viewer.preview_part, str(cams[i]), "480p", 0, 60.0, "m4s", False, lambda: True,
+                            codec="h265", watch="w6cam", gen=1)
+                for i in range(4)
+            ]
+            for f in first4:
+                self.assertEqual(f.result(timeout=3), seg24)
+
+            # 2. Cameras 5 & 6 (pillars) arrive at pri=0 -> MUST NOT wait for 60s batches!
+            t0 = time.monotonic()
+            pillars = [
+                pool.submit(self.viewer.preview_part, str(cams[i]), "480p", 0, 60.0, "m4s", False, lambda: True,
+                            codec="h265", watch="w6cam", gen=1)
+                for i in (4, 5)
+            ]
+            for f in pillars:
+                self.assertEqual(f.result(timeout=3), seg24)
+            pillar_ms = (time.monotonic() - t0) * 1000.0
+            self.assertLess(pillar_ms, 800.0, f"6-cam pillars starved for {pillar_ms:.0f}ms")
+
+            with yield_lock:
+                startup_yielded = [item for item in yielded_early if item[1] == 0]
+            self.assertGreaterEqual(len(startup_yielded), 2, "at least 2 of first 4 slots must yield to pillars")
+            self.assertLessEqual(len(startup_yielded), 2, "only 2 slots should yield for 2 waiting pillars (no over-yield)")
+            for _fp, _idx, cnt in startup_yielded:
+                self.assertLessEqual(cnt, 8, "yielding startup slots must release near hw_start_min=4s")
+
+            # 3. Yielded cameras request next uncached part at pri=2 (ahead=True) -> cruising peers yield at hw_fair_min=8s
+            yielded_fps = [item[0] for item in startup_yielded[:2]]
+            cruising_next = [
+                pool.submit(self.viewer.preview_part, yfp, "480p", 20, 60.0, "m4s", True, lambda: True,
+                            codec="h265", watch="w6cam", gen=1)
+                for yfp in yielded_fps
+            ]
+            for f in cruising_next:
+                self.assertEqual(f.result(timeout=4), seg24)
+
+            self.viewer._record_watch_gen("w6cam", 2)
+
     def test_hw_pipe_frame_trim_and_vfr_piecewise_setpts(self):
         # Build a realistic 60s Tesla dusk VFR MP4: 0..12s at 24fps (288 frames, delta=1500),
         # 12..60s at 36fps (1728 frames, delta=1000) @ timescale=36000 -> total 2016 frames, 60.0s.
