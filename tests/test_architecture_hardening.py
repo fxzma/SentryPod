@@ -534,7 +534,7 @@ console.log('REUSED_LISTENER_OK');
         finally:
             conn.close()
 
-        # 3) _ota_ensure_web_assets() auto-heals missing static/{index.html,app.css,app.js,i18n.json} for legacy OTA clients
+        # 3) _ota_ensure_web_assets() auto-heals missing static/* web + brand assets for legacy OTA clients
         tsf_heal = self.tmp / "heal_tsf"
         tsf_heal.mkdir()
         fake_map = {
@@ -542,6 +542,8 @@ console.log('REUSED_LISTENER_OK');
             "static/app.css": (REPO / "static/app.css").read_bytes(),
             "static/app.js": (REPO / "static/app.js").read_bytes(),
             "static/i18n.json": (REPO / "static/i18n.json").read_bytes(),
+            "static/brand-logo.png": (REPO / "static/brand-logo.png").read_bytes(),
+            "static/apple-touch-icon.png": (REPO / "static/apple-touch-icon.png").read_bytes(),
         }
 
         def fake_fetch(rel, base, timeout, limit, validate):
@@ -552,12 +554,83 @@ console.log('REUSED_LISTENER_OK');
         with patch.dict(os.environ, {"TSF_DIR": str(tsf_heal)}), \
              patch.object(self.viewer, "_ota_fetch_rel", side_effect=fake_fetch) as mock_fetch:
             self.assertTrue(self.viewer._ota_ensure_web_assets(check_script_dir=False))
-            self.assertEqual(mock_fetch.call_count, 4)
+            self.assertEqual(mock_fetch.call_count, 6)
             for rel, raw in fake_map.items():
                 self.assertEqual((tsf_heal / rel).read_bytes(), raw)
             # Idempotent second call makes zero network requests
             self.assertFalse(self.viewer._ota_ensure_web_assets(check_script_dir=False))
-            self.assertEqual(mock_fetch.call_count, 4)
+            self.assertEqual(mock_fetch.call_count, 6)
+
+    def test_8_step2_consolidated_parsers_brand_pngs_and_legacy_ota_check(self):
+        import shutil
+        import exfat_volume
+        import image_media
+
+        # 1) Consolidated exFAT & MP4/SEI/PNG symbols live in existing OTA sidecars
+        for name in ("volume_used_bytes", "collect_refs", "bitmap_bytes", "orphan_count"):
+            self.assertTrue(callable(getattr(exfat_volume, name, None)), f"exfat_volume.{name} missing")
+        for name in (
+            "mp4_box", "mp4_iter_boxes", "mp4_duration_from_stream",
+            "FastStartPlan", "FastStartStream", "patch_moov_chunk_offsets", "build_faststart_plan",
+            "OrigHlsIndex", "build_orig_hls_index", "build_orig_hls_segment", "orig_hls_playlist",
+            "pb_varint", "pb_decode", "strip_emulation", "mp4_video_samples",
+            "tesla_sei", "sample_tesla_sei", "clip_continuity_from_indexed",
+            "drive_clip_gears_from_indexed", "parse_telemetry_from_indexed",
+            "png_chunk", "flatten_rgba_png_on_white", "png_size_str",
+        ):
+            self.assertIsNotNone(getattr(image_media, name, None), f"image_media.{name} missing")
+
+        # 2) Externalized brand PNGs serve exact bytes & valid dimensions (no base64 blobs left in sentry-viewer.py)
+        viewer_src = (REPO / "sentry-viewer.py").read_text(encoding="utf-8")
+        self.assertNotIn("BRAND_LOGO_B64", viewer_src)
+        self.assertNotIn("APPLE_TOUCH_ICON_B64", viewer_src)
+
+        logo_data, logo_ct = self.viewer.brand_logo_bytes()
+        touch_data, touch_ct = self.viewer.apple_touch_icon_bytes()
+        self.assertEqual(logo_ct, "image/png")
+        self.assertEqual(touch_ct, "image/png")
+        self.assertEqual(logo_data, (REPO / "static/brand-logo.png").read_bytes())
+        self.assertEqual(touch_data, (REPO / "static/apple-touch-icon.png").read_bytes())
+        self.assertEqual(image_media.png_size_str(logo_data), "512x512")
+        self.assertEqual(image_media.png_size_str(touch_data), "180x180")
+        flat = image_media.flatten_rgba_png_on_white(logo_data)
+        self.assertEqual(flat[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(flat[25], 2, "Flattened PNG must be opaque RGB (color_type=2)")
+
+        # 3) Legacy v26.4.0 OTA safety: --ota-check MUST succeed even against minimal v26.4.0-era sidecars & no static/
+        legacy_dir = self.tmp / "legacy_v2640"
+        legacy_dir.mkdir()
+        shutil.copy2(REPO / "sentry-viewer.py", legacy_dir / "sentry-viewer.py")
+        (legacy_dir / "exfat_volume.py").write_text(
+            "def detect_volume(fd): raise NotImplementedError\n"
+            "def read_volume(fd, vol, sz, off): raise NotImplementedError\n",
+            encoding="utf-8",
+        )
+        (legacy_dir / "image_media.py").write_text(
+            "CATS = ('SentryClips', 'SavedClips', 'RecentClips')\n"
+            "class ImageEntry: pass\n"
+            "class ImageStream: pass\n"
+            "class ImageIndex:\n"
+            "    def __init__(self, *a, **kw): pass\n",
+            encoding="utf-8",
+        )
+        for mod in ("storage_allocation.py", "storage_resize.py", "vpu_codec.py"):
+            shutil.copy2(REPO / mod, legacy_dir / mod)
+        if os.name != "posix":
+            (legacy_dir / "fcntl.py").write_text(
+                "LOCK_EX = 2\nLOCK_NB = 4\nLOCK_UN = 8\ndef flock(*a, **kw): pass\n",
+                encoding="utf-8",
+            )
+
+        chk_env = dict(os.environ)
+        chk_env["PYTHONPATH"] = str(legacy_dir)
+        chk_env["TSF_DIR"] = str(legacy_dir)
+        chk = subprocess.run(
+            [sys.executable, "-B", str(legacy_dir / "sentry-viewer.py"), "--ota-check"],
+            cwd=str(legacy_dir), env=chk_env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(chk.returncode, 0, chk.stderr or chk.stdout)
+        self.assertIn("ok", chk.stdout.lower())
 
 
 if __name__ == "__main__":

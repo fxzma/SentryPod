@@ -26,6 +26,8 @@ INCLUDE_FILES = (
     'static/app.css',
     'static/app.js',
     'static/i18n.json',
+    'static/brand-logo.png',
+    'static/apple-touch-icon.png',
     'openwrt/tesla-sentry.conf.example',
     'openwrt/init.d/tsf-mount',
     'openwrt/init.d/tesla-gadget',

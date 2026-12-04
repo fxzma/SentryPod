@@ -51,3 +51,38 @@
 - **F50 真机桌面浏览器轻量冒烟**（独立新标签页、真实桌面视口）：
   - 75 个网络请求零 4xx/5xx（`/` `304`，`/static/app.css?v=edb821c6904b` `200`，`/static/app.js?v=d32782105157` `200`，`/static/hls.light.min.js?v=1.7.4` `200`）；控制台 **0 JS 报错、0 未捕获异常、0 警告**。
   - 首页品牌/主题/遥测栏/事件卡片、点开哨兵录像（`07:40:41`，`0.64 MB/s` 正常出画与时间线/控件交互）及「设置 → 存储分配」两区滑块与卡片均渲染正常、零布局错位，临时验证标签页已关闭。
+
+---
+
+## 三、工程改动明细（第二步：exFAT / MP4 / SEI / PNG 重复解析收敛与默认品牌图外置）
+
+1. **收敛重复 exFAT 卷/位图/幽灵簇解析至既有 sidecar `exfat_volume.py`**（`exfat_volume.py`, `sentry-viewer.py`）
+   - 将 `sentry-viewer.py` 中的 `_exfat_used`、`_exf_collect_refs`、`_exf_bitmap_bytes`、`_exf_orphan_count` 迁入 `exfat_volume.py`（`volume_used_bytes`、`collect_refs`、`bitmap_bytes`、`orphan_count`），直接复用 `detect_volume(fd)` 返回的几何信息与 `pread()`，消除 2 处重复 VBR/FAT 解包逻辑；`sentry-viewer.py` 保留轻量委托与 `_IMG_USED_CACHE`。
+
+2. **收敛重复 MP4 / FastStart / Orig-HLS / SEI 遥测与 PNG 处理至既有 sidecar `image_media.py`**（`image_media.py`, `sentry-viewer.py`）
+   - 统一迁移至 `image_media.py`（`83.7 KB`，远低于 `v26.4.0` 512 KB sidecar 上限）：
+     - MP4 容器与零拷贝封装：`mp4_box`、`mp4_iter_boxes`、`mp4_duration_from_stream`、`FastStartPlan`、`FastStartStream`、`patch_moov_chunk_offsets`、`build_faststart_plan`、`OrigHlsIndex`、`build_orig_hls_index`、`build_orig_hls_segment`、`orig_hls_playlist`。
+     - Tesla SEI Protobuf 遥测与连续性：`pb_varint`、`pb_decode`、`strip_emulation`、`mp4_video_samples`、`tesla_sei`、`sample_tesla_sei`、`clip_continuity_from_indexed`、`drive_clip_gears_from_indexed`、`parse_telemetry_from_indexed`（支持 `sei_fn` 注入，保持单测桩完全兼容）。
+     - PNG 二进制工具：`png_chunk`、`flatten_rgba_png_on_white`、`png_size_str`。
+   - `sentry-viewer.py` 保留薄委托及 `getattr(image_media, ..., None)` 运行期安全引用，确保 `<= 26.4.0` 旧设备在拉取新版 sidecar 前执行 `--ota-check` 零失败。
+
+3. **外置内嵌 Base64 品牌 PNG 至 `web/assets/` → `static/`**（`web/assets/`, `static/`, `scripts/build-web.py`, `scripts/install-f50.py`, `scripts/build-run-installer.py`, `sentry-viewer.py`）
+   - 拆出 `BRAND_LOGO_B64`（`512x512`，`24,147` B）与 `APPLE_TOUCH_ICON_B64`（`180x180`，`6,686` B）为原生二进制 PNG（`web/assets/{brand-logo,apple-touch-icon}.png` → `static/`），减少 Base64 膨胀约 25%，纳入 `build-web.py --check`、`_OTA_WEB_ASSET_SPECS` 自动补拉自愈、`OTA_SIDECARS` 与打包清单。
+   - `scripts/install-f50.py` 增强 `write()` 与 `source_hashes()` 原生二进制静态资源支持，防止二进制 `.png` 触发 UTF-8 解码异常。
+   - `sentry-viewer.py` 由 `15,156` 行进一步精简至 **`13,381` 行（`576.5 KB`，累计较初始 `25,869` 行缩减 `48.3%`）**。
+
+---
+
+## 四、第二步测试与真机验收结果
+
+- **本地自动化验证**：
+  - `python3 -B scripts/build-web.py --check --check-js`：6 项产物（含 2 个 PNG）一致性与 JS 语法检查全绿。
+  - 新增 `test_8_step2_consolidated_parsers_brand_pngs_and_legacy_ota_check`（含模拟 `v26.4.0` 极简旧 sidecar 且无 `static/` 目录的 `--ota-check` 子进程验证）通过。
+  - 全量 **28/28** 非浏览器 Python 套件 + **13/13** `.cjs` 套件 = **41/41 全部通过**，`scripts/build-openwrt-apk.py --stage-only` 与 `.run < 1 MiB` 门禁通过。
+- **F50 实机部署与真机直测**（`10.10.1.240`）：
+  - 部署 `exfat_volume.py`、`image_media.py`、`sentry-viewer.py`、`static/{brand-logo,apple-touch-icon}.png`，`--ota-check` 返回 `ok 26.4.1`，`tesla-live` 与 `tesla-viewer` 均正常拉起。
+  - 实机 `teslacam.img`（64 GB）运行 `exfat_volume.volume_used_bytes` 测得 `26.71 GB / 64.00 GB`（耗时 **12.2 ms**）。
+  - 实机直读镜像 `ImageStream`（`SentryClips/2026-12-04_07-41-40/2026-12-04_07-41-09-front.mp4`，11.44 MB）一次跑通 `mp4_duration_from_stream`（`27.26s`）、`build_faststart_plan`（`True`）、`build_orig_hls_index`（13 分片）、`build_orig_hls_segment`（`985,655 B`）及 `mp4_video_samples`/`parse_telemetry_from_indexed`（耗时 **33 ms**）。
+  - `/api/brand/logo.png` 返回 `200`（`24,147 B`，`512x512`），`/apple-touch-icon.png` 经 `image_media.flatten_rgba_png_on_white()` 返回 `200`（不透明 RGB PNG）。
+- **F50 真机桌面浏览器轻量冒烟**（独立新标签页、真实桌面视口）：
+  - 56/56 请求全部成功（零 4xx/5xx，控制台 **0 JS 报错**）；品牌 Logo、存储条（`车机 U 盘 26.7GB / 64.0GB`、`盒子归档 44.2GB / 46.0GB`）、事件列表、点播哨兵录像（`/api/timeline`、`/api/telemetry` `200`，`/media/...` `206` 流畅播放 `0.84 MB/s`）均正常，临时验证标签页已关闭。

@@ -78,7 +78,30 @@ def run(command, **kwargs):
     return result.stdout
 
 
+_BINARY_PAYLOAD_SUFFIXES = ('.png', '.jpg', '.jpeg', '.webp', '.ico', '.woff2')
+
+
+def _read_payload_content(src):
+    if src.suffix.lower() in _BINARY_PAYLOAD_SUFFIXES:
+        return src.read_bytes()
+    return src.read_text(encoding='utf-8')
+
+
+def _read_payload_bytes(src):
+    data = _read_payload_content(src)
+    return data if isinstance(data, bytes) else data.encode('utf-8')
+
+
 def write(path, content, mode=0o644, created=None):
+    if isinstance(content, (bytes, bytearray)):
+        with path.open('xb') as stream:
+            if created is not None:
+                created.append(path)
+            os.chmod(path, mode)
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        return
     with path.open('x', encoding='utf-8', newline='\n') as stream:
         if created is not None:
             created.append(path)
@@ -475,7 +498,8 @@ class Installer:
         result = {APP + '/' + name: self.source / name
                   for name in ('sentry-viewer.py', 'tesla-live-sync.py', 'storage_allocation.py',
                                'storage_resize.py', 'exfat_volume.py', 'image_media.py', 'vpu_codec.py')}
-        for static_name in ('hls.light.min.js', 'index.html', 'app.css', 'app.js', 'i18n.json'):
+        for static_name in ('hls.light.min.js', 'index.html', 'app.css', 'app.js', 'i18n.json',
+                            'brand-logo.png', 'apple-touch-icon.png'):
             sp = self.source / 'static' / static_name
             if sp.is_file():
                 result[APP + '/static/' + static_name] = sp
@@ -508,7 +532,7 @@ class Installer:
         return count
 
     def source_hashes(self):
-        return {dest: hashlib.sha256(src.read_text(encoding='utf-8').encode()).hexdigest()
+        return {dest: hashlib.sha256(_read_payload_bytes(src)).hexdigest()
                 for dest, src in self.payload().items()}
 
     def existing_install(self):
@@ -1043,7 +1067,7 @@ class Installer:
                 target = self.path(dest)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 tmp = target.with_name('.' + target.name + '.new-' + secrets.token_hex(4))
-                write(tmp, src.read_text(encoding='utf-8'), 0o644 if '/static/' in dest else 0o755)
+                write(tmp, _read_payload_content(src), 0o644 if '/static/' in dest else 0o755)
                 tmp.replace(target)
             self.deploy_vpu_runtime(app_dir)
 
@@ -1328,7 +1352,7 @@ class Installer:
                     rel = dest[len(APP) + 1:]
                     target = app_stage / rel
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    write(target, src.read_text(encoding='utf-8'), 0o644 if rel.startswith('static/') else 0o755)
+                    write(target, _read_payload_content(src), 0o644 if rel.startswith('static/') else 0o755)
             self.deploy_vpu_runtime(app_stage)
             password = None
             pw_file = getattr(self.args, 'password_file', None)
@@ -1459,7 +1483,7 @@ class Installer:
                     target = self.path(dest)
                     target.parent.mkdir(parents=True, exist_ok=True)
                     tmp = target.with_name('.' + target.name + '.new-' + secrets.token_hex(4))
-                    write(tmp, src.read_text(encoding='utf-8'), 0o644 if '/static/' in dest else 0o755)
+                    write(tmp, _read_payload_content(src), 0o644 if '/static/' in dest else 0o755)
                     tmp.replace(target)
                     updated.append(dest)
                 elif dest.startswith('/etc/init.d/') and (getattr(self.args, 'update_init', False) or (app_dir / MARKER).is_file()):

@@ -6,6 +6,7 @@ Source layout:
   web/css/*.css         -> static/app.css  (concatenated in sorted filename order)
   web/js/*.js           -> static/app.js   (concatenated in sorted filename order)
   web/i18n/*.json       -> static/i18n.json (compact locale dictionary)
+  web/assets/*.png      -> static/*.png     (default brand/touch icons)
 
 Usage:
   python3 -B scripts/build-web.py          # build / refresh static/*
@@ -59,12 +60,19 @@ def compute_outputs(repo: Path) -> dict:
     css_bytes = _concat_dir(web_dir / "css", "*.css")
     js_bytes = _concat_dir(web_dir / "js", "*.js")
     i18n_bytes = _build_i18n(web_dir / "i18n")
-    return {
+    outputs = {
         "static/index.html": index_bytes,
         "static/app.css": css_bytes,
         "static/app.js": js_bytes,
         "static/i18n.json": i18n_bytes,
     }
+    assets_dir = web_dir / "assets"
+    for fname in ("brand-logo.png", "apple-touch-icon.png"):
+        ap = assets_dir / fname
+        if not ap.is_file():
+            raise FileNotFoundError(f"Missing {ap}")
+        outputs["static/" + fname] = ap.read_bytes()
+    return outputs
 
 
 def build_web(repo: Path, check_only: bool = False, check_js: bool = False) -> dict:
