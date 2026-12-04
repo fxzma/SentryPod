@@ -1172,9 +1172,11 @@ function layoutPlayer() {
   const landscapePhone = matchMedia('(orientation:landscape) and (max-height:550px)').matches;
   const wrap = (typeof byId === 'function' && byId('vwrap')) || (grid.closest ? grid.closest('.vwrap') : null);
   const scroller = wrap ? wrap.parentElement : null;
+  const transport = document.querySelector ? document.querySelector('.transport') : null;
   if (landscapePhone) {
     if (wrap) wrap.style.width = '';
     grid.style.width = '';
+    if (transport && transport.style) transport.style.width = '';
   }
   let width = grid.clientWidth;
   if (immersive) {
@@ -1185,8 +1187,8 @@ function layoutPlayer() {
     const cs = typeof getComputedStyle === 'function' ? getComputedStyle(scroller) : null;
     const padX = cs ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) : 0;
     const innerW = Math.max(0, scroller.clientWidth - padX);
-    const wrapMax = wrap && typeof getComputedStyle === 'function' ? parseFloat(getComputedStyle(wrap).maxWidth) : 1200;
-    const maxW = Number.isFinite(wrapMax) && wrapMax > 0 ? wrapMax : 1200;
+    const wrapMax = wrap && typeof getComputedStyle === 'function' ? parseFloat(getComputedStyle(wrap).maxWidth) : Infinity;
+    const maxW = Number.isFinite(wrapMax) && wrapMax > 0 ? wrapMax : Infinity;
     if (innerW > 0) width = Math.min(innerW, maxW);
   }
   if (!(width > 0)) return;
@@ -1201,13 +1203,13 @@ function layoutPlayer() {
   const top = (ptopRect && (ptopRect.height === undefined || ptopRect.height > 0))
     ? ptopRect.bottom
     : (scrollerRect ? scrollerRect.top : 0);
-  const controls = document.querySelector('.transport').offsetHeight;
+  const controls = transport ? transport.offsetHeight : 0;
   const telemetryHeight = byId('tpanel').offsetHeight;
   player.classList.toggle('has-telemetry', telemetryHeight > 0);
   const available = innerHeight - top - controls - 26;
   const limit = immersive ? Math.max(160, innerHeight) :
     landscapePhone ? Math.max(100, innerHeight - top - 14) :
-    Math.max(160, Math.min(innerHeight * .84, available));
+    Math.max(160, available);
   grid.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0,1fr))';
   const colGaps = Math.max(0, cols - 1) * 3;
   const rowGaps = Math.max(0, rows - 1) * 3;
@@ -1216,12 +1218,17 @@ function layoutPlayer() {
   const rowHeight = Math.max(1, Math.min(maxRowByW, maxRowByH));
   grid.style.gridAutoRows = rowHeight + 'px';
   const idealWidth = Math.round(cols * (rowHeight / ratio) + colGaps);
+  const finalWidth = Math.min(width, idealWidth);
   if (immersive) {
     if (wrap) wrap.style.width = '';
-    grid.style.width = Math.min(width, idealWidth) + 'px';
+    grid.style.width = finalWidth + 'px';
+    if (transport && transport.style) transport.style.width = '';
   } else {
     grid.style.width = '';
-    if (wrap) wrap.style.width = Math.min(width, idealWidth) + 'px';
+    if (wrap) wrap.style.width = finalWidth + 'px';
+    if (transport && transport.style) {
+      transport.style.width = landscapePhone ? '' : Math.min(width, Math.max(finalWidth, 680)) + 'px';
+    }
   }
 }
 
@@ -6018,6 +6025,10 @@ function closePlayer(skipRender = false) {
   if (typeof lastPlayerRatio !== 'undefined') lastPlayerRatio = 0.75;
   if (byId('vwrap')?.style) byId('vwrap').style.width = '';
   if (byId('vgrid')?.style) byId('vgrid').style.width = '';
+  const tr = typeof document !== 'undefined' && typeof document.querySelector === 'function'
+    ? document.querySelector('.player .transport')
+    : null;
+  if (tr?.style) tr.style.width = '';
   byId('vgrid').replaceChildren();
   byId('player').classList.remove('open', 'expanded', 'fs-idle', 'library-open', 'live-mode', 'inspector-open');
   clearTimeout(fsIdleTimer); updateFullscreenButton();

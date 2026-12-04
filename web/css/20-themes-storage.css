@@ -410,7 +410,7 @@ body.watching .library-page,body.settings-open .library-page { display:none; }
 .player .ptitle { display:none; text-align:left; font-size:16px; }
 .player .pback { color:var(--muted); font-size:14px; min-height:36px; flex:none; }
 .player .pscroll { padding:8px 24px max(8px,env(safe-area-inset-bottom)); gap:6px; }
-.player .vwrap,.player .transport,.player .infocard { max-width:1200px; width:100%; margin-inline:auto; }
+.player .vwrap,.player .transport,.player .infocard { max-width:none; width:100%; margin-inline:auto; }
 .player .vwrap { border-radius:6px; flex:none; }
 .player .cambar { order:0; width:auto; max-width:none; margin:0; gap:0; padding:0; overflow:visible; flex:0 0 auto; }
 .player .cambar button { border:1px solid var(--line); border-radius:0; margin-left:-1px; min-height:34px; height:34px; min-width:56px; padding:0 10px; text-align:center; background:var(--panel); color:var(--text); font-size:13px; }

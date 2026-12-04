@@ -1077,6 +1077,10 @@ function closePlayer(skipRender = false) {
   if (typeof lastPlayerRatio !== 'undefined') lastPlayerRatio = 0.75;
   if (byId('vwrap')?.style) byId('vwrap').style.width = '';
   if (byId('vgrid')?.style) byId('vgrid').style.width = '';
+  const tr = typeof document !== 'undefined' && typeof document.querySelector === 'function'
+    ? document.querySelector('.player .transport')
+    : null;
+  if (tr?.style) tr.style.width = '';
   byId('vgrid').replaceChildren();
   byId('player').classList.remove('open', 'expanded', 'fs-idle', 'library-open', 'live-mode', 'inspector-open');
   clearTimeout(fsIdleTimer); updateFullscreenButton();

@@ -58,6 +58,8 @@ assert(cssSource.includes('.player .vgrid:not(.one) .cload.buffering'),
   'multi-cam must suppress redundant per-cell buffering corner boxes');
 assert(!cssSource.includes('body.watching .app-header { display:none; }'),
   'global app-header (traffic/temp/tabs) must remain visible during playback');
+assert(cssSource.includes('.player .vwrap,.player .transport,.player .infocard { max-width:none;'),
+  'desktop player stage must not cap .vwrap/.transport to 1200px so 6-cam & 2K/4K screens expand cleanly');
 assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
   'buffering animations must respect prefers-reduced-motion');
 
@@ -98,14 +100,18 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
     };
     const wrap = {
       parentElement: scroller,
-      clientWidth: 1200,
+      clientWidth: Math.max(0, scrollerWidth - padX),
       style: {width: ''},
-      _maxWidth: immersive ? 'none' : '1200px',
+      _maxWidth: 'none',
+    };
+    const transport = {
+      offsetHeight: 118,
+      style: {width: ''},
     };
     const grid = {
       children: Array.from({length: count}, () => ({})),
       classList: gridClasses,
-      clientWidth: 1200,
+      clientWidth: Math.max(0, scrollerWidth - padX),
       style: {gridTemplateColumns: '', gridAutoRows: '', width: ''},
       closest: sel => sel === '.vwrap' ? wrap : null,
       querySelectorAll: sel => sel === 'video' ? videos : [],
@@ -122,7 +128,7 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
       byId: id => id === 'vgrid' ? grid : id === 'vwrap' ? wrap : id === 'player' ? player : id === 'tpanel' ? {offsetHeight: 34} : null,
       document: {
         querySelector: sel => {
-          if (sel === '.transport') return {offsetHeight: 118};
+          if (sel === '.transport') return transport;
           return null;
         },
       },
@@ -138,15 +144,16 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
       console,
     });
     vm.runInContext([fn('gridDims'), fn('normalizeVideoRatio'), fn('layoutPlayer')].join('\n'), ctx);
-    return {ctx, wrap, grid};
+    return {ctx, wrap, grid, transport};
   }
 
-  // 3a. Desktop 4-cam without .ptop: tight-wraps .vwrap to exact 4:3 width (873px, +10% wider / +21% larger area) & is 100% idempotent
+  // 3a. Desktop 4-cam without .ptop: tight-wraps .vwrap to exact 4:3 width (874px) & aligns .transport flush
   const desktop4 = makeLayoutEnv({count: 4, videos: [{videoWidth: 0, videoHeight: 0}]});
   desktop4.ctx.layoutPlayer();
   const hBefore = desktop4.grid.style.gridAutoRows;
   const wBefore = desktop4.wrap.style.width;
   assert.equal(wBefore, '874px', 'desktop 4-cam without .ptop must tight-wrap .vwrap to expanded 4:3 grid width');
+  assert.equal(desktop4.transport.style.width, '874px', 'desktop .transport aligns flush with .vwrap width');
   assert.equal(desktop4.grid.style.width, '', 'desktop mode keeps .vgrid width clear');
 
   // Simulate 360P loadedmetadata arriving with 480x352 AND simulate wrap.clientWidth now reflecting 874px
@@ -161,22 +168,57 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
   desktop4.ctx.layoutPlayer();
   assert.equal(desktop4.wrap.style.width, wBefore, 'repeated layoutPlayer must be idempotent');
 
-  // 3b. Desktop 1-cam: tight-wraps to exact expanded 4:3 width (875px)
+  // 3b. Desktop 1-cam: tight-wraps to exact expanded 4:3 width (875px) & aligns .transport
   const desktop1 = makeLayoutEnv({count: 1, videos: [{videoWidth: 640, videoHeight: 480}]});
   desktop1.ctx.layoutPlayer();
   assert.equal(desktop1.wrap.style.width, '875px', 'desktop 1-cam must tight-wrap .vwrap to exact expanded 4:3 frame');
+  assert.equal(desktop1.transport.style.width, '875px', 'desktop 1-cam .transport aligns flush with video');
 
-  // 3c. Desktop 6-cam (3x2): fits cleanly within 1200px max width with zero pillarboxes
+  // 3c. Desktop 6-cam (3x2) on 1536x864: fills full inner stage width (1240px, no 1200px cap)
   const desktop6 = makeLayoutEnv({count: 6, videos: [{videoWidth: 640, videoHeight: 480}]});
   desktop6.ctx.CAM_ORDER_6 = ['left_pillar', 'front', 'right_pillar', 'left_repeater', 'back', 'right_repeater'];
   desktop6.ctx.CAM_ORDER_6_PORTRAIT = ['front', 'back', 'left_pillar', 'right_pillar', 'left_repeater', 'right_repeater'];
   desktop6.grid.children = desktop6.ctx.CAM_ORDER_6.map(cam => ({dataset: {cam}, style: {order: ''}}));
   desktop6.ctx.layoutPlayer();
-  assert.equal(desktop6.wrap.style.width, '1200px', 'desktop 6-cam 3x2 fills clean 1200px max stage width');
+  assert.equal(desktop6.wrap.style.width, '1240px', 'desktop 6-cam 3x2 fills full 1240px inner stage width without 1200px cap');
+  assert.equal(desktop6.transport.style.width, '1240px', 'desktop 6-cam .transport matches expanded video width');
   assert.deepEqual(desktop6.grid.children.map(c => Number(c.style.order)), [0, 1, 2, 3, 4, 5],
     'wide 3x2 keeps [left_pillar, front, right_pillar / left_repeater, back, right_repeater]');
   assert.deepEqual(desktop6.grid.children.map(c => c.dataset.hudRow), ['top', 'top', 'top', 'other', 'other', 'other'],
     'wide 3x2 marks first row top for S2 HUD .clabel clearance');
+
+  // 3c2. Multi-resolution desktop scaling (1080p 6-cam HW4, 2K 4-cam, 21:9 ultrawide 6-cam, 1366x768 floor)
+  const fhd6 = makeLayoutEnv({
+    count: 6, scrollerWidth: 1672, padX: 48, innerWidth: 1920, innerHeight: 950,
+    videos: [{videoWidth: 1448, videoHeight: 938}],
+  });
+  fhd6.ctx.layoutPlayer();
+  assert.equal(fhd6.wrap.style.width, '1624px', '1080p HW4 6-cam expands to full 1624px instead of being capped at 1200px');
+  assert.equal(fhd6.transport.style.width, '1624px', '1080p HW4 6-cam .transport matches 1624px video');
+
+  const qhd4 = makeLayoutEnv({
+    count: 4, scrollerWidth: 2312, padX: 48, innerWidth: 2560, innerHeight: 1310,
+    videos: [{videoWidth: 1448, videoHeight: 938}],
+  });
+  qhd4.ctx.layoutPlayer();
+  assert.equal(qhd4.wrap.style.width, '1700px', '2K HW4 4-cam utilizes full available height without 0.84*innerHeight clip');
+  assert.equal(qhd4.transport.style.width, '1700px', '2K HW4 4-cam .transport matches 1700px video');
+
+  const uw6 = makeLayoutEnv({
+    count: 6, scrollerWidth: 3192, padX: 48, innerWidth: 3440, innerHeight: 1310,
+    videos: [{videoWidth: 1448, videoHeight: 938}],
+  });
+  uw6.ctx.layoutPlayer();
+  assert.equal(uw6.wrap.style.width, '2551px', '21:9 ultrawide HW4 6-cam fills full vertical height cleanly');
+  assert.equal(uw6.transport.style.width, '2551px', '21:9 ultrawide .transport aligns to video instead of sprawling to 3144px');
+
+  const small4 = makeLayoutEnv({
+    count: 4, scrollerWidth: 1134, padX: 48, innerWidth: 1366, innerHeight: 650,
+    videos: [{videoWidth: 640, videoHeight: 480}],
+  });
+  small4.ctx.layoutPlayer();
+  assert.equal(small4.wrap.style.width, '588px', '1366x768 4-cam fits cleanly without vertical overflow');
+  assert.equal(small4.transport.style.width, '680px', 'narrow desktop .transport keeps 680px minimum width so controls never crowd');
 
   // Portrait 6-cam (2x3, <=700px): dynamically pairs Front|Back, L-Pillar|R-Pillar, L-Repeater|R-Repeater
   const portrait6 = makeLayoutEnv({
@@ -187,6 +229,7 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
   portrait6.ctx.CAM_ORDER_6_PORTRAIT = ['front', 'back', 'left_pillar', 'right_pillar', 'left_repeater', 'right_repeater'];
   portrait6.grid.children = portrait6.ctx.CAM_ORDER_6.map(cam => ({dataset: {cam}, style: {order: ''}}));
   portrait6.ctx.layoutPlayer();
+  assert.equal(portrait6.transport.style.width, '382px', 'mobile portrait .transport fills 100% of inner stage width');
   const orderedPortrait = [...portrait6.grid.children]
     .sort((a, b) => Number(a.style.order) - Number(b.style.order))
     .map(c => c.dataset.cam);
@@ -203,6 +246,7 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
   fs4.ctx.layoutPlayer();
   assert.equal(fs4.wrap.style.width, '', 'fullscreen keeps .vwrap full-bleed');
   assert.equal(fs4.grid.style.width, '1439px', 'fullscreen 4-cam centers tight 4:3 grid with zero center black chasm');
+  assert.equal(fs4.transport.style.width, '', 'fullscreen clears .transport inline width for full-bleed overlay');
 
   // 3e. Landscape phone without .ptop (header bottom = 76px) tight-wraps .vwrap to expanded 415px (0% crop) & stays idempotent
   const lPhone = makeLayoutEnv({
@@ -215,6 +259,7 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
   lPhone.ctx.layoutPlayer();
   assert.equal(lPhone.wrap.style.width, '415px', 'landscape phone 4-cam without .ptop expands to exact 4:3 width (0% crop)');
   assert.equal(lPhone.grid.style.width, '', 'landscape phone keeps .vgrid inline width clear');
+  assert.equal(lPhone.transport.style.width, '', 'landscape phone clears .transport inline width for side-by-side column 2');
   lPhone.ctx.layoutPlayer();
   assert.equal(lPhone.wrap.style.width, '415px', 'landscape phone layoutPlayer must remain idempotent');
 
