@@ -34,6 +34,29 @@ function renderTelDetails(frame, telemetry) {
     return row;
   }));
 }
+function fmtHudGps(lat, lon) {
+  const la = Number(lat), lo = Number(lon);
+  if (!Number.isFinite(la) || !Number.isFinite(lo) || (Math.abs(la) < 1e-4 && Math.abs(lo) < 1e-4)) return '';
+  return Math.abs(la).toFixed(4) + (la >= 0 ? '°N ' : '°S ') + Math.abs(lo).toFixed(4) + (lo >= 0 ? '°E' : '°W');
+}
+function renderHudMeta(frame) {
+  const q = id => document.getElementById(id);
+  const md = TEL_META || {};
+  const tsEl = q('sxh-time');
+  if (tsEl) {
+    const ts = frame && telT0 ? fmtTelDate(new Date(telT0.getTime() + frame[0] * 1000))
+      : md.timestamp ? String(md.timestamp).replace('T', ' ').replace(/Z$/, '').replace(/-/g, '/')
+      : (telT0 ? fmtTelDate(telT0) : '----/--/-- --:--:--');
+    tsEl.textContent = ts;
+  }
+  const locEl = q('sxh-loc');
+  if (locEl) locEl.textContent = [md.city, md.street].filter(Boolean).join(' · ');
+  const gpsEl = q('sxh-gps');
+  if (gpsEl) {
+    const liveGps = frame ? fmtHudGps(frame[8], frame[9]) : '';
+    gpsEl.textContent = liveGps || (md.est_lat != null && md.est_lon != null ? fmtHudGps(md.est_lat, md.est_lon) : '');
+  }
+}
 function resetHud() {
   const q = id => document.getElementById(id);
   TEL = null; telT0 = null;
@@ -51,7 +74,20 @@ function resetHud() {
   q('tp-brk').title = t('刹车');
   q('tp-bl').classList.remove('on'); q('tp-br').classList.remove('on');
   q('tp-st').classList.remove('ap-on');
-  q('tp-st').title = '—'; q('tp-st').querySelector('svg').style.transform = '';
+  q('tp-st').title = '—';
+  const stSvg = q('tp-st').querySelector('svg');
+  if (stSvg) stSvg.style.transform = '';
+  const spdArc = q('sxh-spd-arc'), pedArc = q('sxh-ped-arc'), pedLbl = q('sxh-ped-lbl');
+  if (spdArc && spdArc.style) spdArc.style.strokeDashoffset = '100';
+  if (pedArc) {
+    if (pedArc.style) pedArc.style.strokeDashoffset = '100';
+    if (pedArc.classList) pedArc.classList.remove('brake');
+  }
+  if (pedLbl) pedLbl.textContent = 'THR %';
+  const rpin = q('sxh-rpin'), angEl = q('sxh-ang');
+  if (rpin && rpin.style) rpin.style.left = '50%';
+  if (angEl) angEl.textContent = '—';
+  if (typeof renderHudMeta === 'function') renderHudMeta(null);
   renderTelDetails(null, null);
   if (typeof resetGforceHud === 'function') resetGforceHud();
 }
@@ -110,6 +146,7 @@ function loadTelemetry(url, meta) {
   if (!url) return;
   const m = url.split('/').pop().match(/(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})/);
   if (m) telT0 = new Date(+m[1], +m[2]-1, +m[3], +m[4], +m[5], +m[6]);
+  if (typeof renderHudMeta === 'function') renderHudMeta(null);
   renderTelDetails(null, null);
   fetch('/api/telemetry?path=' + encodeURIComponent(url.replace('/media/', '/archive/')))
     .then(r => r.json())
@@ -138,16 +175,29 @@ function renderHud(f) {
     else if (gCode === 'N') gear.classList.add('gear-n');
     gear.textContent = f[1];
   }
-  q('tp-spd').textContent = Math.max(0, Math.round(f[2]));   // 停车时 SEI 可能给微负值
+  const spd = Math.max(0, Math.round(f[2]));
+  q('tp-spd').textContent = spd;   // 停车时 SEI 可能给微负值
+  const spdArc = q('sxh-spd-arc');
+  if (spdArc && spdArc.style) {
+    const spdPct = Math.min(100, Math.max(0, spd / 150 * 100));
+    spdArc.style.strokeDashoffset = (100 - spdPct).toFixed(1);
+  }
   const thrPct = Math.max(0, Math.min(100, Number(f[3]) || 0));
-  q('tp-thr-n').textContent = f[3] + '%';
+  const brkOn = !!f[5];
+  q('tp-thr-n').textContent = brkOn ? 'ON' : String(Math.round(thrPct));
+  const pedLbl = q('sxh-ped-lbl');
+  if (pedLbl) pedLbl.textContent = brkOn ? 'BRAKE' : 'THR %';
+  const pedArc = q('sxh-ped-arc');
+  if (pedArc) {
+    if (pedArc.style) pedArc.style.strokeDashoffset = (100 - (brkOn ? 100 : thrPct)).toFixed(1);
+    if (pedArc.classList) pedArc.classList.toggle('brake', brkOn);
+  }
   if (thr) {
     thr.classList.remove('idle');
     thr.classList.toggle('active', thrPct > 0);
     if (thr.style && typeof thr.style.setProperty === 'function') thr.style.setProperty('--thr-pct', thrPct + '%');
     thr.title = t('油门') + ' ' + f[3] + '%';
   }
-  const brkOn = !!f[5];
   q('tp-brk-n').textContent = brkOn ? t('踩下') : t('未踩');
   q('tp-brk').classList.toggle('on', brkOn);   // 刹车只有布尔量, 不给百分比
   q('tp-brk').title = t('刹车') + ': ' + (brkOn ? t('踩下') : t('未踩'));
@@ -159,10 +209,18 @@ function renderHud(f) {
   // 自动驾驶状态直接挂在方向盘图标上 (AP/EAP/FSD 共用同一个方向盘)
   const apv = f[7] | 0, st = q('tp-st');
   st.classList.toggle('ap-on', !!apv);
-  q('tp-ap-n').textContent = apv ? (apNames[apv] || 'AP') : t('关');
+  q('tp-ap-n').textContent = apv ? (apNames[apv] || 'AP') : 'MAN';
   st.title = t('方向盘角度') + ' ' + f[4] + '° · ' + (apv ? ((apNames[apv] || 'AP') + ' ' + t('已启动')) : t('自动驾驶未启动'));
   const ang = Math.max(-400, Math.min(400, Number(f[4]) || 0));
-  st.querySelector('svg').style.transform = 'rotate(' + ang + 'deg)';
+  const stSvg = st.querySelector('svg');
+  if (stSvg) stSvg.style.transform = 'rotate(' + ang + 'deg)';
+  const rpin = q('sxh-rpin'), angEl = q('sxh-ang');
+  if (rpin && rpin.style) rpin.style.left = (50 + Math.max(-46, Math.min(46, ang / 90 * 46))).toFixed(1) + '%';
+  if (angEl) {
+    const aInt = Math.round(ang);
+    angEl.textContent = (aInt > 0 ? '+' : '') + aInt + '°';
+  }
+  if (typeof renderHudMeta === 'function') renderHudMeta(f);
   if (byId('tp-details').classList.contains('open')) renderTelDetails(f, TEL);
 }
 function toggleTelRows() {
@@ -448,6 +506,10 @@ function applyGforcePrefs() {
   if (box) box.hidden = !ghudEnabled;
   if (pill) pill.hidden = ghudEnabled;
   if (ubtn) ubtn.textContent = ghudUnit === 'mps2' ? 'm/s²' : 'G';
+  const sxhBox = document.getElementById('sxh-gbox');
+  if (sxhBox && sxhBox.classList) sxhBox.classList.toggle('collapsed', !ghudEnabled);
+  const sxhLbl = document.getElementById('sxh-glbl');
+  if (sxhLbl) sxhLbl.textContent = ghudUnit === 'mps2' ? 'm/s²' : 'G';
 }
 
 function resetGforceHud() {
@@ -457,6 +519,12 @@ function resetGforceHud() {
   ghudLastTime = 0;
   const wrap = document.getElementById('ghud-wrap');
   if (wrap) wrap.hidden = true;
+  const sxhTog = document.getElementById('sxh-gtog');
+  if (sxhTog) sxhTog.hidden = true;
+  const sxhVal = document.getElementById('sxh-gval');
+  if (sxhVal) sxhVal.textContent = ghudUnit === 'mps2' ? '0.0' : '0.00';
+  const sxhBox = document.getElementById('sxh-gbox');
+  if (sxhBox && sxhBox.classList) sxhBox.classList.add('collapsed');
 }
 
 function toggleGforceHud(open, e) {
@@ -705,19 +773,25 @@ function drawGforceWave(slice) {
 
 function renderGforceHud(t) {
   const wrap = document.getElementById('ghud-wrap');
-  if (!wrap) return;
+  const sxhTog = document.getElementById('sxh-gtog');
+  if (!wrap && !sxhTog) return;
   if (!TEL || !TEL.frames || !TEL.frames.length || libraryCat === 'SentryClips') {
-    wrap.hidden = true;
+    if (wrap) wrap.hidden = true;
+    if (sxhTog) sxhTog.hidden = true;
+    const sxhBox = document.getElementById('sxh-gbox');
+    if (sxhBox && sxhBox.classList) sxhBox.classList.add('collapsed');
     stopGforceLoop();
     return;
   }
-  wrap.hidden = false;
+  if (wrap) wrap.hidden = false;
+  if (sxhTog) sxhTog.hidden = false;
   applyGforcePrefs();
   const slice = gforceSlice(TEL.frames, t);
   if (!slice) return;
   ghudLastTime = t;
-  const { current, peaks } = slice;
+  const { current, peaks, scaleG } = slice;
   const col = gforceZoneColor(current.total);
+  const sxhCol = current.total >= 0.35 ? '#e5484d' : '#ffffff';
   const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
   if (Math.abs(current.gz) >= 0.18 && nowMs - ghudLastShock > 360) {
     ghudRippleAt = nowMs;
@@ -726,10 +800,32 @@ function renderGforceHud(t) {
   const pillVal = document.getElementById('ghud-pill-val');
   const pillLbl = document.getElementById('ghud-pill-lbl');
   const pillDot = document.getElementById('ghud-pill-dot');
-  if (pillVal) pillVal.textContent = fmtGVal(current.total, false);
+  const totTxt = fmtGVal(current.total, false);
+  if (pillVal) pillVal.textContent = totTxt;
   if (pillLbl) pillLbl.textContent = ghudUnit === 'mps2' ? 'm/s²' : 'G';
   if (pillDot) pillDot.style.backgroundColor = col;
+  const sxhVal = document.getElementById('sxh-gval');
+  const sxhDot = document.getElementById('sxh-gdot');
+  if (sxhVal) sxhVal.textContent = totTxt;
+  if (sxhDot && sxhDot.style) sxhDot.style.backgroundColor = sxhCol;
   if (!ghudEnabled) return;
+
+  const sxhAx = document.getElementById('sxh-ax');
+  const sxhAy = document.getElementById('sxh-ay');
+  const sxhAz = document.getElementById('sxh-az');
+  if (sxhAx) sxhAx.textContent = fmtGVal(current.gx, true);
+  if (sxhAy) sxhAy.textContent = fmtGVal(current.gy, true);
+  if (sxhAz) sxhAz.textContent = fmtGVal(current.gz, true);
+  const sxhGl = document.getElementById('sxh-gline');
+  const sxhGb = document.getElementById('sxh-gball');
+  if (sxhGl && sxhGb && typeof sxhGl.setAttribute === 'function') {
+    const mag = Math.hypot(current.gx, current.gy);
+    const lim = mag > scaleG ? scaleG / mag : 1;
+    const bx = (16 + (current.gx * lim / scaleG) * 10.5).toFixed(1);
+    const by = (16 - (current.gy * lim / scaleG) * 10.5).toFixed(1);
+    sxhGl.setAttribute('x2', bx); sxhGl.setAttribute('y2', by); sxhGl.setAttribute('stroke', sxhCol);
+    sxhGb.setAttribute('cx', bx); sxhGb.setAttribute('cy', by); sxhGb.setAttribute('fill', sxhCol);
+  }
 
   const dot = document.getElementById('ghud-dot');
   if (dot) dot.style.backgroundColor = col;

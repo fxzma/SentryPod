@@ -31,7 +31,10 @@ class FakeElement {
     this.width = 0;
     this.height = 0;
     this._classes = new Set();
+    this._attrs = {};
     this.classList = {
+      add: (...names) => names.forEach(n => this._classes.add(n)),
+      remove: (...names) => names.forEach(n => this._classes.delete(n)),
       toggle: (name, force) => {
         const on = force === undefined ? !this._classes.has(name) : !!force;
         if (on) this._classes.add(name); else this._classes.delete(name);
@@ -40,6 +43,7 @@ class FakeElement {
       contains: name => this._classes.has(name)
     };
   }
+  setAttribute(k, v) { this._attrs[k] = String(v); }
   getContext() {
     const noop = () => {};
     return {
@@ -57,7 +61,9 @@ function makeHarness(category = 'DriveClips') {
   const ids = [
     'ghud-wrap', 'ghud', 'ghud-pill', 'ghud-pill-dot', 'ghud-pill-val',
     'ghud-dot', 'ghud-total', 'ghud-unit', 'ghud-ay', 'ghud-ax', 'ghud-az',
-    'ghud-pk', 'ghud-zpk', 'ghud-canvas', 'ghud-wave'
+    'ghud-pk', 'ghud-zpk', 'ghud-canvas', 'ghud-wave',
+    'sxh-gtog', 'sxh-gdot', 'sxh-glbl', 'sxh-gval', 'sxh-gbox',
+    'sxh-gline', 'sxh-gball', 'sxh-ax', 'sxh-ay', 'sxh-az'
   ];
   const nodes = new Map(ids.map(id => [id, new FakeElement(id)]));
   let rafCount = 0;
@@ -156,6 +162,8 @@ function makeHarness(category = 'DriveClips') {
   assert.equal(h.nodes.get('ghud-wrap').hidden, false);
   assert.equal(h.nodes.get('ghud').hidden, true, 'G-Force gauge must default to closed');
   assert.equal(h.nodes.get('ghud-pill').hidden, false, 'compact G pill shown when gauge is closed');
+  assert.equal(h.nodes.get('sxh-gtog').hidden, false, 'S2 top G toggle shown when telemetry active');
+  assert.equal(h.nodes.get('sxh-gbox').classList.contains('collapsed'), true, 'S2 inline G-meter defaults to collapsed');
   assert.equal(h.stats().rafCount, 0, 'does not start 60fps rAF loop while closed by default');
 
   // Expand HUD explicitly -> shows gauge, hides pill, starts rAF loop
@@ -163,6 +171,9 @@ function makeHarness(category = 'DriveClips') {
   assert.equal(h.store.get('tsf_ghud'), 'on');
   assert.equal(h.nodes.get('ghud').hidden, false);
   assert.equal(h.nodes.get('ghud-pill').hidden, true);
+  assert.equal(h.nodes.get('sxh-gbox').classList.contains('collapsed'), false, 'S2 inline G-meter expands on toggle');
+  assert.match(h.nodes.get('sxh-ax').textContent, /^[+-]\d+\.\d{2}$/, 'S2 inline LAT value formatted cleanly');
+  assert(h.nodes.get('sxh-gball')._attrs.cx, 'S2 vector G-ball coordinates updated');
   assert.match(h.nodes.get('ghud-total').textContent, /^\d+\.\d{2}$/, 'total value has no duplicate unit suffix');
   assert.equal(h.nodes.get('ghud-unit').textContent, 'G', 'unit button acts as the sole unit indicator');
   assert.equal(h.stats().rafCount, 1, 'starts 60fps rAF loop while playing and expanded');
@@ -194,6 +205,8 @@ function makeHarness(category = 'DriveClips') {
   sentry.ctx.TEL = h.ctx.TEL;
   sentry.ctx.syncGforceHud(0.1);
   assert.equal(sentry.nodes.get('ghud-wrap').hidden, true, 'SentryClips hides G-Force HUD');
+  assert.equal(sentry.nodes.get('sxh-gtog').hidden, true, 'SentryClips hides S2 top G toggle');
+  assert.equal(sentry.nodes.get('sxh-gbox').classList.contains('collapsed'), true, 'SentryClips collapses S2 G-meter');
 }
 
 console.log('PASS: F1 floating G-Force HUD calibration, interpolation, peaks, auto-scale and lifecycle');

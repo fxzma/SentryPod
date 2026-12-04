@@ -160,6 +160,15 @@ body.watching { overflow:hidden; }
 .player .cam-all-pill svg { width:13px; height:13px; flex:none; opacity:.92; }
 .player .cam-all-pill:hover { background:rgba(14,17,22,.82); border-color:rgba(255,255,255,.36); color:#fff; }
 .player .vwrap:has(#ghud-wrap:not([hidden])[data-pos="tr"]) .cam-all-pill { right:auto; left:62px; }
+.player .vwrap:has(#tpanel.show) .cam-all-pill,
+.player .vwrap:has(#tpanel.show) .ghud-wrap { display:none !important; }
+.player .vwrap:has(.vgrid.loading) #tpanel,
+.player .vwrap:has(.startmask.show) #tpanel { opacity:0; pointer-events:none; }
+.player .vwrap:has(#tpanel.show) .vgrid.one .clabel { display:none; }
+.player .vwrap:has(#tpanel.show) .vgrid:not(.one) .vcell[data-hud-row="top"] .clabel { top:auto; bottom:6px; left:8px; }
+.player .vwrap:has(#tpanel.show) .vgrid:not(.one) .vcell:not([data-hud-row="top"]) .clabel { top:6px; bottom:auto; left:8px; }
+.player .vwrap:has(#tpanel.show) .vload-pill,
+.player .vwrap:has(#tpanel.show) .vgrid.one .cload.buffering { bottom:52px; }
 .player .clabel { z-index:2; left:10px; top:10px; right:auto; bottom:auto; letter-spacing:.05em; }
 /* Progressive first-frame reveal + unified stage buffering indicator. */
 .player .cload { z-index:2; }
@@ -287,7 +296,6 @@ body.watching { overflow:hidden; }
 html[data-theme="dark"] .src-badge.img { color:#5ecbe8; background:rgba(8,127,161,.22); border-color:rgba(94,203,232,.35); }
 html[data-theme="dark"] .src-badge.arc { color:#67d5b5; background:rgba(35,137,110,.22); border-color:rgba(103,213,181,.35); }
 html[data-theme="dark"] .src-badge.mix { color:#f0c45d; background:rgba(204,155,34,.22); border-color:rgba(240,196,93,.35); }
-.player .tpanel { order:0; box-shadow:none; }
 .player .infocard { order:4; border:0; padding:0; border-radius:0; background:transparent; box-shadow:none; }
 .player .ic-fold { margin:0; font-size:13px; }
 .player .ic-fold.on { color:var(--accent-text); font-weight:600; }
@@ -308,8 +316,8 @@ html[data-theme="dark"] .src-badge.mix { color:#f0c45d; background:rgba(204,155,
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .watch-list,.player.expanded .watch-list { display:none; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .inspector,.player.expanded .inspector,
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .tp-details-shade,.player.expanded .tp-details-shade { display:none; }
-:is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop :is(.tpanel,.list-toggle,.tp-fold,.src-badge),
-.player.expanded .ptop :is(.tpanel,.list-toggle,.tp-fold,.src-badge),
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop :is(.list-toggle,.tp-fold,.src-badge),
+.player.expanded .ptop :is(.list-toggle,.tp-fold,.src-badge),
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .infocard,.player.expanded .infocard,
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .clipbar,.player.expanded .clipbar { display:none !important; }
 .player .startmask { width:100%; border:0; }
@@ -320,7 +328,7 @@ html[data-theme="dark"] .src-badge.mix { color:#f0c45d; background:rgba(204,155,
 @media (orientation:landscape) and (max-height:550px) {
   .player .pscroll { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(260px,1fr); gap:6px 12px; padding:4px 10px; align-content:start; }
   .player .vwrap { grid-column:1; grid-row:1 / span 4; align-self:start; }
-  .player .cambar,.player .transport,.player .tpanel,.player .infocard { grid-column:2; margin:0; }
+  .player .cambar,.player .transport,.player .infocard { grid-column:2; margin:0; }
   .player .cambar { flex-wrap:wrap; }
   .player .ptop { min-height:32px; } .player .cambar button { min-height:30px; padding:4px 9px; }
   .transport { padding:0; } .clockline output { font-size:15px; }
@@ -397,8 +405,6 @@ body.watching .library-page,body.settings-open .library-page { display:none; }
 .player .cambar button:first-child { border-radius:6px 0 0 6px; margin-left:0; }
 .player .cambar button:last-child { border-radius:0 6px 6px 0; }
 .player .cambar button.on { color:var(--accent-text); background:var(--selected); border-color:var(--accent); z-index:1; }
-.player .ptop .tpanel { order:0; width:auto; max-width:none; margin:0; flex:0 1 auto; min-width:0; height:34px; padding:0; border:0; border-radius:0; background:transparent; gap:8px; }
-.player .ptop .tpanel.show { display:inline-flex; align-items:center; }
 .player .transport { padding:0 0 4px; }
 .clockline output { font-size:17px; font-weight:500; font-style:normal; }
 .playtools { grid-template-columns:minmax(0,1fr) auto auto; gap:12px; align-items:center; }

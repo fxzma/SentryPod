@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
+const cssSource = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.css'), 'utf8');
+const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'static', 'index.html'), 'utf8');
 
 function fn(name) {
   const start = source.indexOf(`function ${name}(`);
@@ -49,6 +51,7 @@ const telemetry = {ok:true, frames:[frame], brake_ratio:8, count:120, fps:30};
 function player(category = 'SavedClips') {
   const nodes = new Map();
   const ids = ['tp-spd','tp-gear','tp-thr-n','tp-brk-n','tp-sig-n','tp-ap-n','tp-brk','tp-bl','tp-br','tp-st',
+    'sxh-spd-arc','sxh-ped-arc','sxh-ped-lbl','sxh-rpin','sxh-ang','sxh-time','sxh-loc','sxh-gps',
     'tp-rows','tpanel','tp-details','tp-details-shade','tp-fold','player','seek','cambar','track-bands','ic-rows',
     'clipbar','ptime','track-end','ic-fold','startmask','ppbtn'];
   ids.forEach(id => nodes.set(id, new Element(id)));
@@ -74,7 +77,7 @@ function player(category = 'SavedClips') {
   });
   vm.runInContext([
     'function currentClip() { return curClips[curClipIx]; }',
-    fn('fmtTelDate'), fn('renderTelDetails'), fn('resetHud'), fn('loadTelemetry'), fn('renderHud'),
+    fn('fmtTelDate'), fn('fmtHudGps'), fn('renderHudMeta'), fn('renderTelDetails'), fn('resetHud'), fn('loadTelemetry'), fn('renderHud'),
     fn('playbackOffset'), fn('updateHud'), fn('telFrameAt'), fn('closeTelDetails'), fn('closePlayback')
   ].join('\n'), ctx);
   return {ctx, nodes, requests};
@@ -151,5 +154,38 @@ async function flush() {
   assert.equal(vm.runInContext('TEL', closed.ctx), null, 'closing playback invalidates pending telemetry');
   assert.equal(closed.nodes.get('tp-spd').textContent, '—');
 
-  console.log('PASS: telemetry reuse, stale-response guards, revisions and Sentry watermark data');
+  // SpaceX S2 dual-edge-mist HUD markup, zero-shift fixed-slot CSS locks, and runtime state sync
+  assert(htmlSource.includes('<div class="tpanel sxh" id="tpanel"'), '#tpanel must be SpaceX S2 dual-mist HUD');
+  assert(htmlSource.indexOf('id="vwrap"') < htmlSource.indexOf('id="tpanel"'), '#tpanel must reside inside #vwrap');
+  assert(cssSource.includes('grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)'), 'bottom strip must lock center slot via 3-column grid');
+  for (const rule of ['.sxh-cam { display:inline-block; width:46px;', '.sxh-time { display:inline-block; width:136px;',
+    '.sxh-gtog { width:68px;', '.sxh-aptag {\n  display:inline-block; width:38px;',
+    '.sxh-ang { display:inline-block; width:38px;', '.sxh-gnums b { display:inline-block; width:38px;']) {
+    assert(cssSource.includes(rule), `missing fixed-width zero-shift CSS lock: ${rule}`);
+  }
+  const s2 = player();
+  setClip(s2.ctx, {key:'clip-s2', url:'/media/front-2026-12-04_19-30-18.mp4'});
+  s2.ctx.loadTelemetry('/media/front-2026-12-04_19-30-18.mp4', {city:'朝阳区', street:'建国路', est_lat:39.9087, est_lon:116.4612});
+  assert.equal(s2.nodes.get('sxh-time').textContent, '2026/12/04 19:30:18');
+  assert.equal(s2.nodes.get('sxh-loc').textContent, '朝阳区 · 建国路');
+  assert.equal(s2.nodes.get('sxh-gps').textContent, '39.9087°N 116.4612°E');
+  assert.equal(s2.nodes.get('sxh-spd-arc').style.strokeDashoffset, '100');
+  // Brake frame -> ON / BRAKE + crimson arc + AP + steering ruler
+  s2.ctx.renderHud([5, 'D', 94, 0, -14, 1, 1, 1, 39.91, 116.47, 0, -1.0, 3.0, 0]);
+  assert.equal(s2.nodes.get('tp-spd').textContent, '94');
+  assert.equal(s2.nodes.get('tp-thr-n').textContent, 'ON');
+  assert.equal(s2.nodes.get('sxh-ped-lbl').textContent, 'BRAKE');
+  assert.equal(s2.nodes.get('sxh-ped-arc').classList.contains('brake'), true);
+  assert.equal(s2.nodes.get('tp-ap-n').textContent, 'FSD');
+  assert.equal(s2.nodes.get('sxh-ang').textContent, '-14°');
+  assert.equal(s2.nodes.get('sxh-time').textContent, '2026/12/04 19:30:23');
+  // Cruise frame -> numeric throttle + THR % + MAN when AP off
+  s2.ctx.renderHud([9, 'D', 62, 38, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.equal(s2.nodes.get('tp-thr-n').textContent, '38');
+  assert.equal(s2.nodes.get('sxh-ped-lbl').textContent, 'THR %');
+  assert.equal(s2.nodes.get('sxh-ped-arc').classList.contains('brake'), false);
+  assert.equal(s2.nodes.get('tp-ap-n').textContent, 'MAN');
+  assert.equal(s2.nodes.get('sxh-ang').textContent, '+4°');
+
+  console.log('PASS: telemetry reuse, stale-response guards, revisions, Sentry watermark data, and SpaceX S2 zero-shift HUD');
 })().catch(error => { console.error(error); process.exitCode = 1; });

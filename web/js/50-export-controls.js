@@ -1038,6 +1038,8 @@ function closePlayback() {
   cameraBarSignature = '';
   if (byId('cambar')) byId('cambar').replaceChildren();
   if (byId('cam-all-pill')) byId('cam-all-pill').hidden = true;
+  if (byId('sxh-all-btn')) byId('sxh-all-btn').hidden = true;
+  if (byId('sxh-all-sep')) byId('sxh-all-sep').hidden = true;
   byId('track-bands').replaceChildren(); bufferedTimelineSignature = null;
   byId('ic-rows').replaceChildren(); if (typeof closeFileInfo === 'function') closeFileInfo(); else byId('ic-rows').classList.remove('open');
   closeTelDetails();
@@ -1228,7 +1230,7 @@ let fsIdleTimer = null;
 let fsWokeAt = 0;
 function shouldIgnoreStageToggleClick(e) {
   if (e && e.target && typeof e.target.closest === 'function' &&
-      e.target.closest('button, a, input, .ghud-wrap, .cload:not(.buffering)')) return true;
+      e.target.closest('button, a, input, .ghud-wrap, .sxh-ctrl, .cload:not(.buffering)')) return true;
   if (typeof isImmersivePlayer === 'function' && isImmersivePlayer()) {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (fsWokeAt && now - fsWokeAt < 450) return true;
@@ -1324,6 +1326,7 @@ document.addEventListener('fullscreenchange', onFullscreenSync);
 document.addEventListener('webkitfullscreenchange', onFullscreenSync);
 byId('screenbtn').onclick = toggleFullscreen;
 if (byId('cam-all-pill')) byId('cam-all-pill').onclick = e => { e.stopPropagation(); setCam('all'); };
+if (byId('sxh-all-btn')) byId('sxh-all-btn').onclick = e => { e.stopPropagation(); setCam('all'); };
 byId('player').addEventListener('pointermove', () => { if (isImmersivePlayer()) bumpFullscreenControls(false); });
 byId('player').addEventListener('pointerdown', () => { if (isImmersivePlayer()) bumpFullscreenControls(true); });
 byId('player').addEventListener('touchstart', () => { if (isImmersivePlayer()) bumpFullscreenControls(true); }, { passive: true });

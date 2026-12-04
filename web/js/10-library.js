@@ -862,14 +862,19 @@ function layoutPlayer() {
   const [cols, rows] = gridDims(count);
   if (count > 4 && typeof CAM_ORDER_6_PORTRAIT !== 'undefined' && typeof CAM_ORDER_6 !== 'undefined') {
     const order = cols === 2 ? CAM_ORDER_6_PORTRAIT : CAM_ORDER_6;
-    for (const cell of grid.children) {
+    for (let i = 0; i < grid.children.length; i++) {
+      const cell = grid.children[i];
       if (!cell || !cell.style || !cell.dataset) continue;
       const idx = order.indexOf(cell.dataset.cam);
       cell.style.order = idx >= 0 ? String(idx) : '';
+      const visualIdx = idx >= 0 ? idx : i;
+      cell.dataset.hudRow = visualIdx < cols ? 'top' : 'other';
     }
   } else {
-    for (const cell of grid.children) {
+    for (let i = 0; i < grid.children.length; i++) {
+      const cell = grid.children[i];
       if (cell && cell.style && cell.style.order) cell.style.order = '';
+      if (cell && cell.dataset) cell.dataset.hudRow = i < cols ? 'top' : 'other';
     }
   }
   const immersive = isImmersivePlayer();

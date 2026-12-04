@@ -155,22 +155,6 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
     <button class="list-toggle" onclick="toggleLibrary()" aria-label="录像列表" aria-controls="watch-list" aria-expanded="true"><svg class="ic"><use href="#i-folder"/></svg></button>
     <button class="pback" onclick="closePlayer()">‹ 返回</button>
     <span class="ptitle" id="ptitle"></span>
-    <div class="tpanel" id="tpanel">
-      <div class="tp-strip">
-        <span class="tp-seg tp-seg-speed">
-          <span class="tp-speed-group"><span class="tp-spd" id="tp-spd">—</span><span class="tp-unit">km/h</span></span>
-          <span class="tp-gear idle" id="tp-gear">—</span>
-        </span>
-        <span class="tp-seg tp-tr">
-          <span class="tp-sig" id="tp-bl" title="左转向灯"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 8.5 12l6 5.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.5 12h8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span>
-          <span class="tp-sig" id="tp-br" title="右转向灯"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6.5 15.5 12l-6 5.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.5 12h-8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span>
-          <span id="tp-sig-n" class="visually-hidden">—</span>
-        </span>
-        <span class="tp-seg tp-badge brk" id="tp-brk" title="刹车"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="7.6"/><circle cx="12" cy="12" r="2.5"/><path d="M17.4 6.6l2.7-2.7"/></svg><b id="tp-brk-n" class="visually-hidden">—</b></span>
-        <span class="tp-seg tp-badge thr idle" id="tp-thr" title="油门"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M9.4 3.6h5.2a1.7 1.7 0 0 1 1.68 1.93l-1.35 12.3a1.8 1.8 0 0 1-1.79 1.6h-2.28a1.8 1.8 0 0 1-1.79-1.6L7.72 5.53A1.7 1.7 0 0 1 9.4 3.6z"/><path d="M8.6 15.1h6.8"/></svg><b id="tp-thr-n">—</b></span>
-        <span class="tp-seg tp-c st" id="tp-st" title="方向盘角度"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.6"/><path d="M3.2 10.5h6M14.8 10.5h6M12 14.6V21"/></svg><b id="tp-ap-n">—</b></span>
-      </div>
-    </div>
     <div class="ptop-right">
       <span class="src-badge" id="src-badge" hidden></span>
       <button class="pdl" onclick="openExport()" title="导出"><svg class="ic"><use href="#i-download"/></svg></button>
@@ -182,6 +166,71 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
       <div class="vload-bar" id="vload-bar" aria-hidden="true"></div>
       <div class="vload-pill" id="vload-pill" role="status" aria-live="polite" hidden><span class="vload-dot" aria-hidden="true"></span><span id="vload-txt">缓冲中…</span></div>
       <button type="button" class="cam-all-pill" id="cam-all-pill" hidden aria-label="返回多路全览" title="点击画面或此处返回多路全览"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2"/><rect x="9" y="9" width="5.5" height="5.5" rx="1.2"/></svg><span id="cam-all-txt">全览</span></button>
+      <div class="tpanel sxh" id="tpanel" aria-label="行车遥测">
+        <div class="sxh-top">
+          <span class="sxh-cam" id="sxh-cam">—</span>
+          <span class="sxh-sep sxh-cam-sep" aria-hidden="true"></span>
+          <span class="sxh-time" id="sxh-time">----/--/-- --:--:--</span>
+          <span class="sxh-loc" id="sxh-loc"></span>
+          <span class="sxh-gps" id="sxh-gps"></span>
+          <div class="sxh-top-r">
+            <button type="button" class="sxh-gbtn sxh-gtog sxh-ctrl" id="sxh-gtog" onclick="toggleGforceHud(undefined, event)" aria-label="展开或收起三轴加速度遥测" title="展开/收起右下角三轴 G 值仪" hidden><i class="sxh-gdot" id="sxh-gdot"></i><span class="sxh-glbl" id="sxh-glbl">G</span><span class="sxh-gval" id="sxh-gval">0.00</span></button>
+            <span class="sxh-sep sxh-all-sep" id="sxh-all-sep" aria-hidden="true" hidden></span>
+            <button type="button" class="sxh-gbtn sxh-all sxh-ctrl" id="sxh-all-btn" hidden aria-label="返回多路全览" title="点击画面或此处返回多路全览"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1"/><rect x="9" y="9" width="5.5" height="5.5" rx="1"/></svg><span id="sxh-all-txt">全览</span></button>
+          </div>
+        </div>
+        <div class="sxh-bot">
+          <div class="sxh-left">
+            <div class="sxh-arc" title="车速">
+              <svg viewBox="0 0 54 44" aria-hidden="true">
+                <path class="tr" d="M 9 36 A 20 20 0 1 1 45 36" pathLength="100"/>
+                <path class="vl" id="sxh-spd-arc" d="M 9 36 A 20 20 0 1 1 45 36" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+              </svg>
+              <div class="num"><strong id="tp-spd">—</strong><small>KM/H</small></div>
+            </div>
+            <div class="sxh-arc idle" id="tp-thr" title="油门">
+              <div class="sxh-arc-inner" id="tp-brk" title="刹车">
+                <svg viewBox="0 0 54 44" aria-hidden="true">
+                  <path class="tr" d="M 9 36 A 20 20 0 1 1 45 36" pathLength="100"/>
+                  <path class="vl" id="sxh-ped-arc" d="M 9 36 A 20 20 0 1 1 45 36" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+                </svg>
+                <div class="num"><strong id="tp-thr-n">—</strong><small id="sxh-ped-lbl">THR %</small></div>
+                <b id="tp-brk-n" class="visually-hidden">—</b>
+              </div>
+            </div>
+            <span class="sxh-gear idle" id="tp-gear" title="挡位">—</span>
+          </div>
+          <div class="sxh-mid">
+            <span class="sxh-sig" id="tp-bl" title="左转向灯"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 6l-6 6 6 6"/></svg></span>
+            <span class="sxh-pilot" id="tp-st" title="方向盘角度">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.3"/><path d="M3.5 10.6h6M14.5 10.6h6M12 14.5V21"/></svg>
+              <b class="sxh-aptag" id="tp-ap-n">—</b>
+            </span>
+            <span class="sxh-ruler" aria-hidden="true">
+              <span class="sxh-rtrack"><span class="sxh-rpin" id="sxh-rpin"></span></span>
+              <span class="sxh-ang" id="sxh-ang">—</span>
+            </span>
+            <span class="sxh-sig" id="tp-br" title="右转向灯"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 6l6 6-6 6"/></svg></span>
+            <span id="tp-sig-n" class="visually-hidden">—</span>
+          </div>
+          <div class="sxh-right">
+            <button type="button" class="sxh-gbox sxh-ctrl collapsed" id="sxh-gbox" onclick="toggleGforceUnit(event)" title="点击切换单位 G / m/s²" aria-label="三轴加速度读数">
+              <svg class="sxh-gsvg" viewBox="0 0 32 32" aria-hidden="true">
+                <circle cx="16" cy="16" r="13" fill="none" stroke="rgba(255,255,255,.32)" stroke-width="1"/>
+                <circle cx="16" cy="16" r="6.5" fill="none" stroke="rgba(255,255,255,.15)" stroke-width=".8" stroke-dasharray="1.5 1.5"/>
+                <path d="M3 16h26M16 3v26" stroke="rgba(255,255,255,.18)" stroke-width=".8"/>
+                <line id="sxh-gline" x1="16" y1="16" x2="16" y2="16" stroke="#ffffff" stroke-width="1.2" stroke-linecap="round"/>
+                <circle id="sxh-gball" cx="16" cy="16" r="2.2" fill="#ffffff"/>
+              </svg>
+              <span class="sxh-gnums">
+                <span><i>LAT</i><b id="sxh-ax">+0.00</b></span>
+                <span class="sxh-lon"><i>LON</i><b id="sxh-ay">+0.00</b></span>
+                <span class="sxh-vrt"><i>VRT</i><b id="sxh-az">+0.00</b></span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
       <button type="button" class="startmask" id="startmask">▶ 轻触播放</button>
       <div class="vgrid" id="vgrid"></div>
       <div class="ghud-wrap" id="ghud-wrap" data-pos="br" hidden>

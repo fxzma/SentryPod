@@ -167,6 +167,8 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
   assert.equal(desktop6.wrap.style.width, '1188px', 'desktop 6-cam 3x2 tight-wraps to exact 3x2 4:3 width');
   assert.deepEqual(desktop6.grid.children.map(c => Number(c.style.order)), [0, 1, 2, 3, 4, 5],
     'wide 3x2 keeps [left_pillar, front, right_pillar / left_repeater, back, right_repeater]');
+  assert.deepEqual(desktop6.grid.children.map(c => c.dataset.hudRow), ['top', 'top', 'top', 'other', 'other', 'other'],
+    'wide 3x2 marks first row top for S2 HUD .clabel clearance');
 
   // Portrait 6-cam (2x3, <=700px): dynamically pairs Front|Back, L-Pillar|R-Pillar, L-Repeater|R-Repeater
   const portrait6 = makeLayoutEnv({
@@ -182,6 +184,8 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
     .map(c => c.dataset.cam);
   assert.deepEqual(orderedPortrait, ['front', 'back', 'left_pillar', 'right_pillar', 'left_repeater', 'right_repeater'],
     'portrait 2x3 must pair Front|Back, L-Pillar|R-Pillar, L-Repeater|R-Repeater');
+  const topPortraitCams = portrait6.grid.children.filter(c => c.dataset.hudRow === 'top').map(c => c.dataset.cam).sort();
+  assert.deepEqual(topPortraitCams, ['back', 'front'], 'portrait 2x3 marks visual top pair (front/back) as hudRow=top');
 
   // 3d. Fullscreen 4-cam on 1920x1080: keeps .vwrap unstyled (100% black canvas) and tight-wraps .vgrid to 1439px
   const fs4 = makeLayoutEnv({

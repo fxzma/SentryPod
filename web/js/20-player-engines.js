@@ -92,22 +92,33 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
 let cameraBarSignature = '';
 function cameraBar() {
   const pill = typeof byId === 'function' ? byId('cam-all-pill') : null;
+  const sxhAll = typeof byId === 'function' ? byId('sxh-all-btn') : null;
+  const sxhSep = typeof byId === 'function' ? byId('sxh-all-sep') : null;
+  const sxhCam = typeof byId === 'function' ? byId('sxh-cam') : null;
+  const grid = typeof byId === 'function' ? byId('vgrid') : null;
+  const mask = typeof byId === 'function' ? byId('startmask') : null;
+  const loading = !!(grid && grid.classList && grid.classList.contains('loading'));
+  const maskShown = !!(mask && mask.classList && mask.classList.contains('show'));
+  const show = !loading && !maskShown && allCameras.length > 1 && camSel !== 'all';
+  const n = allCameras.length;
+  const allTxt = (typeof LANG === 'undefined' || LANG === 'zh') ? (n + '路全览') : (n + ' ' + t('全览'));
   if (pill) {
-    const grid = typeof byId === 'function' ? byId('vgrid') : null;
-    const mask = typeof byId === 'function' ? byId('startmask') : null;
-    const loading = !!(grid && grid.classList && grid.classList.contains('loading'));
-    const maskShown = !!(mask && mask.classList && mask.classList.contains('show'));
-    const show = !loading && !maskShown && allCameras.length > 1 && camSel !== 'all';
     pill.hidden = !show;
     if (show) {
       const txt = typeof byId === 'function' ? byId('cam-all-txt') : null;
-      if (txt) {
-        const n = allCameras.length;
-        txt.textContent = (typeof LANG === 'undefined' || LANG === 'zh')
-          ? (n + '路全览')
-          : (n + ' ' + t('全览'));
-      }
+      if (txt) txt.textContent = allTxt;
     }
+  }
+  if (sxhAll) {
+    sxhAll.hidden = !show;
+    if (sxhSep) sxhSep.hidden = !show;
+    if (show) {
+      const stxt = typeof byId === 'function' ? byId('sxh-all-txt') : null;
+      if (stxt) stxt.textContent = allTxt;
+    }
+  }
+  if (sxhCam) {
+    sxhCam.textContent = camSel === 'all' ? (n > 1 ? allTxt : t('全览')) : (typeof camLabel === 'function' ? camLabel(camSel) : String(camSel || '—'));
   }
   const bar = typeof byId === 'function' ? byId('cambar') : null;
   if (!bar) return;

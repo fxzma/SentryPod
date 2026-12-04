@@ -37,3 +37,35 @@
   - 原子上传 `sentry-viewer.py`、`tesla-live-sync.py`、`diag_logger.py`、`static/app.js` 并校验 SHA-256；`--ota-check` 返回 `ok 26.4.6`；`tesla-live` 与 `tesla-viewer` 均重启恢复 `running`。
   - 实测 `HTTP /` 与 `/static/app.js`（含 `player_open`）返回 `200`；实采 `media_summary` 正确识别本机 `RecentClips=61(4路/image)`、`DriveClips=167(4路/archive)`、`SentryClips=3(4路/image)`、`SavedClips=2(4路/archive)`。
   - 实机验证重启续录：在 `/tmp/tsf-diag/` 写入活跃会话与重启前 trace 后执行真实 `/etc/init.d/tesla-viewer restart`，确认新进程自动恢复录制并完整保留重启前日志、依次落入 `WARN [diag:session_resumed]` 与 `INFO [boot:viewer_start]`；验毕已清理测试会话并恢复至空闲 `INFO` 态。
+
+---
+
+## 2026-12-04 · 播放器 SpaceX S2 风格上下无框柔雾单色遥测 HUD（定宽零串位）
+
+### 改动背景与目标
+- 将原 `.ptop` 内独立的浅色分段遥测条升级为融入 `#vwrap` 视频画面上下边缘的 **SpaceX S2 极窄双沿无框柔雾遥测 HUD**，在最小化遮挡的同时兼顾强光/黑白复杂背景下的高对比可读性与纯白克制航天配色。
+- 明确要求上下横条所有元素保持固定位置，避免动态数值位数变化（如 `0` → `185`、`-4°` → `-180°`、`AP` → `FSD` → `TACC`、`G` 展开/收起）引起后续内容水平串位。
+
+### 工程变更清单
+- **`web/index.html`**：
+  - 将 `#tpanel`（保留原 `tp-spd`、`tp-gear`、`tp-thr`、`tp-thr-n`、`tp-brk`、`tp-brk-n`、`tp-bl`、`tp-br`、`tp-sig-n`、`tp-st`、`tp-ap-n` ID 以保持完整兼容）从 `.ptop` 迁入 `#vwrap`，改为 `.tpanel.sxh` 上下双柔雾结构：
+    - `.sxh-top`：当前视角 `#sxh-cam`、时间戳 `#sxh-time`、街道位置 `#sxh-loc`、经纬度 `#sxh-gps`，右侧集成单色 G 值开关 `#sxh-gtog` 与多路全览入口 `#sxh-all-btn`。
+    - `.sxh-bot`：左侧双 34px 纯白微弧仪表（车速 `#sxh-spd-arc` + 油门/刹车 `#sxh-ped-arc`）与细线挡位标 `#tp-gear`；居中转向灯、旋转方向盘、辅助驾驶标签 `#tp-ap-n` 与线性转角标尺 `#sxh-rpin` / `#sxh-ang`；右侧默认折叠的三轴 G 球与 `LAT/LON/VRT` 读数 `#sxh-gbox`（点击切换 `G / m/s²`）。
+- **`web/css/10-player-panels.css`、`20-themes-storage.css`、`30-fullscreen-hud.css`**：
+  - 采用纯白 + 银灰航天单色体系（仅急刹时一抹克制暗红 `#e5484d`），上下多段平滑柔雾渐变（边缘深雾至 `0%` 羽化，无硬框/胶囊边线），同时压柔背景黑白高反差噪声。
+  - **定宽零串位锁**：`.sxh-bot` 使用三列网格 `grid-template-columns: minmax(0,1fr) auto minmax(0,1fr)` 数学居中锁定中栏；所有动态槽位（`.sxh-cam` 46px、`.sxh-time` 136px、`.sxh-gps` 146px、`.sxh-gtog` 68px、`.sxh-gval` 30px、`.sxh-arc` 44×34px、`.sxh-gear` 18px、`.sxh-sig` 14px、`.sxh-aptag` 38px、`.sxh-rtrack` 44px、`.sxh-ang` 38px、`.sxh-gnums i` 20px / `b` 38px）均采用 `tabular-nums` + 固定宽度，确保任意数值变化保持 0px 水平漂移。
+  - 与全屏、多路标签、缓冲状态、哨兵录像无缝协同：`#tpanel.show` 激活时自动接管 `#cam-all-pill` 与 `#ghud-wrap`；`vgrid.loading` / `startmask.show` 期间隐藏；`#vload-pill` 自动抬升至 `bottom: 52px`；全屏控条呼出时 `.sxh-top` 渐隐、`.sxh-bot` 抬升至 `bottom: 98px`，进入 `.fs-idle` 后双沿自动贴边；多路模式按行标注 `data-hud-row` 避开上下柔雾区；窄屏与手机竖/横屏分级收起次要项并维持定宽零串位。
+- **`web/js/10-library.js`、`20-player-engines.js`、`40-telemetry-live.js`、`50-export-controls.js`**：
+  - `layoutPlayer()` 同步为多路格子写入 `dataset.hudRow`（兼容 6 路竖屏 `style.order` 视觉重排）。
+  - `cameraBar()` 同步更新 `#sxh-cam`、`#sxh-all-btn`、`#sxh-all-sep` 与 `#sxh-all-txt`。
+  - `40-telemetry-live.js` 新增 `fmtHudGps()` / `renderHudMeta()`，并在 `resetHud()`、`renderHud()`、`applyGforcePrefs()`、`resetGforceHud()`、`renderGforceHud()` 中驱动双微弧表、刹车红弧切换、转角刻度尺、顶条时间/地点/坐标与默认收起的可展开三轴 G 球。
+  - `50-export-controls.js` 绑定 `#sxh-all-btn` 切全览，并在 `shouldIgnoreStageToggleClick()` 中过滤 `.sxh-ctrl` 点击避免误触发视角切换。
+- **构建产物与单测**：
+  - 使用 `scripts/build-web.py` 重建 `static/index.html`、`static/app.css`、`static/app.js`。
+  - 扩充 `tests/test_telemetry_state.cjs`、`tests/test_gforce_hud.cjs`、`tests/test_player_stage_ux.cjs`，覆盖 S2 标记位置、三列网格与全部定宽零串位 CSS 锁、刹车/巡航状态同步、默认收起与展开 G 值同步、以及 6 路竖横屏 `hudRow` 分行校验。
+
+### 本地与实机验收结果
+- **本地回归**：`scripts/build-web.py --check --check-js` 通过；全部 **14/14** 套前端 Node `.cjs` 单测全部通过（`FAILED=0`）。
+- **F50 实机部署与低流量冒烟（`10.10.1.240`）**：
+  - 原子部署 `static/{index.html,app.css,app.js}` 至 `/opt/tesla-sentry/static/`，SHA-256 与本机逐字节一致；重启 `/etc/init.d/tesla-viewer` 后 `/static/app.css`（`169897B`）与 `/static/app.js`（`403944B`）HTTP 200 命中最新构建标记。
+  - 浏览器桌面真机低流量验证（打开 `行车记录` 单条片段后第一时间暂停，`↓ 0.00MB/s`、累计仅 `0.01GB`，应用控制台 `0` 报错）：确认上下双柔雾单色 HUD、双微弧表与精简顶栏排版清爽锐利，右下角 G 值仪默认收起，点击右上角 `• G` 展开/收起时底栏居中方向盘与模式区保持 **0px 水平位移**；验毕已关闭临时标签页并清理本地演示目录。
