@@ -94,16 +94,29 @@ function positionExportPopover() {
   if (matchMedia('(max-width:640px)').matches) {
     box.style.top = '';
     box.style.right = '';
+    box.style.bottom = '';
+    box.style.left = '';
     return;
   }
-  const btn = document.querySelector('.player .ptop .pdl');
+  const btn = document.querySelector('.player .pdl');
   if (!btn) return;
   const rect = btn.getBoundingClientRect();
   if (rect.width > 0 && rect.bottom > 0) {
-    const right = Math.max(12, Math.round(window.innerWidth - rect.right));
-    const top = Math.max(12, Math.min(Math.round(rect.bottom + 8), Math.max(60, window.innerHeight - 240)));
-    box.style.right = right + 'px';
-    box.style.top = top + 'px';
+    if (rect.top > window.innerHeight * 0.5) {
+      const bottom = Math.max(12, Math.round(window.innerHeight - rect.top + 8));
+      const left = Math.max(12, Math.min(Math.round(rect.left), Math.max(12, window.innerWidth - 396)));
+      box.style.top = 'auto';
+      box.style.right = 'auto';
+      box.style.bottom = bottom + 'px';
+      box.style.left = left + 'px';
+    } else {
+      const right = Math.max(12, Math.round(window.innerWidth - rect.right));
+      const top = Math.max(12, Math.min(Math.round(rect.bottom + 8), Math.max(60, window.innerHeight - 240)));
+      box.style.bottom = 'auto';
+      box.style.left = 'auto';
+      box.style.right = right + 'px';
+      box.style.top = top + 'px';
+    }
   }
 }
 function activeExportQ() {
@@ -327,7 +340,7 @@ function openExport() {
   positionExportPopover();
   byId('expp-shade').classList.add('open');
   box.classList.add('open');
-  const pdl = document.querySelector('.player .ptop .pdl');
+  const pdl = document.querySelector('.player .pdl');
   if (pdl) pdl.classList.add('on');
   checkFont();
   if (feishuDmReady === null) loadFeishuReady().then(() => { if (box.classList.contains('open')) renderExportPanel(); });
@@ -336,7 +349,7 @@ function closeExport() {
   byId('expp').classList.remove('open');
   const shade = byId('expp-shade');
   if (shade) shade.classList.remove('open');
-  const pdl = document.querySelector('.player .ptop .pdl');
+  const pdl = document.querySelector('.player .pdl');
   if (pdl) pdl.classList.remove('on');
 }
 window.addEventListener('resize', () => {

@@ -904,14 +904,19 @@ function layoutPlayer() {
   const ratio = sizedVideo
     ? (lastPlayerRatio = normalizeVideoRatio(sizedVideo.videoWidth, sizedVideo.videoHeight, lastPlayerRatio))
     : lastPlayerRatio;
-  const top = document.querySelector('.player .ptop').getBoundingClientRect().bottom;
+  const ptopEl = document.querySelector('.player .ptop');
+  const ptopRect = ptopEl && typeof ptopEl.getBoundingClientRect === 'function' ? ptopEl.getBoundingClientRect() : null;
+  const scrollerRect = scroller && typeof scroller.getBoundingClientRect === 'function' ? scroller.getBoundingClientRect() : null;
+  const top = (ptopRect && (ptopRect.height === undefined || ptopRect.height > 0))
+    ? ptopRect.bottom
+    : (scrollerRect ? scrollerRect.top : 0);
   const controls = document.querySelector('.transport').offsetHeight;
   const telemetryHeight = byId('tpanel').offsetHeight;
   player.classList.toggle('has-telemetry', telemetryHeight > 0);
-  const available = innerHeight - top - controls - 36;
+  const available = innerHeight - top - controls - 26;
   const limit = immersive ? Math.max(160, innerHeight) :
-    landscapePhone ? Math.max(100, innerHeight - top - 16) :
-    Math.max(160, Math.min(innerHeight * .8, available));
+    landscapePhone ? Math.max(100, innerHeight - top - 14) :
+    Math.max(160, Math.min(innerHeight * .84, available));
   grid.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0,1fr))';
   const colGaps = Math.max(0, cols - 1) * 3;
   const rowGaps = Math.max(0, rows - 1) * 3;

@@ -45,6 +45,11 @@ assert(htmlSource.includes('id="vload-bar"'), 'index.html must include #vload-ba
 assert(htmlSource.includes('id="vload-pill"'), 'index.html must include #vload-pill');
 assert(htmlSource.includes('id="cam-all-pill"'), 'index.html must include #cam-all-pill');
 assert(!htmlSource.includes('id="cambar"'), 'fixed #cambar row must be removed from index.html');
+assert(!htmlSource.includes('<div class="ptop"'), 'Scheme 2 removes the redundant .ptop row to expand video stage');
+assert(htmlSource.indexOf('class="transport"') < htmlSource.indexOf('class="clock-nav"'),
+  'Scheme 2 moves list-toggle and back button into .transport .clockline');
+assert(htmlSource.indexOf('class="transport"') < htmlSource.indexOf('class="player-extra"'),
+  'Scheme 2 moves export and inspector buttons into .transport .playtools');
 assert(!jsSource.includes("byId('vgrid').addEventListener('dblclick'"),
   '#vgrid dblclick fullscreen must be removed so single-click overview toggle has zero conflict');
 assert(cssSource.includes('.player .vgrid.curtain .vcell video:not([data-frame-ready="1"])'),
@@ -86,7 +91,11 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
     const gridClasses = makeClassList(count === 1 ? ['one'] : []);
     const playerClasses = makeClassList(['open']);
     const listToggle = {attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }};
-    const scroller = {clientWidth: scrollerWidth, _padX: padX};
+    const scroller = {
+      clientWidth: scrollerWidth,
+      _padX: padX,
+      getBoundingClientRect: () => ({top: landscapePhone ? 76 : 64}),
+    };
     const wrap = {
       parentElement: scroller,
       clientWidth: 1200,
@@ -113,7 +122,6 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
       byId: id => id === 'vgrid' ? grid : id === 'vwrap' ? wrap : id === 'player' ? player : id === 'tpanel' ? {offsetHeight: 34} : null,
       document: {
         querySelector: sel => {
-          if (sel === '.player .ptop') return {getBoundingClientRect: () => ({bottom: 116})};
           if (sel === '.transport') return {offsetHeight: 118};
           return null;
         },
@@ -133,17 +141,17 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
     return {ctx, wrap, grid};
   }
 
-  // 3a. Desktop 4-cam: tight-wraps .vwrap to ~791px (eliminating ~408px black bars) & is 100% idempotent
+  // 3a. Desktop 4-cam without .ptop: tight-wraps .vwrap to exact 4:3 width (873px, +10% wider / +21% larger area) & is 100% idempotent
   const desktop4 = makeLayoutEnv({count: 4, videos: [{videoWidth: 0, videoHeight: 0}]});
   desktop4.ctx.layoutPlayer();
   const hBefore = desktop4.grid.style.gridAutoRows;
   const wBefore = desktop4.wrap.style.width;
-  assert.equal(wBefore, '791px', 'desktop 4-cam must tight-wrap .vwrap to exact 4:3 grid width');
+  assert.equal(wBefore, '874px', 'desktop 4-cam without .ptop must tight-wrap .vwrap to expanded 4:3 grid width');
   assert.equal(desktop4.grid.style.width, '', 'desktop mode keeps .vgrid width clear');
 
-  // Simulate 360P loadedmetadata arriving with 480x352 AND simulate wrap.clientWidth now reflecting 791px
-  desktop4.wrap.clientWidth = 791;
-  desktop4.grid.clientWidth = 791;
+  // Simulate 360P loadedmetadata arriving with 480x352 AND simulate wrap.clientWidth now reflecting 874px
+  desktop4.wrap.clientWidth = 874;
+  desktop4.grid.clientWidth = 874;
   desktop4.ctx.byId('vgrid').querySelectorAll = () => [{videoWidth: 480, videoHeight: 352}];
   desktop4.ctx.layoutPlayer();
   assert.equal(desktop4.grid.style.gridAutoRows, hBefore, '360P loadedmetadata must cause 0px row height jitter');
@@ -153,10 +161,10 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
   desktop4.ctx.layoutPlayer();
   assert.equal(desktop4.wrap.style.width, wBefore, 'repeated layoutPlayer must be idempotent');
 
-  // 3b. Desktop 1-cam: tight-wraps to exact 4:3 width (792px)
+  // 3b. Desktop 1-cam: tight-wraps to exact expanded 4:3 width (875px)
   const desktop1 = makeLayoutEnv({count: 1, videos: [{videoWidth: 640, videoHeight: 480}]});
   desktop1.ctx.layoutPlayer();
-  assert.equal(desktop1.wrap.style.width, '792px', 'desktop 1-cam must tight-wrap .vwrap to exact 4:3 frame');
+  assert.equal(desktop1.wrap.style.width, '875px', 'desktop 1-cam must tight-wrap .vwrap to exact expanded 4:3 frame');
 
   // 3c. Desktop 6-cam (3x2): fits cleanly within 1200px max width with zero pillarboxes
   const desktop6 = makeLayoutEnv({count: 6, videos: [{videoWidth: 640, videoHeight: 480}]});
@@ -164,7 +172,7 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
   desktop6.ctx.CAM_ORDER_6_PORTRAIT = ['front', 'back', 'left_pillar', 'right_pillar', 'left_repeater', 'right_repeater'];
   desktop6.grid.children = desktop6.ctx.CAM_ORDER_6.map(cam => ({dataset: {cam}, style: {order: ''}}));
   desktop6.ctx.layoutPlayer();
-  assert.equal(desktop6.wrap.style.width, '1188px', 'desktop 6-cam 3x2 tight-wraps to exact 3x2 4:3 width');
+  assert.equal(desktop6.wrap.style.width, '1200px', 'desktop 6-cam 3x2 fills clean 1200px max stage width');
   assert.deepEqual(desktop6.grid.children.map(c => Number(c.style.order)), [0, 1, 2, 3, 4, 5],
     'wide 3x2 keeps [left_pillar, front, right_pillar / left_repeater, back, right_repeater]');
   assert.deepEqual(desktop6.grid.children.map(c => c.dataset.hudRow), ['top', 'top', 'top', 'other', 'other', 'other'],
@@ -196,25 +204,33 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
   assert.equal(fs4.wrap.style.width, '', 'fullscreen keeps .vwrap full-bleed');
   assert.equal(fs4.grid.style.width, '1439px', 'fullscreen 4-cam centers tight 4:3 grid with zero center black chasm');
 
-  // 3e. Landscape phone tight-wraps .vwrap to exact 4:3 inside col 1 (zero 32% top/bottom crop) & stays idempotent
+  // 3e. Landscape phone without .ptop (header bottom = 76px) tight-wraps .vwrap to expanded 415px (0% crop) & stays idempotent
   const lPhone = makeLayoutEnv({
     count: 4, innerWidth: 874, innerHeight: 402, landscapePhone: true,
     videos: [{videoWidth: 480, videoHeight: 352}],
   });
-  // With visible landscape header + ptop (bottom = 114px) and col 1 track width = 525px when style.width === ''
-  lPhone.ctx.document.querySelector = sel => {
-    if (sel === '.player .ptop') return {getBoundingClientRect: () => ({bottom: 114})};
-    if (sel === '.transport') return {offsetHeight: 118};
-    return null;
-  };
   Object.defineProperty(lPhone.wrap, 'clientWidth', {
     get() { return this.style.width ? parseInt(this.style.width, 10) : 525; },
   });
   lPhone.ctx.layoutPlayer();
-  assert.equal(lPhone.wrap.style.width, '362px', 'landscape phone 4-cam must tight-wrap to exact 4:3 width (0% crop)');
+  assert.equal(lPhone.wrap.style.width, '415px', 'landscape phone 4-cam without .ptop expands to exact 4:3 width (0% crop)');
   assert.equal(lPhone.grid.style.width, '', 'landscape phone keeps .vgrid inline width clear');
   lPhone.ctx.layoutPlayer();
-  assert.equal(lPhone.wrap.style.width, '362px', 'landscape phone layoutPlayer must remain idempotent');
+  assert.equal(lPhone.wrap.style.width, '415px', 'landscape phone layoutPlayer must remain idempotent');
+
+  // 3f. Export popover opens upward above bottom-bar .pdl button on desktop
+  const expBox = {style: {}};
+  const expCtx = vm.createContext({
+    window: {innerWidth: 1536, innerHeight: 864},
+    matchMedia: () => ({matches: false}),
+    byId: id => id === 'expp' ? expBox : null,
+    document: {querySelector: sel => sel === '.player .pdl' ? {getBoundingClientRect: () => ({left: 420, right: 460, top: 800, bottom: 836, width: 40})} : null},
+  });
+  vm.runInContext(fn('positionExportPopover'), expCtx);
+  expCtx.positionExportPopover();
+  assert.equal(expBox.style.top, 'auto', 'bottom-bar export popover clears top');
+  assert.equal(expBox.style.bottom, '72px', 'bottom-bar export popover opens upward 8px above .pdl button');
+  assert.equal(expBox.style.left, '420px', 'bottom-bar export popover aligns horizontally with .pdl button');
 }
 
 // 4. markCellFrameState + syncStageBuffering: progressive first-frame reveal & unified pill/bar states

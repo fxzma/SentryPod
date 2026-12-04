@@ -255,9 +255,17 @@ body.watching { overflow:hidden; }
 .player .cambar button.on { background:var(--text); color:var(--bg); border-color:var(--text); }
 .transport { order:2; width:100%; max-width:980px; margin:0 auto; padding:6px 0 4px; }
 .clockline,.playtools,.watch-live { display:flex; align-items:center; gap:10px; }
-.clockline { font-variant-numeric:tabular-nums; }
+.clockline { font-variant-numeric:tabular-nums; gap:8px; }
+.clock-nav { display:inline-flex; align-items:center; gap:4px; flex:none; margin-right:4px; }
+.clock-nav .list-toggle { width:28px; height:28px; min-height:28px; padding:0; display:inline-grid; place-items:center; background:var(--panel); color:var(--muted); border:1px solid var(--line); border-radius:6px; cursor:pointer; }
+.clock-nav .list-toggle .ic { width:15px; height:15px; }
+.clock-nav .list-toggle:hover { border-color:var(--muted2); color:var(--text); }
+.clock-nav .pback { display:inline-flex; align-items:center; height:28px; min-height:28px; padding:0 6px; border:1px solid transparent; border-radius:6px; background:transparent; color:var(--muted); font-size:13px; font-weight:500; cursor:pointer; white-space:nowrap; }
+.clock-nav .pback:hover { background:var(--panel2); color:var(--text); }
 .clockline output { font:600 20px/1.2 ui-monospace,Consolas,monospace; }
-#track-end { margin-left:auto; color:var(--muted); font-size:12px; }
+.clock-right { margin-left:auto; display:inline-flex; align-items:center; gap:8px; flex:none; }
+.clock-right .src-badge { padding:2px 8px; font-size:11.5px; line-height:1.25; }
+#track-end { color:var(--muted); font-size:12px; }
 #trigger-marker { background:transparent; color:var(--text); border:0; font-size:12px; min-height:32px; cursor:pointer; }
 #trigger-marker::first-letter { color:#e65050; }
 .timeline { position:relative; height:36px; display:flex; align-items:center; touch-action:none; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
@@ -316,8 +324,8 @@ html[data-theme="dark"] .src-badge.mix { color:#f0c45d; background:rgba(204,155,
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .watch-list,.player.expanded .watch-list { display:none; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .inspector,.player.expanded .inspector,
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .tp-details-shade,.player.expanded .tp-details-shade { display:none; }
-:is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop :is(.list-toggle,.tp-fold,.src-badge),
-.player.expanded .ptop :is(.list-toggle,.tp-fold,.src-badge),
+:is(:root:fullscreen,:root:-webkit-full-screen) .player :is(.list-toggle,.tp-fold,.src-badge),
+.player.expanded :is(.list-toggle,.tp-fold,.src-badge),
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .infocard,.player.expanded .infocard,
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .clipbar,.player.expanded .clipbar { display:none !important; }
 .player .startmask { width:100%; border:0; }
@@ -397,7 +405,7 @@ body.watching .library-page,body.settings-open .library-page { display:none; }
 .player .ptop .pdl { margin-left:0; }
 .player .ptitle { display:none; text-align:left; font-size:16px; }
 .player .pback { color:var(--muted); font-size:14px; min-height:36px; flex:none; }
-.player .pscroll { padding:10px 24px max(12px,env(safe-area-inset-bottom)); gap:8px; }
+.player .pscroll { padding:8px 24px max(10px,env(safe-area-inset-bottom)); gap:8px; }
 .player .vwrap,.player .transport,.player .infocard { max-width:1200px; width:100%; margin-inline:auto; }
 .player .vwrap { border-radius:6px; flex:none; }
 .player .cambar { order:0; width:auto; max-width:none; margin:0; gap:0; padding:0; overflow:visible; flex:0 0 auto; }
@@ -405,6 +413,10 @@ body.watching .library-page,body.settings-open .library-page { display:none; }
 .player .cambar button:first-child { border-radius:6px 0 0 6px; margin-left:0; }
 .player .cambar button:last-child { border-radius:0 6px 6px 0; }
 .player .cambar button.on { color:var(--accent-text); background:var(--selected); border-color:var(--accent); z-index:1; }
+.player-extra { display:inline-flex; align-items:center; gap:4px; flex:none; }
+.player-extra .pdl { display:inline-flex; align-items:center; justify-content:center; width:40px; height:36px; min-height:36px; padding:0; background:var(--panel); border:1px solid var(--line); border-radius:6px; color:var(--muted); cursor:pointer; box-sizing:border-box; }
+.player-extra .pdl:hover { border-color:var(--muted2); color:var(--text); }
+.player-extra .pdl .ic { width:18px; height:18px; }
 .player .transport { padding:0 0 4px; }
 .clockline output { font-size:17px; font-weight:500; font-style:normal; }
 .playtools { grid-template-columns:minmax(0,1fr) auto auto; gap:12px; align-items:center; }

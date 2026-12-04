@@ -320,9 +320,9 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .sxh-gnums > span { display:inline-flex; align-items:baseline; gap:3px; flex:none; }
 .sxh-gnums i { display:inline-block; width:20px; text-align:right; font-style:normal; font-size:8.5px; letter-spacing:.06em; color:var(--s-dim); flex:none; }
 .sxh-gnums b { display:inline-block; width:38px; text-align:right; font-weight:500; color:var(--s-sec); flex:none; }
-.tp-fold { display:inline-flex; align-items:center; justify-content:center; gap:5px; height:34px; min-height:34px; padding:0 10px; background:var(--panel); border:1px solid var(--line); border-radius:6px; color:var(--text); font-size:12.5px; font-weight:500; cursor:pointer; white-space:nowrap; flex:none; transition:background-color .15s,border-color .15s,color .15s; }
+.tp-fold { display:inline-flex; align-items:center; justify-content:center; gap:5px; height:36px; min-height:36px; padding:0 10px; background:var(--panel); border:1px solid var(--line); border-radius:6px; color:var(--text); font-size:12.5px; font-weight:500; cursor:pointer; white-space:nowrap; flex:none; transition:background-color .15s,border-color .15s,color .15s; }
 .tp-fold:hover { border-color:var(--muted2); }
-.tp-fold .ic { width:14px; height:14px; color:var(--muted); }
+.tp-fold .ic { width:15px; height:15px; color:var(--muted); flex:none; }
 .tp-fold.on { background:var(--selected); border-color:var(--accent); color:var(--accent-text); }
 .tp-fold.on .ic { color:var(--accent-text); }
 /* 右侧可收起详情侧栏 (方案 B1: 桌面端与左侧列表对称, 不遮挡视频; 窄屏回退底部抽屉) */
@@ -648,7 +648,7 @@ html[data-theme="dark"] .expp { box-shadow:0 16px 40px rgba(0,0,0,.48); }
 .exp-font-warn .mini { min-height:30px; padding:0 10px; font-size:12px; background:var(--panel); }
 .exp-busy-note { font-size:11.5px; color:var(--warning-text); background:var(--amberbg); border:1px solid var(--amberline); border-radius:var(--control-radius); padding:6px 10px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .exp-busy-note button { background:none; border:0; color:var(--accent-text); font-size:12px; font-weight:600; cursor:pointer; padding:0; white-space:nowrap; }
-.player .ptop .pdl.on { color:var(--accent-text); }
+.player .pdl.on { background:var(--selected); border-color:var(--accent); color:var(--accent-text); }
 /* 合成进度弹窗与后台悬浮胶囊 */
 .stitch { display:none; position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:260; align-items:center; justify-content:center; padding:16px; }
 .stitch.open { display:flex; }
@@ -977,9 +977,17 @@ body.watching { overflow:hidden; }
 .player .cambar button.on { background:var(--text); color:var(--bg); border-color:var(--text); }
 .transport { order:2; width:100%; max-width:980px; margin:0 auto; padding:6px 0 4px; }
 .clockline,.playtools,.watch-live { display:flex; align-items:center; gap:10px; }
-.clockline { font-variant-numeric:tabular-nums; }
+.clockline { font-variant-numeric:tabular-nums; gap:8px; }
+.clock-nav { display:inline-flex; align-items:center; gap:4px; flex:none; margin-right:4px; }
+.clock-nav .list-toggle { width:28px; height:28px; min-height:28px; padding:0; display:inline-grid; place-items:center; background:var(--panel); color:var(--muted); border:1px solid var(--line); border-radius:6px; cursor:pointer; }
+.clock-nav .list-toggle .ic { width:15px; height:15px; }
+.clock-nav .list-toggle:hover { border-color:var(--muted2); color:var(--text); }
+.clock-nav .pback { display:inline-flex; align-items:center; height:28px; min-height:28px; padding:0 6px; border:1px solid transparent; border-radius:6px; background:transparent; color:var(--muted); font-size:13px; font-weight:500; cursor:pointer; white-space:nowrap; }
+.clock-nav .pback:hover { background:var(--panel2); color:var(--text); }
 .clockline output { font:600 20px/1.2 ui-monospace,Consolas,monospace; }
-#track-end { margin-left:auto; color:var(--muted); font-size:12px; }
+.clock-right { margin-left:auto; display:inline-flex; align-items:center; gap:8px; flex:none; }
+.clock-right .src-badge { padding:2px 8px; font-size:11.5px; line-height:1.25; }
+#track-end { color:var(--muted); font-size:12px; }
 #trigger-marker { background:transparent; color:var(--text); border:0; font-size:12px; min-height:32px; cursor:pointer; }
 #trigger-marker::first-letter { color:#e65050; }
 .timeline { position:relative; height:36px; display:flex; align-items:center; touch-action:none; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
@@ -1038,8 +1046,8 @@ html[data-theme="dark"] .src-badge.mix { color:#f0c45d; background:rgba(204,155,
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .watch-list,.player.expanded .watch-list { display:none; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .inspector,.player.expanded .inspector,
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .tp-details-shade,.player.expanded .tp-details-shade { display:none; }
-:is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop :is(.list-toggle,.tp-fold,.src-badge),
-.player.expanded .ptop :is(.list-toggle,.tp-fold,.src-badge),
+:is(:root:fullscreen,:root:-webkit-full-screen) .player :is(.list-toggle,.tp-fold,.src-badge),
+.player.expanded :is(.list-toggle,.tp-fold,.src-badge),
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .infocard,.player.expanded .infocard,
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .clipbar,.player.expanded .clipbar { display:none !important; }
 .player .startmask { width:100%; border:0; }
@@ -1119,7 +1127,7 @@ body.watching .library-page,body.settings-open .library-page { display:none; }
 .player .ptop .pdl { margin-left:0; }
 .player .ptitle { display:none; text-align:left; font-size:16px; }
 .player .pback { color:var(--muted); font-size:14px; min-height:36px; flex:none; }
-.player .pscroll { padding:10px 24px max(12px,env(safe-area-inset-bottom)); gap:8px; }
+.player .pscroll { padding:8px 24px max(10px,env(safe-area-inset-bottom)); gap:8px; }
 .player .vwrap,.player .transport,.player .infocard { max-width:1200px; width:100%; margin-inline:auto; }
 .player .vwrap { border-radius:6px; flex:none; }
 .player .cambar { order:0; width:auto; max-width:none; margin:0; gap:0; padding:0; overflow:visible; flex:0 0 auto; }
@@ -1127,6 +1135,10 @@ body.watching .library-page,body.settings-open .library-page { display:none; }
 .player .cambar button:first-child { border-radius:6px 0 0 6px; margin-left:0; }
 .player .cambar button:last-child { border-radius:0 6px 6px 0; }
 .player .cambar button.on { color:var(--accent-text); background:var(--selected); border-color:var(--accent); z-index:1; }
+.player-extra { display:inline-flex; align-items:center; gap:4px; flex:none; }
+.player-extra .pdl { display:inline-flex; align-items:center; justify-content:center; width:40px; height:36px; min-height:36px; padding:0; background:var(--panel); border:1px solid var(--line); border-radius:6px; color:var(--muted); cursor:pointer; box-sizing:border-box; }
+.player-extra .pdl:hover { border-color:var(--muted2); color:var(--text); }
+.player-extra .pdl .ic { width:18px; height:18px; }
 .player .transport { padding:0 0 4px; }
 .clockline output { font-size:17px; font-weight:500; font-style:normal; }
 .playtools { grid-template-columns:minmax(0,1fr) auto auto; gap:12px; align-items:center; }
@@ -1492,10 +1504,12 @@ html[data-theme="dark"] .nt-badge.warn { background:rgba(251,191,36,.18); color:
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .vgrid,.player.expanded .vgrid { width:100%; height:100%; align-content:center; background:#000; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .cam-all-pill,.player.expanded .cam-all-pill { top:60px; right:16px; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player.fs-idle .cam-all-pill,.player.expanded.fs-idle .cam-all-pill { opacity:0; pointer-events:none; }
-:is(:root:fullscreen,:root:-webkit-full-screen) .player:not(.fs-idle) .sxh-top,.player.expanded:not(.fs-idle) .sxh-top { opacity:0; pointer-events:none; }
-:is(:root:fullscreen,:root:-webkit-full-screen) .player:not(.fs-idle) .sxh-bot,.player.expanded:not(.fs-idle) .sxh-bot { bottom:98px; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player:not(.fs-idle) .sxh-top,.player.expanded:not(.fs-idle) .sxh-top { top:var(--status-strip); opacity:1; }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player:not(.fs-idle) .sxh-bot,.player.expanded:not(.fs-idle) .sxh-bot { bottom:108px; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player.fs-idle .sxh-top,.player.expanded.fs-idle .sxh-top { top:0; padding-top:max(6px,env(safe-area-inset-top)); opacity:1; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player.fs-idle .sxh-bot,.player.expanded.fs-idle .sxh-bot { bottom:0; padding-bottom:max(8px,env(safe-area-inset-bottom)); }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .clock-nav .pback,.player.expanded .clock-nav .pback { color:#f3f6fa; text-shadow:0 1px 3px rgba(0,0,0,.75); }
+:is(:root:fullscreen,:root:-webkit-full-screen) .player .clock-nav .pback:hover,.player.expanded .clock-nav .pback:hover { background:rgba(255,255,255,.14); }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .vwrap:has(#tpanel.show) .vload-pill,.player.expanded .vwrap:has(#tpanel.show) .vload-pill,
 :is(:root:fullscreen,:root:-webkit-full-screen) .player .vwrap:has(#tpanel.show) .vgrid.one .cload.buffering,.player.expanded .vwrap:has(#tpanel.show) .vgrid.one .cload.buffering { bottom:152px; }
 :is(:root:fullscreen,:root:-webkit-full-screen) .player.fs-idle .vwrap:has(#tpanel.show) .vload-pill,.player.expanded.fs-idle .vwrap:has(#tpanel.show) .vload-pill,
@@ -1617,20 +1631,20 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .record-reason { font-size:12px; line-height:1.3; }
   .record-size { display:block; grid-column:2; grid-row:2; align-self:start; font-size:12px; font-variant-numeric:tabular-nums; line-height:1.3; }
   .record-play { width:18px; grid-column:3; grid-row:1 / span 2; }
-  .player .ptop { padding:6px 10px 8px; min-height:48px; gap:7px 6px; flex-wrap:wrap; }
-  .player .ptitle { display:block; font-size:13px; font-weight:600; color:var(--text); }
-  .player .ptitle .ptitle-cat, .player .ptitle .ptitle-yr, .player .ptitle .ptitle-hm { display:none; }
   .player.live-mode .player-actions { display:none; }
-  .player .pback { font-size:13px; min-height:34px; height:34px; padding:0 4px; display:inline-flex; align-items:center; }
-  .player .list-toggle { width:34px; min-width:34px; height:34px; }
-  .player .ptop .ptop-right { gap:6px; }
-  .player .ptop .src-badge { height:26px; padding:0 8px; font-size:11.5px; box-sizing:border-box; }
-  .player .ptop .pdl { width:34px; height:34px; padding:0; display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--line); border-radius:6px; background:var(--panel); }
-  .player .ptop .pdl .ic { width:17px; height:17px; }
-  :is(:root:fullscreen,:root:-webkit-full-screen) .player .ptop,.player.expanded .ptop { padding:calc(var(--status-strip) + 4px) 10px 14px; }
+  .player.live-mode .player-extra { margin-left:6px; padding-left:6px; border-left:1px solid var(--line); }
+  .clock-nav { gap:3px; margin-right:2px; }
+  .clock-nav .list-toggle { width:30px; height:30px; min-height:30px; }
+  .clock-nav .pback { height:30px; min-height:30px; padding:0 5px; font-size:12.5px; }
+  .clockline output { font-size:15px; }
+  .clock-right { gap:5px; }
+  .clock-right .src-badge { height:22px; padding:0 7px; font-size:10.5px; box-sizing:border-box; }
+  .player-extra { gap:4px; }
+  .player-extra .pdl { width:36px; height:44px; min-height:44px; }
+  .player-extra .pdl .ic { width:17px; height:17px; }
   :is(:root:fullscreen,:root:-webkit-full-screen) .player .transport,.player.expanded .transport { padding:20px 10px max(14px,env(safe-area-inset-bottom)); }
   :is(:root:fullscreen,:root:-webkit-full-screen) .player .player-actions,.player.expanded .player-actions { display:none; }
-  .player .pscroll { padding:10px 10px max(16px,env(safe-area-inset-bottom)); gap:10px; }
+  .player .pscroll { padding:8px 10px max(14px,env(safe-area-inset-bottom)); gap:8px; }
   .player .cambar button { flex:1; min-width:0; min-height:40px; height:40px; padding:4px; font-size:12px; }
   .playtools { gap:4px; }
   .playtools .shuttle { gap:3px; overflow-x:auto; scrollbar-width:none; }
@@ -1671,7 +1685,7 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .sxh-gsvg { width:22px; height:22px; }
   .sxh-gbox { gap:5px; }
   .sxh-gnums b { width:34px; }
-  .tp-fold { height:34px; min-height:34px; padding:0 9px; font-size:12.5px; }
+  .tp-fold { height:44px; min-height:44px; padding:0 8px; font-size:12px; }
   .tp-fold .ic { display:none; }
   .tp-details-close { min-height:44px; min-width:44px; }
   .settings-nav { width:100%; border:0; box-sizing:border-box; padding:18px 12px; }
@@ -1717,6 +1731,12 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .sxh-gsvg { width:20px; height:20px; }
   .tp-fold { min-height:30px; height:30px; padding:0 7px; font-size:11px; }
   .tp-fold .ic { display:none; }
+  .player-extra { gap:3px; }
+  .player-extra .pdl { width:30px; height:30px; min-height:30px; }
+  .player-extra .pdl .ic { width:16px; height:16px; }
+  .clock-nav .list-toggle { width:26px; height:26px; min-height:26px; }
+  .clock-nav .pback { height:26px; min-height:26px; padding:0 4px; font-size:12px; }
+  .clock-right .src-badge { display:none; }
   .player .pscroll { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(260px,1fr); padding:6px 10px; gap:6px 12px; }
   .player .vwrap { grid-column:1; grid-row:1 / span 4; align-self:center; }
   .player .transport { grid-column:2; grid-row:1; }
@@ -1803,6 +1823,11 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .shuttle #ppbtn { width:36px; }
   .player-actions { margin-left:6px; padding-left:6px; gap:2px; }
   .player-actions button { width:30px; }
+  .player-extra { gap:2px; }
+  .player-extra .pdl { width:30px; }
+  .player-extra .tp-fold { width:30px; padding:0; }
+  .player-extra .tp-fold .ic { display:block; width:16px; height:16px; }
+  .player-extra .tp-fold span { display:none; }
   .playtools .qsel .qbtn { width:48px; padding:0 3px; }
   .viewtools #spdbtn { min-width:30px; padding:0 4px; }
   .viewtools #screenbtn { width:30px; }

@@ -69,3 +69,31 @@
 - **F50 实机部署与低流量冒烟（`10.10.1.240`）**：
   - 原子部署 `static/{index.html,app.css,app.js}` 至 `/opt/tesla-sentry/static/`，SHA-256 与本机逐字节一致；重启 `/etc/init.d/tesla-viewer` 后 `/static/app.css`（`169897B`）与 `/static/app.js`（`403944B`）HTTP 200 命中最新构建标记。
   - 浏览器桌面真机低流量验证（打开 `行车记录` 单条片段后第一时间暂停，`↓ 0.00MB/s`、累计仅 `0.01GB`，应用控制台 `0` 报错）：确认上下双柔雾单色 HUD、双微弧表与精简顶栏排版清爽锐利，右下角 G 值仪默认收起，点击右上角 `• G` 展开/收起时底栏居中方向盘与模式区保持 **0px 水平位移**；验毕已关闭临时标签页并清理本地演示目录。
+
+---
+
+## 2026-12-04 · 取消播放页 `.ptop` 次级工具栏，按钮收口到底部控台（方案 2）
+
+### 改动背景与目标
+- 镜头栏与行车遥测迁入画面后，`.ptop` 次级白底工具栏中间大段留白却持续占用 `52px` 垂直高度，连带压缩 4:3 视频呈现尺寸并造成“双层白头”割裂感。
+- 按用户选定的 **方案 2**：保持最顶栏 `.app-header`（Logo / 导航 / 系统状态）完全不动，彻底移除 `.ptop`，将 5 项操作自然收口到底部 `.transport` 中，直接释放约 `52px` 垂直高度（4:3 视频面积实测扩大约 **+20%**）。
+
+### 工程变更清单
+- **`web/index.html`**：
+  - 移除 `<div class="ptop">` 整行，保留 `<span class="ptitle visually-hidden" id="ptitle"></span>` 兼容标题写入。
+  - 将 `.list-toggle` 与 `.pback` 移入 `.clockline` 左侧 `.clock-nav`，将 `#src-badge` 移入 `.clockline` 右侧 `.clock-right`（紧靠 `#track-end`）。
+  - 将 `.pdl`（导出）与 `#tp-fold`（更多）移入 `.playtools` → `.shuttle` 中的 `.player-extra`（紧挨 `.player-actions` 锁定/删除），保持 `.playtools` 原有三列网格结构不变。
+- **`web/css/10-player-panels.css`、`20-themes-storage.css`、`30-fullscreen-hud.css`**：
+  - 统一 `.clock-nav` / `.clock-right` / `.player-extra` 桌面、手机竖屏（`<=600px` / `<=380px`）、手机横屏（`max-height:550px`）与全屏模式样式；全屏呼出控条时 `.sxh-top` 顺滑避让 `var(--status-strip)` 保持常显，无顶部遮罩幕。
+- **`web/js/10-library.js`**：
+  - `layoutPlayer()` 在无 `.ptop` 时从 `scroller.getBoundingClientRect().top` 精确读取顶边坐标，并收紧纵向余量与桌面最大高度比（`0.84`），释放被移除的 `52px` 高度给 4:3 视频网格。
+- **`web/js/50-export-controls.js`**：
+  - 将 3 处 `.player .ptop .pdl` 更新为 `.player .pdl`，并增强 `positionExportPopover()`：当导出按钮位于视口下半区时，`#expp` 弹窗自动锚定按钮上方**向上展开**（避免被视口底边截断）。
+- **构建产物与单测**：
+  - 重建 `static/{index.html,app.css,app.js}`，更新 `tests/test_player_stage_ux.cjs` 覆盖无 `.ptop` 布局断言、桌面/手机横屏 4:3 扩容尺寸验证、以及底栏导出弹窗向上定位单测。
+
+### 本地与实机验收结果
+- **本地回归**：`scripts/build-web.py --check --check-js` + 全部 **14/14** 套前端 Node `.cjs` 单测全部通过（`FAILED=0`）。
+- **F50 实机部署与低流量冒烟（`10.10.1.240`）**：
+  - 原子部署 `static/{index.html,app.css,app.js}` 并校验 SHA-256，重启 `tesla-viewer` 后 HTTP 200 命中最新资源。
+  - 真机桌面暂停态低流量核验（`↓ 0.00MB/s`、累计 `0.02GB`，应用控制台 `0` 报错）：确认无 `.ptop` 绿框双白头、顶栏 Logo 保持原样、视频画面显著放大、SpaceX S2 右下角三轴 G 值默认常显、底部 `.clockline` 与 `.playtools` 排列整洁；点击底栏导出按钮确认 `#expp` 向上完整弹出无截断，验毕已关闭临时标签页并清理演示目录。
