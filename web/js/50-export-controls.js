@@ -929,6 +929,10 @@ function tick() {
     if (!editingSeek) advanceClip();
     return;
   }
+  if (typeof liveMode !== 'undefined' && liveMode && followLatest && camSel === 'all' &&
+      remaining <= 12 && !liveStream && typeof syncLiveStream === 'function') {
+    syncLiveStream();
+  }
   if (wantedPlay) prepareNext();
   updateControls(); updateHud(clipOffset);
 }

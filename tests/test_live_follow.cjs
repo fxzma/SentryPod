@@ -273,5 +273,88 @@ function makeHarness(overrides = {}) {
   sCtx.syncLiveStream();
   assert.equal(esOpened.length, 2, 'reopens SSE when returning to live edge');
 
-  console.log('PASS: live preview auto-follow, wait-poll, manual-play resume, SSE lifecycle, and fresh liveTick');
+  // 11. 6-cam overview mid-clip defers SSE to preserve all 6 HTTP/1.1 slots; reopens near clip end, on 1-cam, or atEnd
+  const es6Opened = [];
+  const es6Closed = [];
+  class FakeES6 {
+    constructor(url) { this.url = url; this.readyState = 1; es6Opened.push(url); }
+    addEventListener() {}
+    close() { this.readyState = 2; es6Closed.push(this.url); }
+  }
+  const mCtx = vm.createContext({
+    liveMode: true,
+    followLatest: true,
+    wantedPlay: true,
+    atEnd: false,
+    camSel: 'all',
+    allCameras: ['front', 'back', 'left_repeater', 'right_repeater', 'left_pillar', 'right_pillar'],
+    curClips: [{ key: '2026-11-28_08-18-00', start: 0, length: 60 }],
+    curClipIx: 0,
+    clipOffset: 10,
+    liveStream: null,
+    document: { hidden: false },
+    window: { EventSource: FakeES6 },
+    EventSource: FakeES6,
+    liveTick() {},
+  });
+  vm.runInContext(fn('syncLiveStream'), mCtx);
+  mCtx.syncLiveStream();
+  assert.equal(es6Opened.length, 0, '6-cam mid-clip (>12s left) must defer SSE to avoid HTTP/1.1 6-socket contention');
+  // Reaching final 12s of clip reopens SSE in time for next clip arrival
+  mCtx.clipOffset = 50;
+  mCtx.syncLiveStream();
+  assert.equal(es6Opened.length, 1, '6-cam within final 12s must reopen SSE');
+  // Switching back to start of next 60s clip in 6-cam closes SSE again
+  mCtx.clipOffset = 2;
+  mCtx.syncLiveStream();
+  assert.equal(es6Closed.length, 1, 'starting new 60s clip in 6-cam releases SSE slot');
+  assert.equal(mCtx.liveStream, null);
+  // Switching to single-cam opens SSE immediately even at clipOffset=2
+  mCtx.camSel = 'front';
+  mCtx.syncLiveStream();
+  assert.equal(es6Opened.length, 2, 'single-cam live preview keeps SSE open');
+  // Hiding tab closes SSE immediately so background tabs never pin server slots
+  mCtx.document.hidden = true;
+  mCtx.syncLiveStream();
+  assert.equal(es6Closed.length, 2, 'hidden tab must close SSE immediately');
+  assert.equal(mCtx.liveStream, null);
+
+  // 12. loadGapEvidence() uses compact gaps=only and parses { gaps: { key: val } }
+  const gapUrls = [];
+  const gClips = [{
+    key: 'c1', start: 0, length: 60,
+    vids: [{ cam: 'front', url: '/media/DriveClips/c1/c1-front.mp4', revision: '100:200' }],
+  }];
+  const gCtx = vm.createContext({
+    curClips: gClips,
+    cur: { name: 'c1' },
+    libraryCat: 'DriveClips',
+    gapEvidence: new Map(),
+    gapSignature: '',
+    gapRequest: null,
+    editingSeek: false,
+    sessionId: 1,
+    URLSearchParams,
+    AbortController,
+    drawTimeline() {},
+    fetch: async url => {
+      gapUrls.push(url);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          gaps: {
+            '/media/DriveClips/c1/c1-front.mp4|100:200': { basis: 'clock', seconds: 3.0, minimum: 2.0 },
+          },
+        }),
+      };
+    },
+  });
+  vm.runInContext(fn('loadGapEvidence'), gCtx);
+  await gCtx.loadGapEvidence();
+  assert.equal(gapUrls.length, 1);
+  assert.ok(gapUrls[0].includes('gaps=only'), 'loadGapEvidence must request gaps=only');
+  assert.deepEqual(gClips[0].vids[0].gap_before, { basis: 'clock', seconds: 3.0, minimum: 2.0 });
+
+  console.log('PASS: live preview auto-follow, wait-poll, manual-play resume, SSE lifecycle, 6-cam SSE relief, gaps=only, and fresh liveTick');
 })();

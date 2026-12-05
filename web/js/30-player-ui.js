@@ -701,6 +701,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
     }
   }
   if (typeof stopLiveWaitPoll === 'function') stopLiveWaitPoll();
+  if (typeof liveMode !== 'undefined' && liveMode && typeof syncLiveStream === 'function') syncLiveStream();
   resetPlaybackClock();
   overviewPosition = camSel === 'all' ? offset : null;
   lastTick = performance.now();

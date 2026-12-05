@@ -430,15 +430,31 @@ function updateSystemStatus(sys) {
   setReading('sys-mem', validMemory ? sys.mem_used / sys.mem_total * 100 : null, 0);
   byId('sys-memory').title = validMemory ? Math.round(sys.mem_used / 1048576) + ' / ' + Math.round(sys.mem_total / 1048576) + ' MB' : '';
 }
-let liveRefreshId = 0, appliedLiveRefreshId = 0;
-async function refreshLive() {
+let liveRefreshId = 0, appliedLiveRefreshId = 0, liveStatusTimer = null, lastUserActivityAt = Date.now(), lastLivePending = 0;
+function noteUserActivity() { lastUserActivityAt = Date.now(); }
+if (typeof document !== 'undefined' && document.addEventListener) {
+  ['pointerdown', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, noteUserActivity, {passive:true}));
+}
+function scheduleLiveRefresh(delayOverride) {
+  clearTimeout(liveStatusTimer);
+  liveStatusTimer = null;
   if (typeof document !== 'undefined' && document.hidden) return;
+  const idle = (Date.now() - lastUserActivityAt) >= 60000;
+  const delay = typeof delayOverride === 'number' ? delayOverride : ((idle && !lastLivePending) ? 30000 : 10000);
+  liveStatusTimer = setTimeout(() => { refreshLive(); }, delay);
+}
+async function refreshLive() {
+  if (typeof document !== 'undefined' && document.hidden) {
+    clearTimeout(liveStatusTimer); liveStatusTimer = null;
+    return;
+  }
   const refreshId = ++liveRefreshId;
   const refreshEvents = libraryReady && !libraryLoadPending;
   let live = null;
-  try { live = await (await fetch('/api/live')).json(); } catch (e) { return; }
-  if (refreshId < appliedLiveRefreshId) return;
+  try { live = await (await fetch('/api/live')).json(); } catch (e) { scheduleLiveRefresh(); return; }
+  if (refreshId < appliedLiveRefreshId) { scheduleLiveRefresh(); return; }
   appliedLiveRefreshId = refreshId;
+  lastLivePending = Number(live && live.pending) || 0;
   const dot = document.getElementById('livedot'), txt = document.getElementById('livetxt');
   const cardReady = live.storage_ready !== false;
   const noCardBanner = document.getElementById('no-card-banner');
@@ -501,7 +517,7 @@ async function refreshLive() {
   }
   // 实时预览或播放器全屏观看时跳过全量归档轮询，避免与视频拉流争用连接和设备磁盘 IO。
   const playerOpen = !!document.getElementById('player')?.classList.contains('open');
-  if (!refreshEvents || liveMode || libraryLoadPending || playerOpen) return;
+  if (!refreshEvents || liveMode || libraryLoadPending || playerOpen) { scheduleLiveRefresh(); return; }
   // 事件有变化时无缝重绘 (不打断播放器)
   try {
     const response = await fetch('/api/events');
@@ -529,6 +545,7 @@ async function refreshLive() {
       }
     }
   } catch (e) {}
+  finally { scheduleLiveRefresh(); }
 }
 
 let watchId = '', trafficSample = null, systemTimer, systemRequest, _sysDeferSince = 0;
@@ -585,8 +602,13 @@ document.addEventListener('visibilitychange', () => {
   clearTimeout(systemTimer);
   _sysDeferSince = 0;
   trafficSample = null;
-  if (document.hidden) { if (systemRequest) systemRequest.abort(); }
+  if (document.hidden) {
+    if (systemRequest) systemRequest.abort();
+    clearTimeout(liveStatusTimer); liveStatusTimer = null;
+    if (typeof syncLiveStream === 'function') syncLiveStream();
+  }
   else {
+    noteUserActivity();
     refreshSystemStatus();
     refreshLive();
     if (liveMode) {
@@ -1363,7 +1385,7 @@ async function loadGapEvidence(attempt = 0) {
   gapSignature = signature;
   if (gapRequest) gapRequest.abort();
   const request = gapRequest = new AbortController(), ticket = sessionId;
-  const query = new URLSearchParams({cat:libraryCat, event:cur.event || cur.name, gaps:'1'});
+  const query = new URLSearchParams({cat:libraryCat, event:cur.event || cur.name, gaps:'only'});
   try {
     const response = await fetch('/api/timeline?' + query, {signal:request.signal, cache:'no-store'});
     if (ticket !== sessionId || request.signal.aborted) return;
@@ -1377,10 +1399,16 @@ async function loadGapEvidence(attempt = 0) {
       }, retryDelay);
       return;
     }
-    const events = await response.json();
+    const payload = await response.json();
     if (ticket !== sessionId || request.signal.aborted) return;
-    for (const event of events) for (const file of event.videos) {
-      if (file.gap_before) gapEvidence.set(file.url + '|' + file.revision, file.gap_before);
+    if (payload && !Array.isArray(payload) && payload.gaps && typeof payload.gaps === 'object') {
+      for (const [k, v] of Object.entries(payload.gaps)) {
+        if (v) gapEvidence.set(k, v);
+      }
+    } else if (Array.isArray(payload)) {
+      for (const event of payload) for (const file of (event.videos || [])) {
+        if (file.gap_before) gapEvidence.set(file.url + '|' + file.revision, file.gap_before);
+      }
     }
     for (const file of curClips.flatMap(group => group.vids)) {
       file.gap_before = gapEvidence.get(file.url + '|' + file.revision);
@@ -3723,6 +3751,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
     }
   }
   if (typeof stopLiveWaitPoll === 'function') stopLiveWaitPoll();
+  if (typeof liveMode !== 'undefined' && liveMode && typeof syncLiveStream === 'function') syncLiveStream();
   resetPlaybackClock();
   overviewPosition = camSel === 'all' ? offset : null;
   lastTick = performance.now();
@@ -5365,6 +5394,7 @@ function addLiveCameras(previous) {
 
 async function liveTick(force = true) {
   if (!liveMode) return;
+  if (!force && typeof document !== 'undefined' && document.hidden) return;
   if (editingSeek) { liveDirty = true; return; }
   if (liveReading) { if (force) liveDirty = true; return; }
   const ticket = sessionId;
@@ -5445,8 +5475,24 @@ async function liveTick(force = true) {
   }
 }
 
+let livePollSeq = 0;
 function syncLiveStream() {
-  const wantStream = !!(liveMode && followLatest);
+  const hidden = typeof document !== 'undefined' && !!document.hidden;
+  const multiCamOverview = (typeof camSel !== 'undefined' && camSel === 'all') &&
+    (typeof allCameras !== 'undefined' && Array.isArray(allCameras) && allCameras.length >= 4);
+  const curGroup = (typeof curClips !== 'undefined' && Array.isArray(curClips) && typeof curClipIx === 'number')
+    ? curClips[curClipIx] : null;
+  const remaining = (curGroup && typeof clipOffset === 'number' && curGroup.length > 0)
+    ? (curGroup.length - clipOffset) : 0;
+  // HTTP/1.1 浏览器每源最多 6 条并发连接：4/6 路实时总览处于片段前中段播放时主动释放 SSE，
+  // 把全部 6 条通道让给多路视频拉流与控制请求；临近末尾 12 秒或到达末尾等待新片时再按需开启 SSE。
+  const deferSseForMultiCam = !!(
+    multiCamOverview &&
+    (typeof wantedPlay === 'undefined' || wantedPlay) &&
+    !(typeof atEnd !== 'undefined' && atEnd) &&
+    curGroup && remaining > 12
+  );
+  const wantStream = !!(liveMode && followLatest && !hidden && !deferSseForMultiCam);
   if (!wantStream) {
     if (liveStream) { liveStream.close(); liveStream = null; }
     return;
@@ -5471,9 +5517,18 @@ function liveRestart() {
   stopLiveWaitPoll();
   if (liveStream) liveStream.close();
   liveStream = null;
+  livePollSeq = 0;
   if (!liveMode) return;
-  // 优先依赖服务端 SSE 1 秒窗口主动推送（仅在跟随实时末尾时保持长连接，回看历史片段释放连接槽）；每 10 秒静默兜底检查
-  liveTimer = setInterval(() => liveTick(false), 10000);
+  // 优先依赖服务端 SSE 1 秒窗口主动推送（仅在跟随实时末尾且不挤占 6 路连接槽时保持长连接）；
+  // SSE 已连接时每 20 秒静默兜底，SSE 暂歇或断开时每 10 秒检查，后台标签页静默跳过。
+  liveTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    livePollSeq += 1;
+    if (liveStream && liveStream.readyState === 1 && !(typeof atEnd !== 'undefined' && atEnd) && (livePollSeq % 2) === 1) {
+      return;
+    }
+    liveTick(false);
+  }, 10000);
   syncLiveStream();
   if (atEnd && followLatest) scheduleLiveWaitPoll();
 }
@@ -6409,6 +6464,10 @@ function tick() {
   if (wantedPlay && remaining <= 0.015) {
     if (!editingSeek) advanceClip();
     return;
+  }
+  if (typeof liveMode !== 'undefined' && liveMode && followLatest && camSel === 'all' &&
+      remaining <= 12 && !liveStream && typeof syncLiveStream === 'function') {
+    syncLiveStream();
   }
   if (wantedPlay) prepareNext();
   updateControls(); updateHud(clipOffset);
@@ -9541,7 +9600,6 @@ initialDictionary.then(pack => {
   refreshSystemStatus();
   injectSkin();
 });
-setInterval(refreshLive, 10000);
 // 字体与飞书私聊状态延后预热，不抢占首屏事件列表与缩略图连接槽（打开导出面板时会按需立即拉取）
 setTimeout(() => {
   loadFontInfo().then(paintFont);

@@ -1,6 +1,6 @@
-# 未发布 — 工程改动与验证记录（第一波性能优化）
+# 未发布 — 工程改动与验证记录（第一波 + 第二波性能优化）
 
-> **当前状态**：本机全套单元测试 100% 通过，已于 2026-12-05 完成 F50（`10.10.1.240`）原子部署与接口校验，并经**车主真机实测清单 1–7 全部通过**（含 iPhone iOS 18.7 Safari 4 路/6 路原位零黑框秒切与全分辨率复用）；当前以本地未发布断点保留，待后续继续迭代或显式发版。
+> **当前状态**：第一波（Wave 1）已于 2026-12-05 完成 F50 真机部署并经车主实测清单 1–7 全部通过；第二波（Wave 2，传输与 I/O 深度优化）已完成代码落地、本机全套单元测试（14/14 JS + 175/175 Python）与 F50（`10.10.1.240`）原子部署和真机 Linux 5.4 内核/接口实测，待车主日常真机复核或后续发版。
 
 ---
 
@@ -128,3 +128,41 @@
   - `GET /api/ver` → `200`, `Keep-Alive: timeout=8, max=999`, `Connection: keep-alive`, `{"v": "26.5.1"}`。
   - `GET /static/app.js` → `200`, `Content-Encoding: gzip`（传输 `112,714 B` / 原文 `418,971 B`）, `sha256=fa863a8bb558` 一致。
   - `/mnt/mmc/archive/SavedClips/2026-12-05_07-20-00` 6 路模拟目录保持原样（13 个文件未改动）。
+
+---
+
+## 5. 第二波：传输与 I/O 深度优化（2026-12-05 11:23）
+
+### 5.1 工程改动清单
+1. **分块 `os.sendfile()` 零拷贝传输（常规文件 + 镜像直读 extent + FastStart `mdat`）**
+   - [image_media.py](../../image_media.py)：`ImageStream.iter_fd_ranges()` 按 exFAT 连续 extent 产出 `(fd, abs_off, len)`；`FastStartStream.iter_segments()` 拆分为内存 `ftyp+moov` 头部切片与底层文件/镜像 fd 区间。
+   - [sentry-viewer.py](../../sentry-viewer.py)：新增 `_stream_write_range()`（256KB 非阻塞分块 `os.sendfile` + `select` 实时对端 FIN 检测 + `playback_bytes` 实时记账 + `EINVAL/ENOSYS` 与 mock socket 平滑回退 + `finally` 还原 socket 超时），接入 `/media/...`、`serve_file()`、`/api/export/burn/dl` 与 `/api/diag/download`。
+2. **`/api/events` 目录快照缓存（真 `<1ms` 304）+ `/api/timeline?gaps=only` + `/api/live` PID 缓存 + 前端空闲降频**
+   - [image_media.py](../../image_media.py)：`ImageIndex` 新增单调 `_version` 与 `snapshot_version()`。
+   - [sentry-viewer.py](../../sentry-viewer.py)：新增 `_EVENTS_SNAP_CACHE` / `_events_cache_signature()` / `_get_events_snapshot()` / `invalidate_events_cache()`（校验存储就绪、锁文件、各分类目录名 + 最新 2 个子目录 `mtime/nlink` + `IMAGE_INDEX.snapshot_version()` + 20s 兜底 TTL，并在全部锁定/删除/上传/文件管理/`DriveArchive`/滚动清理/路径切换/实时就绪写点显式失效）；`/api/timeline` 新增 `gaps=only` 紧凑字典返回（保持 `gaps=1` 向后兼容）；`_proc_running()` 新增 `_PROC_PID_CACHE` 免每 10 秒扫全 `/proc`。
+   - [web/js/10-library.js](../../web/js/10-library.js) / [web/js/80-ota-wraps-boot.js](../../web/js/80-ota-wraps-boot.js)：`loadGapEvidence()` 改传 `gaps=only`（兼容新旧响应）；`refreshLive()` 改为自适应 `scheduleLiveRefresh()`（活跃/同步中 10s，空闲 >60s 降为 30s，切后台彻底停表）。
+3. **`DriveArchive` 播放期限速与 `FADV_DONTNEED` + 缩略图 `-threads 2` + `THUMB/TEL/STITCH` 自动淘汰**
+   - [image_media.py](../../image_media.py)：新增 `fadvise_dontneed()`；`ImageIndex.copy_to_file()` 支持可选 `throttle_fn`、`drop_cache`（每 8MiB 及 `fsync` 后释放写端 Page Cache）与 `drop_src_cache`（仅对超过 2 分钟的历史源区间释放读缓存）。
+   - [sentry-viewer.py](../../sentry-viewer.py)：`DriveArchive` 接入 `_make_drive_copy_throttle()`（无人观看全速；播放中限速 `8 MiB/s`、高并发突击 `6 MiB/s`，远高于 6 路约 `3.5 MiB/s` 产率，且片段年龄 `>= 35 min` 临近 60 分钟覆盖边沿时自动取消限速保数据）；`thumb_file()` ffmpeg 加 `-threads 2` 防止 8 核线程爆炸；新增 `cleanup_aux_caches()`（每 30 分钟空闲低频收敛 `THUMB_DIR` 256MB/8000 文件、`TEL_DIR` 128MB/4000 文件与 `STITCH_DIR` 2 小时以上孤儿残骸，保护活跃/可下载 `STITCH_JOBS`），并在 `_evict_res_cache_for_space()` 空间吃紧时按 `RES_DIR → THUMB_DIR → TEL_DIR → STITCH_DIR` 优先于用户录像回收。
+4. **6 路实时预览按需 SSE 连接释放**
+   - [web/js/40-telemetry-live.js](../../web/js/40-telemetry-live.js) / [web/js/30-player-ui.js](../../web/js/30-player-ui.js) / [web/js/50-export-controls.js](../../web/js/50-export-controls.js) / [web/js/10-library.js](../../web/js/10-library.js)：4/6 路实时总览处于片段前中段（`remaining > 12s`）播放时主动释放 `/api/live/ready` SSE 连接，把完整 6 条 HTTP/1.1 通道留给多路视频与控制请求，临近片段末尾 12 秒、到达末尾、切回单路或暂停时自动重连；页面切后台立即关闭 SSE 释放服务端连接槽，SSE 已连态下兜底检查降为 20s。
+
+### 5.2 本机自动化验证结果
+- `python -B scripts/build-web.py --check --check-js`：**PASS**（`static/app.js` `436,269 B [6d481f0aa673]`）。
+- **JavaScript 单元测试（14/14 PASS）**：含 [test_live_follow.cjs](../../tests/test_live_follow.cjs) 新增的 6 路 SSE 按需延迟/末尾重连/后台关闭及 `gaps=only` 解析测试。
+- **Python 单元测试（175/175 PASS）**：
+  - 新增 [test_wave2_io_transport.py](../../tests/test_wave2_io_transport.py) — **8/8 OK**（覆盖 `FastStartStream.iter_segments` 普通与碎片镜像等价性、分块 `sendfile` + `EINVAL` 回退 + 流量记账、`/api/events` 快照命中/子目录补齐失效、`gaps=only`、`_proc_running` PID 缓存、`DriveArchive` 限速与 35min 抢救豁免、`posix_fadvise`、缩略图 `-threads 2`、`THUMB/TEL/STITCH` 配额清理与活跃任务保护）。
+  - 回归套：`test_homepage_perf` + `test_http_keepalive` + `test_image_media` + `test_orig_faststart` + `test_drive_retention` + `test_recording_management` + `test_clip_continuity`（**70/70 OK**）；`test_video_codec` + `test_storage_api` + `test_storage_card_standby` + `test_ota_history`（**55/55 OK**）；`test_export_regressions` + `test_drive_trips` + `test_setup_wizard`（**33/33 OK**）；`test_architecture_hardening`（**9/9 OK**）。
+
+### 5.3 F50 真机部署与实测数据（2026-12-05 11:23）
+- **原子部署到 F50（`10.10.1.240:/opt/tesla-sentry`）并校验 SHA256**：
+  - `image_media.py` (`89,532 B`, `c90c84ecf182`)
+  - `sentry-viewer.py` (`411,865 B`, `999ca14024c3`)
+  - `static/app.js` (`436,269 B`, `6d481f0aa673`)
+- **启动自检与服务重启**：`--ota-check` → `ok 26.5.1`；`/etc/init.d/tesla-viewer restart` → PID `3160` 正常常驻，HTTP `/api/ver` `200` (`Keep-Alive: timeout=8, max=999`)，`/static/app.js` `200` gzip `116,317 B` SHA256 `6d481f0aa673` 一致。
+- **Linux 5.4.254 ARM64 真机实测指标（224 个 `DriveClips` + 61 个 `RecentClips` + 哨兵/手动保存）**：
+  - `/api/events` 快照缓存：冷生成 **`167.1 ms`**（`309,218 B` raw / `28,891 B` gz）→ 热命中 **`0.46 ~ 0.53 ms`**（提速 **~350×**）。
+  - `/api/live` PID 缓存：冷扫 `/proc` **`4.99 ms`** → 命中缓存 PID `5907` **`0.03 ms`**（提速 **~166×**）。
+  - 真实内核 `os.sendfile` 零拷贝：对真机 FastStart MP4（`FastStart=True`）跨头部+`mdat` 发送 `524,288 B`，**14.74 ms 字节级完全一致**，`playback_bytes` 精确记账 `524,288`。
+  - 真实内核 `os.posix_fadvise(POSIX_FADV_DONTNEED=4)`：调用通过。
+  - `/api/timeline?gaps=only`（31 段真实行车行程 `2026-12-05_10-04-05`）：体积由 `49,023 B` 降至 `25,868 B`（**-47.2%**）且结果完全一致。

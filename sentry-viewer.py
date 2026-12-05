@@ -1593,6 +1593,80 @@ def list_events(category=None, event=None, durations=False, trips=False):
     return out
 
 
+_EVENTS_SNAP_LOCK = threading.Lock()
+_EVENTS_SNAP_GEN = [0]
+_EVENTS_SNAP_CACHE = {}
+EVENTS_CACHE_TTL = 20.0
+
+
+def invalidate_events_cache():
+    """Invalidate the cached /api/events JSON/gzip/ETag snapshot."""
+    with _EVENTS_SNAP_LOCK:
+        _EVENTS_SNAP_GEN[0] += 1
+        _EVENTS_SNAP_CACHE.clear()
+
+
+def _events_cache_signature():
+    """Cheap directory/lock/image signature (<1ms) to skip full list_events() scans on unchanged /api/events polls."""
+    gen = _EVENTS_SNAP_GEN[0]
+    if not storage_card_ready():
+        return (gen, "not-ready", ARCHIVE, id(list_events))
+    locks_path = os.path.join(ARCHIVE, ".recording-locks.json")
+    try:
+        lst = os.stat(locks_path)
+        locks_sig = (lst.st_mtime_ns, lst.st_size)
+    except OSError:
+        locks_sig = None
+    cat_sigs = []
+    for cat in CATS:
+        base = os.path.join(ARCHIVE, cat)
+        try:
+            bst = os.stat(base)
+            names = sorted(os.listdir(base))
+        except OSError:
+            cat_sigs.append((cat, None))
+            continue
+        # Check mtime/nlink of only the newest 2 event folders so rapid camera backfills or event.json writes
+        # inside newly created events invalidate immediately without stat'ing hundreds of older clips.
+        recent_mtimes = []
+        for nm in names[-2:]:
+            try:
+                nst = os.stat(os.path.join(base, nm))
+                recent_mtimes.append((nm, nst.st_mtime_ns, nst.st_nlink))
+            except OSError:
+                recent_mtimes.append((nm, None))
+        cat_sigs.append((cat, bst.st_ino, bst.st_mtime_ns, tuple(names), tuple(recent_mtimes)))
+    img_sig = IMAGE_INDEX.snapshot_version() if hasattr(IMAGE_INDEX, "snapshot_version") else None
+    return (gen, "ready", ARCHIVE, id(list_events), locks_sig, tuple(cat_sigs), img_sig)
+
+
+def _get_events_snapshot():
+    """Return cached serialized/gzipped /api/events payload + ETags, rebuilding only when signature or TTL expires."""
+    sig = _events_cache_signature()
+    now = time.monotonic()
+    with _EVENTS_SNAP_LOCK:
+        entry = _EVENTS_SNAP_CACHE.get("events")
+        if entry is not None and entry["sig"] == sig and (now - entry["at"]) < EVENTS_CACHE_TTL:
+            return entry
+    raw = json.dumps(list_events(trips=True), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    raw_sha = hashlib.sha256(raw).hexdigest()
+    gz_body = gzip.compress(raw, compresslevel=4, mtime=0) if len(raw) >= 1024 else None
+    etag_id = '"ev-id-' + raw_sha[:24] + '"'
+    etag_gz = ('"ev-gz-' + hashlib.sha256(gz_body).hexdigest()[:24] + '"') if gz_body is not None else etag_id
+    built = {
+        "sig": sig,
+        "at": time.monotonic(),
+        "raw": raw,
+        "gz": gz_body,
+        "etag_id": etag_id,
+        "etag_gz": etag_gz,
+    }
+    with _EVENTS_SNAP_LOCK:
+        if _EVENTS_SNAP_GEN[0] == sig[0]:
+            _EVENTS_SNAP_CACHE["events"] = built
+    return built
+
+
 def recording_gap(before, after, interval, duration):
     """Use a stable camera sequence, otherwise a conservative whole-second clock bound."""
     if not duration or not math.isfinite(duration) or interval <= 0:
@@ -2573,6 +2647,7 @@ def recording_action(body):
                             _ARC_SIZE_CACHE["t"] = None
             locks = locks | keys if locked else locks - keys
             storage_allocation.save(sorted(locks), os.path.join(ARCHIVE, ".recording-locks.json"))
+            invalidate_events_cache()
             in_archive = was_in_archive or copied_from_image or any(_has_archive_video(path) for path in paths)
             msg = "已锁定" if locked else "已解锁"
             return dict(ok=True, locked=locked, in_archive=in_archive, msg=msg)
@@ -2610,6 +2685,7 @@ def recording_action(body):
                 if removing:
                     with _ARC_SIZE_LOCK:
                         _ARC_SIZE_CACHE["t"] = None
+                    invalidate_events_cache()
 
 
 def check_recording_write(paths):
@@ -2637,6 +2713,7 @@ def archive_upload(directory, name, data):
             # Do not truncate an inode also linked from a protected drive trip.
             os.replace(temporary, destination)
             storage_allocation.sync_directory(directory)
+            invalidate_events_cache()
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
@@ -2646,6 +2723,7 @@ def archive_delete_file(path):
     with _storage_edit_lock:
         check_recording_write([path])
         os.remove(path)
+        invalidate_events_cache()
 
 
 # 清空 TeslaCam 时保留这几个直属目录, 车机继续录制时会直接往里写
@@ -2784,6 +2862,8 @@ def fm_action(area, op, items, dest, name):
     def finish(msg):
         if area == "usb":
             subprocess.run(["sync"], capture_output=True)
+        if done > 0:
+            invalidate_events_cache()
         tail = (", %d 项失败" % len(failed)) if failed else ""
         return done > 0, msg + tail, done, failed, {}
 
@@ -2886,6 +2966,218 @@ def _export_variant(fp, quality, allow_transcode=True):
     return variant if variant != fp else None
 
 
+_SENDFILE_CHUNK = 262144
+
+
+def _stream_write_range(handler, stream, start, length, watch="", deadline_sec=300, use_media_stall=True):
+    """Stream [start, start+length) from stream to handler.connection.
+    Uses non-blocking chunked os.sendfile() zero-copy when fd-backed (regular file,
+    ImageStream extents, or FastStartStream mdat), falling back cleanly to userspace
+    read/send otherwise. Preserves <1ms peer-FIN detection, stall/deadline limits,
+    real-time playback_bytes accounting, and Keep-Alive socket state."""
+    length = max(0, int(length))
+    if length <= 0:
+        return True
+    try:
+        handler.wfile.flush()
+    except OSError:
+        pass
+    sock = getattr(handler, "connection", None)
+    if sock is None or not callable(getattr(sock, "send", None)):
+        # Minimal mock-handler fallback (e.g. unit tests passing BytesIO wfile without a live socket).
+        stream.seek(start)
+        remain = length
+        while remain > 0:
+            chunk = stream.read(min(65536, remain))
+            if not chunk:
+                break
+            try:
+                handler.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                handler.close_connection = True
+                return False
+            remain -= len(chunk)
+            if watch:
+                playback_bytes(watch, len(chunk))
+        if remain > 0:
+            handler.close_connection = True
+            return False
+        return True
+    sendfile_fn = getattr(os, "sendfile", None)
+    sock_fd = -1
+    if sock is not None and not hasattr(sock, "cipher") and callable(getattr(sock, "fileno", None)):
+        try:
+            sock_fd = sock.fileno()
+        except (OSError, ValueError):
+            sock_fd = -1
+
+    # Build zero-copy segment plan when sendfile is available on this platform/socket.
+    segments = None
+    if sendfile_fn is not None and sock_fd >= 0:
+        if hasattr(stream, "iter_segments"):
+            segments = stream.iter_segments(start, length)
+        elif hasattr(stream, "iter_fd_ranges"):
+            segments = [("file", fd, off, seg_len) for fd, off, seg_len in stream.iter_fd_ranges(start, length)]
+        elif callable(getattr(stream, "fileno", None)):
+            try:
+                raw_fd = stream.fileno()
+                if raw_fd >= 0:
+                    segments = [("file", raw_fd, int(start), length)]
+            except (OSError, ValueError, AttributeError):
+                segments = None
+
+    now = time.monotonic()
+    deadline = now + deadline_sec
+    last_write = [now]
+    peer_dead = [False]
+    sent_total = [0]
+
+    def _stall_limit():
+        if use_media_stall:
+            return 10.0 if MEDIA_ACTIVE[0] >= 12 else 25.0
+        return 60.0
+
+    def _wait_ready():
+        try:
+            r, w, _ = select.select([sock], [sock], [], 1.0)
+            if r:
+                if not sock.recv(1, socket.MSG_PEEK):
+                    peer_dead[0] = True
+                    return False
+        except (ConnectionResetError, OSError):
+            peer_dead[0] = True
+            return False
+        cur = time.monotonic()
+        if not w:
+            if cur - last_write[0] > _stall_limit() or cur > deadline:
+                peer_dead[0] = True
+            return False
+        return True
+
+    def _send_bytes_view(view):
+        sent = 0
+        total = len(view)
+        while sent < total:
+            if not _wait_ready():
+                if peer_dead[0]:
+                    return False
+                continue
+            try:
+                n = sock.send(view[sent:])
+            except BlockingIOError:
+                continue
+            except (BrokenPipeError, ConnectionResetError, OSError) as ex:
+                if getattr(ex, "errno", None) in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
+                    continue
+                peer_dead[0] = True
+                return False
+            if n <= 0:
+                peer_dead[0] = True
+                return False
+            sent += n
+            sent_total[0] += n
+            last_write[0] = time.monotonic()
+            if watch:
+                playback_bytes(watch, n)
+        return True
+
+    def _send_fd_fallback(fd, offset, rem):
+        while rem > 0:
+            try:
+                chunk = exfat_volume.pread(fd, min(65536, rem), offset)
+            except OSError:
+                peer_dead[0] = True
+                return False
+            if not chunk:
+                return False
+            if not _send_bytes_view(memoryview(chunk)):
+                return False
+            offset += len(chunk)
+            rem -= len(chunk)
+            if time.monotonic() > deadline:
+                peer_dead[0] = True
+                return False
+        return True
+
+    prev_timeout = None
+    has_timeout = False
+    if sock is not None:
+        try:
+            prev_timeout = sock.gettimeout()
+            has_timeout = True
+            sock.setblocking(False)
+        except (AttributeError, OSError):
+            has_timeout = False
+    try:
+        if segments is not None:
+            for seg in segments:
+                if seg[0] == "bytes":
+                    if not _send_bytes_view(seg[1]):
+                        break
+                else:
+                    _, fd, off, rem = seg
+                    while rem > 0:
+                        if not _wait_ready():
+                            if peer_dead[0]:
+                                break
+                            continue
+                        try:
+                            n = sendfile_fn(sock_fd, fd, off, min(_SENDFILE_CHUNK, rem))
+                        except BlockingIOError:
+                            continue
+                        except OSError as ex:
+                            err = getattr(ex, "errno", None)
+                            if err in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
+                                continue
+                            if err in (errno.EINVAL, errno.ENOSYS, errno.ENOTSOCK, errno.ESPIPE,
+                                       getattr(errno, "EOPNOTSUPP", -1)):
+                                if not _send_fd_fallback(fd, off, rem):
+                                    peer_dead[0] = True
+                                rem = 0
+                                break
+                            peer_dead[0] = True
+                            break
+                        if n <= 0:
+                            break
+                        off += n
+                        rem -= n
+                        sent_total[0] += n
+                        last_write[0] = time.monotonic()
+                        if watch:
+                            playback_bytes(watch, n)
+                        if time.monotonic() > deadline:
+                            peer_dead[0] = True
+                            break
+                if peer_dead[0] or time.monotonic() > deadline:
+                    peer_dead[0] = True
+                    break
+        else:
+            stream.seek(start)
+            remain = length
+            while remain > 0:
+                chunk = stream.read(min(65536, remain))
+                if not chunk:
+                    break
+                if not _send_bytes_view(memoryview(chunk)):
+                    break
+                remain -= len(chunk)
+                if time.monotonic() > deadline:
+                    peer_dead[0] = True
+                    break
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        peer_dead[0] = True
+    finally:
+        if has_timeout and sock is not None:
+            try:
+                sock.settimeout(prev_timeout)
+            except (AttributeError, OSError):
+                pass
+    ok = (not peer_dead[0]) and sent_total[0] >= length
+    if not ok:
+        handler.close_connection = True
+    return ok
+
+
 def serve_file(self, fp, head_only=False, source_tag=""):
     """流式发送文件 (支持 Range / HEAD), 兼容归档文件与直读镜像条目"""
     fn = _media_basename(fp)
@@ -2933,20 +3225,7 @@ def serve_file(self, fp, head_only=False, source_tag=""):
         self.end_headers()
         if head_only:
             return
-        stream.seek(start)
-        remain = length
-        while remain > 0:
-            chunk = stream.read(min(65536, remain))
-            if not chunk:
-                break
-            try:
-                self.wfile.write(chunk)
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                self.close_connection = True
-                return
-            remain -= len(chunk)
-        if remain > 0:
-            self.close_connection = True
+        _stream_write_range(self, stream, start, length, deadline_sec=1800, use_media_stall=False)
     finally:
         if stream is not None:
             stream.close()
@@ -2989,6 +3268,7 @@ def listen_live_ready():
                 except (ValueError, TypeError, KeyError, OverflowError):
                     continue
                 IMAGE_INDEX.invalidate()
+                invalidate_events_cache()
                 with _live_ready:
                     if _live_ready_notice is None or clip > _live_ready_notice[0]:
                         _live_ready_notice = (clip, ready_at)
@@ -3004,19 +3284,38 @@ LIVE_STATE = (os.environ.get("TSF_LIVE_STATE", "").strip()
                   else "/root/.tesla-live-state.json"))
 
 
+_PROC_PID_CACHE = {}
+_PROC_PID_LOCK = threading.Lock()
+
+
 def _proc_running(needle):
+    target = needle.encode()
+    with _PROC_PID_LOCK:
+        cached_pid = _PROC_PID_CACHE.get(needle)
+    if cached_pid:
+        try:
+            with open("/proc/%s/cmdline" % cached_pid, "rb") as f:
+                if target in f.read():
+                    return True
+        except Exception:
+            pass
     try:
         for pid in os.listdir("/proc"):
             if not pid.isdigit():
                 continue
             try:
                 with open("/proc/%s/cmdline" % pid, "rb") as f:
-                    if needle.encode() in f.read():
+                    if target in f.read():
+                        with _PROC_PID_LOCK:
+                            _PROC_PID_CACHE[needle] = pid
                         return True
             except Exception:
                 continue
     except Exception:
         pass
+    with _PROC_PID_LOCK:
+        if _PROC_PID_CACHE.get(needle) == cached_pid:
+            _PROC_PID_CACHE.pop(needle, None)
     return False
 
 
@@ -3393,6 +3692,12 @@ def _if_range_matches(header_val, etag, last_mod, mtime_sec):
 THUMB_DIR = os.environ.get("TSF_CACHE", "/opt/mu300") + "/thumbs"
 THUMB_SEM = threading.BoundedSemaphore(2)
 THUMB_W = 400
+THUMB_MAX_BYTES = max(16, int(os.environ.get("TSF_THUMB_MAX_MB", "256"))) * 1024 * 1024
+THUMB_MAX_FILES = max(200, int(os.environ.get("TSF_THUMB_MAX_FILES", "8000")))
+TEL_MAX_BYTES = max(8, int(os.environ.get("TSF_TEL_MAX_MB", "128"))) * 1024 * 1024
+TEL_MAX_FILES = max(200, int(os.environ.get("TSF_TEL_MAX_FILES", "4000")))
+AUX_CACHE_CLEANUP_INTERVAL = max(300, int(os.environ.get("TSF_AUX_CACHE_CLEANUP_SEC", "1800")))
+_AUX_CACHE_CLEANUP_LAST = [0.0]
 NOTIFY_THUMB_MAX_W = 1280               # 推送触发封面最大宽度 (HW3 原生 1280x960 无损保留, HW4 等比压到 1280px 控体积)
 NOTIFY_THUMB_QUALITY = 4                # 推送封面 JPEG 质量 (实测 F50 1280x960 约 100KB / 110ms)
 
@@ -3443,8 +3748,8 @@ def thumb_file(fp, ss_t=1.0, width=None, quality=7):
                 if os.path.exists(tmp):
                     os.remove(tmp)
                 subprocess.run([FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y",
-                                "-ss", ss, "-i", inp, "-frames:v", "1",
-                                "-vf", vf, "-q:v", str(q), tmp],
+                                "-threads", "2", "-ss", ss, "-i", inp, "-frames:v", "1",
+                                "-vf", vf, "-threads", "2", "-q:v", str(q), tmp],
                                capture_output=True, timeout=30)
                 if os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
                     os.replace(tmp, out)
@@ -3801,6 +4106,7 @@ def _apply_runtime_card_paths(uuid, data_mount, img_path, arc_path, cache_path, 
     _invalidate_card_cache()
     _invalidate_pruned_cache()
     IMAGE_INDEX.invalidate()
+    invalidate_events_cache()
     with _ARC_SIZE_LOCK:
         _ARC_SIZE_CACHE["t"] = None
     ensure_dirs()
@@ -4321,6 +4627,48 @@ def _expand_drive_locks_within_budget(locks):
     return locks
 
 
+DRIVE_COPY_BUSY_BPS = max(4 * 1024 * 1024, int(os.environ.get("TSF_DRIVE_COPY_BUSY_MBPS", "8")) * 1024 * 1024)
+DRIVE_COPY_BURST_BPS = max(4 * 1024 * 1024, int(os.environ.get("TSF_DRIVE_COPY_BURST_MBPS", "6")) * 1024 * 1024)
+DRIVE_COPY_URGENT_AGE_SEC = 2100.0  # >35 min old in 60-min RecentClips window: never throttle (protect footage!)
+
+
+def _make_drive_copy_throttle(clip_dt=None, newest_dt=None):
+    """Pace DriveArchive disk copies during foreground playback while staying well above
+    Tesla's 6-cam write rate (~3.5 MB/s) and disabling pacing if a clip nears the 60-min overwrite edge."""
+    if clip_dt is not None and newest_dt is not None:
+        try:
+            if (newest_dt - clip_dt).total_seconds() >= DRIVE_COPY_URGENT_AGE_SEC:
+                return None
+        except Exception:
+            pass
+
+    def _throttle(chunk_bytes, io_elapsed):
+        active_play = MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0 or _part_running > 0
+        if not active_play:
+            return 0.0
+        target_bps = DRIVE_COPY_BURST_BPS if (MEDIA_ACTIVE[0] >= 4 or _part_running >= 2) else DRIVE_COPY_BUSY_BPS
+        target_sec = chunk_bytes / float(target_bps)
+        return max(0.0, min(0.08, target_sec - max(0.0, io_elapsed)))
+
+    return _throttle
+
+
+def _drive_copy_image_entry(entry, dst_path, clip_dt=None, newest_dt=None):
+    throttle = _make_drive_copy_throttle(clip_dt, newest_dt)
+    drop_src = False
+    if clip_dt is not None and newest_dt is not None:
+        try:
+            drop_src = (newest_dt - clip_dt).total_seconds() >= 120.0
+        except Exception:
+            drop_src = False
+    try:
+        return IMAGE_INDEX.copy_to_file(
+            entry, dst_path, throttle_fn=throttle, drop_cache=True, drop_src_cache=drop_src
+        )
+    except TypeError:
+        return IMAGE_INDEX.copy_to_file(entry, dst_path)
+
+
 class DriveArchive:
     def __init__(self):
         try:
@@ -4384,6 +4732,7 @@ class DriveArchive:
                 if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", n) and _ev_dt(n):
                     name_set.add(n)
         names = sorted(name_set)
+        newest_dt = _ev_dt(names[-1]) if names else None
         previous = (None, None, None)
         seed = max((name for name in self.records if not names or name < names[0]), default=None)
         records = {seed: self.records[seed]} if seed else {}
@@ -4472,11 +4821,12 @@ class DriveArchive:
                     if 0 <= avail_mb < FREE_MIN_MB:
                         continue
                     added_cams = []
+                    clip_dt = _ev_dt(name)
                     for entry in missing_entries:
                         target = os.path.join(dest_dir, entry.name)
                         tmp_path = os.path.join(dest_dir, ".tmp.%d.%s" % (os.getpid(), entry.name))
                         try:
-                            IMAGE_INDEX.copy_to_file(entry, tmp_path)
+                            _drive_copy_image_entry(entry, tmp_path, clip_dt=clip_dt, newest_dt=newest_dt)
                             os.replace(tmp_path, target)
                             added_cams.append(cam_of(entry.name))
                         finally:
@@ -4544,9 +4894,13 @@ class DriveArchive:
                 if 0 <= avail_mb < FREE_MIN_MB:
                     continue
                 staging = tempfile.mkdtemp(dir=ARCHIVE, prefix=".drive-copy-")
+                clip_dt = _ev_dt(name)
                 try:
                     for entry in entries:
-                        IMAGE_INDEX.copy_to_file(entry, os.path.join(staging, entry.name))
+                        _drive_copy_image_entry(
+                            entry, os.path.join(staging, entry.name),
+                            clip_dt=clip_dt, newest_dt=newest_dt,
+                        )
                     fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
                     try:
                         os.fsync(fd)
@@ -4592,6 +4946,7 @@ class DriveArchive:
         remaining = self.rotate(retained, used)
         changed = changed or remaining != used
         if changed:
+            invalidate_events_cache()
             fd = os.open(retained, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(fd)
@@ -4668,6 +5023,8 @@ def roll_recent():
             shutil.rmtree(p, ignore_errors=True)
             if not os.path.isdir(p):
                 n += 1
+    if n:
+        invalidate_events_cache()
     return n
 
 
@@ -4703,33 +5060,164 @@ def _tombstone(cat, ev):
         return False
 
 
-def _evict_res_cache_for_space(target_free_mb):
-    """When disk free space dips below the safety floor, evict transcode cache before touching recordings."""
+def _prune_bounded_cache_dir(directory, max_bytes, max_files, suffixes, min_age_sec=3600):
+    """Evict stale temp files and oldest cached entries when directory exceeds byte or file-count cap."""
     try:
-        if not os.path.isdir(RES_DIR) or not os.path.isdir(ARCHIVE):
+        if not directory or not os.path.isdir(directory):
             return 0
-        if os.stat(RES_DIR).st_dev != os.stat(ARCHIVE).st_dev:
-            return 0
+        now = time.time()
         files = []
-        with os.scandir(RES_DIR) as it:
+        total = 0
+        freed = 0
+        with os.scandir(directory) as it:
             for entry in it:
+                name = entry.name
                 try:
                     st = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
-                if (stat.S_ISREG(st.st_mode)
-                        and not entry.name.startswith("sentry-6-init-hw-")
-                        and entry.name.endswith((".mp4", ".ts", ".m4s"))):
-                    files.append((st.st_mtime, st.st_size, entry.path))
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if name.endswith(".tmp") or ".tmp." in name:
+                    if now - st.st_mtime > 1800:
+                        try:
+                            os.unlink(entry.path)
+                            freed += st.st_size
+                        except OSError:
+                            pass
+                    continue
+                if suffixes and not name.endswith(suffixes):
+                    continue
+                files.append((st.st_mtime, st.st_size, entry.path))
+                total += st.st_size
+        count = len(files)
+        if total <= max_bytes and count <= max_files:
+            return freed
         files.sort(key=lambda item: item[0])
-        freed = 0
-        for _mtime, sz, path in files:
-            avail = free_mb(ARCHIVE)
-            if avail < 0 or avail >= target_free_mb:
+        for mtime, sz, path in files:
+            if total <= max_bytes and count <= max_files:
                 break
+            if min_age_sec > 0 and (now - mtime) < min_age_sec:
+                continue
             try:
                 os.unlink(path)
+                total -= sz
+                count -= 1
                 freed += sz
+            except OSError:
+                pass
+        return freed
+    except Exception:
+        return 0
+
+
+def _prune_stale_stitch_tmp(min_age_sec=7200):
+    """Remove orphaned export scratch dirs/files in STITCH_DIR not referenced by active/retained STITCH_JOBS."""
+    try:
+        if not STITCH_DIR or not os.path.isdir(STITCH_DIR):
+            return 0
+        keep_names = set()
+        keep_paths = set()
+        with STITCH_LOCK:
+            for jid, job in STITCH_JOBS.items():
+                keep_names.add("ex-" + jid.replace("/", "_"))
+                for k in ("path", "out_path"):
+                    p = job.get(k)
+                    if p:
+                        keep_paths.add(os.path.abspath(p))
+        now = time.time()
+        freed = 0
+        with os.scandir(STITCH_DIR) as it:
+            for entry in it:
+                if entry.name in keep_names or os.path.abspath(entry.path) in keep_paths:
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if now - st.st_mtime < min_age_sec:
+                    continue
+                try:
+                    if stat.S_ISDIR(st.st_mode):
+                        sz = _dir_size(entry.path)
+                        shutil.rmtree(entry.path, ignore_errors=True)
+                        if not os.path.exists(entry.path):
+                            freed += sz
+                    elif stat.S_ISREG(st.st_mode):
+                        os.unlink(entry.path)
+                        freed += st.st_size
+                except OSError:
+                    pass
+        return freed
+    except Exception:
+        return 0
+
+
+def cleanup_aux_caches(force=False):
+    """Low-frequency background bounding of THUMB_DIR, TEL_DIR, and stale STITCH_DIR leftovers."""
+    now = time.monotonic()
+    if not force:
+        if MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0 or _part_running > 0:
+            return 0
+        if now - _AUX_CACHE_CLEANUP_LAST[0] < AUX_CACHE_CLEANUP_INTERVAL:
+            return 0
+    _AUX_CACHE_CLEANUP_LAST[0] = now
+    freed = 0
+    freed += _prune_bounded_cache_dir(THUMB_DIR, THUMB_MAX_BYTES, THUMB_MAX_FILES, (".jpg", ".jpeg", ".png"))
+    freed += _prune_bounded_cache_dir(TEL_DIR, TEL_MAX_BYTES, TEL_MAX_FILES, (".json",))
+    freed += _prune_stale_stitch_tmp()
+    return freed
+
+
+def _evict_res_cache_for_space(target_free_mb):
+    """When disk free space dips below the safety floor, evict transcode + aux caches before touching recordings."""
+    try:
+        if not os.path.isdir(ARCHIVE):
+            return 0
+        arc_dev = os.stat(ARCHIVE).st_dev
+        freed = 0
+
+        def _evict_dir(directory, pred):
+            nonlocal freed
+            if not directory or not os.path.isdir(directory):
+                return
+            try:
+                if os.stat(directory).st_dev != arc_dev:
+                    return
+            except OSError:
+                return
+            files = []
+            with os.scandir(directory) as it:
+                for entry in it:
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISREG(st.st_mode) and pred(entry.name):
+                        files.append((st.st_mtime, st.st_size, entry.path))
+            files.sort(key=lambda item: item[0])
+            for _mtime, sz, path in files:
+                avail = free_mb(ARCHIVE)
+                if avail < 0 or avail >= target_free_mb:
+                    break
+                try:
+                    os.unlink(path)
+                    freed += sz
+                except OSError:
+                    pass
+
+        _evict_dir(RES_DIR, lambda n: (not n.startswith("sentry-6-init-hw-")) and n.endswith((".mp4", ".ts", ".m4s")))
+        avail = free_mb(ARCHIVE)
+        if 0 <= avail < target_free_mb:
+            _evict_dir(THUMB_DIR, lambda n: n.endswith((".jpg", ".jpeg", ".png", ".tmp")))
+        avail = free_mb(ARCHIVE)
+        if 0 <= avail < target_free_mb:
+            _evict_dir(TEL_DIR, lambda n: n.endswith((".json", ".tmp")))
+        avail = free_mb(ARCHIVE)
+        if 0 <= avail < target_free_mb and STITCH_DIR and os.path.isdir(STITCH_DIR):
+            try:
+                if os.stat(STITCH_DIR).st_dev == arc_dev:
+                    freed += _prune_stale_stitch_tmp(min_age_sec=1800)
             except OSError:
                 pass
         return freed
@@ -4787,6 +5275,7 @@ def roll_box():
     if n:
         with _ARC_SIZE_LOCK:
             _ARC_SIZE_CACHE["t"] = None
+        invalidate_events_cache()
     return n
 
 
@@ -4859,6 +5348,7 @@ def roll_archive_total(recent_ready=True):
     if n:
         with _ARC_SIZE_LOCK:
             _ARC_SIZE_CACHE["t"] = None
+        invalidate_events_cache()
     return n
 
 
@@ -4926,6 +5416,10 @@ def disk_guard_cycle(drive):
             pass
         try:   # 车机U盘幽灵占用回收 (位图自愈, 空闲窗口内才动手)
             reclaim_ghost_allocations()
+        except Exception:
+            pass
+        try:   # 低频清理缩略图/遥测/孤儿导出缓存，防止长期运行无界增长
+            cleanup_aux_caches(force=False)
         except Exception:
             pass
 
@@ -7513,16 +8007,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             try:
                 with open(fp, "rb") as f:
-                    f.seek(start)
-                    remain = length
-                    while remain > 0:
-                        chunk = f.read(min(262144, remain))
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        remain -= len(chunk)
-                if remain > 0:
-                    self.close_connection = True
+                    _stream_write_range(self, f, start, length, deadline_sec=1800, use_media_stall=False)
             except (BrokenPipeError, ConnectionResetError, OSError):
                 self.close_connection = True
                 return
@@ -7539,7 +8024,8 @@ class Handler(BaseHTTPRequestHandler):
                                  if any(member["name"] == event for member in group["events"])), None)
                 events = ([dict(member, trip=selected["events"][0]["name"]) for member in selected["events"]]
                           if selected else [])
-            if query.get("gaps", ["1"])[0] == "0":
+            gaps_mode = query.get("gaps", ["1"])[0]
+            if gaps_mode == "0":
                 _attach_timeline_preview_hints(events, cat, client_hevc=(query.get("hevc", ["0"])[0] == "1"))
             else:
                 active_play = MEDIA_ACTIVE[0] + max(USER_TRANS[0], _part_running)
@@ -7575,7 +8061,16 @@ class Handler(BaseHTTPRequestHandler):
                 _cams = sorted({v.get("cam", "") for ev in events for v in (ev.get("videos") or []) if v.get("cam")})
                 _srcs = sorted({v.get("source", "") for ev in events for v in (ev.get("videos") or []) if v.get("source")})
                 diag_log("DEBUG", "timeline", "serve", cat=cat, ev=event or "-", clips=len(events),
-                         cam_n=len(_cams), cams=",".join(_cams), src=",".join(_srcs), gaps=query.get("gaps", ["1"])[0])
+                         cam_n=len(_cams), cams=",".join(_cams), src=",".join(_srcs), gaps=gaps_mode)
+            if gaps_mode == "only":
+                gap_map = {}
+                for ev in events:
+                    for v in (ev.get("videos") or []):
+                        gb = v.get("gap_before")
+                        if gb and v.get("url") and v.get("revision") is not None:
+                            gap_map[v["url"] + "|" + str(v["revision"])] = gb
+                self._json({"gaps": gap_map})
+                return
             self._json(events)
         elif re.fullmatch(r"/api/(?:playback-preview|sentry-preview)/(?:init\.mp4|part\.m4s|part\.mp4|part\.ts|index\.m3u8|warm-next)", path):
             try:
@@ -7616,7 +8111,28 @@ class Handler(BaseHTTPRequestHandler):
                     "engine": ("hw" if eff_hw else "sw"),
                 })
         elif path == "/api/events":
-            self._json(list_events(trips=True), etag_cache=True)
+            snap = _get_events_snapshot()
+            enc = text_encoding(",".join(self.headers.get_all("Accept-Encoding", [])))
+            use_gz = (enc == "gzip") and (snap["gz"] is not None)
+            body = snap["gz"] if use_gz else snap["raw"]
+            etag = snap["etag_gz"] if use_gz else snap["etag_id"]
+            validators = ",".join(self.headers.get_all("If-None-Match", [])).split(",")
+            unchanged = any(tag.strip() in ("*", etag, "W/" + etag) for tag in validators)
+            self.send_response(304 if unchanged else 200)
+            self.send_header("Cache-Control", "private, no-cache")
+            self.send_header("ETag", etag)
+            self.send_header("Vary", "Accept-Encoding")
+            if not unchanged:
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                if use_gz:
+                    self.send_header("Content-Encoding", "gzip")
+            self.end_headers()
+            if not unchanged and self.command != "HEAD":
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    self.close_connection = True
         elif path == "/api/live/ready":
             self._serve_live_ready()
         elif path == "/api/live/status":
@@ -7690,11 +8206,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             with open(fp_dl, "rb") as f:
-                while True:
-                    chunk = f.read(65536)
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
+                _stream_write_range(self, f, 0, fsize, deadline_sec=600, use_media_stall=False)
         elif path in ("/api/storage", "/api/storage/job"):
             try:
                 self._json(dict(ok=True, job=storage_job()) if path.endswith('/job') else storage_status())
@@ -7965,65 +8477,13 @@ class Handler(BaseHTTPRequestHandler):
                 if rng:
                     self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
                 self.end_headers()
-                # 写循环兼顾两件事:
+                # 分块零拷贝发送 (Linux 走非阻塞 os.sendfile, 其他平台/内存流平滑回退):
                 # 1) select 实时检测对端 FIN/RST (客户端 seek/切视角中止连接后 <1ms 立刻释放 MEDIA_SEM);
-                # 2) 原画/成品播放时浏览器缓存满窗口或切后台会暂停读 socket 5~20s, 不再因 5s 写超时
-                #    提前切断 206 流导致 ERR_CONTENT_LENGTH_MISMATCH; 仅在连续 25s (高并发 10s) 零进展
-                #    或总时长超 300s 时才兜底回收死连接。
-                try:
-                    self.connection.settimeout(2)
-                except OSError:
-                    pass
-                peer_dead = False
-                stream.seek(start)
-                remain = length
-                now = time.monotonic()
-                deadline = now + 300
-                last_write = now
-                while remain > 0:
-                    chunk = stream.read(min(65536, remain))
-                    if not chunk:
-                        break
-                    view = memoryview(chunk)
-                    sent = 0
-                    while sent < len(view):
-                        try:
-                            r, w, _ = select.select([self.connection], [self.connection], [], 1.0)
-                            if r:
-                                if not self.connection.recv(1, socket.MSG_PEEK):
-                                    peer_dead = True     # 对端 FIN
-                                    break
-                        except (ConnectionResetError, OSError):
-                            peer_dead = True
-                            break
-                        now = time.monotonic()
-                        stall_limit = 10.0 if MEDIA_ACTIVE[0] >= 12 else 25.0
-                        if not w:
-                            if now - last_write > stall_limit or now > deadline:
-                                peer_dead = True
-                                break
-                            continue
-                        try:
-                            n = self.connection.send(view[sent:])
-                        except (BrokenPipeError, ConnectionResetError, socket.timeout, TimeoutError, OSError):
-                            peer_dead = True
-                            break
-                        if n <= 0:
-                            peer_dead = True
-                            break
-                        sent += n
-                        last_write = time.monotonic()
-                        if watch:
-                            playback_bytes(watch, n)
-                    if peer_dead:
-                        self.close_connection = True
-                        break
-                    remain -= sent
-                    if time.monotonic() > deadline:
-                        self.close_connection = True
-                        break     # 链路太慢, 交还线程给别的请求
-                if remain > 0 or peer_dead:
-                    self.close_connection = True
+                # 2) 原画/成品播放时浏览器缓存满窗口或切后台会暂停读 socket 5~20s, 仅在连续 25s (高并发 10s)
+                #    零进展或总时长超 300s 时才兜底回收死连接;
+                # 3) 按 256KB 分块保持 playback_bytes 实时记账且释放 Python GIL。
+                _stream_write_range(self, stream, start, length, watch=watch,
+                                    deadline_sec=300, use_media_stall=True)
             except (BrokenPipeError, ConnectionResetError, OSError):
                 self.close_connection = True
             finally:

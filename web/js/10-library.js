@@ -139,15 +139,31 @@ function updateSystemStatus(sys) {
   setReading('sys-mem', validMemory ? sys.mem_used / sys.mem_total * 100 : null, 0);
   byId('sys-memory').title = validMemory ? Math.round(sys.mem_used / 1048576) + ' / ' + Math.round(sys.mem_total / 1048576) + ' MB' : '';
 }
-let liveRefreshId = 0, appliedLiveRefreshId = 0;
-async function refreshLive() {
+let liveRefreshId = 0, appliedLiveRefreshId = 0, liveStatusTimer = null, lastUserActivityAt = Date.now(), lastLivePending = 0;
+function noteUserActivity() { lastUserActivityAt = Date.now(); }
+if (typeof document !== 'undefined' && document.addEventListener) {
+  ['pointerdown', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, noteUserActivity, {passive:true}));
+}
+function scheduleLiveRefresh(delayOverride) {
+  clearTimeout(liveStatusTimer);
+  liveStatusTimer = null;
   if (typeof document !== 'undefined' && document.hidden) return;
+  const idle = (Date.now() - lastUserActivityAt) >= 60000;
+  const delay = typeof delayOverride === 'number' ? delayOverride : ((idle && !lastLivePending) ? 30000 : 10000);
+  liveStatusTimer = setTimeout(() => { refreshLive(); }, delay);
+}
+async function refreshLive() {
+  if (typeof document !== 'undefined' && document.hidden) {
+    clearTimeout(liveStatusTimer); liveStatusTimer = null;
+    return;
+  }
   const refreshId = ++liveRefreshId;
   const refreshEvents = libraryReady && !libraryLoadPending;
   let live = null;
-  try { live = await (await fetch('/api/live')).json(); } catch (e) { return; }
-  if (refreshId < appliedLiveRefreshId) return;
+  try { live = await (await fetch('/api/live')).json(); } catch (e) { scheduleLiveRefresh(); return; }
+  if (refreshId < appliedLiveRefreshId) { scheduleLiveRefresh(); return; }
   appliedLiveRefreshId = refreshId;
+  lastLivePending = Number(live && live.pending) || 0;
   const dot = document.getElementById('livedot'), txt = document.getElementById('livetxt');
   const cardReady = live.storage_ready !== false;
   const noCardBanner = document.getElementById('no-card-banner');
@@ -210,7 +226,7 @@ async function refreshLive() {
   }
   // 实时预览或播放器全屏观看时跳过全量归档轮询，避免与视频拉流争用连接和设备磁盘 IO。
   const playerOpen = !!document.getElementById('player')?.classList.contains('open');
-  if (!refreshEvents || liveMode || libraryLoadPending || playerOpen) return;
+  if (!refreshEvents || liveMode || libraryLoadPending || playerOpen) { scheduleLiveRefresh(); return; }
   // 事件有变化时无缝重绘 (不打断播放器)
   try {
     const response = await fetch('/api/events');
@@ -238,6 +254,7 @@ async function refreshLive() {
       }
     }
   } catch (e) {}
+  finally { scheduleLiveRefresh(); }
 }
 
 let watchId = '', trafficSample = null, systemTimer, systemRequest, _sysDeferSince = 0;
@@ -294,8 +311,13 @@ document.addEventListener('visibilitychange', () => {
   clearTimeout(systemTimer);
   _sysDeferSince = 0;
   trafficSample = null;
-  if (document.hidden) { if (systemRequest) systemRequest.abort(); }
+  if (document.hidden) {
+    if (systemRequest) systemRequest.abort();
+    clearTimeout(liveStatusTimer); liveStatusTimer = null;
+    if (typeof syncLiveStream === 'function') syncLiveStream();
+  }
   else {
+    noteUserActivity();
     refreshSystemStatus();
     refreshLive();
     if (liveMode) {
@@ -1072,7 +1094,7 @@ async function loadGapEvidence(attempt = 0) {
   gapSignature = signature;
   if (gapRequest) gapRequest.abort();
   const request = gapRequest = new AbortController(), ticket = sessionId;
-  const query = new URLSearchParams({cat:libraryCat, event:cur.event || cur.name, gaps:'1'});
+  const query = new URLSearchParams({cat:libraryCat, event:cur.event || cur.name, gaps:'only'});
   try {
     const response = await fetch('/api/timeline?' + query, {signal:request.signal, cache:'no-store'});
     if (ticket !== sessionId || request.signal.aborted) return;
@@ -1086,10 +1108,16 @@ async function loadGapEvidence(attempt = 0) {
       }, retryDelay);
       return;
     }
-    const events = await response.json();
+    const payload = await response.json();
     if (ticket !== sessionId || request.signal.aborted) return;
-    for (const event of events) for (const file of event.videos) {
-      if (file.gap_before) gapEvidence.set(file.url + '|' + file.revision, file.gap_before);
+    if (payload && !Array.isArray(payload) && payload.gaps && typeof payload.gaps === 'object') {
+      for (const [k, v] of Object.entries(payload.gaps)) {
+        if (v) gapEvidence.set(k, v);
+      }
+    } else if (Array.isArray(payload)) {
+      for (const event of payload) for (const file of (event.videos || [])) {
+        if (file.gap_before) gapEvidence.set(file.url + '|' + file.revision, file.gap_before);
+      }
     }
     for (const file of curClips.flatMap(group => group.vids)) {
       file.gap_before = gapEvidence.get(file.url + '|' + file.revision);

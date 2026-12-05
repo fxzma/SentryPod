@@ -21,6 +21,19 @@ O_BINARY = getattr(os, "O_BINARY", 0)
 _READY_CACHE_MAX = 4096
 _META_CACHE_MAX = 512
 _DIR_CACHE_MAX = 512
+_FADV_DONTNEED = getattr(os, "POSIX_FADV_DONTNEED", None)
+_COPY_FADV_STEP = 8 * 1024 * 1024
+
+
+def fadvise_dontneed(fd, offset=0, length=0):
+    """Best-effort hint to kernel to drop pages from page cache (Linux POSIX)."""
+    fn = getattr(os, "posix_fadvise", None)
+    if fn is None or _FADV_DONTNEED is None or fd is None or fd < 0:
+        return
+    try:
+        fn(fd, max(0, int(offset)), max(0, int(length)), _FADV_DONTNEED)
+    except OSError:
+        pass
 
 
 def dos_time(raw):
@@ -252,6 +265,26 @@ class ImageStream:
             raise ValueError("I/O operation on closed stream")
         return _read_extents(self.fd, self.entry.extents, self.entry.size, offset, count)
 
+    def iter_fd_ranges(self, offset, count):
+        """Yield (fd, abs_file_offset, length) tuples covering [offset, offset+count) for zero-copy sendfile."""
+        if self.fd < 0 or offset < 0 or count <= 0 or offset >= self.entry.size:
+            return
+        remain = min(int(count), self.entry.size - int(offset))
+        pos = int(offset)
+        cur = 0
+        for ext_off, ext_len in self.entry.extents:
+            ext_end = cur + ext_len
+            if pos < ext_end:
+                delta = max(0, pos - cur)
+                take = min(remain, ext_len - delta)
+                if take > 0:
+                    yield (self.fd, ext_off + delta, take)
+                    pos += take
+                    remain -= take
+                    if remain <= 0:
+                        break
+            cur = ext_end
+
     def read(self, size=-1):
         if self.fd < 0:
             raise ValueError("I/O operation on closed stream")
@@ -453,6 +486,7 @@ class ImageIndex:
         self._refresh_cond = threading.Condition(self._lock)
         self._refreshing = False
         self._refresh_gen = 0
+        self._version = 0
         self._last_refresh_ok = False
         self._checked_at = 0.0
         self._img_sig = None
@@ -469,13 +503,22 @@ class ImageIndex:
             self._checked_at = 0.0
             self._img_sig = None
             self._verify_cache = None
+            self._version += 1
 
     def _clear_locked(self):
+        if self._vol_id or any(self._cats.values()):
+            self._version += 1
         self._cats = {c: {} for c in CATS}
         self._vol_id = ""
         self._img_ino = 0
         self._img_sig = None
         self._verify_cache = None
+
+    def snapshot_version(self):
+        """Ensure index freshness (fast-path within TTL) and return an immutable cache key."""
+        self.refresh(force=False)
+        with self._lock:
+            return (self._version, self._vol_id, self._img_sig)
 
     def _trim_caches_locked(self):
         if len(self._ready_cache) > _READY_CACHE_MAX:
@@ -646,6 +689,7 @@ class ImageIndex:
                     self._img_ino = fst.st_ino
                     self._img_sig = (img_path, fst.st_ino, fst.st_size, fst.st_mtime_ns)
                     self._checked_at = time.monotonic()
+                    self._version += 1
                     self._ready_cache.update(ready_cache)
                     self._meta_cache.update(meta_cache)
                     self._dir_cache.update(dir_cache)
@@ -929,25 +973,42 @@ class ImageIndex:
                 except OSError:
                     pass
 
-    def copy_to_file(self, entry, dest_path):
-        """Atomically copy an ImageEntry to a regular archive file."""
+    def copy_to_file(self, entry, dest_path, throttle_fn=None, drop_cache=False, drop_src_cache=False):
+        """Atomically copy an ImageEntry to a regular archive file with optional throttling & page-cache eviction."""
         if not self.verify_entry(entry):
             raise FileNotFoundError("镜像卷已变更或不可用")
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         tmp = dest_path + ".%d.part" % os.getpid()
         written = 0
+        flushed_off = 0
         try:
             with ImageStream(entry) as src, open(tmp, "wb") as dst:
+                dst_fd = dst.fileno()
                 while True:
+                    t0 = time.monotonic() if throttle_fn is not None else 0.0
                     chunk = src.read(262144)
                     if not chunk:
                         break
                     dst.write(chunk)
-                    written += len(chunk)
+                    clen = len(chunk)
+                    written += clen
+                    if drop_cache and written - flushed_off >= _COPY_FADV_STEP:
+                        dst.flush()
+                        fadvise_dontneed(dst_fd, flushed_off, written - flushed_off)
+                        flushed_off = written
+                    if throttle_fn is not None:
+                        delay = throttle_fn(clen, time.monotonic() - t0)
+                        if delay and delay > 0:
+                            time.sleep(delay)
                 if written != entry.size:
                     raise IOError("镜像读取不完整 %d/%d" % (written, entry.size))
                 dst.flush()
-                os.fsync(dst.fileno())
+                os.fsync(dst_fd)
+                if drop_cache:
+                    fadvise_dontneed(dst_fd, 0, written)
+                if drop_src_cache and src.fd >= 0:
+                    for ext_off, ext_len in entry.extents:
+                        fadvise_dontneed(src.fd, ext_off, ext_len)
             if not self.verify_entry(entry):
                 raise IOError("复制期间镜像卷发生变更")
             if entry.mtime > 0:
@@ -1105,6 +1166,56 @@ class FastStartStream:
                 rem -= len(chunk)
         self._pos = pos
         return bytes(out)
+
+    def iter_segments(self, start, length):
+        """Yield zero-copy transfer segments for [start, start+length):
+        ('bytes', memoryview) for the patched moov header and ('file', fd, abs_off, seg_len)
+        for file/image-backed mdat/tail ranges (or None if the raw stream is not fd-backed)."""
+        p = self._plan
+        pos = max(0, int(start))
+        rem = min(max(0, int(length)), max(0, p.total_size - pos))
+        hdr_end = len(p.header)
+        mdat_virt_end = p.moov_orig_end
+        raw = self._raw
+        raw_is_img = hasattr(raw, "iter_fd_ranges")
+        raw_fd = -1
+        if not raw_is_img:
+            fileno_fn = getattr(raw, "fileno", None)
+            if callable(fileno_fn):
+                try:
+                    raw_fd = fileno_fn()
+                except (OSError, ValueError, AttributeError):
+                    raw_fd = -1
+        if not raw_is_img and raw_fd < 0:
+            return None
+        segs = []
+        hdr_view = memoryview(p.header)
+        while rem > 0 and pos < p.total_size:
+            if pos < hdr_end:
+                take = min(rem, hdr_end - pos)
+                segs.append(("bytes", hdr_view[pos:pos + take]))
+                pos += take
+                rem -= take
+            elif pos < mdat_virt_end:
+                take = min(rem, mdat_virt_end - pos)
+                raw_off = pos - p.moov_size
+                if raw_is_img:
+                    for fd, abs_off, seg_len in raw.iter_fd_ranges(raw_off, take):
+                        segs.append(("file", fd, abs_off, seg_len))
+                else:
+                    segs.append(("file", raw_fd, raw_off, take))
+                pos += take
+                rem -= take
+            else:
+                take = min(rem, p.total_size - pos)
+                if raw_is_img:
+                    for fd, abs_off, seg_len in raw.iter_fd_ranges(pos, take):
+                        segs.append(("file", fd, abs_off, seg_len))
+                else:
+                    segs.append(("file", raw_fd, pos, take))
+                pos += take
+                rem -= take
+        return segs
 
     def close(self):
         self._raw.close()

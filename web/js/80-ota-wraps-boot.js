@@ -728,7 +728,6 @@ initialDictionary.then(pack => {
   refreshSystemStatus();
   injectSkin();
 });
-setInterval(refreshLive, 10000);
 // 字体与飞书私聊状态延后预热，不抢占首屏事件列表与缩略图连接槽（打开导出面板时会按需立即拉取）
 setTimeout(() => {
   loadFontInfo().then(paintFont);
