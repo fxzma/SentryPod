@@ -399,9 +399,12 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
         markCellFrameState(v, true, v.parentElement || cell);
       }
       if (!wantedPlay && v._hls && typeof syncHlsFairness === 'function') syncHlsFairness();
-      if (v.dataset.origHls && wantedPlay) {
-        if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(activeVideos());
-        else if (v.dataset.startBuffer && typeof tryPlay === 'function') tryPlay(v);
+      if (wantedPlay) {
+        if (camSel === 'all' && (v.dataset.origHls || overviewPosition !== null) && typeof syncOverview === 'function') {
+          syncOverview(activeVideos());
+        } else if (v.dataset.origHls && v.dataset.startBuffer && typeof tryPlay === 'function') {
+          tryPlay(v);
+        }
       }
       if (typeof syncStageBuffering === 'function') syncStageBuffering();
       if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
@@ -548,6 +551,36 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   };
   if (reused) {
     v.playbackRate = baseRate;
+    const dur = videoDuration(v);
+    const targetPos = dur ? Math.min(offset, Math.max(0, dur - 0.001)) : offset;
+    const needSeek = Math.abs(v.currentTime - targetPos) > 0.08;
+    const probeEnd = Math.min(targetPos + 0.1, dur ? Math.max(targetPos, dur - 0.05) : targetPos + 0.1);
+    const hasBuf = typeof hasBufferedTime === 'function' ? hasBufferedTime(v, targetPos, probeEnd) : false;
+    const hasLead = typeof hasPreviewLead === 'function' ? hasPreviewLead(v, targetPos) : hasBuf;
+    if (v._hls && v._hls.config && !v.dataset.origHls) {
+      const sdAhead = typeof PREVIEW_READ_AHEAD_SECONDS === 'number' ? PREVIEW_READ_AHEAD_SECONDS : 35;
+      const hdAhead = typeof PREVIEW_HD_READ_AHEAD_SECONDS === 'number' ? PREVIEW_HD_READ_AHEAD_SECONDS : 24;
+      const isOv = camSel === 'all';
+      v._hls.config.maxBufferLength = isOv ? (curQ === '720p' ? 12 : 16) : (curQ === '720p' ? hdAhead : sdAhead);
+      v._hls.config.maxMaxBufferLength = isOv ? 24 : 45;
+      v._hls.config.maxBufferSize = isOv ? 12 * 1000 * 1000 : 30 * 1000 * 1000;
+    }
+    if (hasLead) delete v.dataset.startBuffer;
+    if (needSeek) {
+      v.dataset.seekTarget = String(targetPos);
+      v.dataset.seekRevision = String((Number(v.dataset.seekRevision) || 0) + 1);
+      if (v.dataset.mse && !hasLead) v.dataset.startBuffer = '1';
+      setVideoTime(v, targetPos);
+    }
+    if (v._hls) {
+      if (!hasLead) {
+        v._hlsPausedLoad = false;
+        try { v._hls.startLoad(targetPos); } catch (e) {}
+      } else if (wantedPlay && v._hlsPausedLoad) {
+        v._hlsPausedLoad = false;
+        try { v._hls.startLoad(-1); } catch (e) {}
+      }
+    }
     status.hidden = v.readyState >= 2 && (!v.dataset.startBuffer || !wantedPlay);
     if (camSel === 'all' && wantedPlay) v.pause();
     else if (wantedPlay && camSel !== 'all') tryPlay(v);
@@ -593,6 +626,18 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     resolve();
   }
   return cell;
+}
+
+function clearParkedVideos(exceptSet = null) {
+  const parked = showClip._parked;
+  if (!parked) return;
+  showClip._parked = null;
+  for (const v of parked.videos.values()) {
+    if (exceptSet && exceptSet.has(v)) continue;
+    v._parked = false;
+    v.onerror = v.onended = null;
+    releaseVideo(v);
+  }
 }
 
 function showClip(ix, offset, continuous = false, seekStartup = false, reuseExisting = false) {
@@ -644,7 +689,14 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   const grid = byId('vgrid');
   const channels = camSel === 'all' ? allCameras : [camSel];
   const old = activeVideos();
-  const previous = new Map(old.map(v => [v.dataset.cam, v]));
+  const prevParked = showClip._parked;
+  const canUseParked = !!(reuseExisting && ix === previousIx && prevParked &&
+    prevParked.clipKey === group.key && prevParked.quality === curQ);
+  const previous = new Map();
+  if (canUseParked) {
+    for (const [cam, v] of prevParked.videos) previous.set(cam, v);
+  }
+  for (const v of old) previous.set(v.dataset.cam, v);
   const reusedByCam = new Map();
   const reusedVideos = new Set();
   const preparedByCam = new Map();
@@ -657,6 +709,8 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
         !last.dataset.positioning && last.readyState >= 1 &&
         last.dataset.fileUrl === file.url && last.dataset.quality === curQ &&
         (!file.duration || offset < file.duration)) {
+      last._parked = false;
+      if (!last._hls && !last.dataset.mse) last.preload = 'auto';
       reusedByCam.set(cam, last);
       reusedVideos.add(last);
       continue;
@@ -681,12 +735,49 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   }
   // Release old non-reused streams (480P hls.js XHRs & unused prefetch <video> sockets) BEFORE
   // updateDemand() and mountCell() so Chrome's 6-connection pool is immediately free for new orig/480P loads.
+  // When zooming from multi-cam to single-cam on the same clip & quality, park healthy sibling <video>
+  // elements (paused + stopLoad = 0 bytes/s traffic) so returning to 4/6-cam overview is instant with
+  // zero buffer-bar reset and zero re-buffering.
   if (!continuous || prefetch?.nextKey !== group.key || prefetch.done || prefetch?.videos || prefetch?.warmedSec !== undefined) dropPrefetch();
-  old.forEach(v => {
+  const canParkSiblings = !!(reuseExisting && ix === previousIx && camSel !== 'all');
+  const nextParked = canParkSiblings ? new Map() : null;
+  const disposeOrPark = v => {
     if (reusedVideos.has(v)) return;
+    if (nextParked && !v.error && !v.dataset.loadFailed && !v.dataset.outside &&
+        !v.dataset.positioning && v.readyState >= 1 && v.dataset.fileUrl && v.dataset.quality === curQ &&
+        !nextParked.has(v.dataset.cam)) {
+      v._parked = true;
+      if (v._bufShowTimer) { clearTimeout(v._bufShowTimer); v._bufShowTimer = null; }
+      if (v._loadWatch) { clearTimeout(v._loadWatch); v._loadWatch = null; }
+      try { v.pause(); } catch (e) {}
+      if (v._hls) {
+        if (typeof setHlsLoading === 'function') setHlsLoading(v, false);
+        else { v._hlsPausedLoad = true; try { v._hls.stopLoad(); } catch (e) {} }
+      } else if (!v.dataset.mse) {
+        v.preload = 'metadata';
+      }
+      nextParked.set(v.dataset.cam, v);
+      return;
+    }
+    v._parked = false;
     v.onerror = v.onended = null;
     releaseVideo(v);
-  });
+  };
+  old.forEach(disposeOrPark);
+  if (prevParked) {
+    for (const v of prevParked.videos.values()) {
+      if (old.includes(v)) continue;
+      if (canUseParked) disposeOrPark(v);
+      else if (!reusedVideos.has(v)) {
+        v._parked = false;
+        v.onerror = v.onended = null;
+        releaseVideo(v);
+      }
+    }
+  }
+  showClip._parked = nextParked && nextParked.size
+    ? { clipKey: group.key, quality: curQ, videos: nextParked }
+    : null;
   updateDemand();
   const cells = channels.map(cam => {
     const file = group.vids.find(v => v.cam === cam);
@@ -731,6 +822,12 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   byId('startmask').classList.remove('show');
   cameraBar();
   if (typeof syncStageBuffering === 'function') syncStageBuffering();
+  if (camSel === 'all' && incomingVideos.length) {
+    if (typeof wantedPlay !== 'undefined' && wantedPlay && overviewPosition !== null && typeof syncOverview === 'function') {
+      syncOverview(incomingVideos);
+    }
+    if (typeof syncHlsFairness === 'function') syncHlsFairness(incomingVideos);
+  }
 }
 
 function clipSourceInfo() {

@@ -615,7 +615,7 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
   signal.addEventListener('abort', stop, {once:true});
   async function fill() {
     if (stopped || !buffer || performance.now() < retryAt) return;
-    if (editingSeek) {
+    if (editingSeek || video._parked) {
       waitingIndex = -1;
       if (fetching) fetching.abort();
       return;

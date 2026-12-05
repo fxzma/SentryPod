@@ -1060,6 +1060,7 @@ function closePlayback() {
   liveReading = false; atEnd = false; wantedPlay = false; editingSeek = false; overviewPosition = null;
   resetPlaybackClock();
   activeVideos().forEach(v => { v.onended = v.onerror = null; releaseVideo(v); });
+  if (typeof clearParkedVideos === 'function') clearParkedVideos();
   dropPrefetch();
   cur = null; curClips = []; triggerTime = null; triggerSource = null; TEL = null;
   playerRecording = null;

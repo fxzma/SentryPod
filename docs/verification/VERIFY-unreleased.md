@@ -102,6 +102,9 @@
   - `preview_engine.py` (`105,441 B`, `584c9329fc6e`)
   - `sentry-viewer.py` (`393,561 B`, `587feb231c27`)
   - `static/app.js` (`418,971 B`, `fa863a8bb558`)
+- **补充优化（2026-12-05 10:10 — 多路↔单路驻留复用，彻底消除 6→1→6 进度条重滚与重建）**：
+  - [web/js/30-player-ui.js](../../web/js/30-player-ui.js) / [web/js/20-player-engines.js](../../web/js/20-player-engines.js) / [web/js/50-export-controls.js](../../web/js/50-export-controls.js)：从多路切入单路时，同片段同画质的其余健康 `<video>` 不再立即销毁重建，改为暂停 + 停流驻留（`showClip._parked`，`hls.js` 执行 `stopLoad()`，原生 MSE 遇 `_parked` 中止预读，原生 MP4 置 `preload='metadata'`，零后台流量）；返回多路全览时整组复用并仅做内存内定位与 `syncOverview`/`syncHlsFairness` 恢复（若已超缓冲则直接从目标秒 `startLoad(targetPos)`，仍免重建 `Hls` 与重拉 `index.m3u8`）；切片段、切画质或关闭播放器时通过 `clearParkedVideos()` 立即全部释放。
+  - 新增 `test_overview_recovery.cjs` Test 21 回归校验；14/14 JS 套件全部通过；已原子部署 `static/app.js` (`423,446 B`, `8c33447f8046`) 并核验 F50 HTTP 响应 SHA256 一致。
 - **启动前自检**：`python3 -B /opt/tesla-sentry/sentry-viewer.py --ota-check` → `ok 26.5.1`（exit 0）。
 - **服务重启**：`/etc/init.d/tesla-viewer restart` → 进程正常常驻（PID `20910`）。
 - **HTTP 接口轻冒烟（零拉流）**：

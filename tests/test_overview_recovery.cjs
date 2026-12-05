@@ -1285,3 +1285,91 @@ function makeVideoStub(cam, opts = {}) {
   ctx.syncHlsFairness();
   assert.equal(vFast._hlsPausedLoad, false, 'fast camera resumes once peer catches up');
 }
+
+// 21. Parked sibling reuse: 6-cam -> 1-cam -> 6-cam on same clip & quality reuses all 6 buffered <video>
+//     elements (0ms switch, 0 traffic while parked, 0 buffer-bar reset) and releases them on clip/quality change.
+{
+  const cams = ['front', 'back', 'left_pillar', 'right_pillar', 'left_repeater', 'right_repeater'];
+  const mkCamV = cam => {
+    const ops = [];
+    return {
+      ops,
+      dataset: {cam, fileUrl: `/media/ev/c0-${cam}.mp4`, quality: '360p', mse: '1', hls: '1'},
+      readyState: 4, currentTime: 12, duration: 60, paused: false, seeking: false,
+      videoWidth: 640, videoHeight: 480, error: null, onerror: null, onended: null,
+      buffered: {length: 1, start: () => 0, end: () => 30},
+      pause() { this.paused = true; ops.push('pause'); },
+      _hls: {
+        config: {maxBufferLength: 16, maxMaxBufferLength: 24, maxBufferSize: 12000000},
+        stopLoad() { ops.push('stopLoad'); },
+        startLoad(pos) { ops.push('startLoad:' + pos); },
+      },
+      _hlsPausedLoad: false,
+    };
+  };
+  let liveVideos = cams.map(mkCamV);
+  const released = [];
+  const mounted = [];
+  let curtainArmed = 0;
+  const gridEl = {
+    children: [],
+    classList: {remove() {}, toggle() {}, add() {}},
+    replaceChildren(...els) { this.children = els; liveVideos = els.map(c => c._v); },
+  };
+  const clip0 = {
+    key: 'k0', length: 60, event: {name: 'ev0', meta: {}},
+    vids: cams.map(cam => ({cam, url: `/media/ev/c0-${cam}.mp4`, duration: 60})),
+  };
+  const clip1 = {
+    key: 'k1', length: 60, event: {name: 'ev1', meta: {}},
+    vids: cams.map(cam => ({cam, url: `/media/ev/c1-${cam}.mp4`, duration: 60})),
+  };
+  const ctx = vm.createContext({
+    AbortController,
+    clipRequest: null, renderId: 1, seekGen: 1, curClipIx: 0, curQ: '360p', camSel: 'front',
+    allCameras: cams, liveMode: false, cur: clip0.event, clipOffset: 12, atEnd: false, wantedPlay: true,
+    overviewPosition: null, lastTick: 0, prefetch: null, curClips: [clip0, clip1],
+    performance: {now: () => 1000},
+    byId: id => id === 'vgrid' ? gridEl : {querySelectorAll: () => [], classList: {remove() {}}},
+    activeVideos: () => liveVideos,
+    resetPlaybackClock() {}, dropPrefetch() {}, updateDemand() {},
+    releaseVideo(v) { released.push(v.dataset.cam); },
+    mountCell(cam, _file, _prep, _off, _gen, _seek, reused) {
+      mounted.push([cam, !!reused]);
+      return {_v: reused || mkCamV(cam), querySelector: () => reused || mkCamV(cam)};
+    },
+    armOverviewCurtain() { curtainArmed++; },
+    revealOverviewCurtain() {},
+    layoutPlayer() {}, cameraBar() {}, renderInfo() {}, drawTimeline() {}, updateControls() {},
+    scheduleTelemetry() {}, console,
+  });
+  vm.runInContext([fn('clearParkedVideos'), fn('showClip')].join('\n'), ctx);
+  // Step 1: 6-cam -> 1-cam (front): front reused, 5 siblings parked (paused + stopLoad, 0 released!)
+  ctx.camSel = 'front';
+  ctx.showClip(0, 12, false, false, true);
+  assert.equal(released.length, 0, '6-cam -> 1-cam must park healthy siblings instead of releasing them');
+  assert.equal(mounted.length, 1);
+  assert.deepEqual(mounted[0], ['front', true]);
+  assert.equal(ctx.showClip._parked.videos.size, 5, '5 sibling cameras parked in memory');
+  for (const [cam, v] of ctx.showClip._parked.videos) {
+    assert.equal(v._parked, true, `${cam} marked _parked`);
+    assert.equal(v.paused, true, `${cam} paused while parked`);
+    assert.equal(v._hlsPausedLoad, true, `${cam} hls.js load stopped while parked`);
+  }
+  // Step 2: 1-cam (front at t=22s) -> 6-cam: ALL 6 cameras reused, 0 released, 0 overview curtain!
+  mounted.length = 0;
+  ctx.camSel = 'all';
+  ctx.showClip(0, 22, false, false, true);
+  assert.equal(released.length, 0, '1-cam -> 6-cam reuses all 6 cameras with 0 releases');
+  assert.equal(mounted.length, 6);
+  assert.ok(mounted.every(([, isReused]) => isReused), 'all 6 cameras must be reused from live + parked pool');
+  assert.equal(curtainArmed, 0, 'all 6 ready cameras must skip overview loading curtain');
+  assert.equal(ctx.showClip._parked, null, 'parked pool drained cleanly');
+  // Step 3: 6-cam -> 1-cam again, then switch to next clip (ix=1) -> all 5 parked cameras immediately released!
+  ctx.camSel = 'front';
+  ctx.showClip(0, 22, false, false, true);
+  assert.equal(ctx.showClip._parked.videos.size, 5);
+  ctx.showClip(1, 0, false, false, false);
+  assert.equal(ctx.showClip._parked, null, 'clip change clears parked pool');
+  assert.equal(released.length, 6, 'clip change releases both active front and all 5 parked siblings');
+}
