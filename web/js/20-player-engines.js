@@ -93,7 +93,6 @@ let cameraBarSignature = '';
 function cameraBar() {
   const pill = typeof byId === 'function' ? byId('cam-all-pill') : null;
   const sxhAll = typeof byId === 'function' ? byId('sxh-all-btn') : null;
-  const sxhSep = typeof byId === 'function' ? byId('sxh-all-sep') : null;
   const sxhCam = typeof byId === 'function' ? byId('sxh-cam') : null;
   const grid = typeof byId === 'function' ? byId('vgrid') : null;
   const mask = typeof byId === 'function' ? byId('startmask') : null;
@@ -111,7 +110,6 @@ function cameraBar() {
   }
   if (sxhAll) {
     sxhAll.hidden = !show;
-    if (sxhSep) sxhSep.hidden = !show;
     if (show) {
       const stxt = typeof byId === 'function' ? byId('sxh-all-txt') : null;
       if (stxt) stxt.textContent = allTxt;

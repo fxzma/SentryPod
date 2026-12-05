@@ -62,7 +62,7 @@ function makeHarness(category = 'DriveClips') {
     'ghud-wrap', 'ghud', 'ghud-pill', 'ghud-pill-dot', 'ghud-pill-val',
     'ghud-dot', 'ghud-total', 'ghud-unit', 'ghud-ay', 'ghud-ax', 'ghud-az',
     'ghud-pk', 'ghud-zpk', 'ghud-canvas', 'ghud-wave',
-    'sxh-gtog', 'sxh-gdot', 'sxh-glbl', 'sxh-gval', 'sxh-gbox',
+    'sxh-gbox',
     'sxh-gline', 'sxh-gball', 'sxh-ax', 'sxh-ay', 'sxh-az', 'sxh-bump-cv', 'sxh-zpk'
   ];
   const nodes = new Map(ids.map(id => [id, new FakeElement(id)]));
@@ -165,7 +165,6 @@ function makeHarness(category = 'DriveClips') {
   assert.equal(h.nodes.get('ghud-wrap').hidden, true, 'Plan C defaults to compact bottom strip with floating card hidden');
   assert.equal(h.nodes.get('ghud').hidden, true);
   assert.equal(h.nodes.get('ghud-pill').hidden, true);
-  assert.equal(h.nodes.get('sxh-gtog').hidden, false, 'S2 top G toggle shown when telemetry active');
   assert.equal(h.nodes.get('sxh-gbox').classList.contains('collapsed'), false, 'S2 compact G-ball + bump wave shown by default');
   assert.match(h.nodes.get('sxh-ax').textContent, /^[+-]\d+\.\d{2}$/, 'S2 inline LAT value formatted cleanly');
   assert.match(h.nodes.get('sxh-zpk').textContent, /^\d+\.\d{2}$/, 'S2 inline Z bump readout updated');
@@ -173,7 +172,7 @@ function makeHarness(category = 'DriveClips') {
   assert(bumpDraws >= 1, 'S2 inline 5s Z bump canvas drawn in default compact mode');
   assert.equal(h.stats().rafCount, 0, 'compact mode avoids 60fps rAF overhead');
 
-  // Expand to full F1 floating card (click #sxh-gbox or #sxh-gtog) -> hides duplicate bottom strip, starts 60fps rAF
+  // Expand to full F1 floating card (click #sxh-gbox) -> hides duplicate bottom strip, starts 60fps rAF
   h.ctx.toggleGforceHud(true);
   assert.equal(h.nodes.get('ghud-wrap').hidden, false, 'expanding Plan C reveals full floating F1 card');
   assert.equal(h.nodes.get('ghud').hidden, false);
@@ -211,7 +210,6 @@ function makeHarness(category = 'DriveClips') {
   sentry.ctx.TEL = h.ctx.TEL;
   sentry.ctx.syncGforceHud(0.1);
   assert.equal(sentry.nodes.get('ghud-wrap').hidden, true, 'SentryClips hides G-Force HUD');
-  assert.equal(sentry.nodes.get('sxh-gtog').hidden, true, 'SentryClips hides S2 top G toggle');
   assert.equal(sentry.nodes.get('sxh-gbox').classList.contains('collapsed'), true, 'SentryClips collapses S2 G-meter');
 
   // 4. Hidden-canvas fast path (offsetParent === null) skips 2D canvas & 60fps rAF

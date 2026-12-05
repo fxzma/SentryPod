@@ -66,10 +66,6 @@
 .sxh-gbtn:hover { color:#fff; }
 .sxh-gbtn.active { color:#fff; }
 .sxh-gbtn svg { width:11px; height:11px; flex:none; opacity:.9; }
-.sxh-gtog { width:64px; justify-content:flex-end; gap:3px; }
-.sxh-gdot { width:4.5px; height:4.5px; border-radius:50%; background:#ffffff; flex:none; transition:background-color .15s ease; }
-.sxh-glbl { display:inline-block; min-width:10px; text-align:right; color:var(--s-dim); font-size:10px; flex:none; }
-.sxh-gval { display:inline-block; width:28px; text-align:right; color:var(--s-ink); font-weight:600; flex:none; }
 .sxh-all { min-width:58px; justify-content:flex-end; }
 .sxh-bot {
   position:absolute;

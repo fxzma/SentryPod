@@ -159,13 +159,16 @@ async function flush() {
   assert(htmlSource.indexOf('id="vwrap"') < htmlSource.indexOf('id="tpanel"'), '#tpanel must reside inside #vwrap');
   assert(cssSource.includes('grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)'), 'bottom strip must lock center slot via 3-column grid');
   for (const rule of ['.sxh-cam { display:inline-block; width:46px;', '.sxh-sep[hidden] { display:none; }',
-    '.sxh-gtog { width:64px;', 'width:38px; height:19px;',
+    'width:38px; height:19px;',
     '.sxh-ang { display:inline-block; width:36px;', '.sxh-gnums b { display:inline-block; width:36px;',
     '-webkit-text-size-adjust:100%', '.timeline { position:relative; height:20px;']) {
     assert(cssSource.includes(rule), `missing fixed-width/polish CSS rule: ${rule}`);
   }
   assert(!htmlSource.includes('id="sxh-time"'), 'top-left #sxh-time must be removed to avoid duplicating bottom timeline clock');
   assert(!cssSource.includes('.sxh-time'), 'obsolete .sxh-time CSS must be cleaned up');
+  assert(!htmlSource.includes('id="sxh-gtog"'), 'top-right #sxh-gtog must be removed to avoid duplicating bottom-right #sxh-gbox');
+  assert(!htmlSource.includes('id="sxh-all-sep"'), 'obsolete #sxh-all-sep must be removed with #sxh-gtog');
+  assert(!cssSource.includes('.sxh-gtog'), 'obsolete .sxh-gtog CSS must be cleaned up');
   assert(htmlSource.includes('<text class="arc-v" id="tp-spd"'), 'speed arc must use proportional SVG text to prevent mobile font clamp collision');
   assert(htmlSource.includes('<text class="arc-u" id="sxh-ped-lbl"'), 'pedal unit must use proportional SVG text to prevent arc overlap');
   const s2 = player();

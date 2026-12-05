@@ -1079,7 +1079,6 @@ function closePlayback() {
   if (byId('cambar')) byId('cambar').replaceChildren();
   if (byId('cam-all-pill')) byId('cam-all-pill').hidden = true;
   if (byId('sxh-all-btn')) byId('sxh-all-btn').hidden = true;
-  if (byId('sxh-all-sep')) byId('sxh-all-sep').hidden = true;
   byId('track-bands').replaceChildren(); bufferedTimelineSignature = null;
   byId('ic-rows').replaceChildren(); if (typeof closeFileInfo === 'function') closeFileInfo(); else byId('ic-rows').classList.remove('open');
   closeTelDetails();

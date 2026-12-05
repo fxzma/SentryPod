@@ -155,7 +155,6 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .player .cambar button { flex:1; min-width:0; min-height:40px; height:40px; padding:4px; font-size:12px; }
   .sxh-top { padding:4px 8px 12px; gap:6px; font-size:10px; }
   .sxh-cam,.sxh-cam-sep,.sxh-gps { display:none; }
-  .sxh-gtog { width:56px; font-size:10px; }
   .sxh-all { min-width:52px; font-size:10px; }
   .sxh-bot { padding:14px 8px 5px; gap:4px; }
   .sxh-left { gap:5px; }

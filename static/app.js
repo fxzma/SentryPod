@@ -1596,7 +1596,6 @@ let cameraBarSignature = '';
 function cameraBar() {
   const pill = typeof byId === 'function' ? byId('cam-all-pill') : null;
   const sxhAll = typeof byId === 'function' ? byId('sxh-all-btn') : null;
-  const sxhSep = typeof byId === 'function' ? byId('sxh-all-sep') : null;
   const sxhCam = typeof byId === 'function' ? byId('sxh-cam') : null;
   const grid = typeof byId === 'function' ? byId('vgrid') : null;
   const mask = typeof byId === 'function' ? byId('startmask') : null;
@@ -1614,7 +1613,6 @@ function cameraBar() {
   }
   if (sxhAll) {
     sxhAll.hidden = !show;
-    if (sxhSep) sxhSep.hidden = !show;
     if (show) {
       const stxt = typeof byId === 'function' ? byId('sxh-all-txt') : null;
       if (stxt) stxt.textContent = allTxt;
@@ -5022,10 +5020,6 @@ function applyGforcePrefs() {
   if (ubtn) ubtn.textContent = ghudUnit === 'mps2' ? 'm/s²' : 'G';
   const sxhBox = document.getElementById('sxh-gbox');
   if (sxhBox && sxhBox.classList) sxhBox.classList.toggle('collapsed', !hasTel || ghudEnabled);
-  const sxhTog = document.getElementById('sxh-gtog');
-  if (sxhTog && sxhTog.classList) sxhTog.classList.toggle('active', hasTel && ghudEnabled);
-  const sxhLbl = document.getElementById('sxh-glbl');
-  if (sxhLbl) sxhLbl.textContent = ghudUnit === 'mps2' ? 'm/s²' : 'G';
   ghudPrefsSig = (hasTel ? '1' : '0') + '|' + (ghudEnabled ? '1' : '0') + '|' + ghudUnit + '|' + ghudPos;
 }
 
@@ -5037,13 +5031,6 @@ function resetGforceHud() {
   ghudPrefsSig = '';
   const wrap = document.getElementById('ghud-wrap');
   if (wrap) wrap.hidden = true;
-  const sxhTog = document.getElementById('sxh-gtog');
-  if (sxhTog) {
-    sxhTog.hidden = true;
-    if (sxhTog.classList) sxhTog.classList.remove('active');
-  }
-  const sxhVal = document.getElementById('sxh-gval');
-  if (sxhVal) sxhVal.textContent = ghudUnit === 'mps2' ? '0.0' : '0.00';
   const sxhBox = document.getElementById('sxh-gbox');
   if (sxhBox && sxhBox.classList) sxhBox.classList.add('collapsed');
   const sxhGl = document.getElementById('sxh-gline');
@@ -5307,21 +5294,15 @@ function drawGforceWave(slice, canvasId = 'ghud-wave', fallbackW = 152, fallback
 
 function renderGforceHud(t) {
   const wrap = document.getElementById('ghud-wrap');
-  const sxhTog = document.getElementById('sxh-gtog');
-  if (!wrap && !sxhTog) return;
+  const sxhBox = document.getElementById('sxh-gbox');
+  if (!wrap && !sxhBox) return;
   if (!TEL || !TEL.frames || !TEL.frames.length || libraryCat === 'SentryClips') {
     ghudPrefsSig = '';
     if (wrap) wrap.hidden = true;
-    if (sxhTog) {
-      sxhTog.hidden = true;
-      if (sxhTog.classList) sxhTog.classList.remove('active');
-    }
-    const sxhBox = document.getElementById('sxh-gbox');
     if (sxhBox && sxhBox.classList) sxhBox.classList.add('collapsed');
     stopGforceLoop();
     return;
   }
-  if (sxhTog && sxhTog.hidden) sxhTog.hidden = false;
   const prefSig = '1|' + (ghudEnabled ? '1' : '0') + '|' + ghudUnit + '|' + ghudPos;
   if (prefSig !== ghudPrefsSig) applyGforcePrefs();
   const canvasVis = ghudEnabled && isGhudCanvasVisible(wrap);
@@ -5333,10 +5314,6 @@ function renderGforceHud(t) {
   const { current, peaks, scaleG } = slice;
   const col = gforceZoneColor(current.total);
   const totTxt = fmtGVal(current.total, false);
-  const sxhVal = document.getElementById('sxh-gval');
-  const sxhDot = document.getElementById('sxh-gdot');
-  if (sxhVal && sxhVal.textContent !== totTxt) sxhVal.textContent = totTxt;
-  if (sxhDot && sxhDot.style && sxhDot.style.backgroundColor !== col) sxhDot.style.backgroundColor = col;
   if (!ghudEnabled) {
     const sxhAx = document.getElementById('sxh-ax');
     const sxhAy = document.getElementById('sxh-ay');
@@ -6805,7 +6782,6 @@ function closePlayback() {
   if (byId('cambar')) byId('cambar').replaceChildren();
   if (byId('cam-all-pill')) byId('cam-all-pill').hidden = true;
   if (byId('sxh-all-btn')) byId('sxh-all-btn').hidden = true;
-  if (byId('sxh-all-sep')) byId('sxh-all-sep').hidden = true;
   byId('track-bands').replaceChildren(); bufferedTimelineSignature = null;
   byId('ic-rows').replaceChildren(); if (typeof closeFileInfo === 'function') closeFileInfo(); else byId('ic-rows').classList.remove('open');
   closeTelDetails();
