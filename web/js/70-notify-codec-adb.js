@@ -283,6 +283,7 @@ async function pwSave() {
 /* ---------- 视频编解码设置 (性能模式 + 硬解/软解 + H.264/H.265) ---------- */
 let vcState = null;
 let vcBusy = false;
+let vcHybridRestricted = false;
 const VC_MODE_DESC = {
   performance: '极速出画，适合快速回看与频繁拖拽；持续播放温升较高（高温时自动切回低温硬解）。',
   balanced: '默认推荐：兼顾流畅出画与低发热，同时为系统保留充裕余量，高温时自动降载保护。',
@@ -307,26 +308,37 @@ function vcRender(j) {
   const cBadge = document.getElementById('vc-codec-badge');
   const stEff = document.getElementById('vc-st-eff');
   const stHw = document.getElementById('vc-st-hw');
+  const stFf = document.getElementById('vc-st-ffmpeg');
   const stBr = document.getElementById('vc-st-browser');
   if (!perfBtn || !balBtn || !coolBtn || !swBtn || !h264Btn || !h265Btn) return;
 
   const mode = (j && j.mode === 'sw') ? 'sw' : 'hw';
   const prof = (j && VC_PROFILE_META[j.profile]) ? j.profile : 'balanced';
-  const activeKey = (mode === 'sw') ? 'sw' : prof;
+  const hybridOk = (!j || j.hybrid_supported !== false);
+  vcHybridRestricted = !hybridOk;
+  const effProf = (j && VC_PROFILE_META[j.effective_profile]) ? j.effective_profile : (hybridOk ? prof : 'cool');
+  const activeKey = (mode === 'sw') ? 'sw' : effProf;
   const codec = (j && j.codec === 'h264') ? 'h264' : 'h265';
   const eff = (j && j.effective_mode === 'hw') ? 'hw' : 'sw';
   const hwAvail = !!(j && j.hw_available);
+  const ffVer = (j && j.ffmpeg_version) ? String(j.ffmpeg_version) : '';
+  const ffRestrictTip = !hybridOk
+    ? ('当前 FFmpeg' + (ffVer ? ' (' + ffVer + ')' : '') + ' 版本偏旧，不支持混合加速，升级至 5.0+ 后可解锁')
+    : '';
 
   const modeBtns = [
-    [perfBtn, 'performance'],
-    [balBtn, 'balanced'],
-    [coolBtn, 'cool'],
-    [swBtn, 'sw']
+    [perfBtn, 'performance', !hybridOk],
+    [balBtn, 'balanced', !hybridOk],
+    [coolBtn, 'cool', false],
+    [swBtn, 'sw', false]
   ];
-  modeBtns.forEach(([btn, key]) => {
+  modeBtns.forEach(([btn, key, locked]) => {
     const on = activeKey === key;
     btn.classList.toggle('on', on);
     btn.setAttribute('aria-pressed', String(on));
+    btn.disabled = vcBusy || locked;
+    btn.setAttribute('aria-disabled', String(vcBusy || locked));
+    btn.title = locked ? ffRestrictTip : '';
   });
 
   h264Btn.classList.toggle('on', codec === 'h264');
@@ -335,7 +347,9 @@ function vcRender(j) {
   h265Btn.setAttribute('aria-pressed', String(codec === 'h265'));
 
   if (mDesc) {
-    const dTxt = VC_MODE_DESC[activeKey] || VC_MODE_DESC.balanced;
+    const dTxt = (mode === 'hw' && !hybridOk)
+      ? ('当前 FFmpeg' + (ffVer ? ' (' + ffVer + ')' : '') + ' 版本偏旧，不支持混合加速，已自动限制为「温度最低」纯硬解；升级 FFmpeg 至 5.0+ 后可解锁均衡/性能档。')
+      : (VC_MODE_DESC[activeKey] || VC_MODE_DESC.balanced);
     mDesc.textContent = dTxt;
     mDesc.title = dTxt;
   }
@@ -343,12 +357,15 @@ function vcRender(j) {
     if (mode === 'sw') {
       mBadge.className = 'vc-badge';
       mBadge.textContent = '纯软解';
-    } else if (hwAvail) {
-      mBadge.className = 'vc-badge ok';
-      mBadge.textContent = VC_PROFILE_META[prof].badge;
-    } else {
+    } else if (!hwAvail) {
       mBadge.className = 'vc-badge warn';
       mBadge.textContent = '回退软解';
+    } else if (!hybridOk) {
+      mBadge.className = 'vc-badge warn';
+      mBadge.textContent = '温度最低 · 受限';
+    } else {
+      mBadge.className = 'vc-badge ok';
+      mBadge.textContent = VC_PROFILE_META[effProf].badge;
     }
   }
   if (cBadge) {
@@ -357,7 +374,7 @@ function vcRender(j) {
   }
   if (stEff) {
     const effHead = (eff === 'hw')
-      ? ('硬件加速 · ' + VC_PROFILE_META[prof].label)
+      ? ('硬件加速 · ' + VC_PROFILE_META[effProf].label + (!hybridOk ? '（FFmpeg 偏旧受限）' : ''))
       : ((j && j.fallback_active) ? '硬件未就绪，已回退 CPU 软解' : 'CPU 软解');
     const effTxt = effHead + ' · ' + (codec === 'h265' ? 'H.265 (HEVC / hvc1)' : 'H.264 (AVC / avc1)');
     stEff.innerHTML = '当前生效：<b>' + esc(effTxt) + '</b>';
@@ -373,6 +390,18 @@ function vcRender(j) {
     stHw.textContent = 'VPU 硬件状态：' + hwTxt;
     stHw.title = stHw.textContent;
   }
+  if (stFf) {
+    let ffTxt;
+    if (j && j.ffmpeg_present === false) {
+      ffTxt = '未检测到（' + (j.ffmpeg_reason || '/usr/bin/ffmpeg 缺失') + '）';
+    } else if (!hybridOk) {
+      ffTxt = (ffVer || '旧版') + '（不支持混合加速，仅限「温度最低」/「纯软解」）';
+    } else {
+      ffTxt = (ffVer || '已就绪') + '（支持混合加速）';
+    }
+    stFf.textContent = 'FFmpeg 版本：' + ffTxt;
+    stFf.title = (j && j.ffmpeg_version_line) ? (stFf.textContent + '\n' + j.ffmpeg_version_line) : stFf.textContent;
+  }
   if (stBr) {
     const hevcMse = (typeof supportsHevcMse === 'function') && supportsHevcMse();
     const brTxt = hevcMse
@@ -386,22 +415,35 @@ function vcSetDisabled(disabled) {
   vcBusy = !!disabled;
   ['vc-mode-perf', 'vc-mode-bal', 'vc-mode-cool', 'vc-mode-sw', 'vc-codec-h264', 'vc-codec-h265', 'vc-refresh'].forEach(id => {
     const el = document.getElementById(id);
-    if (el) el.disabled = !!disabled;
+    if (!el) return;
+    const locked = vcHybridRestricted && (id === 'vc-mode-perf' || id === 'vc-mode-bal');
+    el.disabled = vcBusy || locked;
+    if (id.startsWith('vc-mode-')) el.setAttribute('aria-disabled', String(vcBusy || locked));
   });
 }
 async function vcLoad(forceLoad) {
   const msg = document.getElementById('vc-msg');
   if (forceLoad) {
     vcSetDisabled(true);
-    if (msg) { msg.textContent = '正在检测 VPU 硬件与驱动状态…'; msg.style.color = ''; msg.title = msg.textContent; }
+    if (msg) { msg.textContent = '正在检测 VPU 硬件驱动与 FFmpeg 版本…'; msg.style.color = ''; msg.title = msg.textContent; }
   }
   try {
     const url = '/api/video-codec' + (forceLoad ? '?load=1' : '');
     const j = await (await fetch(url, { cache: 'no-store' })).json();
     vcRender(j);
     if (forceLoad && msg) {
-      msg.textContent = j.hw_available ? '✅ VPU 硬件加速驱动与 4 组编解码器已就绪' : ('⚠️ ' + (j.hw_reason || '未检测到 VPU 硬件'));
-      msg.style.color = j.hw_available ? 'var(--success-text)' : 'var(--warn-text, var(--muted))';
+      const ffVer = j && j.ffmpeg_version ? (' (' + j.ffmpeg_version + ')') : '';
+      const hybridOk = (!j || j.hybrid_supported !== false);
+      if (j.hw_available && hybridOk) {
+        msg.textContent = '✅ VPU 硬件加速与 FFmpeg' + ffVer + ' 均已就绪';
+        msg.style.color = 'var(--success-text)';
+      } else if (j.hw_available && !hybridOk) {
+        msg.textContent = '⚠️ VPU 硬解已就绪，但 FFmpeg' + ffVer + ' 版本偏旧，当前仅可使用「温度最低」纯硬解';
+        msg.style.color = 'var(--warn-text, var(--muted))';
+      } else {
+        msg.textContent = '⚠️ ' + (j.hw_reason || '未检测到 VPU 硬件') + (!hybridOk ? '；且 FFmpeg' + ffVer + ' 偏旧不支持混合加速' : '');
+        msg.style.color = 'var(--warn-text, var(--muted))';
+      }
       msg.title = msg.textContent;
     }
   } catch (e) {
@@ -412,6 +454,7 @@ async function vcLoad(forceLoad) {
 }
 async function vcSave(patch) {
   if (vcBusy) return;
+  if (vcHybridRestricted && patch && (patch.profile === 'performance' || patch.profile === 'balanced')) return;
   const msg = document.getElementById('vc-msg');
   vcSetDisabled(true);
   if (msg) { msg.textContent = '正在保存设置…'; msg.style.color = ''; msg.title = msg.textContent; }

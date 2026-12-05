@@ -899,12 +899,21 @@ def video_codec_prefs():
 
 
 def video_power_profile():
-    """Return persisted HW power/thermal profile: 'performance' | 'balanced' | 'cool'."""
-    return vpu_codec.normalize_power_profile(load_settings().get("video_power_profile"))
+    """Return effective HW power/thermal profile: 'performance' | 'balanced' | 'cool'.
+
+    Automatically clamps to 'cool' (pure 4-slot vpu_transcode) when the system FFmpeg
+    lacks -hls_segment_options support required for heterogeneous hybrid offload.
+    """
+    prof = vpu_codec.normalize_power_profile(load_settings().get("video_power_profile"))
+    if prof != "cool" and not vpu_codec.ffmpeg_supports_hls_segment_options(FFMPEG_BIN):
+        return "cool"
+    return prof
 
 
-def video_codec_status(auto_load=False):
-    return vpu_codec.get_codec_status(load_settings(), auto_load=auto_load)
+def video_codec_status(auto_load=False, force_ffmpeg=False):
+    return vpu_codec.get_codec_status(
+        load_settings(), auto_load=auto_load, ffmpeg_bin=FFMPEG_BIN, force_ffmpeg=force_ffmpeg
+    )
 
 
 _POWER_PROFILE_LABELS = {
@@ -925,6 +934,15 @@ def video_codec_set(mode=None, codec=None, profile=None):
         raw_p = str(profile).strip().lower()
         if raw_p not in vpu_codec.POWER_PROFILES:
             return False, "无效的性能模式参数（仅支持 performance、balanced 或 cool）", video_codec_status(), 400
+        if raw_p in ("performance", "balanced") and not vpu_codec.ffmpeg_supports_hls_segment_options(FFMPEG_BIN):
+            st_cur = video_codec_status(auto_load=False)
+            ver_tag = ("（%s）" % st_cur["ffmpeg_version"]) if st_cur.get("ffmpeg_version") else ""
+            return (
+                False,
+                "当前系统 FFmpeg%s 版本偏旧，不支持混合加速，仅可选择「温度最低」或「纯软解」；升级 FFmpeg 至 5.0+ 后可解锁" % ver_tag,
+                st_cur,
+                409,
+            )
         patch["video_power_profile"] = raw_p
         if mode is None:
             patch["video_decode_mode"] = "hw"
@@ -941,11 +959,14 @@ def video_codec_set(mode=None, codec=None, profile=None):
     if patch.get("video_decode_mode") == "hw":
         vpu_codec.ensure_vpu_ready(force=True)
     st = video_codec_status(auto_load=False)
-    p_lbl = _POWER_PROFILE_LABELS.get(st.get("profile"), "均衡模式")
+    eff_prof = st.get("effective_profile") or st.get("profile")
+    p_lbl = _POWER_PROFILE_LABELS.get(eff_prof, "均衡模式")
     m_lbl = ("硬件加速·%s" % p_lbl) if st["mode"] == "hw" else "纯软解 (CPU)"
     c_lbl = "H.265 (HEVC)" if st["codec"] == "h265" else "H.264 (AVC)"
     if st["fallback_active"]:
         msg = "已保存（%s · %s），当前设备硬解未就绪将自动回退软解" % (m_lbl, c_lbl)
+    elif st["mode"] == "hw" and st.get("profile_restricted") and st.get("profile") != "cool":
+        msg = "已切换为 %s · %s（FFmpeg 版本偏旧，已自动限制为温度最低纯硬解）" % (m_lbl, c_lbl)
     else:
         msg = "已切换为 %s · %s" % (m_lbl, c_lbl)
     return True, msg, st, 200
@@ -8329,11 +8350,12 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             force_load = q.get("load", ["0"])[0] == "1"
             if force_load:
+                vpu_codec.invalidate_vpu_probe_cache()
                 if _ota_vpu_platform_eligible() and _ota_vpu_files_missing():
                     _ota_sync_vpu_runtime(base=None, sync_loader=True, force_reload=True)
                 else:
                     vpu_codec.ensure_vpu_ready(force=True)
-            self._json(video_codec_status(auto_load=not force_load))
+            self._json(video_codec_status(auto_load=not force_load, force_ffmpeg=force_load))
         elif path == "/api/system/adb":
             self._json(usb_adb_status())
         elif path == "/api/font":

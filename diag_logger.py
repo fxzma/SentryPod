@@ -722,6 +722,19 @@ def collect_system_snapshot(host=None):
     except Exception as ex:
         vpu_info["error"] = str(ex)
 
+    ffmpeg_info = {}
+    try:
+        ff_bin = getattr(host, "FFMPEG_BIN", "/usr/bin/ffmpeg") if host is not None else "/usr/bin/ffmpeg"
+        vc = getattr(host, "vpu_codec", None) if host is not None else None
+        if vc is not None and hasattr(vc, "probe_ffmpeg_capabilities"):
+            ffmpeg_info = vc.probe_ffmpeg_capabilities(ff_bin)
+        else:
+            rc_ff, out_ff = _run_quick([ff_bin, "-version"], timeout=2.0, max_bytes=4096)
+            first_ln = out_ff.splitlines()[0].strip()[:200] if out_ff else ""
+            ffmpeg_info = {"bin": ff_bin, "present": rc_ff == 0, "version_line": first_ln}
+    except Exception as ex:
+        ffmpeg_info = {"error": str(ex)}
+
     thermal_zones = _read_thermal_zones()
     thermal_state = {"zones": thermal_zones}
     if thermal_zones:
@@ -784,6 +797,7 @@ def collect_system_snapshot(host=None):
         "memory": _read_proc_meminfo(),
         "thermal": thermal_state,
         "vpu": vpu_info,
+        "ffmpeg": ffmpeg_info,
         "preview_cache": _preview_cache_stats(host),
         "storage": {
             "mode": storage_mode,
@@ -990,6 +1004,11 @@ def _build_summary_md(meta, before_snap, after_snap, session_lines, client_data)
             snap.get("vpu", {}).get("prefs", {}),
             snap.get("vpu", {}).get("power_profile", "?"),
             snap.get("vpu", {}).get("probe", {}),
+        ),
+        "- **FFmpeg 环境**: version=`%s` | hls_segment_options=`%s` | hybrid_ok=`%s`" % (
+            (snap.get("ffmpeg") or {}).get("version_line") or (snap.get("ffmpeg") or {}).get("version") or "?",
+            (snap.get("ffmpeg") or {}).get("hls_segment_options", "?"),
+            (snap.get("ffmpeg") or {}).get("hybrid_supported", "?"),
         ),
         "- **预览 RAM 缓存**: `%s` (using_ram=`%s`, used=`%s MB` / budget=`%s MB`, files=`%s`)" % (
             snap.get("preview_cache", {}).get("dir", "?"),

@@ -631,6 +631,8 @@ html[data-theme="dark"] .expp { box-shadow:0 16px 40px rgba(0,0,0,.48); }
 .exp-seg button:last-child { border-radius:0 var(--control-radius) var(--control-radius) 0; }
 .exp-seg button:hover { border-color:var(--muted2); z-index:1; }
 .exp-seg button.on { background:var(--selected); border-color:var(--accent); color:var(--accent-text); font-weight:600; z-index:2; }
+.exp-seg button:disabled { opacity:.46; cursor:not-allowed; color:var(--muted); background:var(--panel2); }
+.exp-seg button:disabled:hover { border-color:var(--line); z-index:0; }
 .exp-custom { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:2px; }
 .exp-step-box { display:flex; flex-direction:column; gap:4px; }
 .exp-step-box > span { font-size:11.5px; color:var(--muted); }
@@ -1423,7 +1425,7 @@ html[data-theme="dark"] .scs-badge.warn { color:#eab308; }
   #vc-mode-seg button:nth-child(4) { margin-left:-1px; margin-top:-1px; border-radius:0 0 var(--control-radius) 0; }
   #vc-mode-desc { height:57px; min-height:57px; -webkit-line-clamp:3; }
 }
-.vc-status { margin-top:10px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--panel2); display:flex; flex-direction:column; gap:4px; min-height:78px; box-sizing:border-box; }
+.vc-status { margin-top:10px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--panel2); display:flex; flex-direction:column; gap:4px; min-height:112px; box-sizing:border-box; }
 .vc-st-line { font-size:12px; color:var(--muted); line-height:20px; height:20px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .vc-st-line b { color:var(--text); font-weight:600; }
 #vc-msg { margin-top:8px; min-height:22px; height:22px; line-height:22px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

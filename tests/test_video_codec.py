@@ -120,12 +120,12 @@ class VpuCodecUnitTest(unittest.TestCase):
         # Regression guard: -fflags +nobuffer discards probed packets and breaks tail/short fMP4s
         self.assertNotIn("+nobuffer", hw_prev[-1])
 
-        # 1b. SW H.265 segmented preview disables B-frames so pts_time starts at 0.000000 for MSE
+        # 1b. SW H.265 segmented preview disables B-frames & open-GOP so every GOP starts with strict IDR
         sw_prev, _ = vpu_codec.build_preview_parts_cmd(
             "/clip.mp4", "/clip.mp4", "/tmp/p_%d.mp4", 0, 4, 4.0, 1, 640, 480, 500, "mp4",
             "sw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", probe=fake_probe_no,
         )
-        self.assertTrue(any("bframes=0" in str(a) for a in sw_prev))
+        self.assertTrue(any("bframes=0" in str(a) and "open-gop=0" in str(a) for a in sw_prev))
 
         # 1c. probe_video_stream accepts FFmpeg subfile protocol without calling os.stat on the URL
         fake_ffprobe_out = json.dumps({"streams": [{"codec_name": "h264", "width": 1280, "height": 960, "avg_frame_rate": "36/1"}]})
@@ -304,6 +304,16 @@ class VideoCodecApiTest(unittest.TestCase):
         with patch.dict(sys.modules, {"fcntl": types.ModuleType("fcntl")} if os.name == "nt" else {}):
             spec.loader.exec_module(self.viewer)
         self.viewer.AUTH_ON = False
+        self._capable_ffmpeg = {
+            "bin": "/usr/bin/ffmpeg", "present": True,
+            "version_line": "ffmpeg version 7.0.2-static https://johnvansickle.com/ffmpeg/",
+            "version": "7.0.2-static", "hls_segment_options": True,
+            "hybrid_supported": True, "reason": "",
+        }
+        self._real_probe_ffmpeg = vpu_codec.probe_ffmpeg_capabilities
+        self.enterContext(patch.object(
+            vpu_codec, "probe_ffmpeg_capabilities", side_effect=lambda *a, **kw: dict(self._capable_ffmpeg)
+        ))
 
         self.server = self.enterContext(self.viewer.BoundedServer(("127.0.0.1", 0), self.viewer.Handler))
         t = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02})
@@ -1947,9 +1957,9 @@ class VideoCodecApiTest(unittest.TestCase):
             self.assertEqual(st_r, 200)
             self.assertEqual(dr["profile"], "balanced")
 
-        # UI contains Layout A 4-mode segmented controls and zero legacy vc-mode-hw button
+        # UI contains Layout A 4-mode segmented controls, FFmpeg status line, and zero legacy vc-mode-hw button
         html = self.viewer.HTML
-        for btn_id in ("vc-mode-perf", "vc-mode-bal", "vc-mode-cool", "vc-mode-sw"):
+        for btn_id in ("vc-mode-perf", "vc-mode-bal", "vc-mode-cool", "vc-mode-sw", "vc-st-ffmpeg"):
             self.assertIn(f'id="{btn_id}"', html)
         self.assertNotIn('id="vc-mode-hw"', html)
 
@@ -2204,6 +2214,154 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertEqual(staged[0][2], 0o644)
         self.assertTrue(staged[0][3])
         self.assertEqual(Path(staged[0][1]).read_bytes(), extra_bin)
+
+    def test_ffmpeg_capability_probe_profile_gating_and_hybrid_fallback(self):
+        # 1. Real probe_ffmpeg_capabilities parses FFmpeg 7.x vs 4.x vs missing binary and respects stat cache + force=True
+        with patch.object(vpu_codec, "probe_ffmpeg_capabilities", side_effect=self._real_probe_ffmpeg):
+            vpu_codec.invalidate_ffmpeg_probe_cache()
+            fake_ff = self.root / "fake_ffmpeg"
+            fake_ff.write_bytes(b"old-4.4")
+
+            def _run_v4(cmd, **_kw):
+                if "-version" in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout="ffmpeg version 4.4.4 Copyright (c) 2000-2023\n", stderr="")
+                return types.SimpleNamespace(returncode=0, stdout="  -hls_ts_options <dictionary>\n", stderr="")
+
+            def _run_v7(cmd, **_kw):
+                if "-version" in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout="ffmpeg version 7.0.2-static https://johnvansickle.com/ffmpeg/\n", stderr="")
+                return types.SimpleNamespace(returncode=0, stdout="  -hls_segment_options <dictionary>\n", stderr="")
+
+            with patch.object(vpu_codec.subprocess, "run", side_effect=_run_v4) as mock_run:
+                c4 = vpu_codec.probe_ffmpeg_capabilities(str(fake_ff))
+                self.assertTrue(c4["present"])
+                self.assertEqual(c4["version"], "4.4.4")
+                self.assertFalse(c4["hls_segment_options"])
+                self.assertFalse(c4["hybrid_supported"])
+                self.assertIn("4.4.4", c4["reason"])
+                # Second call hits stat-keyed cache without spawning subprocess
+                calls_before = mock_run.call_count
+                c4_cached = vpu_codec.probe_ffmpeg_capabilities(str(fake_ff))
+                self.assertEqual(mock_run.call_count, calls_before)
+                self.assertFalse(c4_cached["hybrid_supported"])
+
+            # Replacing binary size/mtime or calling force=True invalidates cache and unlocks hybrid
+            fake_ff.write_bytes(b"new-7.0.2-static-binary")
+            with patch.object(vpu_codec.subprocess, "run", side_effect=_run_v7):
+                c7 = vpu_codec.probe_ffmpeg_capabilities(str(fake_ff))
+                self.assertTrue(c7["present"])
+                self.assertEqual(c7["version"], "7.0.2-static")
+                self.assertTrue(c7["hls_segment_options"])
+                self.assertTrue(c7["hybrid_supported"])
+                self.assertEqual(c7["reason"], "")
+
+            # Missing binary cleanly reports present=False & hybrid_supported=False
+            missing_ff = str(self.root / "no_such_ffmpeg")
+            with patch.object(vpu_codec.shutil, "which", return_value=None):
+                cm = vpu_codec.probe_ffmpeg_capabilities(missing_ff)
+                self.assertFalse(cm["present"])
+                self.assertFalse(cm["hybrid_supported"])
+                self.assertIn("未检测到", cm["reason"])
+
+        # 2. Legacy FFmpeg 4.x gates /api/video-codec, auto-clamps video_power_profile() to cool,
+        #    blocks hetero_hybrid / hybrid_pulse, routes hybrid_sw_dec=True to pure vpu_transcode,
+        #    and cleanly skips 5-stage FFmpeg m4s HW pipe so -hls_segment_options is NEVER emitted.
+        legacy_ff = {
+            "bin": "/usr/bin/ffmpeg", "present": True,
+            "version_line": "ffmpeg version 4.4.4 Copyright (c) 2000-2023",
+            "version": "4.4.4", "hls_segment_options": False,
+            "hybrid_supported": False, "reason": "FFmpeg (4.4.4) 版本偏旧，缺少 hls_segment_options（需 5.0+）",
+        }
+        fake_probe_xcd = {
+            "hw_available": True, "hw_reason": "", "kernel": vpu_codec.EXPECTED_KERNEL,
+            "expected_kernel": vpu_codec.EXPECTED_KERNEL, "chroot_bin": "/usr/sbin/chroot",
+            "android_root": "/opt/mu300/android", "chroot_dir": "/opt/vpu-runtime",
+            "loader_present": True, "devices": {"vsp": True, "enc0": True, "ion": True},
+            "binaries": {"h264_dec": True, "h265_dec": True, "h264_enc": True, "h265_enc": True, "transcode": True},
+            "libs_ok": True,
+        }
+        fake_probe_no_xcd = dict(fake_probe_xcd, binaries=dict(fake_probe_xcd["binaries"], transcode=False))
+        si_264 = {"codec": "h264", "width": 1280, "height": 960, "fps": 36.0}
+
+        # Pre-seed persisted profile=performance (existing customer upgrading with FFmpeg 4.x)
+        self.viewer.save_settings({"video_decode_mode": "hw", "video_power_profile": "performance", "video_codec": "h265"})
+
+        with patch.object(vpu_codec, "probe_ffmpeg_capabilities", return_value=legacy_ff), \
+             patch.object(vpu_codec, "probe_vpu_status", return_value=fake_probe_xcd), \
+             patch.object(vpu_codec, "ensure_vpu_ready", return_value=True):
+            # Effective runtime profile auto-clamps to 'cool'
+            self.assertEqual(self.viewer.video_power_profile(), "cool")
+
+            st, d_get = self.req("GET", "/api/video-codec")
+            self.assertEqual(st, 200)
+            self.assertEqual(d_get["profile"], "performance")
+            self.assertEqual(d_get["effective_profile"], "cool")
+            self.assertFalse(d_get["hybrid_supported"])
+            self.assertTrue(d_get["profile_restricted"])
+            self.assertEqual(d_get["ffmpeg_version"], "4.4.4")
+
+            # POST switching to balanced or performance is rejected with HTTP 409
+            for blocked in ("balanced", "performance"):
+                st_b, d_b = self.req("POST", "/api/video-codec", {"mode": "hw", "profile": blocked})
+                self.assertEqual(st_b, 409)
+                self.assertFalse(d_b["ok"])
+                self.assertIn("温度最低", d_b["msg"])
+
+            # POST switching codec alone, switching to cool, or switching to sw still succeeds (200)
+            st_c, d_c = self.req("POST", "/api/video-codec", {"codec": "h264"})
+            self.assertEqual(st_c, 200)
+            self.assertTrue(d_c["ok"])
+            self.assertEqual(d_c["codec"], "h264")
+            self.assertEqual(d_c["effective_profile"], "cool")
+
+            st_cool, d_cool = self.req("POST", "/api/video-codec", {"mode": "hw", "profile": "cool"})
+            self.assertEqual(st_cool, 200)
+            self.assertEqual((d_cool["mode"], d_cool["profile"], d_cool["effective_profile"]), ("hw", "cool", "cool"))
+
+            st_sw, d_sw = self.req("POST", "/api/video-codec", {"mode": "sw"})
+            self.assertEqual(st_sw, 200)
+            self.assertEqual(d_sw["mode"], "sw")
+
+            # Scheduler helpers block hybrid even if profile="balanced"/"performance" is passed explicitly
+            with patch.object(vpu_codec, "probe_mp4_stream_fast", return_value=si_264), \
+                 patch.object(self.viewer, "ffmpeg_input_for", return_value="/mnt/mmc/a.mp4"), \
+                 patch.object(self.viewer, "hybrid_burst_allowed", return_value=True):
+                self.assertFalse(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "360p", "hw", "m4s", False, profile="performance"))
+                self.assertFalse(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "480p", "hw", "m4s", False, profile="balanced"))
+                with patch.object(vpu_codec, "has_vpu_transcode", return_value=False):
+                    self.assertFalse(self.viewer._should_use_hybrid_pulse("/mnt/mmc/a.mp4", "360p", "hw", "m4s", False, False, profile="balanced"))
+
+            # build_preview_parts_cmd(hybrid_sw_dec=True) on FFmpeg 4.x falls straight to pure vpu_transcode (no -hls_segment_options)
+            cmd_xcd, used_xcd = vpu_codec.build_preview_parts_cmd(
+                "/mnt/mmc/a.mp4", "/mnt/mmc/a.mp4", "/tmp/p-%d.m4s", 0, 10, 10.0, 1, 544, 352, 500, "m4s",
+                "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
+                src_info=si_264, probe=fake_probe_xcd, init_path="/tmp/init.mp4", playlist_path="/tmp/p.m3u8",
+                hybrid_sw_dec=True,
+            )
+            self.assertTrue(used_xcd)
+            self.assertIn("vpu_transcode", cmd_xcd[-1])
+            self.assertNotIn("hls_segment_options", cmd_xcd[-1])
+
+            # Rare fragmented HTTP input or missing vpu_transcode in m4s on FFmpeg 4.x skips crashing FFmpeg HW muxer cleanly
+            cmd_frag, used_frag = vpu_codec.build_preview_parts_cmd(
+                "/mnt/mmc/a.mp4", "http://127.0.0.1:8080/internal/img?f=a.mp4", "/tmp/p-%d.m4s", 0, 4, 4.0, 1,
+                544, 352, 500, "m4s", "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
+                src_info=si_264, probe=fake_probe_no_xcd, init_path="/tmp/init.mp4", playlist_path="/tmp/p.m3u8",
+            )
+            self.assertFalse(used_frag)
+            self.assertNotIn("hls_segment_options", " ".join(str(x) for x in cmd_frag))
+
+        # 3. After upgrading FFmpeg to 7.0.2, GET /api/video-codec?load=1 immediately unlocks balanced/performance
+        with patch.object(vpu_codec, "probe_vpu_status", return_value=fake_probe_xcd), \
+             patch.object(vpu_codec, "ensure_vpu_ready", return_value=True):
+            st_re, d_re = self.req("GET", "/api/video-codec?load=1")
+            self.assertEqual(st_re, 200)
+            self.assertTrue(d_re["hybrid_supported"])
+            self.assertEqual(d_re["ffmpeg_version"], "7.0.2-static")
+            st_ok, d_ok = self.req("POST", "/api/video-codec", {"mode": "hw", "profile": "balanced", "codec": "h265"})
+            self.assertEqual(st_ok, 200)
+            self.assertTrue(d_ok["ok"])
+            self.assertEqual(d_ok["effective_profile"], "balanced")
 
 
 if __name__ == "__main__":

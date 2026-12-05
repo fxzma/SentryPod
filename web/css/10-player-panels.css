@@ -447,6 +447,8 @@ html[data-theme="dark"] .expp { box-shadow:0 16px 40px rgba(0,0,0,.48); }
 .exp-seg button:last-child { border-radius:0 var(--control-radius) var(--control-radius) 0; }
 .exp-seg button:hover { border-color:var(--muted2); z-index:1; }
 .exp-seg button.on { background:var(--selected); border-color:var(--accent); color:var(--accent-text); font-weight:600; z-index:2; }
+.exp-seg button:disabled { opacity:.46; cursor:not-allowed; color:var(--muted); background:var(--panel2); }
+.exp-seg button:disabled:hover { border-color:var(--line); z-index:0; }
 .exp-custom { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:2px; }
 .exp-step-box { display:flex; flex-direction:column; gap:4px; }
 .exp-step-box > span { font-size:11.5px; color:var(--muted); }

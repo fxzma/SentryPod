@@ -166,21 +166,47 @@ def install_from_archive(url, expected_sha256=''):
         _atomic_install_pair(extracted, verify_fn=check)
 
 
+def has_hls_segment_options(ffmpeg=None):
+    ffmpeg = ffmpeg or FFMPEG
+    try:
+        out = run([ffmpeg, '-hide_banner', '-h', 'muxer=hls'], timeout=15)
+    except MediaError:
+        return False
+    return 'hls_segment_options' in out
+
+
 def ensure(download_url='', expected_sha256='', allow_download=True):
     """Ensure compliant /usr/bin/ffmpeg & /usr/bin/ffprobe exist (bundle -> system -> download)."""
     if (BUNDLE / 'manifest.json').is_file():
         install()
         return 'bundle'
+    url = (download_url or os.environ.get('TSF_FFMPEG_URL') or DEFAULT_STATIC_URL).strip()
+    sha = (expected_sha256 or os.environ.get('TSF_FFMPEG_SHA256') or '').strip()
     try:
         check()
-        return 'system'
     except MediaError:
         if not allow_download:
             raise
-    url = (download_url or os.environ.get('TSF_FFMPEG_URL') or DEFAULT_STATIC_URL).strip()
-    sha = (expected_sha256 or os.environ.get('TSF_FFMPEG_SHA256') or '').strip()
-    install_from_archive(url, expected_sha256=sha)
-    return 'downloaded'
+        install_from_archive(url, expected_sha256=sha)
+        return 'downloaded'
+    if has_hls_segment_options():
+        return 'system'
+    if allow_download:
+        try:
+            install_from_archive(url, expected_sha256=sha)
+            return 'downloaded'
+        except MediaError as exc:
+            print(
+                '提示：系统 FFmpeg 缺少 hls_segment_options（版本低于 5.0），自动升级静态构建失败（%s）；'
+                '将保留现有系统版，硬件混合加速将自动限制为「温度最低」纯硬解。' % exc,
+                file=sys.stderr,
+            )
+            return 'system'
+    print(
+        '提示：系统 FFmpeg 缺少 hls_segment_options（版本低于 5.0），硬件混合加速将自动限制为「温度最低」纯硬解。',
+        file=sys.stderr,
+    )
+    return 'system'
 
 
 def check(ffmpeg=None, ffprobe=None):

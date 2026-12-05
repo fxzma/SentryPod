@@ -54,6 +54,7 @@ class DeployLayer1Test(unittest.TestCase):
     def test_ffmpeg_ensure_reuses_compliant_system_binary_without_bundle(self):
         self.enterContext(patch.object(self.ffmpeg_mod, 'BUNDLE', self.root / 'no-media'))
         with patch.object(self.ffmpeg_mod, 'check') as check, \
+                patch.object(self.ffmpeg_mod, 'has_hls_segment_options', return_value=True), \
                 patch.object(self.ffmpeg_mod, 'install_from_archive') as dl:
             src = self.ffmpeg_mod.ensure()
         self.assertEqual(src, 'system')

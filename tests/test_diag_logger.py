@@ -361,6 +361,47 @@ class DiagLoggerTest(unittest.TestCase):
         self.assertEqual(msum["RecentClips"]["cam_counts"], {"4": 1})
         self.assertIn("录像镜头概览", members["00-SUMMARY.md"])
         self.assertIn("DriveClips=1(最新6路:", members["00-SUMMARY.md"])
+        self.assertIn("ffmpeg", snap)
+        self.assertIn("FFmpeg 环境", members["00-SUMMARY.md"])
+
+    def test_5_cancelled_preview_proc_logs_debug_not_warn_proc_fail(self):
+        # Scheduler fair-yield / clip-switch cancellation kills the subprocess via wanted() -> False;
+        # it must NOT pollute WARN logs with false [preview:proc_fail] entries, whereas real crashes still log WARN.
+        diag_logger.start_recording(self.viewer._SELF, note="cancel-test")
+        try:
+            want_calls = [0]
+            def _wanted():
+                want_calls[0] += 1
+                return want_calls[0] <= 1
+
+            pe = self.viewer._sidecar_mod("preview_engine")
+            with patch.object(self.viewer, "preview_cores", return_value=4), \
+                 patch.object(pe.os, "sched_getaffinity", return_value={0, 1, 2, 3}, create=True), \
+                 patch.object(pe.os, "sched_setaffinity", return_value=None, create=True):
+                ok = self.viewer.run_variant(
+                    [sys.executable, "-c", "import time; time.sleep(5)"],
+                    wanted=_wanted,
+                    preferred=(0, 1, 2, 3),
+                    poll_interval=0.02,
+                )
+                self.assertFalse(ok)
+                info_lines = list(diag_logger._INFO_RING)
+                debug_lines = [ln for _, ln in diag_logger._DEBUG_RING]
+                self.assertFalse(any("preview:proc_fail" in ln for ln in info_lines), f"unexpected WARN proc_fail: {info_lines}")
+                self.assertTrue(any("preview:proc_cancelled" in ln for ln in debug_lines), f"missing DEBUG proc_cancelled: {debug_lines}")
+
+                # Genuine non-zero crash while wanted() stays True MUST still emit WARN [preview:proc_fail] with stderr
+                ok_crash = self.viewer.run_variant(
+                    [sys.executable, "-c", "import sys; sys.stderr.write('boom_err\\n'); sys.exit(2)"],
+                    wanted=lambda: True,
+                    preferred=(0, 1, 2, 3),
+                    poll_interval=0.02,
+                )
+                self.assertFalse(ok_crash)
+                info_after = list(diag_logger._INFO_RING)
+                self.assertTrue(any("preview:proc_fail" in ln and "boom_err" in ln for ln in info_after), f"missing WARN proc_fail: {info_after}")
+        finally:
+            diag_logger.stop_recording(self.viewer._SELF)
 
 
 if __name__ == "__main__":

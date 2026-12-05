@@ -195,6 +195,45 @@ class SystemMediaTest(unittest.TestCase):
         install.assert_not_called()
         check.assert_called_once()
 
+    def test_ensure_upgrades_legacy_system_ffmpeg_best_effort_without_breaking_offline(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        empty_bundle = root / 'no-media'
+        self.enterContext(patch.object(self.module, 'BUNDLE', empty_bundle))
+
+        # 1. Compliant modern system FFmpeg (with hls_segment_options) is reused directly
+        with patch.object(self.module, 'check') as chk, \
+             patch.object(self.module, 'has_hls_segment_options', return_value=True), \
+             patch.object(self.module, 'install_from_archive') as dl:
+            self.assertEqual(self.module.ensure(allow_download=True), 'system')
+        chk.assert_called_once()
+        dl.assert_not_called()
+
+        # 2. Legacy system FFmpeg 4.x without hls_segment_options upgrades automatically when online
+        with patch.object(self.module, 'check'), \
+             patch.object(self.module, 'has_hls_segment_options', return_value=False), \
+             patch.object(self.module, 'install_from_archive') as dl:
+            self.assertEqual(self.module.ensure(allow_download=True), 'downloaded')
+        dl.assert_called_once()
+
+        # 3. If online upgrade fails (e.g. blocked network), keep working system FFmpeg without aborting install
+        err_buf = io.StringIO()
+        with patch.object(self.module, 'check'), \
+             patch.object(self.module, 'has_hls_segment_options', return_value=False), \
+             patch.object(self.module, 'install_from_archive', side_effect=self.module.MediaError('network down')), \
+             contextlib.redirect_stderr(err_buf):
+            self.assertEqual(self.module.ensure(allow_download=True), 'system')
+        self.assertIn('hls_segment_options', err_buf.getvalue())
+
+        # 4. Offline (--no-download) with legacy system FFmpeg 4.x still succeeds cleanly
+        err_buf2 = io.StringIO()
+        with patch.object(self.module, 'check'), \
+             patch.object(self.module, 'has_hls_segment_options', return_value=False), \
+             patch.object(self.module, 'install_from_archive') as dl, \
+             contextlib.redirect_stderr(err_buf2):
+            self.assertEqual(self.module.ensure(allow_download=False), 'system')
+        dl.assert_not_called()
+        self.assertIn('hls_segment_options', err_buf2.getvalue())
+
 
 if __name__ == '__main__':
     unittest.main()

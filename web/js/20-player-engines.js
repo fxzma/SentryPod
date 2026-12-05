@@ -567,7 +567,12 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
         const fbMode = typeof data.networkDetails?.getResponseHeader === 'function'
           ? (data.networkDetails.getResponseHeader('X-TSF-Fallback') || '')
           : '';
+        const dm = (typeof window !== 'undefined' && typeof window.diagMark === 'function') ? window.diagMark : null;
+        const camTag = (video.dataset && video.dataset.cam) || '';
         if (!swFallback && (status === 409 || fbMode === 'sw')) {
+          if (dm) {
+            dm('hls_err', 'hw_fallback_sw cam=' + camTag + ' q=' + quality + ' st=' + status + ' details=' + (data.details || ''), 'WARN');
+          }
           // HW VPU failed for this camera/segment; reload cleanly on m=sw with a fresh
           // MediaSource + SW init.mp4 instead of mixing SW .m4s into an HW init.mp4.
           swFallback = true;
@@ -582,7 +587,15 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
           attachHls('sw', resumePos);
           return;
         }
-        if (!data.fatal) return;
+        if (!data.fatal) {
+          if (dm) {
+            dm('hls_err', 'nonfatal cam=' + camTag + ' q=' + quality + ' type=' + (data.type || '') + ' details=' + (data.details || '') + ' st=' + status);
+          }
+          return;
+        }
+        if (dm) {
+          dm('hls_err', 'fatal cam=' + camTag + ' q=' + quality + ' type=' + (data.type || '') + ' details=' + (data.details || '') + ' st=' + status + ' netR=' + netRecover + ' medR=' + mediaRecover, 'ERROR');
+        }
         if (data.type === HlsCtor.ErrorTypes.NETWORK_ERROR && netRecover < 2) {
           netRecover += 1;
           try { hls.startLoad(); return; } catch (e) {}
@@ -1036,16 +1049,24 @@ function origHlsStream(video, file, offset, signal, failed) {
     hls.on(HlsCtor.Events.ERROR, (_ev, data) => {
       if (stopped || signal.aborted || curHls !== hls || !data) return;
       const status = data.response?.code || data.networkDetails?.status || 0;
+      const dm = (typeof window !== 'undefined' && typeof window.diagMark === 'function') ? window.diagMark : null;
+      const camTag = (video.dataset && video.dataset.cam) || '';
       if (status === 415) {
+        if (dm) dm('hls_err', 'orig_fallback_direct cam=' + camTag + ' st=415', 'WARN');
         fallbackDirect();
         return;
       }
       if (status === 404) {
+        if (dm) dm('hls_err', 'orig_404 cam=' + camTag, 'WARN');
         stop();
         if (typeof failed === 'function') failed();
         return;
       }
-      if (!data.fatal) return;
+      if (!data.fatal) {
+        if (dm) dm('hls_err', 'orig_nonfatal cam=' + camTag + ' type=' + (data.type || '') + ' details=' + (data.details || '') + ' st=' + status);
+        return;
+      }
+      if (dm) dm('hls_err', 'orig_fatal cam=' + camTag + ' type=' + (data.type || '') + ' details=' + (data.details || '') + ' st=' + status + ' netR=' + netRecover + ' medR=' + mediaRecover, 'ERROR');
       if (data.type === HlsCtor.ErrorTypes.NETWORK_ERROR && netRecover < 2) {
         netRecover += 1;
         try { hls.startLoad(); return; } catch (e) {}

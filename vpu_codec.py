@@ -14,6 +14,7 @@ import json
 import math
 import os
 import platform
+import re
 import shlex
 import shutil
 import signal
@@ -77,6 +78,8 @@ _LAST_LOAD_ATTEMPT = 0.0
 _PROBE_STATUS_CACHE = {}
 _PROBE_STATUS_LOCK = threading.Lock()
 _PROBE_STATUS_TTL = 5.0
+_FFMPEG_CAPS_CACHE = {}
+_FFMPEG_CAPS_LOCK = threading.Lock()
 _PROBE_CACHE = OrderedDict()
 _PROBE_CACHE_LOCK = threading.Lock()
 _PROBE_CACHE_MAX = 256
@@ -316,10 +319,95 @@ def ensure_bbr_modules(ko_dir=None, run_fn=None, modules_path="/proc/modules"):
     return loaded
 
 
+def invalidate_ffmpeg_probe_cache():
+    """Clear cached probe_ffmpeg_capabilities() snapshots."""
+    with _FFMPEG_CAPS_LOCK:
+        _FFMPEG_CAPS_CACHE.clear()
+
+
+def probe_ffmpeg_capabilities(ffmpeg_bin="/usr/bin/ffmpeg", force=False):
+    """Probe FFmpeg binary version & -hls_segment_options support (cached by path + stat)."""
+    ff_bin = str(ffmpeg_bin or "/usr/bin/ffmpeg").strip() or "/usr/bin/ffmpeg"
+    st_key = None
+    try:
+        st = os.stat(ff_bin)
+        if stat.S_ISREG(st.st_mode):
+            st_key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        st_key = None
+    cache_key = (ff_bin, st_key)
+    if not force:
+        with _FFMPEG_CAPS_LOCK:
+            hit = _FFMPEG_CAPS_CACHE.get(cache_key)
+            if hit is not None:
+                return dict(hit)
+
+    present = False
+    version_line = ""
+    version = ""
+    hls_seg_opts = False
+    reason = ""
+
+    if st_key is None and not shutil.which(ff_bin):
+        reason = "未检测到 FFmpeg 可执行文件 (%s)" % ff_bin
+    else:
+        try:
+            r_ver = subprocess.run(
+                [ff_bin, "-version"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
+            )
+            out_ver = (r_ver.stdout or r_ver.stderr or "").strip()
+            if r_ver.returncode == 0 and out_ver:
+                present = True
+                version_line = out_ver.splitlines()[0].strip()[:200]
+                m = re.search(r"ffmpeg\s+version\s+(\S+)", version_line, re.I)
+                if m:
+                    version = m.group(1)[:48]
+            else:
+                reason = "FFmpeg 无法正常运行 (rc=%s)" % r_ver.returncode
+        except (OSError, subprocess.SubprocessError) as ex:
+            reason = "FFmpeg 检测失败: %s" % ex
+
+        if present:
+            try:
+                r_mux = subprocess.run(
+                    [ff_bin, "-hide_banner", "-h", "muxer=hls"],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
+                )
+                mux_txt = (r_mux.stdout or "") + "\n" + (r_mux.stderr or "")
+                hls_seg_opts = (r_mux.returncode == 0) and ("hls_segment_options" in mux_txt)
+            except (OSError, subprocess.SubprocessError):
+                hls_seg_opts = False
+            if not hls_seg_opts:
+                ver_hint = (" (%s)" % version) if version else ""
+                reason = "FFmpeg%s 版本偏旧，缺少 hls_segment_options（需 5.0+），暂不支持混合加速" % ver_hint
+
+    result = {
+        "bin": ff_bin,
+        "present": present,
+        "version_line": version_line,
+        "version": version,
+        "hls_segment_options": hls_seg_opts,
+        "hybrid_supported": bool(present and hls_seg_opts),
+        "reason": reason,
+    }
+    with _FFMPEG_CAPS_LOCK:
+        if len(_FFMPEG_CAPS_CACHE) > 16:
+            _FFMPEG_CAPS_CACHE.clear()
+        _FFMPEG_CAPS_CACHE[cache_key] = result
+    return dict(result)
+
+
+def ffmpeg_supports_hls_segment_options(ffmpeg_bin="/usr/bin/ffmpeg"):
+    """Return True iff the given FFmpeg binary supports -hls_segment_options (FFmpeg >= 5.0)."""
+    return bool(probe_ffmpeg_capabilities(ffmpeg_bin).get("hybrid_supported"))
+
+
 def invalidate_vpu_probe_cache():
-    """Clear cached probe_vpu_status() snapshots (e.g. after module reload or codec switch)."""
+    """Clear cached probe_vpu_status() and FFmpeg capability snapshots."""
     with _PROBE_STATUS_LOCK:
         _PROBE_STATUS_CACHE.clear()
+    invalidate_ffmpeg_probe_cache()
 
 
 def probe_vpu_status(auto_load=False, android_root=None):
@@ -409,22 +497,34 @@ def probe_vpu_status(auto_load=False, android_root=None):
     return out
 
 
-def get_codec_status(settings_dict, auto_load=False, android_root=None):
+def get_codec_status(settings_dict, auto_load=False, android_root=None,
+                     ffmpeg_bin="/usr/bin/ffmpeg", force_ffmpeg=False):
     """Build full API payload for /api/video-codec and UI rendering."""
     mode = normalize_decode_mode((settings_dict or {}).get("video_decode_mode"))
     profile = normalize_power_profile((settings_dict or {}).get("video_power_profile"))
     codec = normalize_video_codec((settings_dict or {}).get("video_codec"))
     probe = probe_vpu_status(auto_load=(auto_load and mode == "hw"), android_root=android_root)
+    ff_caps = probe_ffmpeg_capabilities(ffmpeg_bin, force=force_ffmpeg)
+    hybrid_supported = bool(ff_caps.get("hybrid_supported"))
+    effective_profile = profile if hybrid_supported else "cool"
     eff_mode = "hw" if (mode == "hw" and probe["hw_available"]) else "sw"
     return {
         "ok": True,
         "mode": mode,
         "profile": profile,
+        "effective_profile": effective_profile,
+        "hybrid_supported": hybrid_supported,
+        "profile_restricted": bool(not hybrid_supported),
         "codec": codec,
         "effective_mode": eff_mode,
         "hw_available": probe["hw_available"],
         "hw_reason": probe["hw_reason"],
         "fallback_active": bool(mode == "hw" and not probe["hw_available"]),
+        "ffmpeg_present": bool(ff_caps.get("present")),
+        "ffmpeg_version": ff_caps.get("version") or "",
+        "ffmpeg_version_line": ff_caps.get("version_line") or "",
+        "ffmpeg_hls_segment_options": bool(ff_caps.get("hls_segment_options")),
+        "ffmpeg_reason": ff_caps.get("reason") or "",
         "kernel": probe["kernel"],
         "expected_kernel": probe["expected_kernel"],
         "chroot_dir": probe["chroot_dir"],
@@ -1057,8 +1157,9 @@ def sw_encode_args(codec, preset="superfast", crf=None, kbps=None, threads=None,
         if threads:
             x265_params.append("pools=%s" % threads)
         if gop:
-            # Disable B-frames for segmented MSE/HLS so first packet always has pts_time=0.000000
-            x265_params.append("keyint=%d:min-keyint=%d:scenecut=0:bframes=0" % (int(gop), int(gop)))
+            # Disable B-frames & open-GOP for segmented MSE/HLS so every GOP starts with a strict IDR
+            # and first packet always has pts_time=0.000000 (avoids Safari/VideoToolbox CRA stall loops).
+            x265_params.append("keyint=%d:min-keyint=%d:scenecut=0:bframes=0:open-gop=0" % (int(gop), int(gop)))
         args += ["-x265-params", ":".join(x265_params)]
     else:
         args += ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
@@ -1526,7 +1627,11 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
         si = None
         if pr["hw_available"] and _can_hw_encode_size(w, h):
             si = src_info if src_info is not None else probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
-        use_hybrid = bool(hybrid_sw_dec and pr["hw_available"] and _can_hw_encode_size(w, h) and can_hybrid_sw_dec(si, inp))
+        ff_hls_opts = (transport != "m4s") or ffmpeg_supports_hls_segment_options(ffmpeg_bin)
+        use_hybrid = bool(
+            hybrid_sw_dec and ff_hls_opts and pr["hw_available"]
+            and _can_hw_encode_size(w, h) and can_hybrid_sw_dec(si, inp)
+        )
         # Fast single-process zero-copy VPU transcoder for fMP4 HLS preview (0 pipes, true PTS, 0 VFR drift).
         # Bypassed only when the scheduler explicitly requests heterogeneous A76 CPU-decode offload (hybrid_sw_dec=True).
         if not use_hybrid and transport == "m4s" and has_vpu_transcode(pr) and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
@@ -1554,11 +1659,11 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
                 ]
                 return _build_vpu_transcode_cmd(pr, in_path, in_off, in_sz, pat_dir, xcd_args, oom_adj=300), True
         plan = None
-        if not use_hybrid and pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
+        if not use_hybrid and ff_hls_opts and pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h):
             plan = _plan_hw_window_detail(
                 fp, start_sec, length, fallback_fps=(si["fps"] if si else 36.0), open_media_fn=open_media_fn, tail_pad=0.20
             )
-        if use_hybrid or (pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h) and plan is not None):
+        if use_hybrid or (ff_hls_opts and pr["hw_available"] and _can_hw_decode_stream(si) and _can_hw_encode_size(w, h) and plan is not None):
             enc = _vpu_enc_cmd(c, w, h, 24, int(bitrate) * 1000, int(24 * seconds), pr)
 
             raw_fmt = "hevc" if c == "h265" else "h264"

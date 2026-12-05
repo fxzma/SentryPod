@@ -887,10 +887,11 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
     <div class="vc-status" id="vc-status">
       <div class="vc-st-line" id="vc-st-eff">当前生效：<b>—</b></div>
       <div class="vc-st-line" id="vc-st-hw">VPU 硬件状态：—</div>
+      <div class="vc-st-line" id="vc-st-ffmpeg">FFmpeg 版本：—</div>
       <div class="vc-st-line" id="vc-st-browser">当前浏览器 H.265 预览支持：—</div>
     </div>
     <div class="updbtns" style="margin-top:10px">
-      <button type="button" class="mini" id="vc-refresh" style="flex:none;padding:0 16px" onclick="vcLoad(true)">刷新 / 检测硬解驱动</button>
+      <button type="button" class="mini" id="vc-refresh" style="flex:none;padding:0 16px" onclick="vcLoad(true)">刷新 / 检测硬解与 FFmpeg</button>
     </div>
     <div class="hint" id="vc-msg" role="status" aria-live="polite"></div>
   </div>

@@ -44,3 +44,38 @@
   - `scripts/build-web.py` 与 `--check` 通过（`index.html 8e39164c410a`、`app.css d8ec7cdd11cf`、`app.js ba622f5c50db`）；
   - `tests/test_gforce_hud.cjs` 更新覆盖方案 C 默认紧凑态、点击展开互斥防重复、单位/角落切换、收起回绘与停 rAF、哨兵隐藏及离屏快速路径；全部 **14/14** 前端 JS 用例与 `test_ota_history.py`（8/8）全部通过；
   - 已原子部署至 F50（`10.10.1.240`）并重启 `tesla-viewer`，SHA-256 与 HTTP 资源校验全部一致。
+
+---
+
+## 2026-12-05 · 旧版 FFmpeg 能力检测、视频设置档位门控、双保险兜底与诊断补强
+
+### 问题背景
+- 线上诊断包排查确认：部分存量设备系统 `/usr/bin/ffmpeg` 为 4.x 旧版，缺少 FFmpeg 5.0 引入的 `-hls_segment_options` 参数。单路播放走纯原生 `vpu_transcode` 不受影响，但 6 路全览在 `balanced` / `performance` 档触发 `hetero_hybrid` 后，第 3/4 槽进入 FFmpeg HLS 封装因非法参数秒崩、拉黑硬解返 `409` 并强切单槽软解，导致随机 2 路加载失败。
+
+### 关键改动
+- **FFmpeg 能力探测与后端双保险兜底**（`vpu_codec.py`、`preview_engine.py`、`sentry-viewer.py`）：
+  - 新增 `probe_ffmpeg_capabilities()` / `ffmpeg_supports_hls_segment_options()` / `invalidate_ffmpeg_probe_cache()`，按 `(ffmpeg_bin, mtime_ns, size)` 缓存探测 `ffmpeg -version` 与 `ffmpeg -h muxer=hls` 是否包含 `hls_segment_options`；替换系统 FFmpeg 后自动失效并在 `GET /api/video-codec?load=1` 强制重探。
+  - 当系统 FFmpeg 缺少 `hls_segment_options` 时：
+    - `video_power_profile()` 自动回落为 `cool`（纯 4 槽 `vpu_transcode`），`can_hetero_hybrid_offload()` 与 `should_use_hybrid_pulse()` 返回 `False`；
+    - `build_preview_parts_cmd()` 对 `hybrid_sw_dec=True` 自动落回纯 `vpu_transcode`，同时阻止传统 5 段硬解管道进入 `m4s`（覆盖极少数 `teslacam.img` 多碎片 `/internal/img` 文件），绝不拼出非法 `-hls_segment_options` 或破坏 `90000` timescale 共享 `init.mp4`；
+    - `POST /api/video-codec` 拒绝在受限状态下强切 `balanced`/`performance`（返回 HTTP `409` 与明确提示），单独切换 `H.264/H.265`、`cool` 或 `sw` 正常放行。
+  - `sw_encode_args()` 为 `libx265` 分片编码补充 `open-gop=0`，消除多片连续软编非首片输出 CRA 帧引起的 Safari fMP4 停顿重拉。
+- **「设置 → 视频」界面门控与零跳动状态行**（`web/index.html`、`web/css/10-player-panels.css`、`web/css/20-themes-storage.css`、`web/js/70-notify-codec-adb.js`）：
+  - 当 `hybrid_supported === false` 时，直接置灰禁用「性能最强」与「均衡（推荐）」按钮（并在 `vcSetDisabled(false)` 后持续锁定），自动高亮生效档位「温度最低」，在定高 `#vc-mode-desc` 说明原因；升级 FFmpeg 后点击「刷新 / 检测硬解与 FFmpeg」免重启即时解锁；
+  - `#vc-status` 常驻定高第 4 行 `#vc-st-ffmpeg`（`.vc-status` 锁定 `min-height: 112px`，0px 布局偏移），展示 FFmpeg 版本号及混合加速支持状态。
+- **诊断可观测性与装机温和升级**（`diag_logger.py`、`preview_engine.py`、`web/js/75-diag-recorder.js`、`web/js/20-player-engines.js`、`scripts/ffmpeg-system.py`）：
+  - `collect_system_snapshot()` 与 `00-SUMMARY.md` 新增 `ffmpeg` 版本首行与 `hls_segment_options` / `hybrid_supported` 状态；
+  - `window.diagMark(tag, detail, lvl)` 支持 `WARN`/`ERROR` 级别在普通 INFO 快照模式下也入内存黑匣子，在 `20-player-engines.js` 两处 `Hls.Events.ERROR` 上报 `hls_err`（`409` 回退记 `WARN`、`fatal` 记 `ERROR`、非致命重试仅 DEBUG 记录）；
+  - `preview_engine.py:run_variant()` 区分调度器主动取消（`wanted() -> False`）与真实崩溃，主动取消降级为 `DEBUG [preview:proc_cancelled]`，消除误报 `WARN [preview:proc_fail]` 噪音；
+  - `scripts/ffmpeg-system.py:ensure()` 保持 `check()` 基础必选校验不中断离线装机，仅在系统版缺 `hls_segment_options` 且允许联网时做 best-effort 静态包升级，下载失败则提示并安全保留现有系统版。
+
+### 自动化测试与 F50 真机部署验收
+- 构建与静态检查：`python -B -m py_compile` 全部通过，`scripts/build-web.py --check --check-js` 通过（`index.html 3f75eb7df8ab`、`app.css 2f78ecd8865f`、`app.js 0f131fb6b507`）。
+- 单元测试：
+  - **14/14** 前端 Node `.cjs` 用例全绿（`test_overview_recovery.cjs` 新增第 21 组验证 `vcRender`/`vcSetDisabled` 按钮禁用解锁状态机与 `hls.on(ERROR)` `diagMark` 分级上报）；
+  - **10 套 Python 回归共 115/115** 全绿（`test_video_codec.py`、`test_wave3_quality_vpu.py`、`test_diag_logger.py`、`test_ffmpeg_system.py`、`test_deploy_layer1.py`、`test_ota_history.py`、`test_http_keepalive.py`、`test_orig_faststart.py`、`test_image_media.py`、`test_drive_retention.py`）。
+- F50 真机部署与实机自检（`10.10.1.240`，`PID 12440`）：
+  - 8 个部署文件 SHA-256 100% 校验一致，`--ota-check` 返回 `ok 26.6.2`；
+  - `ffmpeg-system.py --ensure --no-download` 返回 `来源：system`；`probe_ffmpeg_capabilities('/usr/bin/ffmpeg')` 耗时 `6.0 ms`，实测检出 `7.0.2-static`、`hls_segment_options=true`、`hybrid_supported=true`；
+  - 实机 FFmpeg `libx265` 启用 `open-gop=0` 编码 fMP4 HLS 一次通过（`init=3253 B`、`seg0=665 B`）；
+  - 重启 `tesla-viewer` 后 `/api/ver`、`/static/app.css`、`/static/app.js` 均返回 `200 OK` 并核验新内容，实时 `get_codec_status` 与 `diag_logger.collect_system_snapshot` 均准确返回 FFmpeg 状态。

@@ -689,7 +689,7 @@ html[data-theme="dark"] .scs-badge.warn { color:#eab308; }
   #vc-mode-seg button:nth-child(4) { margin-left:-1px; margin-top:-1px; border-radius:0 0 var(--control-radius) 0; }
   #vc-mode-desc { height:57px; min-height:57px; -webkit-line-clamp:3; }
 }
-.vc-status { margin-top:10px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--panel2); display:flex; flex-direction:column; gap:4px; min-height:78px; box-sizing:border-box; }
+.vc-status { margin-top:10px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--panel2); display:flex; flex-direction:column; gap:4px; min-height:112px; box-sizing:border-box; }
 .vc-st-line { font-size:12px; color:var(--muted); line-height:20px; height:20px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .vc-st-line b { color:var(--text); font-weight:600; }
 #vc-msg { margin-top:8px; min-height:22px; height:22px; line-height:22px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

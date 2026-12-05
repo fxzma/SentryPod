@@ -734,6 +734,7 @@ def run_variant(host, cmd, wanted, jobs=None, key=None, preferred=None, hd_previ
                 pass
         deadline = time.monotonic() + 900
     parked = False
+    stopped_by_caller = False
     _rv_t0 = time.monotonic()
     _rv_rc = None
     try:
@@ -751,6 +752,8 @@ def run_variant(host, cmd, wanted, jobs=None, key=None, preferred=None, hd_previ
                 if (not count and (wanted is not None or (os.name == "posix" and host._thermal_files))) or (wanted is not None and not wanted()):
                     if jobs is not None:
                         parked = jobs.park(key, proc, cmd[-1], mask, deadline)
+                    if not parked:
+                        stopped_by_caller = True
                     return False
                 new_mask = cpu_mask(count)
                 if new_mask != mask:
@@ -772,7 +775,12 @@ def run_variant(host, cmd, wanted, jobs=None, key=None, preferred=None, hd_previ
         if not saved and stderr_cap_path:
             try:
                 rc_fin = _rv_rc if _rv_rc is not None else proc.poll()
-                if rc_fin not in (0, None):
+                if stopped_by_caller:
+                    if host.diag_is_recording():
+                        host.diag_log("DEBUG", "preview", "proc_cancelled",
+                                      hw=hw_pipeline, rc=rc_fin, ms=int((time.monotonic() - _rv_t0) * 1000),
+                                      bin=os.path.basename(cmd[0]) if cmd else "")
+                elif rc_fin not in (0, None):
                     tail = host.diag_logger.read_stderr_tail(stderr_cap_path) if host.diag_logger else ""
                     host.diag_log("WARN", "preview", "proc_fail", tail[:320],
                                   hw=hw_pipeline, rc=rc_fin, ms=int((time.monotonic() - _rv_t0) * 1000),
@@ -1118,6 +1126,8 @@ def should_use_hybrid_pulse(host, fp, quality, eff_mode, transport, ahead, cache
     prof = host.vpu_codec.normalize_power_profile(profile) if profile is not None else host.video_power_profile()
     if prof == "cool":
         return False
+    if not host.vpu_codec.ffmpeg_supports_hls_segment_options(host.FFMPEG_BIN):
+        return False
     if host.vpu_codec.has_vpu_transcode():
         return False
     if quality not in ("360p", "480p"):
@@ -1139,6 +1149,8 @@ def can_hetero_hybrid_offload(host, fp, quality, eff_mode, transport, cache_only
         return False
     prof = host.vpu_codec.normalize_power_profile(profile) if profile is not None else host.video_power_profile()
     if prof == "cool":
+        return False
+    if not host.vpu_codec.ffmpeg_supports_hls_segment_options(host.FFMPEG_BIN):
         return False
     if not host.vpu_codec.has_vpu_transcode():
         return False

@@ -70,8 +70,11 @@
     }
     if (diagState.recording) _saveSessionEvents();
   }
-  window.diagMark = function (tag, detail) {
-    if (diagState.recording) diagPushClient('DEBUG', tag, detail);
+  window.diagMark = function (tag, detail, lvl) {
+    const lv = lvl ? String(lvl).toUpperCase() : 'DEBUG';
+    if (lv === 'ERROR' || lv === 'WARN' || diagState.recording) {
+      diagPushClient(lv, tag, detail);
+    }
   };
 
   _restoreSessionEvents();

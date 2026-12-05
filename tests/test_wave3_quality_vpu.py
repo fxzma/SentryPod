@@ -185,7 +185,8 @@ class Wave3QualityAndVpuTest(unittest.TestCase):
             "demux_dur": 10.0, "has_ts": False, "pts_expr": "",
         }
         with patch.object(vpu_codec, "probe_video_stream", return_value=si), \
-             patch.object(vpu_codec, "_plan_hw_window_detail", return_value=plan):
+             patch.object(vpu_codec, "_plan_hw_window_detail", return_value=plan), \
+             patch.object(vpu_codec, "ffmpeg_supports_hls_segment_options", return_value=True):
             var_cmd, used_hw = vpu_codec.build_variant_cmd(
                 "/tmp/a.mp4", "/tmp/out.mp4", 640, 480, 1200, "hw", "h265",
                 "/usr/bin/ffmpeg", "/usr/bin/ffprobe", probe=fake_probe_legacy,

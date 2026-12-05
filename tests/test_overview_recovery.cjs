@@ -1660,3 +1660,120 @@ function makeVideoStub(cam, opts = {}) {
   assert.equal(ctx.syncOverview(cams6), true, 'orig overview resumes smoothly once 1.8s cushion is built');
   assert.equal(ctx.overviewPosition, null);
 }
+
+// 21. FFmpeg capability gating in Video Settings UI (vcRender/vcSetDisabled) + hls_err diagMark reporting
+{
+  const makeEl = id => ({
+    id, disabled: false, textContent: '', innerHTML: '', title: '', className: '',
+    attrs: {}, style: {},
+    classes: new Set(),
+    classList: {
+      toggle(c, on) { if (on) this._s.add(c); else this._s.delete(c); },
+      contains(c) { return this._s.has(c); },
+      _s: null,
+    },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+  });
+  const els = {};
+  for (const id of [
+    'vc-mode-perf', 'vc-mode-bal', 'vc-mode-cool', 'vc-mode-sw',
+    'vc-codec-h264', 'vc-codec-h265', 'vc-mode-badge', 'vc-mode-desc',
+    'vc-codec-badge', 'vc-st-eff', 'vc-st-hw', 'vc-st-ffmpeg', 'vc-st-browser',
+    'vc-refresh', 'vc-msg',
+  ]) {
+    const e = makeEl(id);
+    e.classList._s = e.classes;
+    els[id] = e;
+  }
+  const codecJs = fs.readFileSync(require('path').join(__dirname, '..', 'web', 'js', '70-notify-codec-adb.js'), 'utf8');
+  const startIdx = codecJs.indexOf('let vcState = null;');
+  const endIdx = codecJs.indexOf('/* ---------- USB ADB');
+  const ctx = vm.createContext({
+    document: { getElementById: id => els[id] || null },
+    esc: s => String(s || ''),
+    supportsHevcMse: () => true,
+    toast: () => {},
+    fetch: async () => ({ json: async () => ({}) }),
+    console,
+  });
+  vm.runInContext(codecJs.slice(startIdx, endIdx), ctx);
+
+  // Legacy FFmpeg 4.x with persisted profile='performance' -> locks perf & bal, highlights cool, renders FFmpeg status
+  ctx.vcRender({
+    ok: true, mode: 'hw', profile: 'performance', effective_profile: 'cool',
+    hybrid_supported: false, profile_restricted: true, codec: 'h265',
+    effective_mode: 'hw', hw_available: true, fallback_active: false,
+    ffmpeg_present: true, ffmpeg_version: '4.4.4',
+    ffmpeg_version_line: 'ffmpeg version 4.4.4 Copyright',
+    ffmpeg_hls_segment_options: false,
+  });
+  assert.equal(els['vc-mode-perf'].disabled, true, 'perf button disabled on legacy FFmpeg');
+  assert.equal(els['vc-mode-bal'].disabled, true, 'balanced button disabled on legacy FFmpeg');
+  assert.equal(els['vc-mode-cool'].disabled, false, 'cool button remains enabled on legacy FFmpeg');
+  assert.equal(els['vc-mode-sw'].disabled, false, 'sw button remains enabled on legacy FFmpeg');
+  assert.equal(els['vc-mode-cool'].classes.has('on'), true, 'cool button highlighted as effective profile');
+  assert.equal(els['vc-mode-perf'].classes.has('on'), false, 'perf button not highlighted when restricted');
+  assert.ok(els['vc-st-ffmpeg'].textContent.includes('4.4.4'), 'FFmpeg status line shows version');
+  assert.ok(els['vc-st-ffmpeg'].textContent.includes('不支持混合加速'), 'FFmpeg status line explains restriction');
+  assert.ok(els['vc-mode-desc'].textContent.includes('温度最低'), 'mode desc explains automatic cool restriction');
+
+  // Re-enabling after vcSetDisabled(false) MUST keep perf & bal locked
+  ctx.vcSetDisabled(true);
+  ctx.vcSetDisabled(false);
+  assert.equal(els['vc-mode-perf'].disabled, true, 'perf stays locked after busy cycle');
+  assert.equal(els['vc-mode-bal'].disabled, true, 'bal stays locked after busy cycle');
+  assert.equal(els['vc-mode-cool'].disabled, false, 'cool unlocked after busy cycle');
+
+  // After upgrading FFmpeg to 7.0.2 -> perf & bal immediately unlock!
+  ctx.vcRender({
+    ok: true, mode: 'hw', profile: 'balanced', effective_profile: 'balanced',
+    hybrid_supported: true, profile_restricted: false, codec: 'h265',
+    effective_mode: 'hw', hw_available: true, fallback_active: false,
+    ffmpeg_present: true, ffmpeg_version: '7.0.2-static',
+    ffmpeg_version_line: 'ffmpeg version 7.0.2-static',
+    ffmpeg_hls_segment_options: true,
+  });
+  assert.equal(els['vc-mode-perf'].disabled, false, 'perf unlocked on FFmpeg 7.0.2');
+  assert.equal(els['vc-mode-bal'].disabled, false, 'bal unlocked on FFmpeg 7.0.2');
+  assert.equal(els['vc-mode-bal'].classes.has('on'), true, 'bal highlighted when unlocked');
+  assert.ok(els['vc-st-ffmpeg'].textContent.includes('7.0.2-static') && els['vc-st-ffmpeg'].textContent.includes('支持混合加速'));
+
+  // hls.on(ERROR) reports WARN on 409 HW->SW fallback and ERROR on fatal media/network errors
+  const marks = [];
+  const created = [];
+  class FakeHlsDiag {
+    constructor(cfg) { this.cfg = cfg; this.handlers = {}; created.push(this); }
+    on(ev, cb) { this.handlers[ev] = cb; }
+    loadSource() {}
+    attachMedia() {}
+    destroy() {}
+    startLoad() {}
+    recoverMediaError() {}
+  }
+  FakeHlsDiag.Events = { FRAG_BUFFERED: 'fb', ERROR: 'err' };
+  FakeHlsDiag.ErrorTypes = { NETWORK_ERROR: 'net', MEDIA_ERROR: 'media' };
+  const hlsCtx = vm.createContext({
+    AbortController, URL, URLSearchParams, location: { origin: 'http://127.0.0.1' },
+    window: { Hls: FakeHlsDiag, diagMark: (tag, detail, lvl) => marks.push({ tag, detail, lvl }) },
+    Hls: FakeHlsDiag,
+    usesHlsJs: () => true,
+    previewMime: () => 'video/mp4',
+    PREVIEW_START_SECONDS: 2, PREVIEW_HD_START_SECONDS: 2, PREVIEW_READ_AHEAD_SECONDS: 35, PREVIEW_HD_READ_AHEAD_SECONDS: 24,
+    camSel: 'all', clipOffset: 0,
+    updateBufferedTimeline: () => {},
+    console,
+  });
+  vm.runInContext(fn('previewStream'), hlsCtx);
+  const vDiag = { dataset: { cam: 'left_repeater' }, currentTime: 10 };
+  const acDiag = new AbortController();
+  hlsCtx.previewStream(vDiag, { url: '/media/a.mp4', duration: 60 }, 1, '360p', acDiag.signal, () => {}, 'h265');
+  created[0].handlers.err('err', {
+    fatal: false, type: 'net', details: 'fragLoadError',
+    response: { code: 409 },
+    networkDetails: { status: 409, getResponseHeader: h => (h === 'X-TSF-Fallback' ? 'sw' : '') },
+  });
+  created[1].handlers.err('err', { fatal: true, type: 'media', details: 'bufferStalledError' });
+  assert.ok(marks.some(m => m.tag === 'hls_err' && m.lvl === 'WARN' && m.detail.includes('hw_fallback_sw') && m.detail.includes('left_repeater')));
+  assert.ok(marks.some(m => m.tag === 'hls_err' && m.lvl === 'ERROR' && m.detail.includes('bufferStalledError')));
+  acDiag.abort();
+}
