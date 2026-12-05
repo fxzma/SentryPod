@@ -735,7 +735,7 @@ let sessionId = 0, renderId = 0, lastTick = 0, editingSeek = false;
 let seekPointerStart = null;
 let prefetch = null, triggerTime = null, triggerSource = null, libraryCat = '', listScroll = 0;
 let bufferedTimelineSignature = null;
-let liveMode = false, followLatest = false, atEnd = false;
+let liveMode = false, followLatest = false, atEnd = false, liveClockOffsetSec = 0;
 let overviewPosition = null;
 let clockVideo = null, videoTimes = new WeakMap();
 let indexRequest = null, clipRequest = null;
@@ -1020,12 +1020,21 @@ function showLibrary(ev) {
   }
 }
 
+function syncLiveClockFromResponse(response) {
+  const raw = response && response.headers && typeof response.headers.get === 'function'
+    ? response.headers.get('X-TSF-Local-Now') : '';
+  if (!raw || typeof clipEpoch !== 'function') return;
+  const srvMs = clipEpoch(raw);
+  if (srvMs > 0) liveClockOffsetSec = (srvMs - Date.now()) / 1000;
+}
+
 async function fetchTimeline(category, name, signal) {
   const query = new URLSearchParams({cat: category, event: name || '', gaps: '0'});
   const wantHevc = typeof supportsHevcMse === 'function' && supportsHevcMse();
   if (wantHevc) query.set('hevc', '1');
   const response = await fetch('/api/timeline?' + query, {signal, cache: 'no-store'});
   if (!response.ok) throw Error('timeline');
+  if (typeof syncLiveClockFromResponse === 'function') syncLiveClockFromResponse(response);
   const events = await response.json();
   if (Array.isArray(events) && events.length && events[0] && events[0].preview_spec &&
       typeof _partsSpecCache !== 'undefined') {

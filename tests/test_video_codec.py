@@ -2616,6 +2616,19 @@ class VideoCodecApiTest(unittest.TestCase):
             fail_tmp = seen_cmds[-1][seen_cmds[-1].index("--archive") + 1]
             self.assertFalse(os.path.exists(fail_tmp))
 
+    def test_live_endpoints_emit_local_wall_clock_header(self):
+        for ep in ("/api/timeline?cat=RecentClips&gaps=0", "/api/live/status"):
+            conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+            try:
+                conn.request("GET", ep)
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 200, ep)
+                hdr = resp.getheader("X-TSF-Local-Now") or ""
+                self.assertRegex(hdr, r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", f"{ep} header={hdr!r}")
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -356,17 +356,26 @@ function makeHarness(overrides = {}) {
   assert.ok(gapUrls[0].includes('gaps=only'), 'loadGapEvidence must request gaps=only');
   assert.deepEqual(gClips[0].vids[0].gap_before, { basis: 'clock', seconds: 3.0, minimum: 2.0 });
 
-  // 13. Low-latency live preview: startLivePreview / backToLatest seek near tail (~10s),
-  //     Mode A advanceClip keeps continuous 0s, addLiveCameras joins late cams at live offset
-  //     without disrupting playing cam (and skips <1.5s tail), SSE stays open while cams pending,
-  //     and SSE fast-path liveTick(true, true) skips redundant /api/live/status.
+  // 13. 1-minute delayed live preview (now - 60s): startLivePreview / backToLatest align to
+  //     current wall time minus 60s (using server X-TSF-Local-Now clock offset when available),
+  //     keep >=10s tail runway near minute boundaries or when parked, cross into N-2 cleanly without
+  //     flashing "回看中", and preserve Mode A / incremental addLiveCameras / SSE fast-path behavior.
   {
     const shownCalls = [];
+    const t50 = new Date(2026, 11, 5, 18, 50, 0).getTime() / 1000;
+    const t51 = new Date(2026, 11, 5, 18, 51, 0).getTime() / 1000;
+    const t52 = new Date(2026, 11, 5, 18, 52, 0).getTime() / 1000;
+    const clips2 = [
+      { key: '2026-12-05_18-50-00', start: t50, sourceStart: t50, length: 60, vids: [{ cam: 'front', url: '/0.mp4', duration: 60 }] },
+      { key: '2026-12-05_18-51-00', start: t51, sourceStart: t51, length: 60, vids: [{ cam: 'front', url: '/1.mp4', duration: 60 }] },
+    ];
+    let fakeNowMs = (t52 + 25) * 1000; // 18:52:25 -> targetWall = 18:51:25
     const lCtx = vm.createContext({
-      curClips: [
-        { key: '2026-12-05_18-50-00', start: 0, length: 60, vids: [{ cam: 'front', url: '/0.mp4', duration: 60 }] },
-        { key: '2026-12-05_18-51-00', start: 60, length: 60, vids: [{ cam: 'front', url: '/1.mp4', duration: 60 }] },
-      ],
+      Date: class FakeDate extends Date {
+        static now() { return fakeNowMs; }
+      },
+      liveClockOffsetSec: 0,
+      curClips: clips2,
       curClipIx: 0,
       camSel: 'front',
       curQ: 'orig',
@@ -377,17 +386,95 @@ function makeHarness(overrides = {}) {
       showClip(ix, offset) { shownCalls.push({ ix, offset }); },
     });
     vm.runInContext([
-      source.match(/^const LIVE_TAIL_LEAD_SEC = .+;$/m)[0],
+      source.match(/^const LIVE_LOOKBACK_SEC = .+$/m)[0],
+      source.match(/^const LIVE_TAIL_LEAD_SEC = .+$/m)[0],
+      source.match(/^const LIVE_STALE_GAP_SEC = .+$/m)[0],
+      source.match(/^const LIVE_ON_LATEST_LAG_SEC = .+$/m)[0],
+      fn('clipEpoch'),
+      fn('syncLiveClockFromResponse'),
+      fn('liveNowSec'),
+      fn('liveClipDuration'),
+      fn('liveSnapOffset'),
       fn('liveLatestOffset'),
+      fn('liveStartTarget'),
       fn('startLivePreview'),
       fn('backToLatest'),
     ].join('\n'), lCtx);
-    assert.equal(lCtx.liveLatestOffset({ length: 60 }), 50, '60s live clip starts ~10s before tail');
+
+    assert.equal(lCtx.liveLatestOffset({ length: 60 }), 50, 'tail fallback keeps ~10s runway');
     assert.equal(lCtx.liveLatestOffset({ length: 11 }), 0, 'short live clip (<=12s) starts at 0');
+
+    // (a) Active recording at 18:52:25 -> 1 minute back = 18:51:25 (ix=1, offset=25)
     lCtx.startLivePreview();
-    assert.deepEqual(shownCalls[0], { ix: 1, offset: 50 }, 'startLivePreview jumps near latest tail');
+    assert.deepEqual(shownCalls[0], { ix: 1, offset: 25 }, 'startLivePreview seeks to now - 60s');
     lCtx.backToLatest();
-    assert.deepEqual(shownCalls[1], { ix: 1, offset: 50 }, 'backToLatest jumps near latest tail');
+    assert.deepEqual(shownCalls[1], { ix: 1, offset: 25 }, 'backToLatest seeks to now - 60s');
+
+    // (b) Near minute boundary (18:52:56 -> 18:51:56, only 4s before EOF) clamps to 10s runway (offset=50)
+    assert.deepEqual({ ...lCtx.liveStartTarget(clips2, 'front', t52 + 56) }, { ix: 1, offset: 50 },
+      'within final 10s of latest clip keeps 10s playable runway');
+
+    // (c) Just past minute boundary with newest clip already flushed (18:52:03 -> 18:51:03 inside ix=1)
+    assert.deepEqual({ ...lCtx.liveStartTarget(clips2, 'front', t52 + 3) }, { ix: 1, offset: 3 },
+      'at 18:52:03 with 18:51 clip flushed, starts at 18:51:03');
+
+    // (d) Early-flushed newest clip (18:52 already on disk at 18:52:45 -> target 18:51:45 lands in ix=1 of 3)
+    const clips3 = [
+      ...clips2,
+      { key: '2026-12-05_18-52-00', start: t52, sourceStart: t52, length: 60, vids: [{ cam: 'front', url: '/2.mp4', duration: 60 }] },
+    ];
+    assert.deepEqual({ ...lCtx.liveStartTarget(clips3, 'front', t52 + 45) }, { ix: 1, offset: 45 },
+      'when newest clip is ahead of now-60s, lands smoothly in previous clip');
+
+    // (e) Recording gap around now-60s advances to start of next clip after gap
+    const clipsGap = [
+      clips2[0], // 18:50:00..18:51:00
+      { key: '2026-12-05_18-51-20', start: t51 + 20, sourceStart: t51 + 20, length: 60, vids: [{ cam: 'front', url: '/g.mp4', duration: 60 }] },
+    ];
+    assert.deepEqual({ ...lCtx.liveStartTarget(clipsGap, 'front', t52 + 10) }, { ix: 1, offset: 0 },
+      'target falling inside recording gap starts cleanly at 0s of following clip');
+
+    // (f) Parked / stale (>3 min after latest clip end) falls back to tail-10s runway
+    assert.deepEqual({ ...lCtx.liveStartTarget(clips2, 'front', t52 + 600) }, { ix: 1, offset: 50 },
+      'parked car >3min stale falls back to latest clip tail-10s');
+
+    // (g) Cross-timezone server clock sync via X-TSF-Local-Now cancels 8-hour browser skew
+    fakeNowMs = (t52 + 35 - 8 * 3600) * 1000; // browser clock is 8h behind car local time
+    lCtx.syncLiveClockFromResponse({ headers: { get: k => (k === 'X-TSF-Local-Now' ? '2026-12-05_18-52-35' : null) } });
+    assert.deepEqual({ ...lCtx.liveStartTarget(clips2, 'front') }, { ix: 1, offset: 35 },
+      'X-TSF-Local-Now aligns now-60s accurately even across timezones');
+
+    // (h) updateControls keeps onLatest=true while playing N-2 within 80s lag (no false "回看中" flash),
+    //     and flips to "回看中" when lagging >80s or when followLatest=false
+    const uiEls = {};
+    const mkUiEl = () => ({
+      textContent: '', hidden: false, disabled: false, value: 0, max: 180,
+      style: { setProperty() {} },
+      classList: { toggle() {}, add() {}, remove() {} },
+      getAttribute() { return ''; },
+      setAttribute() {}, querySelector: () => ({ getAttribute() { return ''; }, setAttribute() {} }), querySelectorAll: () => [],
+    });
+    for (const id of ['ppbtn', 'spd', 'spdmenu', 'seek', 'track-bands', 'ptime', 'lv-status', 'lv-back', 'livep', 'player']) {
+      uiEls[id] = mkUiEl();
+    }
+    const uCtx = vm.createContext({
+      LIVE_ON_LATEST_LAG_SEC: 80,
+      liveMode: true, followLatest: true, wantedPlay: true, atEnd: false, editingSeek: false,
+      baseRate: 1, curClips: clips3, curClipIx: 1, clipOffset: 45, // 15s left in clip 1 + 60s clip 2 = 75s <= 80s
+      currentClip: () => uCtx.curClips[uCtx.curClipIx],
+      byId: id => uiEls[id] || mkUiEl(),
+      wallLabel: () => '18:51:45',
+      updateBufferedTimeline() {},
+      updatePlayButton() {},
+    });
+    vm.runInContext(fn('updateControls'), uCtx);
+    uCtx.updateControls();
+    assert.equal(uiEls['lv-status'].textContent, '跟随最新', 'N-2 within 80s tail lag stays onLatest without flashing 回看中');
+    assert.equal(uiEls['livep'].hidden, true);
+    uCtx.clipOffset = 10; // 50s + 60s = 110s > 80s -> show 回看中
+    uCtx.updateControls();
+    assert.equal(uiEls['lv-status'].textContent, '回看中', 'lagging >80s behind newest clip shows 回看中');
+    assert.equal(uiEls['lv-back'].hidden, false);
   }
   {
     // addLiveCameras mounts newly flushed cam directly at current playbackOffset() without touching cam 1

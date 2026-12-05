@@ -709,7 +709,11 @@ function updateControls() {
   if (liveMode) {
     const noNewerPlayable = curClipIx === curClips.length - 1 ||
       (typeof findPlayableClip === 'function' && findPlayableClip(curClipIx + 1, 1) < 0);
-    const onLatest = followLatest && noNewerPlayable;
+    const lastClip = curClips[curClips.length - 1];
+    const tailLag = lastClip ? Math.max(0, (lastClip.start + lastClip.length) - (currentClip().start + clipOffset)) : 0;
+    const liveLagLimit = typeof LIVE_ON_LATEST_LAG_SEC === 'number' ? LIVE_ON_LATEST_LAG_SEC : 80;
+    const withinLiveWindow = curClipIx >= curClips.length - 2 && tailLag <= liveLagLimit;
+    const onLatest = followLatest && (noNewerPlayable || withinLiveWindow);
     byId('lv-status').textContent = onLatest ? (atEnd ? '等待新录像' : '跟随最新') : '回看中';
     byId('lv-back').hidden = onLatest;
     byId('lv-back').disabled = onLatest;
@@ -964,9 +968,14 @@ function playAll() {
     showClip(0, 0);
     return;
   }
-  if (liveMode && curClipIx === curClips.length - 1) {
-    followLatest = true;
-    if (typeof syncLiveStream === 'function') syncLiveStream();
+  if (liveMode) {
+    const lastClip = curClips[curClips.length - 1];
+    const tailLag = lastClip ? Math.max(0, (lastClip.start + lastClip.length) - (currentClip().start + clipOffset)) : Infinity;
+    const liveLagLimit = typeof LIVE_ON_LATEST_LAG_SEC === 'number' ? LIVE_ON_LATEST_LAG_SEC : 80;
+    if (curClipIx === curClips.length - 1 || (curClipIx === curClips.length - 2 && tailLag <= liveLagLimit)) {
+      followLatest = true;
+      if (typeof syncLiveStream === 'function') syncLiveStream();
+    }
   }
   const videos = activeVideos();
   videos.forEach(v => {

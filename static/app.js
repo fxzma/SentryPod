@@ -1026,7 +1026,7 @@ let sessionId = 0, renderId = 0, lastTick = 0, editingSeek = false;
 let seekPointerStart = null;
 let prefetch = null, triggerTime = null, triggerSource = null, libraryCat = '', listScroll = 0;
 let bufferedTimelineSignature = null;
-let liveMode = false, followLatest = false, atEnd = false;
+let liveMode = false, followLatest = false, atEnd = false, liveClockOffsetSec = 0;
 let overviewPosition = null;
 let clockVideo = null, videoTimes = new WeakMap();
 let indexRequest = null, clipRequest = null;
@@ -1311,12 +1311,21 @@ function showLibrary(ev) {
   }
 }
 
+function syncLiveClockFromResponse(response) {
+  const raw = response && response.headers && typeof response.headers.get === 'function'
+    ? response.headers.get('X-TSF-Local-Now') : '';
+  if (!raw || typeof clipEpoch !== 'function') return;
+  const srvMs = clipEpoch(raw);
+  if (srvMs > 0) liveClockOffsetSec = (srvMs - Date.now()) / 1000;
+}
+
 async function fetchTimeline(category, name, signal) {
   const query = new URLSearchParams({cat: category, event: name || '', gaps: '0'});
   const wantHevc = typeof supportsHevcMse === 'function' && supportsHevcMse();
   if (wantHevc) query.set('hevc', '1');
   const response = await fetch('/api/timeline?' + query, {signal, cache: 'no-store'});
   if (!response.ok) throw Error('timeline');
+  if (typeof syncLiveClockFromResponse === 'function') syncLiveClockFromResponse(response);
   const events = await response.json();
   if (Array.isArray(events) && events.length && events[0] && events[0].preview_spec &&
       typeof _partsSpecCache !== 'undefined') {
@@ -5473,43 +5482,125 @@ function openLive() {
   openPlayer(null, true);
 }
 
+// 实时预览起播：按当前时间往前推 1 分钟（贴合整分钟封盘节拍，连续播放不断档）；
+// 若距最新片段尾不足 10 秒或车已停录 >3 分钟，则回退至最新片段尾前 10 秒可播跑道。
+const LIVE_LOOKBACK_SEC = 60;
 const LIVE_TAIL_LEAD_SEC = 10;
-function liveLatestOffset(clip, cam) {
+const LIVE_STALE_GAP_SEC = 180;
+const LIVE_ON_LATEST_LAG_SEC = 80;
+
+function liveNowSec() {
+  const off = typeof liveClockOffsetSec === 'number' && Number.isFinite(liveClockOffsetSec) ? liveClockOffsetSec : 0;
+  return Date.now() / 1000 + off;
+}
+
+function liveClipDuration(clip, cam) {
   const files = Array.isArray(clip && clip.vids) ? clip.vids : [];
   const durOf = f => (typeof videoDuration === 'function' ? videoDuration(f) : (Number(f && f.duration) || 0));
   const chosen = cam && cam !== 'all' ? files.find(v => v.cam === cam) : null;
-  let len = 0;
-  if (chosen) {
-    len = durOf(chosen);
-  } else if (files.length) {
+  if (chosen) return durOf(chosen);
+  if (files.length) {
     const durs = files.map(durOf).filter(d => d > 0);
-    len = durs.length ? Math.min(...durs) : (Number(clip && clip.length) || 0);
+    if (durs.length) return Math.min(...durs);
+  }
+  return Number(clip && clip.length) || 0;
+}
+
+function liveSnapOffset(offset, len) {
+  const safeMax = len > 0.5 ? Math.max(0, len - 0.5) : 0;
+  const clamped = Math.max(0, Math.min(safeMax, Number(offset) || 0));
+  if (typeof curQ !== 'undefined' && curQ !== 'orig' && typeof snapPreviewOffset === 'function' && len > 0) {
+    return snapPreviewOffset(clamped, len);
+  }
+  return clamped;
+}
+
+function liveLatestOffset(clip, cam) {
+  let len = 0;
+  if (typeof liveClipDuration === 'function') {
+    len = liveClipDuration(clip, cam);
   } else {
-    len = Number(clip && clip.length) || 0;
+    const files = Array.isArray(clip && clip.vids) ? clip.vids : [];
+    const durOf = f => (typeof videoDuration === 'function' ? videoDuration(f) : (Number(f && f.duration) || 0));
+    const chosen = cam && cam !== 'all' ? files.find(v => v.cam === cam) : null;
+    if (chosen) len = durOf(chosen);
+    else if (files.length) {
+      const durs = files.map(durOf).filter(d => d > 0);
+      len = durs.length ? Math.min(...durs) : (Number(clip && clip.length) || 0);
+    } else len = Number(clip && clip.length) || 0;
   }
   if (len <= LIVE_TAIL_LEAD_SEC + 2) return 0;
   const target = Math.max(0, Math.floor(len - LIVE_TAIL_LEAD_SEC));
+  if (typeof liveSnapOffset === 'function') return liveSnapOffset(target, len);
   if (typeof curQ !== 'undefined' && curQ !== 'orig' && typeof snapPreviewOffset === 'function') {
     return snapPreviewOffset(target, len);
   }
   return target;
 }
 
+function liveStartTarget(clips, cam, nowSecOverride) {
+  if (!Array.isArray(clips) || !clips.length) return { ix: 0, offset: 0 };
+  const lastIx = clips.length - 1;
+  const last = clips[lastIx];
+  const fallback = () => ({ ix: lastIx, offset: liveLatestOffset(last, cam) });
+  const lastStart = Number(last && last.sourceStart) || 0;
+  const lastLen = liveClipDuration(last, cam) || (Number(last && last.length) || 0);
+  if (lastStart < 1e8 || lastLen <= 0) return fallback();
+
+  const nowSec = typeof nowSecOverride === 'number' && Number.isFinite(nowSecOverride)
+    ? nowSecOverride : liveNowSec();
+  const targetWall = nowSec - LIVE_LOOKBACK_SEC;
+  const firstStart = Number(clips[0] && clips[0].sourceStart) || 0;
+  const lastEnd = lastStart + lastLen;
+
+  if (targetWall < firstStart || targetWall > lastEnd + LIVE_STALE_GAP_SEC) return fallback();
+  if (targetWall >= lastEnd - LIVE_TAIL_LEAD_SEC) return fallback();
+
+  let chosenIx = lastIx;
+  let chosenOffset = 0;
+  for (let i = 0; i < clips.length; i++) {
+    const g = clips[i];
+    const gs = Number(g && g.sourceStart) || 0;
+    const gl = liveClipDuration(g, cam) || (Number(g && g.length) || 0);
+    if (gl <= 0) continue;
+    if (targetWall < gs) {
+      chosenIx = i;
+      chosenOffset = 0;
+      break;
+    }
+    if (targetWall < gs + gl) {
+      chosenIx = i;
+      chosenOffset = Math.max(0, Math.floor(targetWall - gs));
+      break;
+    }
+  }
+  const chosenLen = liveClipDuration(clips[chosenIx], cam) || (Number(clips[chosenIx] && clips[chosenIx].length) || 0);
+  return { ix: chosenIx, offset: liveSnapOffset(chosenOffset, chosenLen) };
+}
+
 function startLivePreview() {
-  const ix = curClips.length - 1, group = curClips[ix], files = group.vids;
+  const initialIx = typeof liveStartTarget === 'function' ? liveStartTarget(curClips, 'front').ix : (curClips.length - 1);
+  const group = curClips[initialIx] || curClips[curClips.length - 1];
+  const files = (group && Array.isArray(group.vids)) ? group.vids : [];
   const camera = files.find(v => v.cam === 'front') || files[0];
   camSel = camera ? camera.cam : 'front';
-  const offset = typeof liveLatestOffset === 'function' ? liveLatestOffset(group, camSel) : 0;
-  showClip(ix, offset);
+  const target = typeof liveStartTarget === 'function'
+    ? liveStartTarget(curClips, camSel)
+    : { ix: curClips.length - 1, offset: typeof liveLatestOffset === 'function' ? liveLatestOffset(group, camSel) : 0 };
+  showClip(target.ix, target.offset);
 }
 
 function backToLatest() {
   if (!curClips.length) { liveTick(); return; }
   followLatest = true; wantedPlay = true;
   if (typeof syncLiveStream === 'function') syncLiveStream();
-  const ix = curClips.length - 1;
-  const offset = typeof liveLatestOffset === 'function' ? liveLatestOffset(curClips[ix], camSel) : 0;
-  showClip(ix, offset);
+  let target = liveStartTarget(curClips, camSel);
+  if (typeof clipPlayableFiles === 'function' && !clipPlayableFiles(curClips[target.ix], target.offset).length &&
+      typeof resolvePlayableTarget === 'function') {
+    const resolved = resolvePlayableTarget(target.ix, target.offset, -1);
+    if (resolved) target = resolved;
+  }
+  showClip(target.ix, target.offset);
 }
 
 function addLiveCameras(previous) {
@@ -5564,6 +5655,7 @@ async function liveTick(force = true, skipStatus = false) {
       const statusUrl = '/api/live/status' + (force || waitingNew ? '?fresh=1' : '');
       const response = await fetch(statusUrl, {signal:indexRequest.signal, cache:'no-store'});
       if (!response.ok) throw Error('status');
+      if (typeof syncLiveClockFromResponse === 'function') syncLiveClockFromResponse(response);
       const summary = await response.json();
       if (ticket !== sessionId) return;
       signature = JSON.stringify([summary.folder, summary.oldest, summary.latest_cameras,
@@ -6412,7 +6504,11 @@ function updateControls() {
   if (liveMode) {
     const noNewerPlayable = curClipIx === curClips.length - 1 ||
       (typeof findPlayableClip === 'function' && findPlayableClip(curClipIx + 1, 1) < 0);
-    const onLatest = followLatest && noNewerPlayable;
+    const lastClip = curClips[curClips.length - 1];
+    const tailLag = lastClip ? Math.max(0, (lastClip.start + lastClip.length) - (currentClip().start + clipOffset)) : 0;
+    const liveLagLimit = typeof LIVE_ON_LATEST_LAG_SEC === 'number' ? LIVE_ON_LATEST_LAG_SEC : 80;
+    const withinLiveWindow = curClipIx >= curClips.length - 2 && tailLag <= liveLagLimit;
+    const onLatest = followLatest && (noNewerPlayable || withinLiveWindow);
     byId('lv-status').textContent = onLatest ? (atEnd ? '等待新录像' : '跟随最新') : '回看中';
     byId('lv-back').hidden = onLatest;
     byId('lv-back').disabled = onLatest;
@@ -6667,9 +6763,14 @@ function playAll() {
     showClip(0, 0);
     return;
   }
-  if (liveMode && curClipIx === curClips.length - 1) {
-    followLatest = true;
-    if (typeof syncLiveStream === 'function') syncLiveStream();
+  if (liveMode) {
+    const lastClip = curClips[curClips.length - 1];
+    const tailLag = lastClip ? Math.max(0, (lastClip.start + lastClip.length) - (currentClip().start + clipOffset)) : Infinity;
+    const liveLagLimit = typeof LIVE_ON_LATEST_LAG_SEC === 'number' ? LIVE_ON_LATEST_LAG_SEC : 80;
+    if (curClipIx === curClips.length - 1 || (curClipIx === curClips.length - 2 && tailLag <= liveLagLimit)) {
+      followLatest = true;
+      if (typeof syncLiveStream === 'function') syncLiveStream();
+    }
   }
   const videos = activeVideos();
   videos.forEach(v => {

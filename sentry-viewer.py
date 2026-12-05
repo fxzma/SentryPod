@@ -7848,7 +7848,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             raise
 
-    def _json(self, obj, code=200, etag_cache=False):
+    def _json(self, obj, code=200, etag_cache=False, extra_headers=None):
         raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         enc = text_encoding(",".join(self.headers.get_all("Accept-Encoding", [])))
         use_gz = (enc == "gzip") and len(raw) >= 1024
@@ -7871,6 +7871,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "private, no-cache")
             self.send_header("ETag", etag)
             self.send_header("Vary", "Accept-Encoding")
+            if extra_headers:
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, hv)
             if not unchanged:
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -7885,10 +7888,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if use_gz:
             gz = gzip.compress(raw, compresslevel=4, mtime=0)
-            self._send(code, gz, "application/json; charset=utf-8",
-                       extra_headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+            hdrs = {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"}
+            if extra_headers:
+                hdrs.update(extra_headers)
+            self._send(code, gz, "application/json; charset=utf-8", extra_headers=hdrs)
         else:
-            self._send(code, raw, "application/json; charset=utf-8")
+            self._send(code, raw, "application/json; charset=utf-8", extra_headers=extra_headers)
 
     def _read_json(self, limit=MAX_JSON):
         """读 JSON 请求体: 超过上限返回 "TOOBIG", 解析失败返回 None, 空体返回 {}。
@@ -8418,7 +8423,7 @@ class Handler(BaseHTTPRequestHandler):
                             gap_map[v["url"] + "|" + str(v["revision"])] = gb
                 self._json({"gaps": gap_map})
                 return
-            self._json(events)
+            self._json(events, extra_headers={"X-TSF-Local-Now": time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())})
         elif re.fullmatch(r"/api/(?:playback-preview|sentry-preview)/(?:init\.mp4|part\.m4s|part\.mp4|part\.ts|index\.m3u8|warm-next)", path):
             try:
                 self._playback_preview(path)
@@ -8489,7 +8494,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "folder": folder, "clips": clips, "oldest": oldest,
                         "latest_cameras": latest_cameras,
                         "age": round(newest - time.time(), 1) if newest else -1,
-                        "car_age": round(usb_img_age(), 1)})
+                        "car_age": round(usb_img_age(), 1)},
+                       extra_headers={"X-TSF-Local-Now": time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())})
         elif path == "/api/telemetry":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             p = q.get("path", [""])[0]
