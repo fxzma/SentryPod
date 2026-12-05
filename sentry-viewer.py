@@ -243,7 +243,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.6.1"
+APP_VERSION = "26.6.2"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "fxzma/SentryPod")
 _OTA_DEFAULT = ",".join([
@@ -505,10 +505,37 @@ def _ota_fetch_rel(rel, base, timeout, limit, validate):
     return _race_get("/%s?ts=%d" % (rel.lstrip("/"), ts), timeout=timeout, limit=limit, validate=validate)
 
 
-def _ota_sync_vpu_runtime(base=None, sync_loader=False, force_reload=False):
+def _ota_sync_vpu_runtime(base=None, sync_loader=False, force_reload=False, only_missing=False, load_vpu=True):
     return _sidecar_mod("ota_updater").ota_sync_vpu_runtime(
         _SELF, base=base, sync_loader=sync_loader, force_reload=force_reload,
+        only_missing=only_missing, load_vpu=load_vpu,
     )
+
+
+def _vpu_boot_init_once():
+    """Ensure VPU/BBR runtime artifacts exist and are loaded on eligible F50 5.4.254 devices.
+    Returns True when complete (no further retry needed)."""
+    if not _ota_vpu_platform_eligible():
+        return True
+    mode, _ = video_codec_prefs()
+    is_hw = (mode == "hw")
+    missing = _ota_vpu_files_missing()
+    vpu_ready = bool(vpu_codec.ensure_vpu_ready(force=True)) if is_hw else True
+    if missing or (is_hw and not vpu_ready):
+        _ota_sync_vpu_runtime(
+            base=None,
+            sync_loader=True,
+            force_reload=is_hw,
+            only_missing=bool(missing and vpu_ready),
+            load_vpu=is_hw,
+        )
+        if not is_hw:
+            try:
+                _apply_network_tuning()
+            except Exception:
+                pass
+        return not _ota_vpu_files_missing()
+    return True
 
 
 def _ota_sidecars(base):
@@ -9450,11 +9477,11 @@ if __name__ == "__main__":
         print("storage card not ready: running in internal-only standby mode")
     def _vpu_boot_init():
         try:
-            mode, _ = video_codec_prefs()
-            if mode != "hw" or not _ota_vpu_platform_eligible():
-                return
-            if not vpu_codec.ensure_vpu_ready(force=True) and _ota_vpu_files_missing():
-                _ota_sync_vpu_runtime(base=None, sync_loader=True, force_reload=True)
+            for delay in (0, 15, 60):
+                if delay:
+                    time.sleep(delay)
+                if _vpu_boot_init_once():
+                    return
         except Exception as ex:
             print("vpu boot init skip:", ex)
 

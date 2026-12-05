@@ -2102,6 +2102,109 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertFalse(self.viewer._is_watch_gen_obsolete(w_gap, 12),
                          "repeated clean orig requests must not over-bump past next orig->480P seekGen")
 
+    def test_legacy_ota_self_heals_missing_bbr_modules_and_stages_new_vpu_manifest_entries(self):
+        import hashlib
+        import ota_updater
+
+        # Prepare a mock TSF_DIR simulating a 26.6.1 device that already has vpu-load.sh
+        # and all legacy VPU binaries, but is missing newly added sch_fq.ko & tcp_bbr.ko.
+        tsf = self.root / "ota_bbr_selfheal"
+        tsf.mkdir()
+        (tsf / "vpu-load.sh").write_bytes(b"#!/bin/sh\n" + b"x" * 300)
+        bbr_rels = {"vpu-runtime/ko/sch_fq.ko", "vpu-runtime/ko/tcp_bbr.ko"}
+        elf_payloads = {}
+        for rel, dest_rel, minsz, _is_exec in self.viewer.OTA_VPU_FILES:
+            blob = b"\x7fELF" + rel.encode("ascii") + b"\x00" * (minsz + 64)
+            elf_payloads[rel] = blob
+            if rel not in bbr_rels:
+                p = tsf / dest_rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(blob)
+
+        # 1. HW mode with VPU already ready (ensure_vpu_ready=True): MUST NOT short-circuit;
+        #    must download ONLY the 2 missing BBR/FQ modules and apply network tuning.
+        fetched = []
+        vpu_ready_calls = []
+        net_tune_calls = []
+
+        def _fake_fetch(rel, base, timeout, limit, validate):
+            fetched.append(rel)
+            data = elf_payloads[rel]
+            self.assertTrue(validate(data), f"validator rejected {rel}")
+            return data, "https://mirror.example"
+
+        with patch.dict(os.environ, {"TSF_DIR": str(tsf)}), \
+             patch.object(self.viewer, "_ota_vpu_platform_eligible", return_value=True), \
+             patch.object(self.viewer, "video_codec_prefs", return_value=("hw", "h265")), \
+             patch.object(self.viewer.vpu_codec, "ensure_vpu_ready", side_effect=lambda force=False: (vpu_ready_calls.append(force), True)[1]), \
+             patch.object(self.viewer, "_ota_fetch_rel", side_effect=_fake_fetch), \
+             patch.object(self.viewer, "_apply_network_tuning", side_effect=lambda: net_tune_calls.append(1)):
+            self.assertTrue(self.viewer._vpu_boot_init_once())
+            self.assertEqual(set(fetched), bbr_rels, "only_missing must fetch ONLY missing BBR/FQ .ko files")
+            self.assertGreaterEqual(len(vpu_ready_calls), 2, "must reload after downloading missing modules")
+            self.assertEqual(len(net_tune_calls), 1, "must trigger _apply_network_tuning after BBR sync")
+            self.assertFalse(self.viewer._ota_vpu_files_missing(str(tsf)))
+
+            # Subsequent boot init must be a zero-network no-op
+            fetched.clear()
+            self.assertTrue(self.viewer._vpu_boot_init_once())
+            self.assertEqual(fetched, [])
+
+        # 2. SW mode (pure software decode) with missing BBR modules: must still download BBR modules
+        #    and invoke _apply_network_tuning() WITHOUT calling vpu_codec.ensure_vpu_ready().
+        for dest_rel in ("vpu/ko/sch_fq.ko", "vpu/ko/tcp_bbr.ko"):
+            (tsf / dest_rel).unlink()
+        fetched.clear()
+        vpu_ready_calls.clear()
+        net_tune_calls.clear()
+        with patch.dict(os.environ, {"TSF_DIR": str(tsf)}), \
+             patch.object(self.viewer, "_ota_vpu_platform_eligible", return_value=True), \
+             patch.object(self.viewer, "video_codec_prefs", return_value=("sw", "h265")), \
+             patch.object(self.viewer.vpu_codec, "ensure_vpu_ready", side_effect=lambda force=False: (vpu_ready_calls.append(force), True)[1]), \
+             patch.object(self.viewer, "_ota_fetch_rel", side_effect=_fake_fetch), \
+             patch.object(self.viewer, "_apply_network_tuning", side_effect=lambda: net_tune_calls.append(1)):
+            self.assertTrue(self.viewer._vpu_boot_init_once())
+            self.assertEqual(set(fetched), bbr_rels)
+            self.assertEqual(vpu_ready_calls, [], "SW mode must not force-load VPU hardware modules")
+            self.assertGreaterEqual(len(net_tune_calls), 1, "SW mode must still activate network tuning")
+
+        # 3. Offline failure returns False so boot retry loop retries at +15s / +60s.
+        (tsf / "vpu/ko/tcp_bbr.ko").unlink()
+        with patch.dict(os.environ, {"TSF_DIR": str(tsf)}), \
+             patch.object(self.viewer, "_ota_vpu_platform_eligible", return_value=True), \
+             patch.object(self.viewer, "video_codec_prefs", return_value=("hw", "h265")), \
+             patch.object(self.viewer.vpu_codec, "ensure_vpu_ready", return_value=True), \
+             patch.object(self.viewer, "_ota_fetch_rel", side_effect=OSError("offline")), \
+             patch.object(self.viewer, "_apply_network_tuning"):
+            self.assertFalse(self.viewer._vpu_boot_init_once())
+
+        # 4. Future-proofing ota_stage_components: new vpu-runtime/ko/*.ko in signed manifest
+        #    files_sha256 is staged even when absent from the running process's OTA_VPU_FILES.
+        stage_dir = self.root / "ota_stage_vpu"
+        stage_dir.mkdir()
+        extra_rel = "vpu-runtime/ko/extra_future.ko"
+        extra_bin = b"\x7fELF" + b"FUT" + b"\x00" * 5000
+        extra_sha = hashlib.sha256(extra_bin).hexdigest()
+        fake_host = types.SimpleNamespace(
+            OTA_SIDECARS=(),
+            OTA_SIDECAR_ALLOW_CREATE=frozenset(),
+            OTA_VPU_FILES=(),
+            _ota_vpu_platform_eligible=lambda: True,
+            _ota_fetch_rel=lambda rel, base, timeout, limit, validate: (
+                (extra_bin, base) if rel == extra_rel and validate(extra_bin) else (_ for _ in ()).throw(ValueError(rel))
+            ),
+        )
+        staged, skipped = ota_updater.ota_stage_components(
+            fake_host, "https://mirror.example", str(tsf), str(stage_dir),
+            manifest={"files_sha256": {extra_rel: extra_sha}},
+        )
+        self.assertEqual(skipped, 0)
+        self.assertEqual(len(staged), 1)
+        self.assertEqual(staged[0][0], "vpu/ko/extra_future.ko")
+        self.assertEqual(staged[0][2], 0o644)
+        self.assertTrue(staged[0][3])
+        self.assertEqual(Path(staged[0][1]).read_bytes(), extra_bin)
+
 
 if __name__ == "__main__":
     unittest.main()

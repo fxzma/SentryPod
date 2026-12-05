@@ -20,6 +20,13 @@ import storage_allocation
 # 远端 version.json 尚无 history 字段（或离线检查失败）时的兜底近期历史
 LOCAL_OTA_HISTORY = (
     {
+        "version": "26.6.2",
+        "date": "2026-12-05",
+        "notes": [
+            "改善 4G / 5G 弱网与跨网远程访问下的视频传输表现，降低满载拉流时的排队延迟，减少回看、下载原画及飞书视频上传时的掉速与波动",
+        ],
+    },
+    {
         "version": "26.6.1",
         "date": "2026-12-05",
         "notes": [
@@ -543,8 +550,8 @@ def ota_vpu_files_missing(host, tsf_dir=None):
     return False
 
 
-def ota_sync_vpu_runtime(host, base=None, sync_loader=False, force_reload=False):
-    """同步 F50 硬件 VPU 编译产物 (vpu-runtime/{ko,bin,lib}) 并按需加载驱动与 chroot 运行库。"""
+def ota_sync_vpu_runtime(host, base=None, sync_loader=False, force_reload=False, only_missing=False, load_vpu=True):
+    """同步 F50 硬件 VPU / BBR 运行时产物 (vpu-runtime/{ko,bin,lib}) 并按需加载驱动与网络模块。"""
     if not host._ota_vpu_platform_eligible():
         return [], 0
     d = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
@@ -579,6 +586,12 @@ def ota_sync_vpu_runtime(host, base=None, sync_loader=False, force_reload=False)
 
         for rel, dest_rel, minsz, is_exec in host.OTA_VPU_FILES:
             dest = os.path.join(d, dest_rel)
+            if only_missing and os.path.isfile(dest):
+                try:
+                    if os.path.getsize(dest) >= minsz:
+                        continue
+                except OSError:
+                    pass
             try:
                 data, cur_base = host._ota_fetch_rel(
                     rel, cur_base, timeout=20, limit=2 << 20,
@@ -608,7 +621,7 @@ def ota_sync_vpu_runtime(host, base=None, sync_loader=False, force_reload=False)
                     pass
                 print("ota vpu skip %s: %s" % (dest_rel, ex))
 
-        if ko_updated and os.name == "posix" and os.path.isfile("/proc/modules"):
+        if load_vpu and ko_updated and os.name == "posix" and os.path.isfile("/proc/modules"):
             try:
                 mods = open("/proc/modules", encoding="ascii", errors="ignore").read()
                 if any(line.startswith("vpu ") for line in mods.splitlines()):
@@ -616,7 +629,7 @@ def ota_sync_vpu_runtime(host, base=None, sync_loader=False, force_reload=False)
             except (OSError, subprocess.SubprocessError):
                 pass
 
-        if host.vpu_codec is not None and (updated or force_reload or not host.vpu_codec.probe_vpu_status(auto_load=False)["hw_available"]):
+        if load_vpu and host.vpu_codec is not None and (updated or force_reload or not host.vpu_codec.probe_vpu_status(auto_load=False)["hw_available"]):
             try:
                 host.vpu_codec.ensure_vpu_ready(force=True)
             except Exception as ex:
@@ -784,8 +797,9 @@ def ota_stage_components(host, base, tsf_dir, stage_dir, manifest=None):
                 sha_map[k.strip().lstrip("/")] = v.strip().lower()
 
     sidecar_specs = list(host.OTA_SIDECARS)
+    vpu_specs = list(host.OTA_VPU_FILES)
     known_rels = {rel for rel, _n, _s, _m in sidecar_specs}
-    known_vpu_rels = {rel for rel, _d, _m, _e in host.OTA_VPU_FILES}
+    known_vpu_rels = {rel for rel, _d, _m, _e in vpu_specs}
     manifest_rels = []
     if isinstance((manifest or {}).get("files"), list):
         manifest_rels.extend(manifest["files"])
@@ -797,7 +811,12 @@ def ota_stage_components(host, base, tsf_dir, stage_dir, manifest=None):
         if not r or r == "sentry-viewer.py" or r in known_rels or r in known_vpu_rels:
             continue
         dest_rel = ota_resolve_manifest_dest(r)
-        if not dest_rel or dest_rel.startswith("vpu/"):
+        if not dest_rel:
+            continue
+        if dest_rel.startswith("vpu/"):
+            if r in sha_map:
+                vpu_specs.append((r, dest_rel, 4096, dest_rel.startswith("vpu/bin/")))
+                known_vpu_rels.add(r)
             continue
         sig = b"#!/bin/sh" if dest_rel.endswith(".sh") else b""
         sidecar_specs.append((r, dest_rel, sig, 64))
@@ -849,7 +868,7 @@ def ota_stage_components(host, base, tsf_dir, stage_dir, manifest=None):
             print("ota sidecar skip %s: %s" % (name, ex))
 
     if host._ota_vpu_platform_eligible():
-        for rel, dest_rel, minsz, is_exec in host.OTA_VPU_FILES:
+        for rel, dest_rel, minsz, is_exec in vpu_specs:
             dest = os.path.join(tsf_dir, dest_rel)
             expected_sha = sha_map.get(rel)
             if expected_sha and os.path.isfile(dest):

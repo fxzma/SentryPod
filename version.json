@@ -1,5 +1,5 @@
 {
-  "version": "26.6.1",
+  "version": "26.6.2",
   "date": "2026-12-05",
   "files": [
     "sentry-viewer.py",
@@ -17,12 +17,16 @@
     "static/i18n.json"
   ],
   "notes": [
-    "优化飞书视频告警送达节奏，触发后先即时发送带封面的告警卡片，视频在后台独立完成处理与上传，不阻塞后续告警",
-    "加快飞书视频推送与跨分钟片段合成速度，适配新款宽画幅车型在 360P / 480P 推送时的处理效率",
-    "改善飞书视频上传体验，手动推送时实时显示已上传体积与当前速率并支持中途取消，同时降低内存占用与弱网超时等待",
-    "修复飞书告警等待时间判断偏差，以及导出与推送飞书时合成进度停留在 5% 的问题"
+    "改善 4G / 5G 弱网与跨网远程访问下的视频传输表现，降低满载拉流时的排队延迟，减少回看、下载原画及飞书视频上传时的掉速与波动"
   ],
   "history": [
+    {
+      "version": "26.6.2",
+      "date": "2026-12-05",
+      "notes": [
+        "改善 4G / 5G 弱网与跨网远程访问下的视频传输表现，降低满载拉流时的排队延迟，减少回看、下载原画及飞书视频上传时的掉速与波动"
+      ]
+    },
     {
       "version": "26.6.1",
       "date": "2026-12-05",
@@ -84,64 +88,22 @@
         "显著提升 480P 与 720P 在线回看及导出清晰度，车牌号与路标细节更锐利，同时 360P 弱网画质更干净；起播速度、四路流畅度与发热表现保持不变，更新后自动刷新生效",
         "移除录制详细日志后的跨页面浮动提示条，录制与诊断包下载统一保留在「设置 → 详细日志录制」页内，避免刷新后重复弹出打扰"
       ]
-    },
-    {
-      "version": "26.4.3",
-      "date": "2026-12-04",
-      "notes": [
-        "新增「详细日志录制」与一键导出脱敏诊断包：按需开启记录、复现后关闭自动下载（附兼容手机/车机的手动下载按钮），满 30 分钟自动停止保留，平时零损耗且不含密码与录像画面",
-        "完善项目安装教程（含普通车主与 AI 助手指南）及问题排查说明，进一步控制设备日常日志占用空间"
-      ]
-    },
-    {
-      "version": "26.4.2",
-      "date": "2026-12-04",
-      "notes": [
-        "提升主界面再次打开、刷新列表与切换主题的加载速度，车机热点和远程弱网下呈现更轻快、更省流量",
-        "优化视频回看、导出、事件通知与在线升级的整体运行稳定性，旧版本设备可直接平滑在线升级"
-      ]
-    },
-    {
-      "version": "26.4.1",
-      "date": "2026-12-04",
-      "notes": [
-        "修复待机期间通知状态反复写入机身存储的问题，并恢复同步状态的实时显示",
-        "修复未锁定哨兵录像的飞书视频推送与手动分享异常，以及单摄与四路切换后的播放控制问题",
-        "修复存储卡格式化、慢速插卡自动补挂与旧版迁移异常，并增强异常断电自愈、锁定上限保护及在线升级校验回滚"
-      ]
-    },
-    {
-      "version": "26.4.0",
-      "date": "2026-12-04",
-      "notes": [
-        "全部分类录像（含最近 1 小时、哨兵、手动保存、行车记录）统一支持锁定保护与列表锁定标记，取消锁定后不自动删除",
-        "存储分配简化为「车机 U 盘」与「归档区」两部分，移除多余归档开关，支持一键占满归档区并展示已锁定占用",
-        "优化手机端存储分配页面布局与触控体验，修复底部操作栏超框/留白过高、切容量跳动及窄段标签截断问题"
-      ]
-    },
-    {
-      "version": "26.3.2",
-      "date": "2026-12-03",
-      "notes": [
-        "修复从 480P 等画质反复跳转后切回原画偶发长时间缓冲或卡住的问题，改善桌面端与 iPhone 原画衔接稳定性",
-        "首次安装及安装向导未自定义密码时，默认登录密码统一设为 admin（建议登录后修改）"
-      ]
     }
   ],
   "files_sha256": {
-    "sentry-viewer.py": "0b1ee6b3f4ad22b4249b3f926666f3733ee4675638dd8a5a971a2616227ce921",
+    "sentry-viewer.py": "443e51f4d9184eeeace59bdb13dbf6fe6b50028f6e35a514d250bc53f4ee6f2c",
     "exfat_volume.py": "f899ed1edfeaccc3e0acf96c8e5995b83baa88cc5ef46b295094fbc782f2583c",
     "image_media.py": "9f2a06b1a58004108436a2556db8aa35aad177bb7cf4504ef1fc473e70bb8a23",
     "storage_allocation.py": "e59e2a13896ab1e917fc12a4bc0fef3461324a8fcc248ebcea658c027085c9c5",
     "storage_resize.py": "446b7cdc33b6f8a0467a2f76c9a56443ca8cd510262924699f19b95acc3ac184",
-    "vpu_codec.py": "6dc296b7aebd1f91defc938231ac1fa062c528e9056d4c2164ab68a1b6337abd",
+    "vpu_codec.py": "33aec14459dfee22f2ecc52fda4f0482350c047bf2e6258fedaf173e710c179f",
     "watermark_ass.py": "210f4558a3d38f5948aaf88d409fd754c249d988d86e899f360f588fbd09fc4f",
     "notify_service.py": "19d26ae5212869d0353e41480dd9038de3e530853c982868f757d72b980b2799",
-    "ota_updater.py": "9d47d12261bd07d24bc6b510a4c1fbc0332e2473e37658953dcb173b6726bad3",
+    "ota_updater.py": "f34fdea286395ce071ce904a58473d256a43fc513128f4806cdd34f3897b6742",
     "export_worker.py": "04ad4470ebebd746e419cab2c23fd0a2a606c2b15181d2c2c6a007f5aa04d0b3",
     "preview_engine.py": "fac56ea5d5e3c5da26590e9ee8b79e2717b838e7573ddf0ec426c5d1d5e8a99f",
     "diag_logger.py": "006cb761ce97fb6ccb54233396c0d97cc6cb7575b238918aaeaee72219ca415c",
-    "scripts/vpu-load.sh": "bd0f7400ab5fe204d77664b727f01e1ff6083b23c2daab71bf640c139cf9c03c",
+    "scripts/vpu-load.sh": "ace65dc28ab4e8f32dfe0430685d224de9d47fff158889a4b974ff50645e83c2",
     "scripts/prepare-card.py": "cc8eeb8fd7045293ab3639f3b738f172382269cbd6e355052982e1afd4a4a902",
     "scripts/mu300-usb-boot.py": "ba8839b9f4170166177ae8c176da4128d2dca4744eec4773dba5c8b865616272",
     "scripts/tesla-gadget.sh": "b8338d975b2fd51369f4e5986e3570f181f9eb16b6792047cd91eacf52297fa6",
@@ -160,14 +122,16 @@
     "static/i18n.json": "2bfe897ed355a9ef3f63defaa938bf238cf2bcfcb1e8d10897fe8da6647141c3",
     "static/brand-logo.png": "ca94efc1bb4e05cc61bea61044d9791d7aceb08969d613c805cd8471ef0f240e",
     "static/apple-touch-icon.png": "4d1c517360a704b63f5cf08da7d95b3db10b90adf9a80647f3b4c090988a2546",
-    "vpu-runtime/ko/sprd-ion.ko": "9a32a82582fb3cea326a65ae6e43460628c193932b0c2ec196629fd8c35515e2",
-    "vpu-runtime/ko/sprd-vpu-pw-domain.ko": "998ef7cb08e686778b4f450e64288070d3813ff470923b2cb90f3863456654f6",
-    "vpu-runtime/ko/vpu.ko": "b6920bf3d5c929b98402fe4db513bf3e7f00165b5a4d28be0d645a2ad0751d25",
+    "vpu-runtime/ko/sprd-ion.ko": "7da3188525a1a6ddbee21f629fbc09bf51a1cd13b343a5e98f4a94d9cdef69f1",
+    "vpu-runtime/ko/sprd-vpu-pw-domain.ko": "108397cd5dc1f95695ecc8a451903108ac336ebcaab9b1f1febafee015bf1e0d",
+    "vpu-runtime/ko/vpu.ko": "1d476fbacffe18949ddb471f9e9e74970dbd0b5d440e9da8c8df7fe0f8d763dd",
+    "vpu-runtime/ko/sch_fq.ko": "3b68f49bf5a4eb605c2b46384026adf4f042fc678ed1d27ed0cbeb2f8dc91db9",
+    "vpu-runtime/ko/tcp_bbr.ko": "8f366ac71d29a0ff4e618382939fd34f11fa119fb119ecb40c7369b8c92732a3",
     "vpu-runtime/bin/vpu_h264_dec": "623eea6568ca6364eca4a101c9c72130a0e1c68d062862db5e44dcad918041b7",
     "vpu-runtime/bin/vpu_h265_dec": "e1460c9080e97ca466864b4974cd73e48253f1bce271ad4549f6956dd754f447",
-    "vpu-runtime/bin/vpu_h264_enc": "96ca04c5269c55d33cd70914a79a6bd1aecaf3f8f488a8232a491a07b8a08de1",
-    "vpu-runtime/bin/vpu_h265_enc": "5c710b95260f33a3243ca2951dbb826221959357b03a5c20067c6024ff56975f",
-    "vpu-runtime/bin/vpu_transcode": "84f090b848577a03212c4a1f22a4dac6be42b117fc3337080415331cf8ab031e",
+    "vpu-runtime/bin/vpu_h264_enc": "18423f3fee25fc3d88c5175d98ced568062fdda54bfc6c2f1168f2fb7ece3da5",
+    "vpu-runtime/bin/vpu_h265_enc": "32504f396f1c1b28c16693012729883d5cfd5bd1cb5141ab9a79cfcee0b9336a",
+    "vpu-runtime/bin/vpu_transcode": "caeaf6a9f3854e412427405ce18f9a861bdc6f0118124232a500a17860e3d755",
     "vpu-runtime/lib/libmemion.so": "b0a1d1932c05f7dbff5f558e5ecf7d22f1faaa1010acacbe9d290b6dd1d9703b",
     "vpu-runtime/lib/libomx_avcdec_hw_sprd.so": "77f36e1979ed6bb5651da57ffad6ec61fe2e4eda7dad584f827d17802ec4b0e2",
     "vpu-runtime/lib/libomx_avcenc_hw_sprd.so": "0e126903f558ed2e56d10263e3b845eb75c394ae6878442da9a2f776bc66d542",
