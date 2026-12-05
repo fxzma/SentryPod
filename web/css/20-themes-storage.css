@@ -161,8 +161,10 @@ body.watching { overflow:hidden; }
 .player .cam-all-pill svg { width:13px; height:13px; flex:none; opacity:.92; }
 .player .cam-all-pill:hover { background:rgba(14,17,22,.82); border-color:rgba(255,255,255,.36); color:#fff; }
 .player .vwrap:has(#ghud-wrap:not([hidden])[data-pos="tr"]) .cam-all-pill { right:auto; left:62px; }
-.player .vwrap:has(#tpanel.show) .cam-all-pill,
-.player .vwrap:has(#tpanel.show) .ghud-wrap { display:none !important; }
+.player .vwrap:has(#tpanel.show) .cam-all-pill { display:none !important; }
+.player .vwrap:has(#tpanel.show) .ghud-wrap { bottom:54px; }
+.player .vwrap:has(#tpanel.show) .ghud-wrap[data-pos="bl"] { bottom:54px; }
+.player .vwrap:has(#tpanel.show) .ghud-wrap[data-pos="tr"] { top:32px; bottom:auto; }
 .player .vwrap:has(.vgrid.loading) #tpanel,
 .player .vwrap:has(.startmask.show) #tpanel { opacity:0; pointer-events:none; }
 .player .vwrap:has(#tpanel.show) .vgrid.one .clabel { display:none; }

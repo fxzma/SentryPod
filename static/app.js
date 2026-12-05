@@ -4839,8 +4839,8 @@ function updateHud(t) {
 /* ---------- F1 悬浮三轴加速度 HUD (摩擦圆 + 垂直冲击标尺 + 5s 颠簸波形) ---------- */
 const G_ACCEL = 9.80665;
 const GHUD_POSITIONS = ['br', 'bl', 'tr'];
-const GHUD_STORAGE_KEY = 'tsf_ghud_s2';
-let ghudEnabled = (typeof localStorage === 'undefined' || localStorage.getItem(GHUD_STORAGE_KEY) !== 'off');
+const GHUD_STORAGE_KEY = 'tsf_ghud_s2_panel';
+let ghudEnabled = (typeof localStorage !== 'undefined' && localStorage.getItem(GHUD_STORAGE_KEY) === 'on');
 let ghudUnit = (typeof localStorage !== 'undefined' && localStorage.getItem('tsf_ghud_unit')) === 'mps2' ? 'mps2' : 'g';
 let ghudPos = (typeof localStorage !== 'undefined' && GHUD_POSITIONS.includes(localStorage.getItem('tsf_ghud_pos'))) ? localStorage.getItem('tsf_ghud_pos') : 'br';
 let ghudRaf = 0, ghudRippleAt = 0, ghudLastShock = 0, ghudLastTime = 0, ghudPrefsSig = '';
@@ -4990,18 +4990,22 @@ function applyGforcePrefs() {
   const box = document.getElementById('ghud');
   const pill = document.getElementById('ghud-pill');
   const ubtn = document.getElementById('ghud-unit');
+  const hasTel = !!(TEL && TEL.frames && TEL.frames.length && libraryCat !== 'SentryClips');
   if (wrap) {
     wrap.dataset.pos = ghudPos;
+    wrap.hidden = !(hasTel && ghudEnabled);
     wrap.classList.toggle('collapsed', !ghudEnabled);
   }
   if (box) box.hidden = !ghudEnabled;
-  if (pill) pill.hidden = ghudEnabled;
+  if (pill) pill.hidden = true;
   if (ubtn) ubtn.textContent = ghudUnit === 'mps2' ? 'm/s²' : 'G';
   const sxhBox = document.getElementById('sxh-gbox');
-  if (sxhBox && sxhBox.classList) sxhBox.classList.toggle('collapsed', !ghudEnabled);
+  if (sxhBox && sxhBox.classList) sxhBox.classList.toggle('collapsed', !hasTel || ghudEnabled);
+  const sxhTog = document.getElementById('sxh-gtog');
+  if (sxhTog && sxhTog.classList) sxhTog.classList.toggle('active', hasTel && ghudEnabled);
   const sxhLbl = document.getElementById('sxh-glbl');
   if (sxhLbl) sxhLbl.textContent = ghudUnit === 'mps2' ? 'm/s²' : 'G';
-  ghudPrefsSig = (ghudEnabled ? '1' : '0') + '|' + ghudUnit + '|' + ghudPos;
+  ghudPrefsSig = (hasTel ? '1' : '0') + '|' + (ghudEnabled ? '1' : '0') + '|' + ghudUnit + '|' + ghudPos;
 }
 
 function resetGforceHud() {
@@ -5013,13 +5017,23 @@ function resetGforceHud() {
   const wrap = document.getElementById('ghud-wrap');
   if (wrap) wrap.hidden = true;
   const sxhTog = document.getElementById('sxh-gtog');
-  if (sxhTog) sxhTog.hidden = true;
+  if (sxhTog) {
+    sxhTog.hidden = true;
+    if (sxhTog.classList) sxhTog.classList.remove('active');
+  }
   const sxhVal = document.getElementById('sxh-gval');
   if (sxhVal) sxhVal.textContent = ghudUnit === 'mps2' ? '0.0' : '0.00';
   const sxhBox = document.getElementById('sxh-gbox');
   if (sxhBox && sxhBox.classList) sxhBox.classList.add('collapsed');
   const sxhGl = document.getElementById('sxh-gline');
   if (sxhGl) sxhGl._last = '';
+  const sxhZpk = document.getElementById('sxh-zpk');
+  if (sxhZpk) sxhZpk.textContent = ghudUnit === 'mps2' ? '0.0' : '0.00';
+  const bumpCv = document.getElementById('sxh-bump-cv');
+  if (bumpCv && typeof bumpCv.getContext === 'function') {
+    const bctx = bumpCv.getContext('2d');
+    if (bctx) bctx.clearRect(0, 0, bumpCv.width || 184, bumpCv.height || 44);
+  }
 }
 
 function toggleGforceHud(open, e) {
@@ -5027,8 +5041,12 @@ function toggleGforceHud(open, e) {
   ghudEnabled = open === undefined ? !ghudEnabled : !!open;
   try { if (typeof localStorage !== 'undefined') localStorage.setItem(GHUD_STORAGE_KEY, ghudEnabled ? 'on' : 'off'); } catch {}
   applyGforcePrefs();
-  if (ghudEnabled) syncGforceHud(typeof playbackOffset === 'function' ? playbackOffset() : ghudLastTime);
-  else stopGforceLoop();
+  const curT = typeof playbackOffset === 'function' ? playbackOffset() : ghudLastTime;
+  if (ghudEnabled) syncGforceHud(curT);
+  else {
+    stopGforceLoop();
+    renderGforceHud(curT);
+  }
 }
 
 function toggleGforceUnit(e) {
@@ -5212,11 +5230,11 @@ function drawGforceCanvas(slice, nowMs) {
   ctx.restore();
 }
 
-function drawGforceWave(slice) {
-  const canvas = document.getElementById('ghud-wave');
+function drawGforceWave(slice, canvasId = 'ghud-wave', fallbackW = 152, fallbackH = 20) {
+  const canvas = document.getElementById(canvasId);
   if (!canvas || typeof canvas.getContext !== 'function') return;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const cssW = canvas.clientWidth || 152, cssH = canvas.clientHeight || 20;
+  const cssW = canvas.clientWidth || fallbackW, cssH = canvas.clientHeight || fallbackH;
   const pxW = Math.round(cssW * dpr), pxH = Math.round(cssH * dpr);
   if (canvas.width !== pxW || canvas.height !== pxH) { canvas.width = pxW; canvas.height = pxH; }
   const ctx = canvas.getContext('2d');
@@ -5273,29 +5291,32 @@ function renderGforceHud(t) {
   if (!TEL || !TEL.frames || !TEL.frames.length || libraryCat === 'SentryClips') {
     ghudPrefsSig = '';
     if (wrap) wrap.hidden = true;
-    if (sxhTog) sxhTog.hidden = true;
+    if (sxhTog) {
+      sxhTog.hidden = true;
+      if (sxhTog.classList) sxhTog.classList.remove('active');
+    }
     const sxhBox = document.getElementById('sxh-gbox');
     if (sxhBox && sxhBox.classList) sxhBox.classList.add('collapsed');
     stopGforceLoop();
     return;
   }
-  if (wrap && wrap.hidden) wrap.hidden = false;
   if (sxhTog && sxhTog.hidden) sxhTog.hidden = false;
-  const prefSig = (ghudEnabled ? '1' : '0') + '|' + ghudUnit + '|' + ghudPos;
+  const prefSig = '1|' + (ghudEnabled ? '1' : '0') + '|' + ghudUnit + '|' + ghudPos;
   if (prefSig !== ghudPrefsSig) applyGforcePrefs();
-  const canvasVis = isGhudCanvasVisible(wrap);
-  const slice = gforceSlice(TEL.frames, t, 5.0, 1.6, canvasVis);
+  const canvasVis = ghudEnabled && isGhudCanvasVisible(wrap);
+  const bumpCv = !ghudEnabled ? document.getElementById('sxh-bump-cv') : null;
+  const inlineWaveVis = !!(bumpCv && bumpCv.offsetParent !== null);
+  const slice = gforceSlice(TEL.frames, t, 5.0, 1.6, canvasVis || inlineWaveVis);
   if (!slice) return;
   ghudLastTime = t;
   const { current, peaks, scaleG } = slice;
   const col = gforceZoneColor(current.total);
-  const sxhCol = current.total >= 0.35 ? '#e5484d' : '#ffffff';
   const totTxt = fmtGVal(current.total, false);
   const sxhVal = document.getElementById('sxh-gval');
   const sxhDot = document.getElementById('sxh-gdot');
   if (sxhVal && sxhVal.textContent !== totTxt) sxhVal.textContent = totTxt;
-  if (sxhDot && sxhDot.style && sxhDot.style.backgroundColor !== sxhCol) sxhDot.style.backgroundColor = sxhCol;
-  if (ghudEnabled) {
+  if (sxhDot && sxhDot.style && sxhDot.style.backgroundColor !== col) sxhDot.style.backgroundColor = col;
+  if (!ghudEnabled) {
     const sxhAx = document.getElementById('sxh-ax');
     const sxhAy = document.getElementById('sxh-ay');
     const sxhAz = document.getElementById('sxh-az');
@@ -5310,13 +5331,23 @@ function renderGforceHud(t) {
       const lim = mag > scaleG ? scaleG / mag : 1;
       const bx = (16 + (current.gx * lim / scaleG) * 10.5).toFixed(1);
       const by = (16 - (current.gy * lim / scaleG) * 10.5).toFixed(1);
-      const gSig = bx + '|' + by + '|' + sxhCol;
+      const gSig = bx + '|' + by + '|' + col;
       if (sxhGl._last !== gSig) {
         sxhGl._last = gSig;
-        sxhGl.setAttribute('x2', bx); sxhGl.setAttribute('y2', by); sxhGl.setAttribute('stroke', sxhCol);
-        sxhGb.setAttribute('cx', bx); sxhGb.setAttribute('cy', by); sxhGb.setAttribute('fill', sxhCol);
+        sxhGl.setAttribute('x2', bx); sxhGl.setAttribute('y2', by); sxhGl.setAttribute('stroke', col);
+        sxhGb.setAttribute('cx', bx); sxhGb.setAttribute('cy', by); sxhGb.setAttribute('fill', col);
       }
     }
+    const sxhZpk = document.getElementById('sxh-zpk');
+    if (sxhZpk) {
+      const zAbs = Math.abs(current.gz);
+      const zTxt = fmtGVal(zAbs, false);
+      if (sxhZpk.textContent !== zTxt) sxhZpk.textContent = zTxt;
+      const zCol = zAbs >= 0.16 ? gforceShockColor(zAbs) : '#cbd6e4';
+      if (sxhZpk.style && sxhZpk.style.color !== zCol) sxhZpk.style.color = zCol;
+    }
+    if (inlineWaveVis) drawGforceWave(slice, 'sxh-bump-cv', 92, 22);
+    return;
   }
   if (!canvasVis) return;
 
@@ -5325,14 +5356,6 @@ function renderGforceHud(t) {
     ghudRippleAt = nowMs;
     ghudLastShock = nowMs;
   }
-  const pillVal = document.getElementById('ghud-pill-val');
-  const pillLbl = document.getElementById('ghud-pill-lbl');
-  const pillDot = document.getElementById('ghud-pill-dot');
-  if (pillVal) pillVal.textContent = totTxt;
-  if (pillLbl) pillLbl.textContent = ghudUnit === 'mps2' ? 'm/s²' : 'G';
-  if (pillDot) pillDot.style.backgroundColor = col;
-  if (!ghudEnabled) return;
-
   const dot = document.getElementById('ghud-dot');
   if (dot) dot.style.backgroundColor = col;
   const tot = document.getElementById('ghud-total');
@@ -5354,7 +5377,7 @@ function renderGforceHud(t) {
     zpkEl.style.color = peaks.z >= 0.18 ? gforceShockColor(peaks.z) : '#cbd6e4';
   }
   drawGforceCanvas(slice, nowMs);
-  drawGforceWave(slice);
+  drawGforceWave(slice, 'ghud-wave', 152, 20);
 }
 
 function gforceLoop() {

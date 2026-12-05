@@ -27,3 +27,20 @@
 - 构建：`python -B scripts/build-web.py` 与 `--check` 全部通过（`index.html 39e2b8a2c256`、`app.css ad68ef0bf1d0`、`app.js 6b9123908e93`）；
 - 单测：全部 **14/14** `tests/*.cjs` 通过（含 `test_telemetry_state.cjs`、`test_playback_timeline.cjs`、`test_live_follow.cjs` 新增的近尾起播、晚到镜头跳秒对齐、`<1.5s` 跳过、部分镜头保活 SSE、SSE 直拉快路径回归断言）；Python `test_drive_retention.py`、`test_image_media.py`（10/10）、`test_ota_history.py`（8/8）、`test_http_keepalive.py`（13/13）全部通过；
 - F50 真机部署（`10.10.1.240`）：原子同步 5 个文件并核对 SHA-256 100% 一致，执行 `--ota-check`（`ok 26.6.2`）与 `py_compile` 均通过，重启 `tesla-viewer` 与 `tesla-live` 进程在线，HTTP 接口校验 `/static/app.css`、`/static/app.js`、`/api/ver` 均正常响应。
+
+---
+
+## 2026-12-05 · 方案 C：底栏常驻 5 秒路面颠簸波形 + 点击展开完整三轴 F1 悬浮仪表
+
+### 关键改动
+- `web/index.html`：在右下角 `#sxh-gbox` 内新增 `#sxh-bump-wrap`（`<canvas id="sxh-bump-cv">` + `#sxh-zpk` 实时 Z 轴颠簸读数），点击 `#sxh-gbox` 触发 `toggleGforceHud(true, event)` 展开完整悬浮仪表；
+- `web/css/10-player-panels.css` / `web/css/20-themes-storage.css` / `web/css/30-fullscreen-hud.css`：
+  - 移除 `.player .vwrap:has(#tpanel.show) .ghud-wrap { display:none !important; }`，改为在 S2 HUD 开启时抬高至底栏上方（桌面 `bottom: 54px` / `tr` 态 `top: 32px`，手机 `bottom: 42px` / `top: 26px`），并显式声明 `.ghud-wrap[hidden], .ghud[hidden], .ghud-pill[hidden] { display:none !important; }`；
+  - 桌面底栏右侧展示 `G 球 + LAT/LON + 92×22px 颠簸波形 + Z 读数`；手机竖屏与矮横屏隐藏 `LAT/LON` 数值，紧凑呈现 `G 球 + 56×18px 颠簸小波形 + Z 读数`，零换行不拥挤。
+- `web/js/40-telemetry-live.js`：
+  - `GHUD_STORAGE_KEY` 切换为 `tsf_ghud_s2_panel`（默认 `false` = 底栏紧凑常驻，零画面遮挡且不启 60fps rAF 省电；点击右下角波形区或右上角 G 按钮展开完整 F1 悬浮大窗，同时自动隐藏底栏重复的 `#sxh-gbox`）；
+  - 复用 `drawGforceWave(slice, canvasId, fallbackW, fallbackH)` 同时绘制底栏 `#sxh-bump-cv` 与悬浮大窗 `#ghud-wave`；收起悬浮大窗时立即回绘底栏紧凑区并停止 60fps rAF。
+- 构建与验证：
+  - `scripts/build-web.py` 与 `--check` 通过（`index.html 8e39164c410a`、`app.css d8ec7cdd11cf`、`app.js ba622f5c50db`）；
+  - `tests/test_gforce_hud.cjs` 更新覆盖方案 C 默认紧凑态、点击展开互斥防重复、单位/角落切换、收起回绘与停 rAF、哨兵隐藏及离屏快速路径；全部 **14/14** 前端 JS 用例与 `test_ota_history.py`（8/8）全部通过；
+  - 已原子部署至 F50（`10.10.1.240`）并重启 `tesla-viewer`，SHA-256 与 HTTP 资源校验全部一致。

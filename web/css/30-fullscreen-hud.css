@@ -166,12 +166,13 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .sxh-sig svg { width:11px; height:11px; }
   .sxh-pilot svg { width:14px; height:14px; }
   .sxh-aptag { width:36px; height:18px; font-size:9.5px; }
-  .sxh-ruler,.sxh-gnums .sxh-lon,.sxh-gnums .sxh-vrt { display:none; }
+  .sxh-ruler,.sxh-gnums { display:none; }
   .sxh-gsvg { width:22px; height:22px; }
   .sxh-gbox { gap:5px; font-size:10px; }
-  .sxh-gnums { font-size:10px; }
-  .sxh-gnums i { width:22px; font-size:9.5px; }
-  .sxh-gnums b { width:34px; font-size:10px; }
+  .sxh-bump-wrap { padding-left:5px; gap:3px; }
+  .sxh-bump-cv { width:56px; height:18px; }
+  .sxh-bump-lbl i { display:none; }
+  .sxh-bump-lbl b { width:24px; font-size:9.5px; }
   .tp-details-close { min-height:44px; min-width:44px; }
   .settings-nav { width:100%; border:0; box-sizing:border-box; padding:18px 12px; }
   .settings-content { display:none; padding:16px 12px 32px; }
@@ -212,10 +213,12 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .sxh-arc { width:38px; height:30px; }
   .sxh-gear { width:18px; height:18px; font-size:10px; }
   .sxh-aptag { width:34px; height:18px; font-size:9.5px; }
-  .sxh-ruler,.sxh-gnums .sxh-lon,.sxh-gnums .sxh-vrt { display:none; }
+  .sxh-ruler,.sxh-gnums { display:none; }
   .sxh-gsvg { width:20px; height:20px; }
-  .sxh-gnums i { font-size:9.5px; }
-  .sxh-gnums b { font-size:10px; }
+  .sxh-bump-wrap { padding-left:5px; gap:3px; }
+  .sxh-bump-cv { width:52px; height:17px; }
+  .sxh-bump-lbl i { display:none; }
+  .sxh-bump-lbl b { width:24px; font-size:9.5px; }
   .tp-fold { min-height:30px; height:30px; padding:0 7px; font-size:11px; }
   .tp-fold .ic { display:none; }
   .player-extra { gap:3px; }
@@ -361,6 +364,7 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
 }
 /* F1 风格三轴加速度悬浮 HUD (高通透轻玻璃叠加在视频角落, 透出画面同时靠轻投影保清晰) */
 .ghud-wrap { position:absolute; z-index:4; right:12px; bottom:12px; pointer-events:none; user-select:none; -webkit-user-select:none; transition:top .25s ease,bottom .25s ease,left .25s ease,right .25s ease,opacity .22s ease; }
+.ghud-wrap[hidden],.ghud[hidden],.ghud-pill[hidden] { display:none !important; }
 .ghud-wrap[data-pos="bl"] { right:auto; left:12px; bottom:12px; top:auto; }
 .ghud-wrap[data-pos="tr"] { right:12px; left:auto; top:12px; bottom:auto; }
 .ghud-wrap > * { pointer-events:auto; }
@@ -405,6 +409,9 @@ html[data-style="pixel"] .ghud { border:2px solid rgba(255,255,255,.36); box-sha
   .ghud-wrap { right:6px; bottom:6px; }
   .ghud-wrap[data-pos="bl"] { left:6px; bottom:6px; }
   .ghud-wrap[data-pos="tr"] { right:6px; top:6px; }
+  .player .vwrap:has(#tpanel.show) .ghud-wrap { bottom:42px; }
+  .player .vwrap:has(#tpanel.show) .ghud-wrap[data-pos="bl"] { bottom:42px; }
+  .player .vwrap:has(#tpanel.show) .ghud-wrap[data-pos="tr"] { top:26px; bottom:auto; }
   .ghud { width:154px; padding:5px 7px 5px; border-radius:8px; background:rgba(8,12,18,.32); }
   .ghud-head { margin-bottom:3px; gap:3px; }
   .ghud-tag { display:none; }
