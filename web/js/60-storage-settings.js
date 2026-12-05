@@ -118,7 +118,7 @@ function stab(which) {
 
 const STORAGE_HELP = {
   total: '设备识别到的文件系统容量，按 1 GB = 1024 MB 计算。外置 TF 卡分为「车机 U 盘」与「归档区」两部分，右侧留白自动作为预留空间（后台内置 512 MB 防写爆保护）；F50 存储版机身内部固定锁定 8 GB 系统保留空间。',
-  usb: '车机可用的录像 U 盘容量，支持 1～128 GB 整数。存放最近 1 小时、哨兵与手动保存录像（均只读直读，不占归档空间）。调整 U 盘容量会重建镜像，未锁定、仅存在 U 盘中的录像会被删除，重要录像请先锁定；归档区内容保留。',
+  usb: '车机可用的录像 U 盘容量，支持整数 GB（最高受当前存储可用空间限制，单盘上限 2047 GB）。存放最近 1 小时、哨兵与手动保存录像（均只读直读，不占归档空间）。调整 U 盘容量会重建镜像，未锁定、仅存在 U 盘中的录像会被删除，重要录像请先锁定；归档区内容保留。',
   archive: '盒子归档区总容量上限（步进 0.1 GB），存放自动提取的行车记录与手动锁定的录像。空间用满时按时间从旧到新循环覆盖未锁定录像，已锁定录像永久保留不参与覆盖。'
 };
 let storageData = null, storageTimer = null, storageHelpButton = null, storageRequest = 0, storageBusyFlag = false;
@@ -167,6 +167,7 @@ async function storageFetch(path, body) {
   return result;
 }
 const STORAGE_DRIVE_GB_PER_HOUR = 8.5;
+const STORAGE_MAX_USB_GIB = 2047;
 
 function storageRound1(v) {
   return Math.round(Number(v) * 10) / 10;
@@ -187,8 +188,8 @@ function storagePoolInfo() {
   const arcBudget = storageBudgetTenths(arcPool.budget_bytes);
   const usbBudget = storageBudgetTenths(usbPool.budget_bytes);
   const maxUsb = splitHybrid
-    ? Math.max(1, Math.min(128, Math.floor(usbBudget)))
-    : Math.max(1, Math.min(128, Math.floor(arcBudget - 1)));
+    ? Math.max(1, Math.min(STORAGE_MAX_USB_GIB, Math.floor(usbBudget)))
+    : Math.max(1, Math.min(STORAGE_MAX_USB_GIB, Math.floor(arcBudget - 1)));
   return {
     disk, splitHybrid, arcPool, usbPool,
     arcBudget, usbBudget, maxUsb,
@@ -377,9 +378,11 @@ function storageRenderAllocation() {
   }
 
   // Validate numeric inputs
+  const usbInp = document.getElementById('storage-usb');
+  if (usbInp) usbInp.max = String(maxUsb);
   const isTenth = v => Number.isFinite(v) && Math.abs(Math.round(v * 10) - v * 10) <= 1e-6;
   let errorMsg = '';
-  if (!Number.isInteger(draft.usb) || draft.usb < 1 || draft.usb > 128) errorMsg = '车机 U 盘容量须为 1～128 之间的整数 GB';
+  if (!Number.isInteger(draft.usb) || draft.usb < 1 || draft.usb > STORAGE_MAX_USB_GIB) errorMsg = '车机 U 盘容量须为 1～' + STORAGE_MAX_USB_GIB + ' 之间的整数 GB';
   else if (draft.usb > maxUsb) errorMsg = '车机 U 盘容量超出上限（当前最高可设 ' + maxUsb + ' GB）';
   else if (!isTenth(draft.archive) || draft.archive < 1) errorMsg = '归档区容量须 ≥ 1 GB（最小步进 0.1 GB）';
   else {
@@ -483,9 +486,12 @@ function storageRenderAllocation() {
   const diskFreeEl = document.getElementById('storage-used-free');
   if (diskFreeEl) diskFreeEl.textContent = (disk.free_bytes / 1073741824).toFixed(1) + ' GB';
 
-  // USB quick chips
-  document.querySelectorAll('#storage-usb-presets .sb-chip').forEach(btn => {
-    const gb = Number(btn.dataset.usbGb);
+  // USB quick chips (keep 4-slot grid with zero layout shift; scale presets on large 512G/1TB+ disks)
+  const chipSizes = maxUsb >= 512 ? [64, 128, 256, 512] : (maxUsb >= 256 ? [32, 64, 128, 256] : [16, 32, 64, 128]);
+  document.querySelectorAll('#storage-usb-presets .sb-chip').forEach((btn, idx) => {
+    const gb = chipSizes[idx] != null ? chipSizes[idx] : Number(btn.dataset.usbGb);
+    btn.dataset.usbGb = String(gb);
+    btn.textContent = gb + 'G';
     btn.disabled = storageBusyFlag || gb > maxUsb;
     btn.classList.toggle('on', Number.isInteger(draft.usb) && draft.usb === gb);
   });

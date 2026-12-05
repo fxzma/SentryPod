@@ -399,7 +399,7 @@ def recommend_allocation(usable_bytes, total_bytes=None, free_target_gib=0, cach
         }
 
     def clamp_preset(usb_gb, archive_gb, drive_gb=None):
-        usb_gb = max(1, min(128, int(usb_gb)))
+        usb_gb = max(1, min(storage_allocation.MAX_USB_GIB, int(usb_gb)))
         max_archive = max(1, pool - usb_gb)
         archive_gb = max(1, min(4096, min(int(archive_gb), max_archive)))
         drive_gb = archive_gb if drive_gb is None else max(1, min(archive_gb, int(drive_gb)))
@@ -441,7 +441,7 @@ def recommend_allocation(usable_bytes, total_bytes=None, free_target_gib=0, cach
     drv_usb = min(32, bal_usb) if pool < 180 else 64
     drv_arch = max(1, pool - drv_usb)
 
-    sen_usb = min(128, max(bal_usb, min(64, pool // 2)))
+    sen_usb = min(storage_allocation.MAX_USB_GIB, max(bal_usb, min(128, pool // 2)))
     sen_arch = max(1, pool - sen_usb)
 
     balanced = clamp_preset(bal_usb, bal_arch)
@@ -525,7 +525,7 @@ def recommend_hybrid_allocation(internal_allocatable_bytes, card_free_bytes, rol
         }
 
     # USB image and Archive are on DIFFERENT disks (independent budgets!)
-    max_usb = min(128, cap[img_pool] - pools_meta[img_pool]['cache_gb'])
+    max_usb = min(storage_allocation.MAX_USB_GIB, cap[img_pool] - pools_meta[img_pool]['cache_gb'])
     max_arch = cap[arc_pool] - pools_meta[arc_pool]['cache_gb'] - free_target_gb
     if max_usb < 1:
         label = '机身内部存储' if img_pool == 'internal' else '外置 TF 卡'

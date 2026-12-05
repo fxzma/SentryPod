@@ -8,6 +8,7 @@ import tempfile
 
 GIB = 1 << 30
 MIB = 1 << 20
+MAX_USB_GIB = 2047  # 32-bit SCSI LBA (512B sector) safe ceiling (< 2 TiB), covers all SDXC/eMMC cards
 CACHE_GIB = 0
 DEFAULT_CARD_FREE_MIN_MIB = 512
 INTERNAL_OS_RESERVE_GIB = 8
@@ -128,8 +129,8 @@ def validate_values(values, usb_gib):
         validate_policy({name: values[name] for name in extra})
 
     usb_num = _finite_number(usb_gib)
-    if usb_num is None or int(usb_num) != usb_num or not 1 <= usb_num <= 128:
-        raise ValueError('U 盘容量须为 1～128 的整数 GiB')
+    if usb_num is None or int(usb_num) != usb_num or not 1 <= usb_num <= MAX_USB_GIB:
+        raise ValueError('U 盘容量须为 1～%d 的整数 GiB' % MAX_USB_GIB)
 
     cleaned = {}
     arc_num = _finite_number(values.get('archive_gib'))
@@ -223,7 +224,7 @@ def normalize_for_disk(saved, disk, corrupt=False):
     """Normalize legacy or out-of-range storage values into safe valid GiB quotas within disk budget."""
     fallback = defaults()
     src = saved if isinstance(saved, dict) else {}
-    usb_gib = max(1, min(128, int(round(max(0, disk.get('usb_bytes', 0)) / GIB)) or 1))
+    usb_gib = max(1, min(MAX_USB_GIB, int(round(max(0, disk.get('usb_bytes', 0)) / GIB)) or 1))
     pools = disk.get('pools') if isinstance(disk, dict) else None
     roles = disk.get('roles') if isinstance(disk, dict) else None
     if isinstance(pools, dict) and isinstance(roles, dict) and roles.get('archive') in pools:

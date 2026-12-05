@@ -17,8 +17,9 @@ import base64, os, struct, sys, time
 
 BPS, SPC = 512, 256
 CSZ = BPS * SPC                       # 128 KiB / 簇
-FAT_OFF, FAT_LEN, HEAP_OFF = 2048, 11008, 14336
-# 固定簇布局 (与车机格式化结果一致; 簇号是逻辑编号, 不随容量变化)
+FAT_OFF, DEFAULT_FAT_LEN, DEFAULT_HEAP_OFF = 2048, 11008, 14336
+FAT_LEN, HEAP_OFF = DEFAULT_FAT_LEN, DEFAULT_HEAP_OFF  # 兼容外部导入常量
+# 1～128G 保持与车机实测模板完全一致的固定簇号; >128G 时位图按需连续占多簇, 其余系统簇顺延
 CL_BITMAP, CL_TESLACAM, CL_UPCASE, CL_ROOT = 2, 3, 4, 5
 CL_SUB = (6, 7, 8, 9)                # RecentClips / SavedClips / SentryClips / EncryptedClips
 
@@ -42,8 +43,59 @@ def boot_checksum(region):
     return cs
 
 
-def cl_off(cl):
-    return (HEAP_OFF + (cl - 2) * SPC) * BPS
+def entry_set_checksum(raw):
+    """exFAT 目录条目集校验和 (0x85 SetChecksum): 跳过偏移 2..3 校验和字段本身"""
+    cs = 0
+    for i, b in enumerate(raw):
+        if i in (2, 3):
+            continue
+        cs = ((((cs & 1) << 15) | (cs >> 1)) + b) & 0xFFFF
+    return cs
+
+
+def compute_layout(size_gb):
+    """计算任意 GiB 容量的 exFAT 布局参数（1～128G 与原模板逐字节一致，>128G 动态扩展 FAT 与多簇位图）。"""
+    vol_len = size_gb * 1024 ** 3 // BPS
+    cl_cnt = (vol_len - DEFAULT_HEAP_OFF) // SPC
+    bitmap_len = (cl_cnt + 7) // 8
+    if bitmap_len <= CSZ and cl_cnt <= DEFAULT_FAT_LEN * BPS // 4 - 2:
+        fat_len = DEFAULT_FAT_LEN
+        heap_off = DEFAULT_HEAP_OFF
+        bm_clusters = 1
+    else:
+        max_clusters = (vol_len - FAT_OFF) // SPC
+        min_fat_sectors = ((max_clusters + 2) * 4 + BPS - 1) // BPS
+        fat_len = ((min_fat_sectors + 2047) // 2048) * 2048
+        heap_off = FAT_OFF + fat_len
+        cl_cnt = (vol_len - heap_off) // SPC
+        if cl_cnt < 16 or cl_cnt > 0xFFFFFFF5 or (cl_cnt + 2) * 4 > fat_len * BPS:
+            raise ValueError("容量超出 exFAT 寻址范围: %dG" % size_gb)
+        bitmap_len = (cl_cnt + 7) // 8
+        bm_clusters = (bitmap_len + CSZ - 1) // CSZ
+    cl_bitmap = 2
+    cl_teslacam = cl_bitmap + bm_clusters
+    cl_upcase = cl_teslacam + 1
+    cl_root = cl_upcase + 1
+    cl_sub = tuple(cl_root + 1 + i for i in range(4))
+    return dict(
+        vol_len=vol_len,
+        fat_off=FAT_OFF,
+        fat_len=fat_len,
+        heap_off=heap_off,
+        cl_cnt=cl_cnt,
+        bitmap_len=bitmap_len,
+        bm_clusters=bm_clusters,
+        cl_bitmap=cl_bitmap,
+        cl_teslacam=cl_teslacam,
+        cl_upcase=cl_upcase,
+        cl_root=cl_root,
+        cl_sub=cl_sub,
+        used_clusters=bm_clusters + 7,
+    )
+
+
+def cl_off(cl, heap_off=DEFAULT_HEAP_OFF):
+    return (heap_off + (cl - 2) * SPC) * BPS
 
 
 def pwrite(fd, data, off):
@@ -79,17 +131,20 @@ def main():
             print("镜像已含数据, 跳过 (不覆盖): %s" % path)
             return 0
 
-    vol_len = size_gb * 1024 ** 3 // BPS
-    cl_cnt = (vol_len - HEAP_OFF) // SPC
-    bitmap_len = (cl_cnt + 7) // 8
-    if bitmap_len > CSZ or cl_cnt > FAT_LEN * BPS // 4 - 2:
-        # 车机同款布局(128KB 簇 + 单簇位图)最多寻址 128G。更大容量退回旧版行为:
-        # 只建空白稀疏盘, 由车机自己格式化一次, 保证 --size 200 之类的用法不受影响。
-        print("[警告] %dG 超出预置布局上限(128G): 只创建空白稀疏镜像, "
-              "插车后仍需按提示点一次「格式化 USB 设备」" % size_gb)
-        with open(path, 'wb') as f:
-            f.truncate(vol_len * BPS)
-        return 0
+    layout = compute_layout(size_gb)
+    vol_len = layout['vol_len']
+    fat_off = layout['fat_off']
+    fat_len = layout['fat_len']
+    heap_off = layout['heap_off']
+    cl_cnt = layout['cl_cnt']
+    bitmap_len = layout['bitmap_len']
+    bm_clusters = layout['bm_clusters']
+    cl_bitmap = layout['cl_bitmap']
+    cl_teslacam = layout['cl_teslacam']
+    cl_upcase = layout['cl_upcase']
+    cl_root = layout['cl_root']
+    cl_sub = layout['cl_sub']
+    used_clusters = layout['used_clusters']
 
     with open(path, 'wb') as f:
         f.truncate(vol_len * BPS)
@@ -98,11 +153,15 @@ def main():
     flags = os.O_RDWR | getattr(os, 'O_BINARY', 0)
     fd = os.open(path, flags)
     try:
-        # --- 1. 引导区: 复制车机模板 sector 0..8, patch 容量/簇数/卷序列号 ---
+        # --- 1. 引导区: 复制车机模板 sector 0..8, patch 容量/FAT/堆偏移/簇数/根目录簇/卷序列号 ---
         boot = bytearray(12 * BPS)
         boot[:9 * BPS] = _BOOT0_8
         struct.pack_into('<Q', boot, 0x48, vol_len)          # VolumeLength
+        struct.pack_into('<I', boot, 0x50, fat_off)          # FatOffset
+        struct.pack_into('<I', boot, 0x54, fat_len)          # FatLength
+        struct.pack_into('<I', boot, 0x58, heap_off)         # ClusterHeapOffset
         struct.pack_into('<I', boot, 0x5C, cl_cnt)           # ClusterCount
+        struct.pack_into('<I', boot, 0x60, cl_root)          # FirstClusterOfRootDirectory
         struct.pack_into('<I', boot, 0x64, int(time.time()) & 0xFFFFFFFF)
         struct.pack_into('<H', boot, 0x6A, 0)                # VolumeFlags: 干净, 无 dirty
         boot[0x70] = 0                                       # PercentInUse
@@ -112,29 +171,46 @@ def main():
         pwrite(fd,  bytes(boot), 0)                        # main  (sector 0..11)
         pwrite(fd,  bytes(boot), 12 * BPS)                 # backup(sector 12..23)
 
-        # --- 2. FAT: 0/1 保留, 簇 2..9 写 EOF; 其余保持稀疏零 (=空闲) ---
-        fat = struct.pack('<10I', 0xFFFFFFF8, 0xFFFFFFFF,
-                          0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF,
-                          0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF)
-        pwrite(fd,  fat, FAT_OFF * BPS)
+        # --- 2. FAT: 0/1 保留, 位图连续成链(2..2+bm-1), 其余系统/目录簇写 EOF; 其余保持稀疏零 (=空闲) ---
+        fat_entries = [0xFFFFFFF8, 0xFFFFFFFF]
+        for i in range(bm_clusters):
+            fat_entries.append((cl_bitmap + i + 1) if i + 1 < bm_clusters else 0xFFFFFFFF)
+        # cl_teslacam, cl_upcase, cl_root, cl_sub[0..3] 共 7 个单簇 EOF
+        fat_entries.extend([0xFFFFFFFF] * 7)
+        fat = struct.pack('<%dI' % len(fat_entries), *fat_entries)
+        pwrite(fd,  fat, fat_off * BPS)
 
-        # --- 3. 分配位图: 簇 2..9 已占用 (8 位全 1) ---
-        pwrite(fd,  b'\xff', cl_off(CL_BITMAP))
+        # --- 3. 分配位图: 簇 2..(2 + used_clusters - 1) 置 1 (其余稀疏零 = 空闲) ---
+        full_bytes, rem_bits = divmod(used_clusters, 8)
+        bm_head = b'\xff' * full_bytes + (bytes([(1 << rem_bits) - 1]) if rem_bits else b'')
+        pwrite(fd,  bm_head, cl_off(cl_bitmap, heap_off))
 
         # --- 4. 标准 Up-case 表 ---
-        pwrite(fd,  _UPCASE, cl_off(CL_UPCASE))
+        pwrite(fd,  _UPCASE, cl_off(cl_upcase, heap_off))
 
         # --- 5. 根目录: bitmap/upcase/label + TeslaCam 条目集 + 结束标记 ---
         rootdir = bytearray(256)
         rootdir[:96] = _ROOT_META
-        struct.pack_into('<Q', rootdir, 0x18, bitmap_len)    # bitmap DataLength 随容量变
-        rootdir[96:192] = _TC_SET
-        pwrite(fd,  bytes(rootdir), cl_off(CL_ROOT))
+        struct.pack_into('<I', rootdir, 0x14, cl_bitmap)     # 0x81 bitmap FirstCluster
+        struct.pack_into('<Q', rootdir, 0x18, bitmap_len)    # 0x81 bitmap DataLength 随容量变
+        struct.pack_into('<I', rootdir, 32 + 0x14, cl_upcase)  # 0x82 upcase FirstCluster
+        tc_set = bytearray(_TC_SET)
+        if cl_teslacam != CL_TESLACAM:
+            struct.pack_into('<I', tc_set, 32 + 0x14, cl_teslacam)
+            struct.pack_into('<H', tc_set, 2, entry_set_checksum(tc_set))
+        rootdir[96:192] = tc_set
+        pwrite(fd,  bytes(rootdir), cl_off(cl_root, heap_off))
 
         # --- 6. TeslaCam 目录: 四个子目录条目集 + 结束标记 ---
         tcdir = bytearray(len(_TCDIR) + 1)
         tcdir[:len(_TCDIR)] = _TCDIR
-        pwrite(fd,  bytes(tcdir), cl_off(CL_TESLACAM))
+        if cl_sub != CL_SUB:
+            for idx, sub_cl in enumerate(cl_sub):
+                chunk = bytearray(tcdir[idx * 96:(idx + 1) * 96])
+                struct.pack_into('<I', chunk, 32 + 0x14, sub_cl)
+                struct.pack_into('<H', chunk, 2, entry_set_checksum(chunk))
+                tcdir[idx * 96:(idx + 1) * 96] = chunk
+        pwrite(fd,  bytes(tcdir), cl_off(cl_teslacam, heap_off))
 
         # 四个子目录内容全 0 = 空目录, 稀疏文件天然为零, 无需写入
         os.fsync(fd)
@@ -143,8 +219,8 @@ def main():
 
     st = os.stat(path)
     phys = getattr(st, 'st_blocks', 0) * 512 / 1048576.0
-    print("OK %s  %dG exFAT  vol_len=%d clusters=%d bitmap=%dB checksum=%08X  物理占用~%.1fMB"
-          % (path, size_gb, vol_len, cl_cnt, bitmap_len, cs, phys))
+    print("OK %s  %dG exFAT  vol_len=%d clusters=%d bitmap=%dB(%dcl) checksum=%08X  物理占用~%.1fMB"
+          % (path, size_gb, vol_len, cl_cnt, bitmap_len, bm_clusters, cs, phys))
     return 0
 
 

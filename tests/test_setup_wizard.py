@@ -143,7 +143,7 @@ class PrepareCardGuardrailsTest(unittest.TestCase):
             for name, p in rec['presets'].items():
                 self.assertLessEqual(p['required_gb'], gib, f'{name} exceeded {gib} GiB')
                 self.assertLessEqual(p['drive_gb'], p['archive_gb'])
-                self.assertTrue(1 <= p['size_gb'] <= 128)
+                self.assertTrue(1 <= p['size_gb'] <= 2047)
         tiny = self.mod.recommend_allocation(12 * GIB, 12 * GIB)
         self.assertFalse(tiny['compatible'])
 
@@ -200,7 +200,7 @@ class PrepareCardGuardrailsTest(unittest.TestCase):
         self.assertTrue(hyb['split_img_archive'])
         self.assertEqual(hyb['pools']['internal']['os_reserve_gib'], 8)
         self.assertEqual(hyb['pools']['card']['os_reserve_gib'], 0)
-        self.assertEqual(hyb['max_usb_gb'], 128)
+        self.assertEqual(hyb['max_usb_gb'], 192)
         self.assertEqual(hyb['max_archive_gb'], 119)  # full 119 GiB TF card allocatable, NO forced reserve!
 
         # Hybrid allocation: USB+archive on TF card, cache offloaded to internal

@@ -509,12 +509,12 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
               <button class="storage-help" type="button" aria-label="车机 U 盘说明" aria-expanded="false" aria-controls="storage-tip" data-help="usb">?</button>
             </div>
             <div class="sb-zone-inp-row">
-              <div class="storage-unit-box"><input class="ninput" id="storage-usb" type="number" min="1" max="128" step="1" inputmode="numeric" aria-describedby="storage-budget"><span class="unit">GB</span></div>
+              <div class="storage-unit-box"><input class="ninput" id="storage-usb" type="number" min="1" max="2047" step="1" inputmode="numeric" aria-describedby="storage-budget"><span class="unit">GB</span></div>
               <div class="sb-usb-chips" id="storage-usb-presets" role="group" aria-label="常用 U 盘容量">
-                <button type="button" class="sb-chip" data-usb-gb="16" onclick="storagePickUsb(16)">16G</button>
-                <button type="button" class="sb-chip" data-usb-gb="32" onclick="storagePickUsb(32)">32G</button>
-                <button type="button" class="sb-chip" data-usb-gb="64" onclick="storagePickUsb(64)">64G</button>
-                <button type="button" class="sb-chip" data-usb-gb="128" onclick="storagePickUsb(128)">128G</button>
+                <button type="button" class="sb-chip" data-usb-gb="16" onclick="storagePickUsb(Number(this.dataset.usbGb))">16G</button>
+                <button type="button" class="sb-chip" data-usb-gb="32" onclick="storagePickUsb(Number(this.dataset.usbGb))">32G</button>
+                <button type="button" class="sb-chip" data-usb-gb="64" onclick="storagePickUsb(Number(this.dataset.usbGb))">64G</button>
+                <button type="button" class="sb-chip" data-usb-gb="128" onclick="storagePickUsb(Number(this.dataset.usbGb))">128G</button>
               </div>
             </div>
             <div class="sb-zone-meter"><span class="sb-zone-meter-fill sb-fill-usb" id="storage-meter-usb"></span></div>

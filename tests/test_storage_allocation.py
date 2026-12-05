@@ -38,8 +38,11 @@ class StorageTest(unittest.TestCase):
         for value in (True, 0, -1, 1.25, float('nan'), float('inf'), '12'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 storage.validate_values(dict(self.values, drive_gib=value), 64)
-        # USB must stay integer 1..128 GiB
-        for bad_usb in (0, -1, 1.5, 129, True):
+        # USB must stay integer 1..MAX_USB_GIB (2047 GiB, no artificial 128 GiB cap)
+        for ok_usb in (1, 128, 256, 512, storage.MAX_USB_GIB):
+            with self.subTest(ok_usb=ok_usb):
+                storage.validate_values(self.values, ok_usb)
+        for bad_usb in (0, -1, 1.5, storage.MAX_USB_GIB + 1, True):
             with self.subTest(bad_usb=bad_usb), self.assertRaises(ValueError):
                 storage.validate_values(self.values, bad_usb)
         with self.assertRaisesRegex(ValueError, '归档总容量'):

@@ -198,6 +198,61 @@ class CleanWindowGateTest(unittest.TestCase):
         self.assertTrue(dirty['dirty'])
         self.assertEqual(dirty['flags'], 0x0002)
 
+    def test_mkexfat_supports_over_128g_multi_cluster_bitmap_and_preserves_legacy_layout(self):
+        import importlib.util
+        import os
+        import exfat_volume
+        spec = importlib.util.spec_from_file_location('mkexfat_test', str(REPO / 'scripts/mkexfat.py'))
+        mk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mk)
+
+        # <= 128 GiB keeps exact single-cluster Model Y template geometry
+        lay64 = mk.compute_layout(64)
+        self.assertEqual(lay64['fat_len'], 11008)
+        self.assertEqual(lay64['heap_off'], 14336)
+        self.assertEqual(lay64['bm_clusters'], 1)
+        self.assertEqual(lay64['cl_root'], 5)
+        self.assertEqual(lay64['cl_sub'], (6, 7, 8, 9))
+
+        lay128 = mk.compute_layout(128)
+        self.assertEqual(lay128['bm_clusters'], 1)
+        self.assertEqual(lay128['cl_root'], 5)
+
+        # > 128 GiB dynamically expands FAT & contiguous multi-cluster bitmap cleanly up to 2047 GiB
+        for size_gb, want_bm_cls in ((256, 2), (512, 4), (1024, 8), (2047, 16)):
+            lay = mk.compute_layout(size_gb)
+            self.assertEqual(lay['bm_clusters'], want_bm_cls)
+            self.assertEqual(lay['cl_bitmap'], 2)
+            self.assertEqual(lay['cl_teslacam'], 2 + want_bm_cls)
+            self.assertEqual(lay['cl_upcase'], 3 + want_bm_cls)
+            self.assertEqual(lay['cl_root'], 4 + want_bm_cls)
+            self.assertEqual(lay['cl_sub'], tuple(5 + want_bm_cls + i for i in range(4)))
+            self.assertGreaterEqual(lay['fat_len'] * mk.BPS, (lay['cl_cnt'] + 2) * 4)
+            self.assertGreaterEqual(lay['bm_clusters'] * mk.CSZ, lay['bitmap_len'])
+            self.assertLessEqual(lay['heap_off'] + lay['cl_cnt'] * mk.SPC, lay['vol_len'])
+
+        # On POSIX (sparse files instant) verify full end-to-end 256 GiB & 512 GiB exFAT images with exfat_volume
+        if os.name == 'posix':
+            import subprocess
+            for sz in (256, 512):
+                img = self.root / ('large-%d.img' % sz)
+                res = subprocess.run([sys.executable, '-B', str(REPO / 'scripts/mkexfat.py'), str(img), str(sz)],
+                                     capture_output=True, text=True, check=True)
+                self.assertIn('OK', res.stdout)
+                fd = os.open(str(img), os.O_RDONLY)
+                try:
+                    vol = exfat_volume.detect_volume(fd)
+                    self.assertEqual(vol['length'], sz * (1 << 30))
+                    used = exfat_volume.volume_used_bytes(fd, vol)
+                    lay = mk.compute_layout(sz)
+                    self.assertEqual(used, lay['used_clusters'] * mk.CSZ)
+                    refs, bm_chain, _fat, g = exfat_volume.collect_refs(fd)
+                    self.assertEqual(len(bm_chain), lay['bm_clusters'])
+                    bm_data = exfat_volume.bitmap_bytes(fd, bm_chain, g)
+                    self.assertEqual(exfat_volume.orphan_count(bm_data, refs, g), 0)
+                finally:
+                    os.close(fd)
+
     def test_waits_out_66s_long_dirty_cycle_and_mid_cycle_write_before_entering_clean_window(self):
         now = [1000.0]
         # Simulate real 66s 10-minute long-DIRTY cycle:

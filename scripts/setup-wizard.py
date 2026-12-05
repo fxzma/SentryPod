@@ -1303,11 +1303,11 @@ details.opt[open] summary::before{transform:rotate(90deg)}
     <div class="field">
       <div class="field-head">
         <label for="in-usb">车机虚拟 U 盘镜像（teslacam.img）</label>
-        <span class="field-hint">范围 1～128 GiB，供特斯拉车机循环写入</span>
+        <span class="field-hint">整数 GiB（最高受当前存储可用空间限制），供特斯拉车机循环写入</span>
       </div>
       <div class="slider-row">
-        <input id="sl-usb" type="range" min="1" max="128" value="64">
-        <div class="num-wrap"><input id="in-usb" type="number" min="1" max="128" value="64"><span>GiB</span></div>
+        <input id="sl-usb" type="range" min="1" max="2047" value="64">
+        <div class="num-wrap"><input id="in-usb" type="number" min="1" max="2047" value="64"><span>GiB</span></div>
       </div>
     </div>
     <div class="field">
@@ -1786,20 +1786,20 @@ function syncQuotaInputs(){
     const imgP = a.pools[eff.roles.img];
     const arcP = a.pools[eff.roles.archive];
     if(a.split_img_archive){
-      maxUsb = Math.min(128, Math.max(1, imgP.usable_gib - (imgP.cache_gb || 0)));
+      maxUsb = Math.min(2047, Math.max(1, imgP.usable_gib - (imgP.cache_gb || 0)));
       S.size_gb = Math.max(1, Math.min(maxUsb, Number(S.size_gb) || 1));
       maxArch = Math.max(1, arcP.usable_gib - (arcP.cache_gb || 0) - (arcP.free_target_gb || 0));
       S.archive_gb = Math.max(1, Math.min(maxArch, Number(S.archive_gb) || 1));
     } else {
       const sharedPool = Math.max(2, arcP.usable_gib - (arcP.cache_gb || 0) - (arcP.free_target_gb || 0));
-      maxUsb = Math.min(128, Math.max(1, sharedPool - 1));
+      maxUsb = Math.min(2047, Math.max(1, sharedPool - 1));
       S.size_gb = Math.max(1, Math.min(maxUsb, Number(S.size_gb) || 1));
       maxArch = Math.max(1, sharedPool - S.size_gb);
       S.archive_gb = Math.max(1, Math.min(maxArch, Number(S.archive_gb) || 1));
     }
   } else {
     const maxPool = Math.max(2, a.usable_gib - (a.overhead_gib || 0));
-    maxUsb = Math.min(128, Math.max(1, maxPool - 1));
+    maxUsb = Math.min(2047, Math.max(1, maxPool - 1));
     S.size_gb = Math.max(1, Math.min(maxUsb, Number(S.size_gb) || 1));
     maxArch = Math.max(1, maxPool - S.size_gb);
     S.archive_gb = Math.max(1, Math.min(maxArch, Number(S.archive_gb) || 1));

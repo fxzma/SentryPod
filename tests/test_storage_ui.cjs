@@ -91,6 +91,7 @@ function makeHarness() {
 
   const ctx = vm.createContext({
     STORAGE_DRIVE_GB_PER_HOUR: 8.5,
+    STORAGE_MAX_USB_GIB: 2047,
     storageBusyFlag: false,
     storageData: {
       usb_gib: 64,
@@ -357,6 +358,36 @@ function makeHarness() {
   assert.equal(lbls.usb.textContent, '16G', '16G on 352px track uses compact non-truncating label');
   assert.equal(lbls.archive.textContent, '归档区 94 GB', 'wide archive segment keeps full label');
   assert.equal(lbls.free.textContent, '', 'narrow 3.4G reserve strip stays empty instead of colliding with handle');
+}
+
+// 10. Large 512G / 1TB cards unlock >128G USB capacity and adapt 4-slot quick chips with zero layout shift
+{
+  const {ctx, byId, usbChips} = makeHarness();
+  ctx.storageData = {
+    usb_gib: 64,
+    values: {archive_gib: 400, drive_gib: 400, free_target_gib: 0, free_min_gib: 0},
+    disk: {
+      storage_mode: 'card', os_reserve_gib: 0,
+      total_bytes: 476 * GiB, budget_bytes: 465 * GiB,
+      usb_used_bytes: 12 * GiB, archive_bytes: 80 * GiB, drive_bytes: 80 * GiB, locked_bytes: 0, free_bytes: 380 * GiB,
+    },
+  };
+  ctx.storageSetDraft(256, 200);
+  ctx.storageRenderAllocation();
+  assert.equal(byId.get('storage-budget').dataset.error, 'false', '256G USB on 465G card must be valid');
+  assert.equal(byId.get('storage-usb').max, '464', 'input max tracks real disk headroom up to 464 GB');
+  assert.deepEqual(usbChips.map(c => c.dataset.usbGb), ['32', '64', '128', '256'], '512G card adapts chips to 32/64/128/256G');
+  assert.equal(usbChips[3].classList.contains('on'), true, '256G chip highlighted');
+  assert.equal(usbChips[3].disabled, false, '256G chip enabled on 465G card');
+
+  // 1TB card unlocks up to 929 GB USB and scales 4 chips to 64/128/256/512G
+  ctx.storageData.disk.total_bytes = 953 * GiB;
+  ctx.storageData.disk.budget_bytes = 930 * GiB;
+  ctx.storageSetDraft(512, 400);
+  ctx.storageRenderAllocation();
+  assert.equal(byId.get('storage-budget').dataset.error, 'false', '512G USB on 930G card must be valid');
+  assert.deepEqual(usbChips.map(c => c.dataset.usbGb), ['64', '128', '256', '512'], '1TB card adapts chips to 64/128/256/512G');
+  assert.equal(usbChips[3].classList.contains('on'), true, '512G chip highlighted');
 }
 
 console.log('PASS: two-zone draggable bar, 0.1 GB precision, locked usage readout, handle physics, fill-archive, atomic USB apply, internal 8G OS lock, split hybrid, zero-layout-shift slots, and policy removal');

@@ -32,3 +32,25 @@
   - `/api/ver` 返回 `{"v": "26.6.3"}`；未登录访问 `GET/POST /api/video-codec/ffmpeg-upgrade` 与 `POST /api/video-codec/ffmpeg-upload` 均返回 `401`；`ffmpeg-system.py --ensure --no-download` 返回 `来源：system`；`video_codec_status()` 正常返回 `hybrid_supported: true`、`ffmpeg_version: "7.0.2-static"`、`ffmpeg_upgrade.state: "idle"`。
   - F50 端轻量 `HEAD` 探测多源镜像：`ghfast.top`、`gh-proxy.org`、`gh-proxy.com` 均返回 `200 OK`、`Content-Length: 18955904`、`application/octet-stream`（直连 `github.com` 超时，验证国内镜像优先策略生效）。
   - F50 真机 ARM64 独立临时目录实测 `install_from_local_archive` 解压校验 `ffmpeg-arm64-7.0.2-static.tar.xz`（64 MiB LZMA2 字典）：总耗时 **5.14s**，完成 SHA-256、AArch64 ELF、`libx264` 编解码与 `-h muxer=hls` 全部校验，产出 `ffmpeg` 与 `ffprobe` 与 `/usr/bin` 现役版本逐字节一致，测试临时文件已清理。
+
+---
+
+## 2. 放开车机虚拟 U 盘 128 GiB 上限（最高 2047 GiB，免格式化即用）
+
+### 背景与根因
+- 原 `scripts/mkexfat.py` 采用单簇分配位图（128 KiB 簇 × 1 簇位图 = 1,048,576 bits → 最大寻址 128 GiB）与固定 `FAT_LEN = 11008`，超过 128 GiB 时退回全零稀疏文件，导致在线调容与前后校验统一卡死在 128 GiB。
+
+### 代码改动
+1. **`scripts/mkexfat.py`**：
+   - 新增 `entry_set_checksum()` 与 `compute_layout(size_gb)`：1～128 GiB 保持与实测 Model Y 车机模板逐字节一致的固定布局；`>128 GiB` 仍采用标准 `128 KiB` 簇，按需计算 1 MiB 对齐的 `fat_len` 与 `heap_off`，将分配位图连续布局在簇 `2..(2+bm_clusters-1)` 并写入连续 FAT 链，`TeslaCam / UpcaseTable / Root / 4 个子目录` 顺延紧随其后并重算 `0x85 SetChecksum` 与主备 VBR 校验和（稀疏创建，物理占用仅 ~0–1 MiB）。
+2. **`storage_allocation.py`、`sentry-viewer.py`、`scripts/install-f50.py`、`scripts/prepare-card.py`、`scripts/setup-wizard.py`**：
+   - 新增 `MAX_USB_GIB = 2047`（严格位于 Linux 5.4 `f_mass_storage` 32-bit SCSI LBA `2048 GiB` 安全界内，覆盖全部市售 SDXC/eMMC 容量），同步解除 `validate_values()`、`load_for_disk()`、安装校验、向导预设与双盘 `max_usb_gb` 的 128 GiB 截断。
+   - 将 `("scripts/mkexfat.py", "mkexfat.py", b"def boot_checksum", 2000)` 纳入 `OTA_SIDECARS` 与 `OTA_SIDECAR_ALLOW_CREATE`，确保已有设备 OTA 升级后自动获取新版 `mkexfat.py`。
+3. **`web/index.html`、`web/js/60-storage-settings.js`、`static/{index.html,app.js}`**：
+   - `STORAGE_MAX_USB_GIB = 2047`，动态同步 `#storage-usb` 的 `max = maxUsb`；快捷按钮维持 4 格定宽零跳动布局，按可用空间自适应切换 `[16G,32G,64G,128G]` / `[32G,64G,128G,256G]` / `[64G,128G,256G,512G]`。
+
+### 测试与真机验收
+- **本地单测**：`python -B scripts/build-web.py --check --check-js` 通过；`14/14` 个 `tests/*.cjs` 通过（含 `test_storage_ui.cjs` 第 10 组 512G/1TB 放开上限与 4 格快捷按钮自适应校验）；`104/104` 项 Python 存储/安装/向导/exFAT 单测（含 `test_storage_resize` 新增 64G/128G/256G/512G/1024G/2047G 布局与多簇位图校验）全部通过。
+- **F50 真机（`10.10.1.240`，Linux 5.4.254 内核）实测验收**：
+  - 原子部署 `storage_allocation.py`、`sentry-viewer.py`、`mkexfat.py`、`prepare-card.py`、`static/{index.html,app.js}`，6/6 SHA-256 一致，`--ota-check` 返回 `ok 26.6.3`，服务重启正常。
+  - 在 F50 独立临时目录实测创建 **`64G` / `256G` / `512G` / `1024G` / `2047G`** 共 5 档稀疏 exFAT 镜像，并全部完成真实内核 `losetup + mount -t exfat` 挂载、4 个 `TeslaCam/*` 目录校验、写入 `SavedClips` 事件（`event.json` + MP4）、`sync + umount`、`exfat_volume` 前后孤簇校验（全部 `pre_orph=0, post_orph=0`）以及 `image_media.ImageIndex + ImageStream` 无挂载直读逐字节比对通过（2047G 实测内核识别 `2046.94 GiB`、`bm_clusters=16`、零孤簇、直读一致）。

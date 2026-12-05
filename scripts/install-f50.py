@@ -463,8 +463,8 @@ class Installer:
                 '..' in PurePosixPath(ihome).parts or str(PurePosixPath(ihome)) != ihome or
                 ihome in ('/', '/etc', '/opt', '/tmp', '/var', '/usr', '/root', APP)):
             raise InstallError('机身数据目录路径不合法')
-        if not 1 <= self.args.size_gb <= 128:
-            raise InstallError('镜像容量须在 1～128 GiB 范围内')
+        if not 1 <= self.args.size_gb <= storage_allocation.MAX_USB_GIB:
+            raise InstallError(f'镜像容量须在 1～{storage_allocation.MAX_USB_GIB} GiB 范围内')
         if not 1 <= self.args.drive_gb <= self.args.archive_gb:
             raise InstallError('行车记录配额须大于 0 且不超过总归档配额')
         storage_allocation.validate_values(dict(archive_gib=self.args.archive_gb, drive_gib=self.args.drive_gb,
@@ -1100,7 +1100,7 @@ class Installer:
                     raise InstallError('新镜像校验失败')
             else:
                 img_bytes = image.stat().st_size
-                if img_bytes >= GIB and img_bytes % GIB == 0 and 1 <= (img_bytes // GIB) <= 128:
+                if img_bytes >= GIB and img_bytes % GIB == 0 and 1 <= (img_bytes // GIB) <= storage_allocation.MAX_USB_GIB:
                     self.args.size_gb = img_bytes // GIB
 
             # Backup & regenerate strictly canonical /etc/tesla-sentry.conf (preserving existing port)

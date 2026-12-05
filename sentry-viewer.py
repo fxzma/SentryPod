@@ -439,6 +439,7 @@ OTA_SIDECARS = (
     ("diag_logger.py", "diag_logger.py", b"def start_recording", 2000),
     ("scripts/vpu-load.sh", "vpu-load.sh", b"#!/bin/sh", 200),
     ("scripts/ffmpeg-system.py", "ffmpeg-system.py", b"def ensure", 2000),
+    ("scripts/mkexfat.py", "mkexfat.py", b"def boot_checksum", 2000),
     ("scripts/prepare-card.py", "prepare-card.py", b"def discover_cards", 2000),
     ("scripts/mu300-usb-boot.py", "mu300-usb-boot.py", b"def apply", 1000),
     ("scripts/tesla-gadget.sh", "tesla-gadget.sh", b"#!/bin/sh", 200),
@@ -459,7 +460,7 @@ OTA_SIDECARS = (
     ("static/apple-touch-icon.png", "static/apple-touch-icon.png", b"\x89PNG\r\n\x1a\n", 1000),
 )
 OTA_SIDECAR_ALLOW_CREATE = frozenset((
-    "exfat_volume.py", "image_media.py", "storage_resize.py", "vpu_codec.py", "vpu-load.sh", "ffmpeg-system.py",
+    "exfat_volume.py", "image_media.py", "storage_resize.py", "vpu_codec.py", "vpu-load.sh", "ffmpeg-system.py", "mkexfat.py",
     "watermark_ass.py", "notify_service.py", "ota_updater.py", "export_worker.py", "preview_engine.py", "diag_logger.py",
     "prepare-card.py", "mu300-usb-boot.py", "tesla-usb-start.sh", "static/hls.light.min.js",
     "static/index.html", "static/app.css", "static/app.js", "static/i18n.json",
