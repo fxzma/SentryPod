@@ -9441,7 +9441,7 @@ async function otaCheck(force) {
       ? t('连不上 GitHub') + ': ' + j.error + ' ' + t('(可稍后重试)')
       : (t('来源') + ': ' + (j.source || '-') + (j.date ? ' · ' + j.date : '') + (j.has_update ? '' : ' · ' + t('已是最新')));
     msg.title = msg.textContent;
-    document.getElementById('gear').classList.toggle('hasupd', !!j.has_update);
+    syncUpdateIndicators(j);
   } catch (e) {
     tag.className = 'updtag'; tag.textContent = t('检查失败');
     msg.textContent = t('检查失败') + ': ' + e; msg.title = msg.textContent;
@@ -9615,16 +9615,40 @@ async function otaUploadRun(inp) {
     otaSetBusy(false);
   }
 }
-/* 打开首页后静默检查一次 (结果缓存 10 分钟), 有新版本时齿轮上亮红点 */
-setTimeout(() => {
-  fetch('/api/ota/check', { cache: 'no-store' }).then(r => r.json()).then(j => {
-    if (j && j.has_update) {
-      const g = document.getElementById('gear');
-      g.classList.add('hasupd');
-      g.title = '有新版本 v' + j.latest + ' · 点开设置可升级';
-    }
-  }).catch(() => {});
-}, 5000);
+function syncUpdateIndicators(j) {
+  const hasUpd = !!(j && j.has_update);
+  const latest = (j && j.latest) ? String(j.latest).replace(/^v/i, '') : '';
+  const curVer = (j && j.current) ? String(j.current).replace(/^v/i, '') : '';
+  const g = document.getElementById('gear');
+  if (g) {
+    g.classList.toggle('hasupd', hasUpd);
+    g.title = hasUpd && latest ? ('有新版本 v' + latest + ' · 点开设置可升级') : t('设置');
+  }
+  const bver = document.getElementById('bver');
+  const btxt = document.getElementById('bver-txt');
+  const bup = document.getElementById('bver-up');
+  if (btxt && curVer) btxt.textContent = 'v' + curVer;
+  if (bup) bup.hidden = !hasUpd;
+  if (bver) {
+    bver.classList.toggle('hasupd', hasUpd);
+    const curLabel = (btxt && btxt.textContent) || (curVer ? ('v' + curVer) : '');
+    const tip = hasUpd && latest
+      ? ('当前 ' + curLabel + ' · 发现新版本 v' + latest + '，点击升级')
+      : ('当前版本 ' + curLabel);
+    bver.title = tip;
+    bver.setAttribute('aria-label', tip);
+  }
+}
+function autoCheckOtaSilent() {
+  if (typeof document !== 'undefined' && document.hidden) return;
+  fetch('/api/ota/check', { cache: 'no-store' })
+    .then(r => (r && r.ok ? r.json() : null))
+    .then(j => { if (j) syncUpdateIndicators(j); })
+    .catch(() => {});
+}
+/* 打开首页后自动静默检查一次（服务端结果缓存 10 分钟），有新版本时在版本号旁显示绿色向上小箭头并点亮设置提示 */
+setTimeout(autoCheckOtaSilent, 1500);
+setInterval(autoCheckOtaSilent, 10 * 60 * 1000);
 function syncOverlayScroll() {
   const locked = document.body.classList.contains('watching') || document.body.classList.contains('settings-open');
   document.documentElement.classList.toggle('overlay-open', locked);

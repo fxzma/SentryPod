@@ -127,4 +127,49 @@ for (const rule of [
   assert.equal(firstTab.classList.contains('active'), true);
 }
 
-console.log('PASS: overlay-open scrollbar gutter preservation, fixed traffic column width, and single-pass live tab switch');
+// 5. Header brand version badge & green upgrade arrow (Zero Layout Shift via absolute lockup + syncUpdateIndicators).
+{
+  const htmlAll = fs.readFileSync(path.join(__dirname, '..', 'static', 'index.html'), 'utf8');
+  assert.ok(htmlAll.includes('class="brand-lockup"'), 'header must wrap brand title in .brand-lockup');
+  assert.ok(htmlAll.includes('id="bver-txt">v__APP_VER__</span>'), 'header must SSR-render tiny version text');
+  assert.ok(htmlAll.includes('class="bver-up" id="bver-up"') && htmlAll.includes('hidden><path'), 'green upgrade arrow defaults hidden');
+  assert.ok(cssAll.includes('.app-header .bver {') && cssAll.includes('position:absolute; right:0;'), 'version badge must be absolute right-aligned (0px layout shift)');
+  assert.ok(cssAll.includes('.app-header .bver-up[hidden] { display:none; }'), 'green upgrade arrow must enforce [hidden]{display:none}');
+  assert.ok(cssAll.includes('stroke:#22c55e;') && cssAll.includes('stroke:#16a34a;'), 'upgrade arrow uses green stroke for dark/light themes');
+
+  const mk = (extra = {}) => {
+    const cls = new Set();
+    return {
+      hidden: false, textContent: '', title: '', attrs: {},
+      classList: { toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)), contains: c => cls.has(c) },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      ...extra,
+    };
+  };
+  const els = {
+    gear: mk(),
+    bver: mk(),
+    'bver-txt': mk({ textContent: 'v26.6.4' }),
+    'bver-up': mk({ hidden: true }),
+  };
+  const vCtx = vm.createContext({
+    document: { getElementById: id => els[id] || null },
+    t: s => s,
+  });
+  vm.runInContext(fn('syncUpdateIndicators'), vCtx);
+
+  vCtx.syncUpdateIndicators({ current: '26.6.4', latest: '26.6.5', has_update: true });
+  assert.equal(els['bver-txt'].textContent, 'v26.6.4');
+  assert.equal(els['bver-up'].hidden, false, 'green up-arrow appears when has_update=true');
+  assert.equal(els.bver.classList.contains('hasupd'), true);
+  assert.equal(els.gear.classList.contains('hasupd'), true);
+  assert.ok(els.bver.title.includes('v26.6.5'), 'tooltip names new available version');
+
+  vCtx.syncUpdateIndicators({ current: '26.6.5', latest: '26.6.5', has_update: false });
+  assert.equal(els['bver-txt'].textContent, 'v26.6.5');
+  assert.equal(els['bver-up'].hidden, true, 'green up-arrow hides when already up-to-date');
+  assert.equal(els.bver.classList.contains('hasupd'), false);
+  assert.equal(els.gear.classList.contains('hasupd'), false);
+}
+
+console.log('PASS: overlay-open scrollbar gutter preservation, fixed traffic column width, single-pass live tab switch, and brand version badge');

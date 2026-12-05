@@ -99,7 +99,7 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
 <symbol id="i-video" viewBox="0 0 24 24"><rect x="3.2" y="5.6" width="13.2" height="12.8" rx="2"/><path d="m16.4 10 4.4-2.6v9.2L16.4 14"/></symbol>
 <symbol id="i-diag" viewBox="0 0 24 24"><path d="M3.2 12h3.8l2.2-5.4 3.4 10.8 2.4-5.4h5.8"/></symbol>
 </defs></svg>
-<header class="app-header"><h1><img class="blogo" id="blogo" src="/api/brand/logo__LOGO_Q__" alt=""><span id="bname">__L_BRAND__</span></h1><span class="sub" id="stat"></span>
+<header class="app-header"><h1><img class="blogo" id="blogo" src="/api/brand/logo__LOGO_Q__" alt=""><span class="brand-lockup"><span id="bname">__L_BRAND__</span><button type="button" class="bver" id="bver" title="当前版本 v__APP_VER__" aria-label="当前版本 v__APP_VER__" onclick="openPanel('update')"><span id="bver-txt">v__APP_VER__</span><svg class="bver-up" id="bver-up" viewBox="0 0 12 12" aria-hidden="true" hidden><path d="M6 10.2V2.2M2.8 5.4 6 2.2l3.2 3.2"/></svg></button></span></h1><span class="sub" id="stat"></span>
 <div class="system-status" aria-label="系统状态">
   <div class="system-readings">
     <span>温度 <strong id="sys-temp"><span><span>—</span><span class="reading-fraction"></span></span><span>°C</span></strong></span>

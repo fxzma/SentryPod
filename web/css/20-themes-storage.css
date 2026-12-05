@@ -357,7 +357,24 @@ button,input,select { font:inherit; }
 button:focus-visible,input:focus-visible,select:focus-visible,[role="button"]:focus-visible,summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 .app-header { height:var(--app-header); box-sizing:border-box; flex-wrap:nowrap; gap:16px; padding:0 28px; z-index:220; background:var(--headbg); box-shadow:none; border-bottom:1px solid var(--line); }
 .app-header h1 { font-size:19px; gap:9px; min-width:0; flex:0 1 220px; max-width:220px; }
-.app-header #bname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.app-header .brand-lockup { position:relative; display:inline-flex; align-items:center; flex:0 1 auto; min-width:0; max-width:100%; }
+.app-header #bname { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:1.15; }
+.app-header .bver {
+  position:absolute; right:0; top:calc(100% + 1px);
+  display:inline-flex; align-items:center; gap:1.5px;
+  padding:1px 0; margin:0; border:0; background:transparent; cursor:pointer;
+  font:500 9.5px/1 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+  letter-spacing:.02em; font-variant-numeric:tabular-nums; white-space:nowrap;
+  color:var(--muted); opacity:.72; transition:opacity .15s,color .15s;
+}
+.app-header .bver:hover { opacity:1; color:var(--text); }
+.app-header .bver.hasupd { opacity:.95; }
+.app-header .bver-up {
+  width:10px; height:10px; flex:none; fill:none;
+  stroke:#22c55e; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round;
+}
+html[data-theme="light"] .app-header .bver-up { stroke:#16a34a; }
+.app-header .bver-up[hidden] { display:none; }
 .app-header .blogo { flex-shrink:0; }
 .app-header .blogo { width:28px; height:28px; border-radius:5px; }
 #stat { display:none; }

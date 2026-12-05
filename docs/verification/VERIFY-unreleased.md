@@ -23,3 +23,21 @@
 - **前端 JS 单测**：`14/14` 个 `tests/*.cjs` 全部通过（[test_live_follow.cjs](../../tests/test_live_follow.cjs) 第 13 组覆盖正常前推 60s、末尾 `<10s` 跑道保护、整分钟初段、新片提前落盘跨段、空档顺延、停录 3 分钟兜底、8 小时跨时区 `X-TSF-Local-Now` 抵消及 `updateControls` `N-2` 实时相位窗判定）。
 - **后端 Python 单测**：`test_video_codec.test_live_endpoints_emit_local_wall_clock_header` 验证 `/api/timeline` 与 `/api/live/status` 均返回合法 `X-TSF-Local-Now` 响应头；`test_ota_history` 10/10 通过。
 - **F50 真机（`10.10.1.240`）部署验收（零拉流）**：原子部署 `sentry-viewer.py` 与 `static/app.js`（2/2 SHA-256 一致），`--ota-check` 返回 `ok 26.6.4`，重启 `tesla-viewer` 后 `/api/ver` 返回 `{"v": "26.6.4"}`。
+
+---
+
+## 2. 主页标题右下角微型版本号与自动更新绿色小箭头
+
+### 代码改动
+1. **[web/index.html](../../web/index.html)**：
+   - 将 `#bname` 包裹进 `.brand-lockup`，在名称正下方右下角新增 `<button type="button" class="bver" id="bver" onclick="openPanel('update')">`，通过已有 SSR 模板占位 `v__APP_VER__` 首屏直接渲染当前版本号，旁置默认 `hidden` 的绿色向上小箭头 SVG `#bver-up`。
+2. **[web/css/20-themes-storage.css](../../web/css/20-themes-storage.css)** & **[web/css/30-fullscreen-hud.css](../../web/css/30-fullscreen-hud.css)**：
+   - `.app-header .brand-lockup` 采用 `position:relative; flex:0 1 auto;` 紧贴文字宽度，`.app-header .bver` 使用 `position:absolute; right:0; top:calc(100% + 1px); font:500 9.5px/1 ...`（手机竖屏 `9px`、横屏 `8.5px`），保持 `SentryPod` 主标题垂直居中不变且显示/隐藏更新箭头时 **0px 布局抖动**。
+   - `.app-header .bver-up` 使用 `#22c55e`（深色）/ `#16a34a`（浅色）描边，并显式声明 `.app-header .bver-up[hidden] { display:none; }`。
+3. **[web/js/80-ota-wraps-boot.js](../../web/js/80-ota-wraps-boot.js)** & **[static/{index.html,app.css,app.js}](../../static/)**：
+   - 新增 `syncUpdateIndicators(j)` 统一联动 `#bver` / `#bver-txt` / `#bver-up` 与 `#gear.hasupd` 及悬浮提示文案；`otaCheck()` 与首页 `autoCheckOtaSilent()`（首屏后 1.5s 自动检查 + 页面可见时每 10 分钟静默复查，复用服务端 10 分钟缓存）统一调用。
+
+### 测试与真机验收
+- **静态构建与语法检查**：`python -B scripts/build-web.py --check --check-js` 通过。
+- **前端 JS 单测**：`14/14` 个 `tests/*.cjs` 通过（[test_header_stability.cjs](../../tests/test_header_stability.cjs) 第 5 组校验 DOM 结构、绝对定位防抖、绿色描边及 `syncUpdateIndicators` 有/无更新切换）；`test_ota_history` 10/10 通过。
+- **F50 真机（`10.10.1.240`）部署验收（零拉流）**：原子部署 `static/{index.html,app.css,app.js}`（3/3 SHA-256 一致），验证真机 `homepage_representations` SSR 输出 `<span id="bver-txt">v26.6.4</span>` 与隐藏态 `#bver-up`，重启 `tesla-viewer` 后 `/api/ver` 返回 `{"v": "26.6.4"}`。

@@ -111,6 +111,8 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
 @media (max-width:600px) {
   .app-header { padding-inline:12px; }
   .app-header h1 { font-size:17px; }
+  .app-header .bver { font-size:9px; top:100%; }
+  .app-header .bver-up { width:9px; height:9px; }
   .app-header .blogo { width:25px; height:25px; }
   .app-header .tab { font-size:12px; min-width:0; }
   .app-header #gear { margin-inline-end:-8px; }
@@ -197,6 +199,8 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   :root { --app-header:48px; }
   .app-header { height:48px; flex-wrap:nowrap; padding-inline:10px; gap:6px; }
   .app-header h1 { height:48px; font-size:13px; flex:0 1 130px; max-width:130px; }
+  .app-header .bver { font-size:8.5px; top:100%; }
+  .app-header .bver-up { width:8.5px; height:8.5px; }
   .app-header .blogo { display:none; }
   .app-header .tabs { order:1; flex:1; height:48px; gap:0; }
   .app-header .tab { font-size:11px; padding:0 3px; }
