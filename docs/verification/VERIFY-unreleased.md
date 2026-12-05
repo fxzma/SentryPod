@@ -1,6 +1,6 @@
 # 未发布 — 工程改动与验证记录（第一波性能优化）
 
-> **当前状态**：本机全套单元测试已 100% 通过；因 2026-12-05 08:40–09:11 期间目标 F50（`10.10.1.240`）SSH 超时不可达，**真机部署与设备端验收待盒子恢复联网后补充执行**。
+> **当前状态**：本机全套单元测试 100% 通过，且已于 2026-12-05 09:24 完成 F50（`10.10.1.240`）原子部署、`--ota-check` 自检、服务重启与接口冒烟校验；等待车主按实测清单确认体感后归档或继续下一波优化。
 
 ---
 
@@ -94,7 +94,17 @@
 
 ---
 
-## 4. 真机部署与验收状态
+## 4. 真机部署与验收结果（2026-12-05 09:24）
 
-- **状态**：待执行（2026-12-05 09:11 检测 `10.10.1.240:22` 超时不可达）。
-- **待补充项**：设备上线后原子部署 `vpu_codec.py`、`sentry-viewer.py`、`image_media.py`、`preview_engine.py`、`static/app.js`，重启 `tesla-viewer`，核验 `--ota-check` 与实机接口/播放冒烟。
+- **原子部署到 F50（`10.10.1.240:/opt/tesla-sentry`）并逐文件校验 SHA256**：
+  - `vpu_codec.py` (`81,363 B`, `b2b7ad6205f8`)
+  - `image_media.py` (`84,710 B`, `c53bea8cb42a`)
+  - `preview_engine.py` (`105,441 B`, `584c9329fc6e`)
+  - `sentry-viewer.py` (`393,561 B`, `587feb231c27`)
+  - `static/app.js` (`418,971 B`, `fa863a8bb558`)
+- **启动前自检**：`python3 -B /opt/tesla-sentry/sentry-viewer.py --ota-check` → `ok 26.5.1`（exit 0）。
+- **服务重启**：`/etc/init.d/tesla-viewer restart` → 进程正常常驻（PID `20910`）。
+- **HTTP 接口轻冒烟（零拉流）**：
+  - `GET /api/ver` → `200`, `Keep-Alive: timeout=8, max=999`, `Connection: keep-alive`, `{"v": "26.5.1"}`。
+  - `GET /static/app.js` → `200`, `Content-Encoding: gzip`（传输 `112,714 B` / 原文 `418,971 B`）, `sha256=fa863a8bb558` 一致。
+  - `/mnt/mmc/archive/SavedClips/2026-12-05_07-20-00` 6 路模拟目录保持原样（13 个文件未改动）。
