@@ -1,30 +1,31 @@
 {
-  "version": "26.6.3",
+  "version": "26.6.4",
   "date": "2026-12-05",
   "files": [
     "sentry-viewer.py",
-    "image_media.py",
-    "vpu_codec.py",
-    "diag_logger.py",
-    "preview_engine.py",
-    "export_worker.py",
-    "notify_service.py",
     "ota_updater.py",
-    "tesla-live-sync.py",
+    "storage_allocation.py",
+    "scripts/ffmpeg-system.py",
+    "scripts/mkexfat.py",
+    "scripts/prepare-card.py",
     "static/index.html",
-    "static/app.css",
-    "static/app.js",
-    "static/i18n.json"
+    "static/app.js"
   ],
   "notes": [
-    "恢复播放画面右下角 5 秒路面颠簸波形与可展开三轴加速度悬浮面板，移除画面顶部重复的时间与加速度显示",
-    "优化手机竖屏顶部状态栏对齐与定宽间距，数值与空值切换稳定不跳动",
-    "降低实时预览起播与新分钟镜头补入等待，首个镜头就绪即可先播并平滑对齐其余镜头",
-    "新增网页端「离线包升级」（支持上传官方 .run 安装包验签升级与一键回滚），改善国内弱网在线升级成功率，并统一仅发布单文件 .run 安装包",
-    "在「设置 → 视频」与诊断报告中增加系统视频工具版本检测，版本更新后可点击刷新即时解锁档位",
-    "修复部分新版固件硬件加速无法启用及旧版系统视频工具多路全览随机缺画面问题，并改善软解 H.265 预览的画面衔接稳定性"
+    "在「设置 → 视频」新增网页端一键升级与上传离线包更新系统视频工具，更新完成后无需重启即可解锁「均衡」与「性能最强」模式",
+    "放开车机虚拟 U 盘 128 GB 容量上限，支持按实际可用空间最高分配至 2047 GB，快捷按钮按容量自适应且插车免格式化即用",
+    "改善全新安装与更新过程中系统视频工具的获取成功率，支持多路国内镜像自动切换与完整性校验"
   ],
   "history": [
+    {
+      "version": "26.6.4",
+      "date": "2026-12-05",
+      "notes": [
+        "在「设置 → 视频」新增网页端一键升级与上传离线包更新系统视频工具，更新完成后无需重启即可解锁「均衡」与「性能最强」模式",
+        "放开车机虚拟 U 盘 128 GB 容量上限，支持按实际可用空间最高分配至 2047 GB，快捷按钮按容量自适应且插车免格式化即用",
+        "改善全新安装与更新过程中系统视频工具的获取成功率，支持多路国内镜像自动切换与完整性校验"
+      ]
+    },
     {
       "version": "26.6.3",
       "date": "2026-12-05",
@@ -90,30 +91,25 @@
         "6 路车型手机竖屏六宫格自动对称成对排列，G 值悬浮仪表默认收起为角落小胶囊不遮挡画面",
         "消除播放画面多余大黑边并修复手机横屏上下裁切，优化缓冲流光提示、多路渐进出画与 360P 切进度防抖"
       ]
-    },
-    {
-      "version": "26.4.5",
-      "date": "2026-12-04",
-      "notes": [
-        "修复 Model S / X 与 HW4 等 6 路车型在 480P / 360P 全览回看时后两路画面长时间等待或加载超时的问题，现可快速同步出画并流畅拖动续播"
-      ]
     }
   ],
   "files_sha256": {
-    "sentry-viewer.py": "79e8010df5714e1d927f9b495ac8825fe0d70fbe50a27366b823abbda9a8d6cd",
+    "sentry-viewer.py": "455471a7ef6e6b986b602c375c41a89abee691de5769972232fa83c3e958dd09",
     "exfat_volume.py": "f899ed1edfeaccc3e0acf96c8e5995b83baa88cc5ef46b295094fbc782f2583c",
     "image_media.py": "9f2a06b1a58004108436a2556db8aa35aad177bb7cf4504ef1fc473e70bb8a23",
-    "storage_allocation.py": "e59e2a13896ab1e917fc12a4bc0fef3461324a8fcc248ebcea658c027085c9c5",
+    "storage_allocation.py": "6014d10030e5062cbaa51e0722828b9df0c19fc0e7af538283c50f254d1faf56",
     "storage_resize.py": "446b7cdc33b6f8a0467a2f76c9a56443ca8cd510262924699f19b95acc3ac184",
     "vpu_codec.py": "31f06f56afbd71c28236a1df008e5b866e4023a2ccc32b3bf4642d9b967f540d",
     "watermark_ass.py": "210f4558a3d38f5948aaf88d409fd754c249d988d86e899f360f588fbd09fc4f",
     "notify_service.py": "19d26ae5212869d0353e41480dd9038de3e530853c982868f757d72b980b2799",
-    "ota_updater.py": "2145df441b52e88d38d3d8692a7c18e07412203aff3ed5b7ddb2c732985586cd",
+    "ota_updater.py": "77d69c2272acf9028efa1e3bb534956718e2e069554103da8f94801db4929839",
     "export_worker.py": "04ad4470ebebd746e419cab2c23fd0a2a606c2b15181d2c2c6a007f5aa04d0b3",
     "preview_engine.py": "2fa54590651b0ac46a2e7f97586e30d2c6a9c08ef135f41ca43974741dbe0725",
     "diag_logger.py": "350b9d9c84a1fc5c98bc7e5c2b101b78c3bc2917d33c6012acd73bb3dcb51c6b",
     "scripts/vpu-load.sh": "ace65dc28ab4e8f32dfe0430685d224de9d47fff158889a4b974ff50645e83c2",
-    "scripts/prepare-card.py": "cc8eeb8fd7045293ab3639f3b738f172382269cbd6e355052982e1afd4a4a902",
+    "scripts/ffmpeg-system.py": "f830be76be23334bf2c72ea2a06f99875f4ddf52c71777044d4adb2003fd5b90",
+    "scripts/mkexfat.py": "be5f4be6be99774d14e207c7655f51d737257519752e93a1690ec9e686c96398",
+    "scripts/prepare-card.py": "b59bc363ce02970700ab49657205f2f3baaab45f38956a75d0ced1feaa137597",
     "scripts/mu300-usb-boot.py": "ba8839b9f4170166177ae8c176da4128d2dca4744eec4773dba5c8b865616272",
     "scripts/tesla-gadget.sh": "b8338d975b2fd51369f4e5986e3570f181f9eb16b6792047cd91eacf52297fa6",
     "scripts/tesla-usb-start.sh": "5103c6791c753f9fb14b8efa3a3a1913764461625adcdc26e7c9ddb50544a79a",
@@ -125,9 +121,9 @@
     "scripts/tsf-maintenance.sh": "e271460f6ed949f938e9c47240a16fe1f3651a2a694475fa3319f6fadfbaba08",
     "tesla-live-sync.py": "30c96223b002d318df4ce5cc39e850acd0b4c6bf875b074123dc9e028c8d917b",
     "static/hls.light.min.js": "482cccb3a224554f64d8c2cf0d335dba4a3819bdb726afbfddfe15de4c277d82",
-    "static/index.html": "4e94377eec17622bc0923d34a7361867d9a58d93f130afec5ca2c37ac3b97f5d",
+    "static/index.html": "01e36fc71189687889b4f52c79180816d6f909358bdebf7ec2facf1ba463def1",
     "static/app.css": "090d8beaddce060b9977d93bba4929103e39a806fe979854b7eb18855c9603c7",
-    "static/app.js": "2a12ebef619b256b11823ed625e800e32f1eb8a1c94c226b1ef6e745a6aea70f",
+    "static/app.js": "287fbc763f1ad8921090b0ba48c40c2683a6c934086ecd652da8c4e72077dcc9",
     "static/i18n.json": "2bfe897ed355a9ef3f63defaa938bf238cf2bcfcb1e8d10897fe8da6647141c3",
     "static/brand-logo.png": "ca94efc1bb4e05cc61bea61044d9791d7aceb08969d613c805cd8471ef0f240e",
     "static/apple-touch-icon.png": "4d1c517360a704b63f5cf08da7d95b3db10b90adf9a80647f3b4c090988a2546",
