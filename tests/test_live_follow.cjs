@@ -356,5 +356,136 @@ function makeHarness(overrides = {}) {
   assert.ok(gapUrls[0].includes('gaps=only'), 'loadGapEvidence must request gaps=only');
   assert.deepEqual(gClips[0].vids[0].gap_before, { basis: 'clock', seconds: 3.0, minimum: 2.0 });
 
+  // 13. Low-latency live preview: startLivePreview / backToLatest seek near tail (~10s),
+  //     Mode A advanceClip keeps continuous 0s, addLiveCameras joins late cams at live offset
+  //     without disrupting playing cam (and skips <1.5s tail), SSE stays open while cams pending,
+  //     and SSE fast-path liveTick(true, true) skips redundant /api/live/status.
+  {
+    const shownCalls = [];
+    const lCtx = vm.createContext({
+      curClips: [
+        { key: '2026-12-05_18-50-00', start: 0, length: 60, vids: [{ cam: 'front', url: '/0.mp4', duration: 60 }] },
+        { key: '2026-12-05_18-51-00', start: 60, length: 60, vids: [{ cam: 'front', url: '/1.mp4', duration: 60 }] },
+      ],
+      curClipIx: 0,
+      camSel: 'front',
+      curQ: 'orig',
+      followLatest: false,
+      wantedPlay: false,
+      syncLiveStream() {},
+      liveTick() {},
+      showClip(ix, offset) { shownCalls.push({ ix, offset }); },
+    });
+    vm.runInContext([
+      source.match(/^const LIVE_TAIL_LEAD_SEC = .+;$/m)[0],
+      fn('liveLatestOffset'),
+      fn('startLivePreview'),
+      fn('backToLatest'),
+    ].join('\n'), lCtx);
+    assert.equal(lCtx.liveLatestOffset({ length: 60 }), 50, '60s live clip starts ~10s before tail');
+    assert.equal(lCtx.liveLatestOffset({ length: 11 }), 0, 'short live clip (<=12s) starts at 0');
+    lCtx.startLivePreview();
+    assert.deepEqual(shownCalls[0], { ix: 1, offset: 50 }, 'startLivePreview jumps near latest tail');
+    lCtx.backToLatest();
+    assert.deepEqual(shownCalls[1], { ix: 1, offset: 50 }, 'backToLatest jumps near latest tail');
+  }
+  {
+    // addLiveCameras mounts newly flushed cam directly at current playbackOffset() without touching cam 1
+    const mounted = [];
+    const makeCell = (cam, hasVideo) => ({
+      dataset: { cam },
+      style: {},
+      classList: { contains: () => false },
+      querySelector: sel => (sel === 'video' && hasVideo ? {} : null),
+      replaceWith(next) {
+        const idx = grid.children.indexOf(this);
+        if (idx >= 0) grid.children[idx] = next;
+      },
+    });
+    const grid = {
+      children: [makeCell('front', true), makeCell('back', false)],
+      classList: { toggle() {} },
+      append(c) { this.children.push(c); },
+    };
+    const prevClip = { key: 'k', length: 60, event: { name: 'k' }, vids: [{ cam: 'front', url: '/f.mp4' }] };
+    const nextClip = { key: 'k', length: 60, event: { name: 'k' }, vids: [{ cam: 'front', url: '/f.mp4' }, { cam: 'back', url: '/b.mp4' }] };
+    const aCtx = vm.createContext({
+      curClips: [nextClip],
+      curClipIx: 0,
+      cur: prevClip.event,
+      camSel: 'all',
+      allCameras: ['front', 'back'],
+      renderId: 7,
+      _offset: 3.4,
+      currentClip: () => aCtx.curClips[0],
+      byId: id => (id === 'vgrid' ? grid : null),
+      playbackOffset: () => aCtx._offset,
+      mountCell(cam, file, _p, offset) {
+        mounted.push({ cam, url: file ? file.url : null, offset });
+        return makeCell(cam, !!file);
+      },
+      cameraBar() {}, updateDemand() {}, renderInfo() {}, layoutPlayer() {}, syncLiveStream() {},
+    });
+    vm.runInContext(fn('addLiveCameras'), aCtx);
+    const frontRef = grid.children[0];
+    assert.equal(aCtx.addLiveCameras(prevClip), true);
+    assert.strictEqual(grid.children[0], frontRef, 'already-playing front cell must remain untouched');
+    assert.deepEqual(mounted, [{ cam: 'back', url: '/b.mp4', offset: 3.4 }], 'late back camera must mount straight at live offset 3.4s');
+
+    // When remaining < 1.5s, late camera must not trigger a wasteful flash mount
+    mounted.length = 0;
+    grid.children = [makeCell('front', true), makeCell('back', false)];
+    aCtx._offset = 59.1;
+    assert.equal(aCtx.addLiveCameras(prevClip), true);
+    assert.deepEqual(mounted, [{ cam: 'back', url: null, offset: 59.1 }], 'late camera with <1.5s left must skip mounting video');
+  }
+  {
+    // syncLiveStream keeps SSE open during first 12s of a partial live overview clip so incremental cameras arrive immediately
+    let opened = 0, closed = 0;
+    class PartialES {
+      constructor() { this.readyState = 1; opened++; }
+      addEventListener() {}
+      close() { this.readyState = 2; closed++; }
+    }
+    const pCtx = vm.createContext({
+      liveMode: true, followLatest: true, wantedPlay: true, atEnd: false,
+      camSel: 'all', allCameras: ['front', 'back', 'left_repeater', 'right_repeater'],
+      curClips: [{ key: 'k', start: 0, length: 60, vids: [{ cam: 'front', url: '/f.mp4' }] }],
+      curClipIx: 0, clipOffset: 2, liveStream: null,
+      document: { hidden: false }, window: { EventSource: PartialES }, EventSource: PartialES, liveTick() {},
+    });
+    vm.runInContext(fn('syncLiveStream'), pCtx);
+    pCtx.syncLiveStream();
+    assert.equal(opened, 1, 'partial live multi-cam clip (<4 cams ready in first 12s) must keep SSE open');
+    pCtx.curClips[0].vids.push({ cam: 'back' }, { cam: 'left_repeater' }, { cam: 'right_repeater' });
+    pCtx.syncLiveStream();
+    assert.equal(closed, 1, 'once all cameras arrive mid-clip, SSE releases slot');
+  }
+  {
+    // SSE fast-path liveTick(true, true) skips /api/live/status round-trip
+    const statusHits = [];
+    let tlHits = 0;
+    const oldC = { key: '2026-12-05_18-50-00', start: 0, sourceStart: 1000, length: 60, event: { name: 'c1', meta: {} }, vids: [{ cam: 'front', url: '/1.mp4', duration: 60 }] };
+    const newC = { key: '2026-12-05_18-51-00', start: 60, sourceStart: 1060, length: 60, event: { name: 'c2', meta: {} }, vids: [{ cam: 'front', url: '/2.mp4', duration: 60 }] };
+    const adv = [];
+    const fCtx = vm.createContext({
+      liveMode: true, editingSeek: false, liveReading: false, liveDirty: false, liveSignature: 'old',
+      sessionId: 1, indexRequest: new AbortController(), curClips: [oldC], curClipIx: 0, cur: oldC.event,
+      camSel: 'front', allCameras: ['front'], atEnd: true, followLatest: true, wantedPlay: true,
+      prefetch: null, data: { RecentClips: [] }, byId: () => ({ textContent: '' }),
+      currentClip: () => fCtx.curClips[fCtx.curClipIx],
+      fetch: async url => { statusHits.push(url); throw new Error('should skip status'); },
+      fetchTimeline: async () => { tlHits++; return [oldC, newC]; },
+      showLibrary() {}, updateCameras() {}, drawTimeline() {}, cameraBar() {}, updateControls() {},
+      renderSegmentButtons() {}, loadGapEvidence() {}, usesPreviewParts: () => false,
+      advanceClip() { adv.push(1); }, prepareNext() {}, console,
+    });
+    vm.runInContext(`${source.match(/^const videoDuration = .+;$/m)[0]}\n${['clipPlayableFiles', 'findPlayableClip', 'liveTick'].map(fn).join('\n')}`, fCtx);
+    await fCtx.liveTick(true, true);
+    assert.equal(statusHits.length, 0, 'SSE fast path must skip redundant /api/live/status');
+    assert.equal(tlHits, 1, 'SSE fast path fetches RecentClips timeline directly');
+    assert.deepEqual(adv, [1], 'SSE fast path advances immediately on new clip');
+  }
+
   console.log('PASS: live preview auto-follow, wait-poll, manual-play resume, SSE lifecycle, 6-cam SSE relief, gaps=only, and fresh liveTick');
 })();

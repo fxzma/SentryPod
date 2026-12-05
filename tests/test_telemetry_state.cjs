@@ -51,7 +51,7 @@ const telemetry = {ok:true, frames:[frame], brake_ratio:8, count:120, fps:30};
 function player(category = 'SavedClips') {
   const nodes = new Map();
   const ids = ['tp-spd','tp-gear','tp-thr-n','tp-brk-n','tp-sig-n','tp-ap-n','tp-brk','tp-bl','tp-br','tp-st',
-    'sxh-spd-arc','sxh-ped-arc','sxh-ped-lbl','sxh-rpin','sxh-ang','sxh-time','sxh-loc','sxh-gps',
+    'sxh-spd-arc','sxh-ped-arc','sxh-ped-lbl','sxh-rpin','sxh-ang','sxh-cam-sep','sxh-loc','sxh-gps',
     'tp-rows','tpanel','tp-details','tp-details-shade','tp-fold','player','seek','cambar','track-bands','ic-rows',
     'clipbar','ptime','track-end','ic-fold','startmask','ppbtn'];
   ids.forEach(id => nodes.set(id, new Element(id)));
@@ -158,20 +158,22 @@ async function flush() {
   assert(htmlSource.includes('<div class="tpanel sxh" id="tpanel"'), '#tpanel must be SpaceX S2 dual-mist HUD');
   assert(htmlSource.indexOf('id="vwrap"') < htmlSource.indexOf('id="tpanel"'), '#tpanel must reside inside #vwrap');
   assert(cssSource.includes('grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)'), 'bottom strip must lock center slot via 3-column grid');
-  for (const rule of ['.sxh-cam { display:inline-block; width:46px;', '.sxh-time { display:inline-block; width:126px;',
+  for (const rule of ['.sxh-cam { display:inline-block; width:46px;', '.sxh-sep[hidden] { display:none; }',
     '.sxh-gtog { width:64px;', 'width:38px; height:19px;',
     '.sxh-ang { display:inline-block; width:36px;', '.sxh-gnums b { display:inline-block; width:36px;',
     '-webkit-text-size-adjust:100%', '.timeline { position:relative; height:20px;']) {
     assert(cssSource.includes(rule), `missing fixed-width/polish CSS rule: ${rule}`);
   }
+  assert(!htmlSource.includes('id="sxh-time"'), 'top-left #sxh-time must be removed to avoid duplicating bottom timeline clock');
+  assert(!cssSource.includes('.sxh-time'), 'obsolete .sxh-time CSS must be cleaned up');
   assert(htmlSource.includes('<text class="arc-v" id="tp-spd"'), 'speed arc must use proportional SVG text to prevent mobile font clamp collision');
   assert(htmlSource.includes('<text class="arc-u" id="sxh-ped-lbl"'), 'pedal unit must use proportional SVG text to prevent arc overlap');
   const s2 = player();
   setClip(s2.ctx, {key:'clip-s2', url:'/media/front-2026-12-04_19-30-18.mp4'});
   s2.ctx.loadTelemetry('/media/front-2026-12-04_19-30-18.mp4', {city:'朝阳区', street:'建国路', est_lat:39.9087, est_lon:116.4612});
-  assert.equal(s2.nodes.get('sxh-time').textContent, '2026/12/04 19:30:18');
   assert.equal(s2.nodes.get('sxh-loc').textContent, '朝阳区 · 建国路');
   assert.equal(s2.nodes.get('sxh-gps').textContent, '39.9087°N 116.4612°E');
+  assert.equal(s2.nodes.get('sxh-cam-sep').hidden, false, 'camera separator shows when location/GPS is present');
   assert.equal(s2.nodes.get('sxh-spd-arc').style.strokeDashoffset, '100');
   // Brake frame -> ON / BRAKE + crimson arc + AP + steering ruler
   s2.ctx.renderHud([5, 'D', 94, 0, -14, 1, 1, 1, 39.91, 116.47, 0, -1.0, 3.0, 0]);
@@ -181,7 +183,6 @@ async function flush() {
   assert.equal(s2.nodes.get('sxh-ped-arc').classList.contains('brake'), true);
   assert.equal(s2.nodes.get('tp-ap-n').textContent, 'FSD');
   assert.equal(s2.nodes.get('sxh-ang').textContent, '-14°');
-  assert.equal(s2.nodes.get('sxh-time').textContent, '2026/12/04 19:30:23');
   // Cruise frame -> numeric throttle + THR % + MAN when AP off
   s2.ctx.renderHud([9, 'D', 62, 38, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   assert.equal(s2.nodes.get('tp-thr-n').textContent, '38');
@@ -214,9 +215,9 @@ async function flush() {
   assert.equal(lru.requests.length, 2, 'returning to cached clip hits telemetry LRU cache');
   assert.equal(lru.nodes.get('tp-spd').textContent, '42');
 
-  // Regression: HUD top-left clock (#sxh-time) must ALWAYS match timeline sourceStart + offset
-  // even when md.timestamp differs (e.g. event trigger 17:30:48 vs clip at 17:31:14),
-  // even when SEI telemetry is absent/pending, and even when SEI frames are sparse.
+  // Regression: inspector time row must ALWAYS match clip wall time (sourceStart + offset),
+  // never stuck on static event.json md.timestamp even without SEI frames or with sparse frames;
+  // and #sxh-cam-sep hides cleanly when neither location nor GPS is present.
   const clk = player();
   const baseStart = new Date(2026, 11, 5, 17, 30, 50).getTime() / 1000;
   clk.ctx.curClips = [{
@@ -232,25 +233,20 @@ async function flush() {
   clk.ctx.clipOffset = 24;
   clk.nodes.get('tp-details').classList.add('open');
   clk.ctx.loadTelemetry('/media/2026-12-05_17-30-50-front.mp4', {timestamp: '2026-12-05T17:30:48'});
-  assert.equal(clk.nodes.get('sxh-time').textContent, '2026/12/05 17:31:14', 'HUD clock must use clip wall time, not static event.json trigger timestamp');
-  // Without SEI telemetry (e.g. empty response or HW3/parked clip), playback tick must still advance #sxh-time & inspector time
+  assert.equal(clk.nodes.get('sxh-cam-sep').hidden, true, 'camera separator hides when location and GPS are both empty');
+  assert.equal(clk.nodes.get('tp-rows').children[0].children[1].textContent, '2026/12/05 17:31:14', 'inspector time must use clip wall time, not static event.json trigger timestamp');
+  // Without SEI telemetry, playback tick must still advance inspector time
   respond(clk.requests[0], {ok: true, frames: []}); await flush();
   clk.ctx.clipOffset = 25;
   clk.ctx.updateHud(25);
-  assert.equal(clk.nodes.get('sxh-time').textContent, '2026/12/05 17:31:15', 'HUD clock must advance during playback even without SEI frames');
   assert.equal(clk.nodes.get('tp-rows').children[0].children[1].textContent, '2026/12/05 17:31:15', 'inspector time row must advance without SEI frames');
-  // Sparse SEI telemetry (only 1 frame at t=0): playback advancing past t=0 must still advance #sxh-time
+  // Sparse SEI telemetry (only 1 frame at t=0): playback advancing past t=0 must still advance inspector time
   clk.ctx.TEL = {ok: true, frames: [[0, 'P', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]], brake_ratio: 0, count: 1, fps: 1};
-  clk.ctx.updateHud(26);
-  assert.equal(clk.nodes.get('sxh-time').textContent, '2026/12/05 17:31:16');
   clk.ctx.updateHud(29);
-  assert.equal(clk.nodes.get('sxh-time').textContent, '2026/12/05 17:31:19', 'HUD clock must not freeze when SEI frame reference is unchanged');
-  // Scrubber preview syncHudClock
-  clk.ctx.syncHudClock(baseStart + 41);
-  assert.equal(clk.nodes.get('sxh-time').textContent, '2026/12/05 17:31:31', 'syncHudClock updates HUD clock during scrubber drag');
-  // Closing playback clears stale TEL_META and resets #sxh-time
+  assert.equal(clk.nodes.get('tp-rows').children[0].children[1].textContent, '2026/12/05 17:31:19', 'inspector time must not freeze when SEI frame reference is unchanged');
+  // Closing playback clears stale TEL_META and resets inspector time
   clk.ctx.closePlayback();
-  assert.equal(clk.nodes.get('sxh-time').textContent, '----/--/-- --:--:--', 'closePlayback resets HUD clock without falling back to stale event timestamp');
+  assert.equal(clk.nodes.get('tp-rows').children[0].children[1].textContent, '—', 'closePlayback resets inspector time without falling back to stale event timestamp');
 
   console.log('PASS: telemetry reuse, stale-response guards, revisions, Sentry watermark data, and SpaceX S2 zero-shift HUD');
 })().catch(error => { console.error(error); process.exitCode = 1; });

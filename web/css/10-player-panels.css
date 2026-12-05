@@ -50,7 +50,7 @@
 }
 .sxh-cam { display:inline-block; width:46px; flex:none; font-weight:600; letter-spacing:.04em; color:var(--s-ink); overflow:hidden; text-overflow:ellipsis; }
 .sxh-sep { width:1px; height:10px; background:var(--s-line); flex:none; }
-.sxh-time { display:inline-block; width:126px; flex:none; font-weight:500; letter-spacing:.02em; color:var(--s-ink); }
+.sxh-sep[hidden] { display:none; }
 .sxh-loc { flex:0 1 auto; min-width:0; max-width:170px; overflow:hidden; text-overflow:ellipsis; color:var(--s-sec); font-weight:400; letter-spacing:.02em; }
 .sxh-loc:empty { display:none; }
 .sxh-gps { display:inline-block; width:140px; flex:none; font-size:10px; color:var(--s-dim); letter-spacing:.02em; overflow:hidden; text-overflow:ellipsis; }

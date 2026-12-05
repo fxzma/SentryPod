@@ -691,7 +691,11 @@ class ImageMediaTest(unittest.TestCase):
         recent = self.sync.RecentSchedule()
         sent_groups = []
 
-        def fake_send(group):
+        def fake_send(group, cams=None):
+            cams_set = frozenset(cams) if cams else frozenset()
+            if group == recent.published_group and (not cams_set or not (cams_set - recent.published_cams)):
+                return False
+            recent.published_cams = (recent.published_cams | cams_set) if group == recent.published_group else cams_set
             recent.published_group = group
             sent_groups.append(group)
             return True
@@ -701,7 +705,7 @@ class ImageMediaTest(unittest.TestCase):
                 patch.object(self.sync.time, "monotonic", side_effect=lambda: clock[0]):
             n1, _ = self.sync.do_sync(exfat, state, quiet=True, recent=recent)
             self.assertEqual(n1, 0)
-            self.assertEqual(sent_groups, [])
+            self.assertEqual(sent_groups, ["2026-11-26_09-10-00"])
 
             clock[0] = 12.0
             n2, _ = self.sync.do_sync(exfat, state, quiet=True, recent=recent)

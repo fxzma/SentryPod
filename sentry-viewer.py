@@ -3288,19 +3288,24 @@ def listen_live_ready():
         _live_ready_listening.set()
         try:
             while True:
-                raw = sock.recv(256)
+                raw = sock.recv(512)
                 try:
                     msg = json.loads(raw)
                     clip, ready_at = msg["clip"], float(msg["ready_at"])
                     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}", clip) or not math.isfinite(ready_at):
                         continue
+                    raw_cams = msg.get("cams")
+                    cams = tuple(sorted(c for c in raw_cams if isinstance(c, str))) if isinstance(raw_cams, list) else ()
                 except (ValueError, TypeError, KeyError, OverflowError):
                     continue
                 IMAGE_INDEX.invalidate()
                 invalidate_events_cache()
                 with _live_ready:
-                    if _live_ready_notice is None or clip > _live_ready_notice[0]:
-                        _live_ready_notice = (clip, ready_at)
+                    prev = _live_ready_notice
+                    if (prev is None
+                            or clip > prev[0]
+                            or (clip == prev[0] and cams != prev[1] and len(cams) >= len(prev[1]))):
+                        _live_ready_notice = (clip, cams, ready_at)
                         _live_ready.notify_all()
         finally:
             _live_ready_listening.clear()
@@ -8613,8 +8618,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not _live_ready_listening.is_set() or not self._authed():
                     return
                 if changed:
-                    clip, ready_at = payload
-                    body = json.dumps({"clip": clip, "ready_at": ready_at}).encode("ascii")
+                    clip, cams, ready_at = payload
+                    body_obj = {"clip": clip, "ready_at": ready_at}
+                    if cams:
+                        body_obj["cams"] = list(cams)
+                    body = json.dumps(body_obj).encode("ascii")
                     self.wfile.write(b"event: recent\ndata: " + body + b"\n\n")
                     seen = payload
                 else:

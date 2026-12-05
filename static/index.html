@@ -160,8 +160,7 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
       <div class="tpanel sxh" id="tpanel" aria-label="行车遥测">
         <div class="sxh-top">
           <span class="sxh-cam" id="sxh-cam">—</span>
-          <span class="sxh-sep sxh-cam-sep" aria-hidden="true"></span>
-          <span class="sxh-time" id="sxh-time">----/--/-- --:--:--</span>
+          <span class="sxh-sep sxh-cam-sep" id="sxh-cam-sep" aria-hidden="true" hidden></span>
           <span class="sxh-loc" id="sxh-loc"></span>
           <span class="sxh-gps" id="sxh-gps"></span>
           <div class="sxh-top-r">

@@ -90,17 +90,15 @@ function renderHudMeta(frame, offsetSec) {
       : '----/--/-- --:--:--';
     if (tsEl.textContent !== ts) tsEl.textContent = ts;
   }
+  const loc = [md.city, md.street].filter(Boolean).join(' · ');
   const locEl = q('sxh-loc');
-  if (locEl) {
-    const loc = [md.city, md.street].filter(Boolean).join(' · ');
-    if (locEl.textContent !== loc) locEl.textContent = loc;
-  }
+  if (locEl && locEl.textContent !== loc) locEl.textContent = loc;
+  const liveGps = frame ? fmtHudGps(frame[8], frame[9]) : '';
+  const gps = liveGps || (md.est_lat != null && md.est_lon != null ? fmtHudGps(md.est_lat, md.est_lon) : '');
   const gpsEl = q('sxh-gps');
-  if (gpsEl) {
-    const liveGps = frame ? fmtHudGps(frame[8], frame[9]) : '';
-    const gps = liveGps || (md.est_lat != null && md.est_lon != null ? fmtHudGps(md.est_lat, md.est_lon) : '');
-    if (gpsEl.textContent !== gps) gpsEl.textContent = gps;
-  }
+  if (gpsEl && gpsEl.textContent !== gps) gpsEl.textContent = gps;
+  const sepEl = q('sxh-cam-sep');
+  if (sepEl) sepEl.hidden = !(loc || gps);
 }
 function resetHud() {
   const q = id => document.getElementById(id);
@@ -1096,18 +1094,43 @@ function openLive() {
   openPlayer(null, true);
 }
 
+const LIVE_TAIL_LEAD_SEC = 10;
+function liveLatestOffset(clip, cam) {
+  const files = Array.isArray(clip && clip.vids) ? clip.vids : [];
+  const durOf = f => (typeof videoDuration === 'function' ? videoDuration(f) : (Number(f && f.duration) || 0));
+  const chosen = cam && cam !== 'all' ? files.find(v => v.cam === cam) : null;
+  let len = 0;
+  if (chosen) {
+    len = durOf(chosen);
+  } else if (files.length) {
+    const durs = files.map(durOf).filter(d => d > 0);
+    len = durs.length ? Math.min(...durs) : (Number(clip && clip.length) || 0);
+  } else {
+    len = Number(clip && clip.length) || 0;
+  }
+  if (len <= LIVE_TAIL_LEAD_SEC + 2) return 0;
+  const target = Math.max(0, Math.floor(len - LIVE_TAIL_LEAD_SEC));
+  if (typeof curQ !== 'undefined' && curQ !== 'orig' && typeof snapPreviewOffset === 'function') {
+    return snapPreviewOffset(target, len);
+  }
+  return target;
+}
+
 function startLivePreview() {
-  const ix = curClips.length - 1, files = curClips[ix].vids;
+  const ix = curClips.length - 1, group = curClips[ix], files = group.vids;
   const camera = files.find(v => v.cam === 'front') || files[0];
   camSel = camera ? camera.cam : 'front';
-  showClip(ix, 0);
+  const offset = typeof liveLatestOffset === 'function' ? liveLatestOffset(group, camSel) : 0;
+  showClip(ix, offset);
 }
 
 function backToLatest() {
   if (!curClips.length) { liveTick(); return; }
   followLatest = true; wantedPlay = true;
   if (typeof syncLiveStream === 'function') syncLiveStream();
-  showClip(curClips.length - 1, 0);
+  const ix = curClips.length - 1;
+  const offset = typeof liveLatestOffset === 'function' ? liveLatestOffset(curClips[ix], camSel) : 0;
+  showClip(ix, offset);
 }
 
 function addLiveCameras(previous) {
@@ -1124,11 +1147,14 @@ function addLiveCameras(previous) {
     }
   }
   const offset = playbackOffset();
+  const remaining = Math.max(0, (Number(group.length) || 0) - offset);
+  const skipLateMount = remaining > 0 && remaining < 1.5;
   for (const [index, camera] of channels.entries()) {
     const previousCell = cells.get(camera), file = files.get(camera);
     let cell = previousCell;
     if (!cell || (!oldFiles.has(camera) && file)) {
-      cell = mountCell(camera, file, null, offset, renderId);
+      const mountFile = (!oldFiles.has(camera) && file && skipLateMount) ? null : file;
+      cell = mountCell(camera, mountFile, null, offset, renderId);
       if (previousCell) previousCell.replaceWith(cell);
       else grid.append(cell);
     }
@@ -1141,10 +1167,11 @@ function addLiveCameras(previous) {
   updateDemand();
   renderInfo();
   layoutPlayer();
+  if (typeof syncLiveStream === 'function') syncLiveStream();
   return true;
 }
 
-async function liveTick(force = true) {
+async function liveTick(force = true, skipStatus = false) {
   if (!liveMode) return;
   if (!force && typeof document !== 'undefined' && document.hidden) return;
   if (editingSeek) { liveDirty = true; return; }
@@ -1152,20 +1179,23 @@ async function liveTick(force = true) {
   const ticket = sessionId;
   liveReading = true;
   try {
-    const waitingNew = atEnd && followLatest;
-    const statusUrl = '/api/live/status' + (force || waitingNew ? '?fresh=1' : '');
-    const response = await fetch(statusUrl, {signal:indexRequest.signal, cache:'no-store'});
-    if (!response.ok) throw Error('status');
-    const summary = await response.json();
-    if (ticket !== sessionId) return;
-    const signature = JSON.stringify([summary.folder, summary.oldest, summary.latest_cameras,
-                                     (summary.clips || []).map(e => [e.name,e.videos.length])]);
-    if (!force && signature === liveSignature) {
-      if (atEnd && followLatest) {
-        const nextIx = typeof findPlayableClip === 'function' ? findPlayableClip(curClipIx + 1, 1) : (curClipIx + 1 < curClips.length ? curClipIx + 1 : -1);
-        if (nextIx >= 0) { wantedPlay = true; advanceClip(); }
+    let signature = '';
+    if (!skipStatus) {
+      const waitingNew = atEnd && followLatest;
+      const statusUrl = '/api/live/status' + (force || waitingNew ? '?fresh=1' : '');
+      const response = await fetch(statusUrl, {signal:indexRequest.signal, cache:'no-store'});
+      if (!response.ok) throw Error('status');
+      const summary = await response.json();
+      if (ticket !== sessionId) return;
+      signature = JSON.stringify([summary.folder, summary.oldest, summary.latest_cameras,
+                                  (summary.clips || []).map(e => [e.name,e.videos.length])]);
+      if (!force && signature === liveSignature) {
+        if (atEnd && followLatest) {
+          const nextIx = typeof findPlayableClip === 'function' ? findPlayableClip(curClipIx + 1, 1) : (curClipIx + 1 < curClips.length ? curClipIx + 1 : -1);
+          if (nextIx >= 0) { wantedPlay = true; advanceClip(); }
+        }
+        return;
       }
-      return;
     }
     const groups = await fetchTimeline('RecentClips', '', indexRequest.signal);
     if (ticket === sessionId) liveSignature = signature;
@@ -1236,10 +1266,16 @@ function syncLiveStream() {
     ? curClips[curClipIx] : null;
   const remaining = (curGroup && typeof clipOffset === 'number' && curGroup.length > 0)
     ? (curGroup.length - clipOffset) : 0;
-  // HTTP/1.1 浏览器每源最多 6 条并发连接：4/6 路实时总览处于片段前中段播放时主动释放 SSE，
-  // 把全部 6 条通道让给多路视频拉流与控制请求；临近末尾 12 秒或到达末尾等待新片时再按需开启 SSE。
+  // HTTP/1.1 浏览器每源最多 6 条并发连接：4/6 路实时总览处于片段前中段且镜头已齐时主动释放 SSE，
+  // 把全部 6 条通道让给多路视频拉流；若本分钟镜头尚未落盘齐备（前 12 秒）或临近末尾 12 秒/到达末尾，则保持 SSE 即时接收增量补齐。
+  const clipCamsPending = !!(
+    curGroup && Array.isArray(curGroup.vids) && Array.isArray(allCameras) &&
+    curGroup.vids.length < allCameras.length &&
+    (typeof clipOffset !== 'number' || clipOffset < 12)
+  );
   const deferSseForMultiCam = !!(
     multiCamOverview &&
+    !clipCamsPending &&
     (typeof wantedPlay === 'undefined' || wantedPlay) &&
     !(typeof atEnd !== 'undefined' && atEnd) &&
     curGroup && remaining > 12
@@ -1260,7 +1296,7 @@ function syncLiveStream() {
       if (openedOnce) liveTick(false);
       openedOnce = true;
     };
-    stream.addEventListener('recent', () => { if (stream === liveStream) liveTick(); });
+    stream.addEventListener('recent', () => { if (stream === liveStream) liveTick(true, true); });
   }
 }
 

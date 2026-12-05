@@ -234,7 +234,7 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 }
 .sxh-cam { display:inline-block; width:46px; flex:none; font-weight:600; letter-spacing:.04em; color:var(--s-ink); overflow:hidden; text-overflow:ellipsis; }
 .sxh-sep { width:1px; height:10px; background:var(--s-line); flex:none; }
-.sxh-time { display:inline-block; width:126px; flex:none; font-weight:500; letter-spacing:.02em; color:var(--s-ink); }
+.sxh-sep[hidden] { display:none; }
 .sxh-loc { flex:0 1 auto; min-width:0; max-width:170px; overflow:hidden; text-overflow:ellipsis; color:var(--s-sec); font-weight:400; letter-spacing:.02em; }
 .sxh-loc:empty { display:none; }
 .sxh-gps { display:inline-block; width:140px; flex:none; font-size:10px; color:var(--s-dim); letter-spacing:.02em; overflow:hidden; text-overflow:ellipsis; }
@@ -1657,7 +1657,6 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .player .cambar button { flex:1; min-width:0; min-height:40px; height:40px; padding:4px; font-size:12px; }
   .sxh-top { padding:4px 8px 12px; gap:6px; font-size:10px; }
   .sxh-cam,.sxh-cam-sep,.sxh-gps { display:none; }
-  .sxh-time { width:116px; }
   .sxh-gtog { width:56px; font-size:10px; }
   .sxh-all { min-width:52px; font-size:10px; }
   .sxh-bot { padding:14px 8px 5px; gap:4px; }
@@ -1710,7 +1709,6 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .player .cambar button { flex:none; min-height:30px; height:30px; min-width:44px; padding:0 8px; font-size:11.5px; }
   .sxh-top { padding:4px 8px 10px; gap:6px; font-size:10px; }
   .sxh-cam,.sxh-cam-sep,.sxh-gps { display:none; }
-  .sxh-time { width:114px; }
   .sxh-bot { padding:12px 8px 4px; gap:4px; }
   .sxh-left { gap:5px; }
   .sxh-arc { width:38px; height:30px; }

@@ -75,6 +75,8 @@ assert.equal(vm.runInContext('bufferedPosition(missingPart,3.98)',ctx),3.98,
 assert.equal(vm.runInContext('hasBufferedTime(missingPart,3.5,5.5)',ctx),false,
   'hasBufferedTime must not bridge a missing 1s part');
 vm.runInContext(`
+${source.match(/^const LIVE_TAIL_LEAD_SEC = .+;$/m)[0]}
+${fn('liveLatestOffset')}
 ${fn('startLivePreview')}
 let opened;
 const localStorage = {getItem: () => preferredCamera};
@@ -85,10 +87,10 @@ function liveEntry(durations, preferred) {
   ctx.preferredCamera = preferred;
   return vm.runInContext('startLivePreview(); opened',ctx);
 }
-assert.equal(liveEntry({front:60},null),'1/0/front');
-assert.equal(liveEntry({front:45,back:60},'front'),'1/0/front');
+assert.equal(liveEntry({front:60},null),'1/50/front');
+assert.equal(liveEntry({front:45,back:60},'front'),'1/35/front');
 assert.equal(liveEntry({front:12},'all'),'1/0/front');
 assert.equal(liveEntry({front:0},null),'1/0/front');
-assert.equal(liveEntry({front:23,back:60},'all'),'1/0/front');
-assert.equal(liveEntry({back:58},'front'),'1/0/back');
+assert.equal(liveEntry({front:23,back:60},'all'),'1/13/front');
+assert.equal(liveEntry({back:58},'front'),'1/48/back');
 console.log('PASS: full tails, overlap, real gaps and missing cameras');

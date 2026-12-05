@@ -389,38 +389,58 @@ class DriveRetentionTest(unittest.TestCase):
         g1 = "2026-11-20_12-00-00"
         scan_6 = {("RecentClips", g1, f"{g1}-{c}.mp4"): fake_entry(i + 1) for i, c in enumerate(sync_mod.RECENT_ALL_CAMERAS)}
 
+        def fake_send(grp, cams=None):
+            cams_set = frozenset(cams) if cams else frozenset()
+            if grp == sched.published_group and (not cams_set or not (cams_set - sched.published_cams)):
+                return False
+            sched.published_cams = (sched.published_cams | cams_set) if grp == sched.published_group else cams_set
+            sched.published_group = grp
+            published.append((grp, tuple(sorted(sched.published_cams))))
+            return True
+
         with patch.object(sync_mod, "source_has_mp4_index", return_value=True), \
              patch.object(sync_mod, "ARCHIVE_RECENT", False), \
              patch.object(sync_mod, "log", side_effect=logs.append), \
-             patch.object(sched, "_send_live_ready", side_effect=lambda grp: published.append(grp) or True):
+             patch.object(sched, "_send_live_ready", side_effect=fake_send):
+            # Direct-read mode publishes immediately once moov index is present (no 1s redundant stability wait)
             sched.observe(None, scan_6, 100.0)
-            self.assertEqual(published, [])
-            sched.observe(None, scan_6, 101.5)
-            self.assertEqual(published, [g1])
+            self.assertEqual(len(published), 1)
+            self.assertEqual(published[0][0], g1)
+            self.assertEqual(len(published[0][1]), 6)
             self.assertEqual(sched.seen_optional, {"left_pillar", "right_pillar"})
             self.assertTrue(any("6路首次扫齐" in ln for ln in logs), logs)
 
-            # Next minute arrives with only 4 base cameras first: waits briefly for pillars, then publishes after grace
+            # Next minute: front camera finishes first -> publishes immediately without waiting for remaining 5 cams!
             g2 = "2026-11-20_12-01-00"
+            scan_g2_1 = {("RecentClips", g2, f"{g2}-front.mp4"): fake_entry(20)}
+            sched.observe(None, scan_g2_1, 160.0)
+            self.assertEqual(published[-1], (g2, ("front",)))
+            # While remaining cameras flush, next_check stays at 1s
+            self.assertEqual(sched.next_check(160.0), 161.0)
+            # Base 4 cameras arrive at t=162.0 -> incremental publish immediately
             scan_g2_4 = {("RecentClips", g2, f"{g2}-{c}.mp4"): fake_entry(20 + i) for i, c in enumerate(sync_mod.RECENT_CAMERAS)}
-            sched.observe(None, scan_g2_4, 160.0)
             sched.observe(None, scan_g2_4, 162.0)
-            self.assertEqual(published, [g1])  # still waiting inside grace window
-            # Pillars arrive at t=162.5 -> stabilizes & publishes all 6!
+            self.assertEqual(published[-1][0], g2)
+            self.assertEqual(len(published[-1][1]), 4)
+            # Pillars arrive at t=163.0 -> incremental publish & finalize (returns to 5s idle sleep)
             scan_g2_6 = dict(scan_g2_4)
             for j, c in enumerate(sync_mod.RECENT_OPTIONAL_CAMERAS):
                 scan_g2_6[("RecentClips", g2, f"{g2}-{c}.mp4")] = fake_entry(30 + j)
-            sched.observe(None, scan_g2_6, 162.5)
-            sched.observe(None, scan_g2_6, 163.8)
-            self.assertEqual(published, [g1, g2])
+            sched.observe(None, scan_g2_6, 163.0)
+            self.assertEqual(published[-1][0], g2)
+            self.assertEqual(len(published[-1][1]), 6)
+            self.assertEqual(sched.group, g2)
+            self.assertEqual(sched.next_check(163.0), 168.0)
 
-            # Third minute genuinely drops pillar cameras: after RECENT_EXTRA_WAIT_SECONDS grace, falls back cleanly
+            # Third minute genuinely drops pillar cameras: base 4 publish immediately, finalized after grace
             g3 = "2026-11-20_12-02-00"
             scan_g3_4 = {("RecentClips", g3, f"{g3}-{c}.mp4"): fake_entry(40 + i) for i, c in enumerate(sync_mod.RECENT_CAMERAS)}
             sched.observe(None, scan_g3_4, 220.0)
-            sched.observe(None, scan_g3_4, 224.5)  # passes 4s grace -> registers candidate
-            sched.observe(None, scan_g3_4, 225.8)  # passes 1s stability -> publishes 4-cam fallback
-            self.assertEqual(published, [g1, g2, g3])
+            self.assertEqual(published[-1][0], g3)
+            self.assertEqual(len(published[-1][1]), 4)
+            self.assertNotEqual(sched.group, g3)
+            sched.observe(None, scan_g3_4, 224.5)  # passes 4s grace -> finalizes 4-cam fallback cleanly
+            self.assertEqual(sched.group, g3)
 
 
 if __name__ == "__main__":

@@ -620,14 +620,27 @@ class RecentSchedule:
         self.phase = "waiting"
         self.pending_since = {}
         self.published_group = ""
+        self.published_cams = frozenset()
         self.seen_optional = set()
         self.extra_wait = None
+        self.direct_first_seen = None
 
-    def _send_live_ready(self, group):
-        if group == "_misc" or group <= self.published_group:
+    def _send_live_ready(self, group, cams=None):
+        if group == "_misc" or group < self.published_group:
             return False
+        cams_set = frozenset(cams) if cams else frozenset()
+        if group == self.published_group:
+            if not cams_set or not (cams_set - self.published_cams):
+                return False
+            merged = self.published_cams | cams_set
+        else:
+            merged = cams_set
         self.published_group = group
-        body = json.dumps({"clip": group, "ready_at": time.time()}).encode("ascii")
+        self.published_cams = merged
+        payload = {"clip": group, "ready_at": time.time()}
+        if merged:
+            payload["cams"] = sorted(merged)
+        body = json.dumps(payload).encode("ascii")
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
                 sock.setblocking(False)
@@ -672,6 +685,8 @@ class RecentSchedule:
         return predicted - RECENT_FAST_BEFORE, predicted + RECENT_FAST_AFTER
 
     def next_check(self, now):
+        if self.direct_first_seen is not None and (now - self.direct_first_seen[1]) < RECENT_FAST_AFTER:
+            return now + 1
         fallback = now + RECENT_INTERVAL
         window = self.window()
         if window is None or now >= window[1]:
@@ -701,6 +716,45 @@ class RecentSchedule:
                 continue
             if camera in RECENT_ALL_CAMERAS:
                 groups.setdefault(group, {})[camera] = entry
+
+        if not ARCHIVE_RECENT:
+            # 直读镜像模式：MP4 尾部 moov 一旦完整落盘即说明该镜头 100% 封口，
+            # 无需多等 1 秒稳定或等 4~6 路全部落盘；首路就绪立即推流，其余镜头落盘后增量补齐。
+            group = max(groups, default="")
+            if not group:
+                self.candidate = None
+                self.extra_wait = None
+                self.direct_first_seen = None
+                return
+            group_cams = groups[group]
+            ready_cams = [c for c in RECENT_ALL_CAMERAS if c in group_cams and source_has_mp4_index(exfat, group_cams[c])]
+            if not ready_cams:
+                return
+            if self.direct_first_seen is None or self.direct_first_seen[0] != group:
+                self.direct_first_seen = (group, now)
+            first_seen = self.direct_first_seen[1]
+            if self._send_live_ready(group, ready_cams):
+                log("实时片段就绪(直读镜像): %s (%d路: %s)" % (group, len(ready_cams), ",".join(ready_cams)))
+            expected = set(RECENT_CAMERAS) | self.seen_optional
+            ready_set = set(ready_cams)
+            all_base_ready = set(RECENT_CAMERAS).issubset(ready_set)
+            all_expected_ready = expected.issubset(ready_set)
+            elapsed = now - first_seen
+            if all_expected_ready or (all_base_ready and elapsed >= RECENT_EXTRA_WAIT_SECONDS) or elapsed >= RECENT_FAST_AFTER:
+                self.group, self.anchor = group, first_seen
+                self.candidate = None
+                self.extra_wait = None
+                self.direct_first_seen = None
+                self.phase = "waiting"
+                wall = time.time() - (time.monotonic() - first_seen)
+                def clock(ts):
+                    return time.strftime("%H:%M:%S", time.localtime(ts))
+                log("行车同步校准: %s %d路首次扫齐 %s，下次加速 %s–%s" % (
+                    group, len(ready_cams), clock(wall),
+                    clock(wall + RECENT_SEGMENT_SECONDS - RECENT_FAST_BEFORE),
+                    clock(wall + RECENT_SEGMENT_SECONDS + RECENT_FAST_AFTER)))
+            return
+
         group = max((name for name, cameras in groups.items() if all(c in cameras for c in RECENT_CAMERAS)), default="")
         if not group:
             self.candidate = None
@@ -721,8 +775,7 @@ class RecentSchedule:
             self.candidate = (key, now) if all(source_has_mp4_index(exfat, e) for e in entries) else None
             return
         first_seen = self.candidate[1]
-        stable_need = RECENT_STABLE_SECONDS if ARCHIVE_RECENT else RECENT_DIRECT_STABLE_SECONDS
-        if now - first_seen < stable_need:
+        if now - first_seen < RECENT_STABLE_SECONDS:
             return
         if not all(source_has_mp4_index(exfat, e) for e in entries):
             self.candidate = None
@@ -738,8 +791,6 @@ class RecentSchedule:
             group, len(ordered_cams), clock(wall),
             clock(wall + RECENT_SEGMENT_SECONDS - RECENT_FAST_BEFORE),
             clock(wall + RECENT_SEGMENT_SECONDS + RECENT_FAST_AFTER)))
-        if not ARCHIVE_RECENT and self._send_live_ready(group):
-            log("实时片段就绪(直读镜像): %s (%d路)" % (group, len(ordered_cams)))
 
 
 def do_sync(exfat, state, quiet=False, cats=CATS, recent=None):
