@@ -186,10 +186,11 @@ class VpuCodecUnitTest(unittest.TestCase):
             self.assertNotIn(p.suffix.lower(), forbidden_ext, f"Source file leaked into public repo: {p}")
             self.assertNotEqual(p.name.lower(), "makefile")
         # Kernel modules must have DWARF debug info stripped before committing to public repo
-        ko_raw = (vpu_dir / "ko" / "vpu.ko").read_bytes()
-        self.assertEqual(ko_raw[:4], b"\x7fELF", "Not an ELF module: vpu.ko")
-        for dbg in (b".debug_info", b".debug_line", b".debug_str"):
-            self.assertNotIn(dbg, ko_raw, f"Unstripped DWARF section {dbg!r} in vpu.ko")
+        for ko_name in ("sprd-ion.ko", "sprd-vpu-pw-domain.ko", "vpu.ko", "sch_fq.ko", "tcp_bbr.ko"):
+            ko_raw = (vpu_dir / "ko" / ko_name).read_bytes()
+            self.assertEqual(ko_raw[:4], b"\x7fELF", f"Not an ELF module: {ko_name}")
+            for dbg in (b".debug_info", b".debug_line", b".debug_str"):
+                self.assertNotIn(dbg, ko_raw, f"Unstripped DWARF section {dbg!r} in {ko_name}")
         # All 4 compiled CLI binaries must be path-decoupled and stripped (no .symtab / DWARF)
         for bname in vpu_codec.VPU_BINARIES:
             raw = (vpu_dir / "bin" / bname).read_bytes()
@@ -433,7 +434,9 @@ class VideoCodecApiTest(unittest.TestCase):
             self.assertTrue(self.viewer._ota_vpu_files_missing(str(tsf_dir)))
             upd1, fail1 = self.viewer._ota_sync_vpu_runtime(base="https://mirror.example", sync_loader=True)
             self.assertEqual(fail1, 0)
-            self.assertEqual(len(upd1), 14)  # vpu-load.sh + 13 vpu-runtime artifacts
+            self.assertEqual(len(upd1), 1 + len(self.viewer.OTA_VPU_FILES))  # vpu-load.sh + all vpu-runtime artifacts
+            self.assertIn("vpu/ko/tcp_bbr.ko", upd1)
+            self.assertIn("vpu/ko/sch_fq.ko", upd1)
             self.assertFalse(self.viewer._ota_vpu_files_missing(str(tsf_dir)))
             self.assertEqual(ready_calls, [True])
 

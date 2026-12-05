@@ -460,6 +460,119 @@ class HttpKeepAliveTest(unittest.TestCase):
         )
         self.assertEqual(res2, {"sysctls": [], "qdiscs": []})
 
+    def test_apply_network_tuning_enables_bbr_and_fq_and_respects_custom_qos_and_kernel_guard(self):
+        proc = self.root / "proc_bbr"
+        for rel, init_val in (
+            ("net/ipv4/tcp_slow_start_after_idle", "1"),
+            ("net/ipv4/tcp_mtu_probing", "0"),
+            ("net/core/wmem_max", "229376"),
+            ("net/core/rmem_max", "2097152"),
+            ("net/core/default_qdisc", "fq_codel"),
+            ("net/ipv4/tcp_congestion_control", "cubic"),
+            ("net/ipv4/tcp_available_congestion_control", "reno cubic bbr"),
+        ):
+            p = proc / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(init_val + "\n", encoding="ascii")
+
+        sys_net = self.root / "sys_net_bbr"
+        for dev, state in (
+            ("sipa_eth0", "up"),
+            ("wlan0", "up"),
+            ("usb0", "up"),
+            ("eth0", "up"),
+            ("wg0", "unknown"),
+        ):
+            d = sys_net / dev
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "operstate").write_text(state + "\n", encoding="ascii")
+
+        tc_calls = []
+
+        def fake_run(cmd, **_kw):
+            tc_calls.append(cmd)
+            if cmd[1:4] == ["qdisc", "show", "dev"]:
+                dev = cmd[4]
+                if dev == "eth0":
+                    return types.SimpleNamespace(returncode=0, stdout="qdisc cake 8001: root refcnt 2\n")
+                if dev == "usb0":
+                    return types.SimpleNamespace(returncode=0, stdout="qdisc pfifo_fast 0: root refcnt 2\n")
+                return types.SimpleNamespace(returncode=0, stdout="qdisc fq_codel 0: root refcnt 2\n")
+            return types.SimpleNamespace(returncode=0, stdout="")
+
+        res = self.viewer._apply_network_tuning(
+            proc_root=str(proc), sys_net_root=str(sys_net), run_fn=fake_run, tc_bin="/sbin/tc", force=True,
+        )
+        self.assertEqual((proc / "net/core/default_qdisc").read_text(encoding="ascii").strip(), "fq")
+        self.assertEqual((proc / "net/ipv4/tcp_congestion_control").read_text(encoding="ascii").strip(), "bbr")
+        self.assertIn("net.core.default_qdisc=fq", res["sysctls"])
+        self.assertIn("net.ipv4.tcp_congestion_control=bbr", res["sysctls"])
+        self.assertEqual(res["qdiscs"], ["sipa_eth0", "usb0", "wlan0"])
+        self.assertIn(["/sbin/tc", "qdisc", "replace", "dev", "sipa_eth0", "root", "fq"], tc_calls)
+        self.assertIn(["/sbin/tc", "qdisc", "replace", "dev", "usb0", "root", "fq"], tc_calls)
+        self.assertIn(["/sbin/tc", "qdisc", "replace", "dev", "wlan0", "root", "fq"], tc_calls)
+        self.assertFalse(any("eth0" in c and "replace" in c for c in tc_calls))
+        self.assertFalse(any("wg0" in c for c in tc_calls))
+
+        # Idempotent second pass changes nothing once already on fq + bbr
+        res2 = self.viewer._apply_network_tuning(
+            proc_root=str(proc), sys_net_root=str(sys_net),
+            run_fn=lambda cmd, **_kw: types.SimpleNamespace(returncode=0, stdout="qdisc fq 8001: root\n"),
+            tc_bin="/sbin/tc", force=True,
+        )
+        self.assertEqual(res2, {"sysctls": [], "qdiscs": []})
+
+        # Custom CC (e.g. westwood) & opt-out NET_BBR_ENABLED=False are respected
+        (proc / "net/ipv4/tcp_congestion_control").write_text("westwood\n", encoding="ascii")
+        self.viewer._apply_network_tuning(
+            proc_root=str(proc), sys_net_root=str(sys_net),
+            run_fn=lambda cmd, **_kw: types.SimpleNamespace(returncode=0, stdout="qdisc fq 8001: root\n"),
+            tc_bin="/sbin/tc", force=True,
+        )
+        self.assertEqual((proc / "net/ipv4/tcp_congestion_control").read_text(encoding="ascii").strip(), "westwood")
+
+        (proc / "net/ipv4/tcp_congestion_control").write_text("cubic\n", encoding="ascii")
+        (proc / "net/core/default_qdisc").write_text("fq_codel\n", encoding="ascii")
+        with patch.object(self.viewer, "NET_BBR_ENABLED", False):
+            self.viewer._apply_network_tuning(
+                proc_root=str(proc), sys_net_root=str(sys_net),
+                run_fn=lambda cmd, **_kw: types.SimpleNamespace(returncode=0, stdout="qdisc fq_codel 0: root\n"),
+                tc_bin="/sbin/tc", force=True,
+            )
+        self.assertEqual((proc / "net/ipv4/tcp_congestion_control").read_text(encoding="ascii").strip(), "cubic")
+        self.assertEqual((proc / "net/core/default_qdisc").read_text(encoding="ascii").strip(), "fq_codel")
+
+        # ensure_bbr_modules() strictly gates insmod on matching 5.4.254 kernel
+        vc = self.viewer.vpu_codec
+        ko_dir = Path(__file__).resolve().parents[1] / "vpu-runtime" / "ko"
+        fake_mods = self.root / "proc_modules"
+        fake_mods.write_text("vpu 57344 0\n", encoding="ascii")
+        insmod_calls = []
+
+        with patch.object(vc.os, "name", "posix"), \
+             patch.object(vc.platform, "system", return_value="Linux"), \
+             patch.object(vc.platform, "release", return_value="6.18.0-mainline"), \
+             patch.object(vc.shutil, "which", return_value="/sbin/insmod"):
+            loaded_wrong = vc.ensure_bbr_modules(
+                ko_dir=str(ko_dir),
+                run_fn=lambda cmd, **_kw: insmod_calls.append(cmd) or types.SimpleNamespace(returncode=0),
+                modules_path=str(fake_mods),
+            )
+        self.assertEqual(loaded_wrong, [])
+        self.assertEqual(insmod_calls, [], "Must NEVER insmod 5.4 .ko on mismatched kernel")
+
+        with patch.object(vc.os, "name", "posix"), \
+             patch.object(vc.platform, "system", return_value="Linux"), \
+             patch.object(vc.platform, "release", return_value=vc.EXPECTED_KERNEL), \
+             patch.object(vc.shutil, "which", return_value="/sbin/insmod"):
+            loaded_ok = vc.ensure_bbr_modules(
+                ko_dir=str(ko_dir),
+                run_fn=lambda cmd, **_kw: insmod_calls.append(cmd) or types.SimpleNamespace(returncode=0),
+                modules_path=str(fake_mods),
+            )
+        self.assertEqual(loaded_ok, ["sch_fq", "tcp_bbr"])
+        self.assertEqual(len(insmod_calls), 2)
+
     def test_wave1_canonical_m3u8_gzip_telemetry_cache_and_6cam_warm_next(self):
         import gzip
         self._start_server()

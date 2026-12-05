@@ -62,6 +62,8 @@ INCLUDE_FILES = (
     'vpu-runtime/ko/sprd-ion.ko',
     'vpu-runtime/ko/sprd-vpu-pw-domain.ko',
     'vpu-runtime/ko/vpu.ko',
+    'vpu-runtime/ko/sch_fq.ko',
+    'vpu-runtime/ko/tcp_bbr.ko',
     'vpu-runtime/bin/vpu_h264_dec',
     'vpu-runtime/bin/vpu_h265_dec',
     'vpu-runtime/bin/vpu_h264_enc',

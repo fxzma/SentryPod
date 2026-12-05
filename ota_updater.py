@@ -621,6 +621,11 @@ def ota_sync_vpu_runtime(host, base=None, sync_loader=False, force_reload=False)
                 host.vpu_codec.ensure_vpu_ready(force=True)
             except Exception as ex:
                 print("ota vpu ensure_vpu_ready skip: %s" % ex)
+        if updated and hasattr(host, "_apply_network_tuning"):
+            try:
+                host._apply_network_tuning()
+            except Exception:
+                pass
     finally:
         host._OTA_VPU_SYNC_LOCK.release()
     return updated, failed
@@ -1081,6 +1086,11 @@ def ota_apply(host):
                 host.vpu_codec.ensure_vpu_ready(force=True)
             except Exception as ex:
                 print("ota vpu ensure_vpu_ready skip: %s" % ex)
+            if hasattr(host, "_apply_network_tuning"):
+                try:
+                    host._apply_network_tuning()
+                except Exception:
+                    pass
         if any(n in upd for n in ("tesla-live-sync.py", "exfat_volume.py", "storage_allocation.py")):
             try:
                 if os.path.isfile("/etc/init.d/tesla-live"):

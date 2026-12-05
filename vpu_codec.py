@@ -225,7 +225,7 @@ def ensure_vpu_ready(force=False, android_root=None):
         return False
     aroot = android_root or ANDROID_ROOT
     st = probe_vpu_status(auto_load=False, android_root=aroot)
-    if st["hw_available"]:
+    if st["hw_available"] and not force:
         return True
     # Only invoke vpu-load.sh on matching F50 kernel with Android chroot present;
     # non-F50 Linux hosts (e.g. CI runners) can never load Unisoc T760 VPU modules.
@@ -256,6 +256,64 @@ def ensure_vpu_ready(force=False, android_root=None):
         except (OSError, subprocess.SubprocessError):
             invalidate_vpu_probe_cache()
             return False
+
+
+def ensure_bbr_modules(ko_dir=None, run_fn=None, modules_path="/proc/modules"):
+    """Best-effort load bundled sch_fq.ko + tcp_bbr.ko ONLY on matching F50 5.4.254 kernel.
+
+    Never attempts insmod on mismatched kernels (e.g. 6.x/7.x mainline where BBR is built-in).
+    Returns list of newly loaded module names.
+    """
+    if os.name != "posix" or platform.system() != "Linux":
+        return []
+    if platform.release() != EXPECTED_KERNEL:
+        return []
+    candidates = []
+    if ko_dir:
+        candidates.append(ko_dir)
+    else:
+        tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
+        here = os.path.dirname(os.path.abspath(__file__))
+        candidates.extend([
+            os.path.join(tsf_dir, "vpu", "ko"),
+            os.path.join(here, "vpu", "ko"),
+            os.path.join(here, "vpu-runtime", "ko"),
+        ])
+    src_dir = ""
+    for cand in candidates:
+        if os.path.isfile(os.path.join(cand, "tcp_bbr.ko")):
+            src_dir = cand
+            break
+    if not src_dir:
+        return []
+    loaded_set = set()
+    try:
+        with open(modules_path, encoding="ascii", errors="ignore") as f:
+            for line in f:
+                parts = line.split()
+                if parts:
+                    loaded_set.add(parts[0])
+    except OSError:
+        pass
+    insmod_bin = shutil.which("insmod") or ("/sbin/insmod" if os.path.isfile("/sbin/insmod") else "")
+    if not insmod_bin:
+        return []
+    runner = run_fn or subprocess.run
+    loaded = []
+    for mod_name, fname in (("sch_fq", "sch_fq.ko"), ("tcp_bbr", "tcp_bbr.ko")):
+        if mod_name in loaded_set:
+            continue
+        kp = os.path.join(src_dir, fname)
+        if not os.path.isfile(kp):
+            continue
+        try:
+            r = runner([insmod_bin, kp], capture_output=True, timeout=5)
+            if getattr(r, "returncode", 1) == 0:
+                loaded.append(mod_name)
+                loaded_set.add(mod_name)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return loaded
 
 
 def invalidate_vpu_probe_cache():

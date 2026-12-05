@@ -467,6 +467,8 @@ OTA_VPU_FILES = (
     ("vpu-runtime/ko/sprd-ion.ko", "vpu/ko/sprd-ion.ko", 8000, False),
     ("vpu-runtime/ko/sprd-vpu-pw-domain.ko", "vpu/ko/sprd-vpu-pw-domain.ko", 8000, False),
     ("vpu-runtime/ko/vpu.ko", "vpu/ko/vpu.ko", 30000, False),
+    ("vpu-runtime/ko/sch_fq.ko", "vpu/ko/sch_fq.ko", 10000, False),
+    ("vpu-runtime/ko/tcp_bbr.ko", "vpu/ko/tcp_bbr.ko", 8000, False),
     ("vpu-runtime/bin/vpu_h264_dec", "vpu/bin/vpu_h264_dec", 8000, True),
     ("vpu-runtime/bin/vpu_h265_dec", "vpu/bin/vpu_h265_dec", 8000, True),
     ("vpu-runtime/bin/vpu_h264_enc", "vpu/bin/vpu_h264_enc", 8000, True),
@@ -3571,6 +3573,7 @@ MEDIA_ACTIVE = [0]        # 正在推送的视频流数量: 自动升级要等�
 # 又防止 4~6 路并发原画把未发送队列堆到数 MB 造成 bufferbloat 与切段废读。
 MEDIA_SNDBUF = int(os.environ.get("TSF_MEDIA_SNDBUF", str(131072)))
 NET_TUNE_ENABLED = os.environ.get("TSF_NET_TUNE", "1").strip().lower() not in ("0", "false", "no", "off")
+NET_BBR_ENABLED = os.environ.get("TSF_NET_BBR", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
 def _tune_media_socket(conn, length):
@@ -3618,8 +3621,8 @@ def _write_proc_sysctl(rel_path, value, *, only_if_in=None, min_int=None, proc_r
         return False
 
 
-def _apply_network_tuning(proc_root="/proc/sys", sys_net_root="/sys/class/net", run_fn=None, tc_bin=None, force=False):
-    """Apply zero-risk Linux TCP & fq_codel uplink tuning on boot (idempotent, respects custom QoS/SQM)."""
+def _apply_network_tuning(proc_root="/proc/sys", sys_net_root="/sys/class/net", run_fn=None, tc_bin=None, force=False, ko_dir=None):
+    """Apply zero-risk Linux TCP, BBR+FQ pacing & fq_codel uplink tuning on boot (idempotent, respects custom QoS/SQM)."""
     res = {"sysctls": [], "qdiscs": []}
     if not force:
         if not NET_TUNE_ENABLED or os.name != "posix" or not sys.platform.startswith("linux"):
@@ -3627,24 +3630,65 @@ def _apply_network_tuning(proc_root="/proc/sys", sys_net_root="/sys/class/net", 
         if hasattr(os, "geteuid") and os.geteuid() != 0:
             return res
 
+    # 0) Best-effort load bundled sch_fq.ko + tcp_bbr.ko on matching F50 5.4.254 kernel when BBR isn't already available
+    avail_cc_path = os.path.join(proc_root, "net", "ipv4", "tcp_available_congestion_control")
+
+    def _read_avail_cc():
+        try:
+            with open(avail_cc_path, "r", encoding="ascii", errors="ignore") as f:
+                return set(f.read().split())
+        except OSError:
+            return set()
+
+    avail_cc = _read_avail_cc()
+    if NET_BBR_ENABLED and "bbr" not in avail_cc and (proc_root == "/proc/sys" or ko_dir is not None):
+        if vpu_codec is not None and hasattr(vpu_codec, "ensure_bbr_modules"):
+            try:
+                if vpu_codec.ensure_bbr_modules(ko_dir=ko_dir, run_fn=run_fn):
+                    avail_cc = _read_avail_cc()
+            except Exception:
+                pass
+    bbr_ready = bool(NET_BBR_ENABLED and "bbr" in avail_cc)
+
     # 1) Keep cwnd warm between 1s Keep-Alive HLS segments; enable blackhole-only MTU probing;
-    #    raise UDP/socket max ceiling to 1 MiB for WireGuard/Tailscale/QUIC bursts; prefer fq_codel over pfifo_fast.
-    knobs = (
+    #    raise UDP/socket max ceiling to 1 MiB for WireGuard/Tailscale/QUIC bursts; prefer fq+bbr when available.
+    knobs = [
         ("net/ipv4/tcp_slow_start_after_idle", "0", None, None),
         ("net/ipv4/tcp_mtu_probing", "1", ("0",), None),
         ("net/core/wmem_max", "1048576", None, 1048576),
         ("net/core/rmem_max", "1048576", None, 1048576),
-        ("net/core/default_qdisc", "fq_codel", ("pfifo_fast",), None),
-    )
+    ]
     for rel, val, only_in, min_v in knobs:
         if _write_proc_sysctl(rel, val, only_if_in=only_in, min_int=min_v, proc_root=proc_root):
             res["sysctls"].append("%s=%s" % (rel.replace("/", "."), val))
 
-    # 2) Upgrade active cellular/Wi-Fi/ethernet interfaces still on pfifo_fast -> fq_codel (never touch custom cake/fq/htb).
+    # Activate fq pacing + BBR when available (on F50 5.4.254 via bundled .ko or 6.x/7.x mainline built-in);
+    # otherwise fall back cleanly to fq_codel over pfifo_fast.
+    target_qdisc = "fq_codel"
+    if bbr_ready:
+        if _write_proc_sysctl("net/core/default_qdisc", "fq", only_if_in=("pfifo_fast", "fq_codel"), proc_root=proc_root):
+            res["sysctls"].append("net.core.default_qdisc=fq")
+        try:
+            with open(os.path.join(proc_root, "net", "core", "default_qdisc"), "r", encoding="ascii", errors="ignore") as f:
+                if f.read().strip() == "fq":
+                    target_qdisc = "fq"
+        except OSError:
+            pass
+        if target_qdisc != "fq":
+            if _write_proc_sysctl("net/core/default_qdisc", "fq_codel", only_if_in=("pfifo_fast",), proc_root=proc_root):
+                res["sysctls"].append("net.core.default_qdisc=fq_codel")
+        if _write_proc_sysctl("net/ipv4/tcp_congestion_control", "bbr", only_if_in=("cubic", "reno"), proc_root=proc_root):
+            res["sysctls"].append("net.ipv4.tcp_congestion_control=bbr")
+    else:
+        if _write_proc_sysctl("net/core/default_qdisc", "fq_codel", only_if_in=("pfifo_fast",), proc_root=proc_root):
+            res["sysctls"].append("net.core.default_qdisc=fq_codel")
+
+    # 2) Upgrade active cellular/Wi-Fi/ethernet interfaces from default qdisc (never touch custom cake/htb/hfsc).
     tc_path = tc_bin if tc_bin is not None else (shutil.which("tc") or ("/sbin/tc" if os.path.isfile("/sbin/tc") else ""))
     runner = run_fn or subprocess.run
     if tc_path and os.path.isdir(sys_net_root):
-        prefixes = ("sipa_eth", "rmnet", "wwan", "wlan", "eth")
+        prefixes = ("sipa_eth", "seth_lte", "rmnet", "wwan", "wlan", "usb", "eth")
+        replace_from = ("qdisc pfifo_fast ", "qdisc fq_codel ") if target_qdisc == "fq" else ("qdisc pfifo_fast ",)
         try:
             ifaces = sorted(os.listdir(sys_net_root))
         except OSError:
@@ -3658,9 +3702,10 @@ def _apply_network_tuning(proc_root="/proc/sys", sys_net_root="/sys/class/net", 
                 if oper not in ("up", "unknown"):
                     continue
                 qshow = runner([tc_path, "qdisc", "show", "dev", dev], capture_output=True, text=True, timeout=3)
-                if qshow.returncode != 0 or "qdisc pfifo_fast " not in (qshow.stdout or ""):
+                qout = qshow.stdout or ""
+                if qshow.returncode != 0 or not any(tok in qout for tok in replace_from):
                     continue
-                qrep = runner([tc_path, "qdisc", "replace", "dev", dev, "root", "fq_codel"], capture_output=True, text=True, timeout=3)
+                qrep = runner([tc_path, "qdisc", "replace", "dev", dev, "root", target_qdisc], capture_output=True, text=True, timeout=3)
                 if qrep.returncode == 0:
                     res["qdiscs"].append(dev)
             except (OSError, subprocess.SubprocessError):
