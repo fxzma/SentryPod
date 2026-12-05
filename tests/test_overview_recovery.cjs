@@ -1302,7 +1302,7 @@ function makeVideoStub(cam, opts = {}) {
       _hls: {
         config: {maxBufferLength: 16, maxMaxBufferLength: 24, maxBufferSize: 12000000},
         stopLoad() { ops.push('stopLoad'); },
-        startLoad(pos) { ops.push('startLoad:' + pos); },
+        startLoad(pos, skipSeek) { ops.push(['startLoad', pos, !!skipSeek]); },
       },
       _hlsPausedLoad: false,
     };
@@ -1310,11 +1310,14 @@ function makeVideoStub(cam, opts = {}) {
   let liveVideos = cams.map(mkCamV);
   const released = [];
   const mounted = [];
+  const syncedCalls = [];
+  const clearedWatch = [];
   let curtainArmed = 0;
+  let timers = [];
   const gridEl = {
     children: [],
     classList: {remove() {}, toggle() {}, add() {}},
-    replaceChildren(...els) { this.children = els; liveVideos = els.map(c => c._v); },
+    replaceChildren(...els) { this.children = els; liveVideos = els.map(c => c._v); liveVideos.forEach(v => { v._attached = true; }); },
   };
   const clip0 = {
     key: 'k0', length: 60, event: {name: 'ev0', meta: {}},
@@ -1330,8 +1333,13 @@ function makeVideoStub(cam, opts = {}) {
     allCameras: cams, liveMode: false, cur: clip0.event, clipOffset: 12, atEnd: false, wantedPlay: true,
     overviewPosition: null, lastTick: 0, prefetch: null, curClips: [clip0, clip1],
     performance: {now: () => 1000},
+    setTimeout: cb => { timers.push(cb); return timers.length; },
     byId: id => id === 'vgrid' ? gridEl : {querySelectorAll: () => [], classList: {remove() {}}},
     activeVideos: () => liveVideos,
+    clearPlayWatch(v) { clearedWatch.push(v.dataset.cam); },
+    hasPreviewLead: () => true,
+    setVideoTime(v, t) { assert.equal(v._attached, true, 'unparked seek must happen AFTER DOM attach'); v.currentTime = t; },
+    syncOverview(vs) { syncedCalls.push(vs.length); return true; },
     resetPlaybackClock() {}, dropPrefetch() {}, updateDemand() {},
     releaseVideo(v) { released.push(v.dataset.cam); },
     mountCell(cam, _file, _prep, _off, _gen, _seek, reused) {
@@ -1344,20 +1352,22 @@ function makeVideoStub(cam, opts = {}) {
     scheduleTelemetry() {}, console,
   });
   vm.runInContext([fn('clearParkedVideos'), fn('showClip')].join('\n'), ctx);
-  // Step 1: 6-cam -> 1-cam (front): front reused, 5 siblings parked (paused + stopLoad, 0 released!)
+  // Step 1: 6-cam -> 1-cam (front): front reused, 5 siblings parked (paused + stopLoad + clearPlayWatch, 0 released!)
   ctx.camSel = 'front';
   ctx.showClip(0, 12, false, false, true);
   assert.equal(released.length, 0, '6-cam -> 1-cam must park healthy siblings instead of releasing them');
+  assert.equal(clearedWatch.length, 5, 'parking must clear stale playPending/watch on all 5 siblings');
   assert.equal(mounted.length, 1);
   assert.deepEqual(mounted[0], ['front', true]);
   assert.equal(ctx.showClip._parked.videos.size, 5, '5 sibling cameras parked in memory');
   for (const [cam, v] of ctx.showClip._parked.videos) {
+    v._attached = false;
     assert.equal(v._parked, true, `${cam} marked _parked`);
     assert.equal(v.paused, true, `${cam} paused while parked`);
     assert.equal(v._hlsPausedLoad, true, `${cam} hls.js load stopped while parked`);
   }
-  // Step 2: 1-cam (front at t=22s) -> 6-cam: ALL 6 cameras reused, 0 released, 0 overview curtain!
-  mounted.length = 0;
+  // Step 2: 1-cam (front at t=22s) -> 6-cam: ALL 6 cameras reused, sought AFTER attach, startLoad(..., true), auto-resumed!
+  mounted.length = 0; timers.length = 0; syncedCalls.length = 0;
   ctx.camSel = 'all';
   ctx.showClip(0, 22, false, false, true);
   assert.equal(released.length, 0, '1-cam -> 6-cam reuses all 6 cameras with 0 releases');
@@ -1365,6 +1375,16 @@ function makeVideoStub(cam, opts = {}) {
   assert.ok(mounted.every(([, isReused]) => isReused), 'all 6 cameras must be reused from live + parked pool');
   assert.equal(curtainArmed, 0, 'all 6 ready cameras must skip overview loading curtain');
   assert.equal(ctx.showClip._parked, null, 'parked pool drained cleanly');
+  for (const v of liveVideos) {
+    if (v.dataset.cam !== 'front') {
+      assert.equal(v.currentTime, 22, `${v.dataset.cam} sought to 22s after attach`);
+      const lastStart = v.ops.find(op => Array.isArray(op) && op[0] === 'startLoad');
+      assert.deepEqual(lastStart, ['startLoad', 22, true], `${v.dataset.cam} startLoad must pass skipSeekToStartPosition=true`);
+    }
+  }
+  assert.equal(timers.length, 1, 'schedules post-attach syncOverview auto-resume');
+  timers[0]();
+  assert.deepEqual(syncedCalls, [6], 'post-attach syncOverview resumes all 6 cameras');
   // Step 3: 6-cam -> 1-cam again, then switch to next clip (ix=1) -> all 5 parked cameras immediately released!
   ctx.camSel = 'front';
   ctx.showClip(0, 22, false, false, true);

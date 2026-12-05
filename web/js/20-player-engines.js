@@ -344,7 +344,9 @@ function setHlsLoading(v, shouldLoad, startPos) {
   if (shouldLoad) {
     if (v._hlsPausedLoad) {
       v._hlsPausedLoad = false;
-      try { v._hls.startLoad(startPos !== undefined ? startPos : -1); } catch (e) {}
+      const pos = startPos !== undefined ? startPos
+        : (Number.isFinite(v.currentTime) && v.currentTime >= 0 ? v.currentTime : -1);
+      try { v._hls.startLoad(pos, true); } catch (e) {}
     }
   } else if (!v._hlsPausedLoad) {
     v._hlsPausedLoad = true;

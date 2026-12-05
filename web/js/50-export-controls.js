@@ -783,7 +783,7 @@ function seekWall(target, direction = 1) {
       if (v.readyState < 1 || v.dataset.positioning) {
         if (v._hls) {
           v._hlsPausedLoad = false;
-          try { v._hls.startLoad(offset); } catch (e) {}
+          try { v._hls.startLoad(offset, true); } catch (e) {}
         }
         return;
       }
@@ -805,7 +805,7 @@ function seekWall(target, direction = 1) {
       setVideoTime(v, target);
       if (v._hls && !hasPreviewLead(v, target)) {
         v._hlsPausedLoad = false;
-        try { v._hls.startLoad(target); } catch (e) {}
+        try { v._hls.startLoad(target, true); } catch (e) {}
       }
       status.hidden = !v.dataset.startBuffer;
       if (typeof markCellFrameState === 'function') {
