@@ -2420,6 +2420,202 @@ class VideoCodecApiTest(unittest.TestCase):
             self.assertTrue(st_apex["hw_available"], st_apex["hw_reason"])
             self.assertEqual(st_apex["hw_reason"], "")
 
+    def _post_multipart(self, path, filename, payload):
+        boundary = "----tsf-ff-test-boundary"
+        body = (
+            ("--%s\r\n" % boundary).encode("ascii")
+            + ('Content-Disposition: form-data; name="file"; filename="%s"\r\n' % filename).encode("utf-8")
+            + b"Content-Type: application/octet-stream\r\n\r\n"
+            + payload
+            + ("\r\n--%s--\r\n" % boundary).encode("ascii")
+        )
+        conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            conn.request(
+                "POST", path, body=body,
+                headers={"Content-Type": "multipart/form-data; boundary=" + boundary},
+            )
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+        finally:
+            conn.close()
+
+    def test_ffmpeg_upgrade_api_online_upload_concurrency_and_ota_sidecar(self):
+        # 1. scripts/ffmpeg-system.py must be synced by OTA_SIDECARS + OTA_SIDECAR_ALLOW_CREATE
+        self.assertIn(
+            ("scripts/ffmpeg-system.py", "ffmpeg-system.py", b"def ensure", 2000),
+            self.viewer.OTA_SIDECARS,
+        )
+        self.assertIn("ffmpeg-system.py", self.viewer.OTA_SIDECAR_ALLOW_CREATE)
+
+        vpu_codec = self.viewer.vpu_codec
+        fake_probe = {
+            "hw_available": True, "hw_reason": "", "kernel": vpu_codec.EXPECTED_KERNEL,
+            "expected_kernel": vpu_codec.EXPECTED_KERNEL, "chroot_bin": "/usr/sbin/chroot",
+            "android_root": "/opt/mu300/android", "chroot_dir": "/opt/vpu-runtime",
+            "loader_present": True, "devices": {"vsp": True, "enc0": True, "ion": True},
+            "binaries": {"h264_dec": True, "h265_dec": True, "h264_enc": True, "h265_enc": True, "transcode": True},
+            "libs_ok": True,
+        }
+        # Reset module upgrade state cleanly
+        with self.viewer._FFMPEG_UPG_LOCK:
+            self.viewer._FFMPEG_UPG.update({
+                "state": "idle", "phase": "", "msg": "", "source": "",
+                "started_at": 0.0, "finished_at": 0.0, "ok": True,
+            })
+
+        # 2. Idle snapshot & GET /api/video-codec embedding ffmpeg_upgrade
+        st0, d0 = self.req("GET", "/api/video-codec/ffmpeg-upgrade")
+        self.assertEqual(st0, 200)
+        self.assertEqual(d0["state"], "idle")
+
+        caps_legacy = {
+            "present": True, "version": "4.4.4", "version_line": "ffmpeg version 4.4.4",
+            "hls_segment_options": False, "hybrid_supported": False, "reason": "",
+        }
+        caps_new = {
+            "present": True, "version": "7.0.2-static", "version_line": "ffmpeg version 7.0.2-static",
+            "hls_segment_options": True, "hybrid_supported": True, "reason": "",
+        }
+        current_caps = [caps_legacy]
+        invalidated = []
+
+        def fake_probe_ff(_bin="/usr/bin/ffmpeg", force=False):
+            return dict(current_caps[0])
+
+        def fake_invalidate():
+            invalidated.append(1)
+
+        # 3. Online upgrade parses [ffmpeg:*] progress, rejects concurrent 409, then invalidates cache & unlocks hybrid
+        gate = threading.Event()
+        seen_cmds = []
+
+        class _FakeProc:
+            def __init__(self, lines, rc=0, wait_gate=None):
+                self._lines = list(lines)
+                self._rc = rc
+                self._wait_gate = wait_gate
+                self.stdout = self._gen()
+
+            def _gen(self):
+                for idx, ln in enumerate(self._lines):
+                    yield ln + "\n"
+                    if idx == 0 and self._wait_gate is not None:
+                        self._wait_gate.wait(timeout=3.0)
+
+            def wait(self):
+                return self._rc
+
+            def kill(self):
+                pass
+
+        def fake_popen(cmd, **kw):
+            seen_cmds.append(list(cmd))
+            if "--upgrade-static" in cmd:
+                current_caps[0] = caps_new
+                return _FakeProc(
+                    [
+                        "[ffmpeg:download] 正在从 ghfast.top 下载… 45%",
+                        "[ffmpeg:install] 正在安装到 /usr/bin…",
+                    ],
+                    rc=0,
+                    wait_gate=gate,
+                )
+            if "--archive" in cmd:
+                idx = cmd.index("--archive")
+                arc_path = cmd[idx + 1]
+                self.assertTrue(os.path.isfile(arc_path), "uploaded archive must exist while installer runs")
+                if b"FAIL" in Path(arc_path).read_bytes():
+                    return _FakeProc(["视频依赖检查失败：离线包不含 ARM64 可执行文件"], rc=1)
+                current_caps[0] = caps_new
+                return _FakeProc(["[ffmpeg:verify] 正在验证 FFmpeg…", "离线 FFmpeg/FFprobe 安装成功。"], rc=0)
+            raise AssertionError("unexpected cmd: %r" % (cmd,))
+
+        with patch.object(vpu_codec, "probe_vpu_status", return_value=fake_probe), \
+             patch.object(vpu_codec, "probe_ffmpeg_capabilities", side_effect=fake_probe_ff), \
+             patch.object(vpu_codec, "invalidate_ffmpeg_probe_cache", side_effect=fake_invalidate), \
+             patch.object(self.viewer.subprocess, "Popen", side_effect=fake_popen):
+            st_c, d_c = self.req("GET", "/api/video-codec")
+            self.assertEqual(st_c, 200)
+            self.assertFalse(d_c["hybrid_supported"])
+            self.assertEqual(d_c["ffmpeg_upgrade"]["state"], "idle")
+
+            st_go, d_go = self.req("POST", "/api/video-codec/ffmpeg-upgrade")
+            self.assertEqual(st_go, 200)
+            self.assertTrue(d_go["ok"])
+            self.assertEqual(d_go["state"], "running")
+
+            # Wait until progress line is parsed
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                _, snap = self.req("GET", "/api/video-codec/ffmpeg-upgrade")
+                if snap.get("phase") == "download":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(snap["phase"], "download")
+            self.assertIn("ghfast.top", snap["msg"])
+
+            # Concurrent online or upload trigger must be rejected with 409
+            st_dup, d_dup = self.req("POST", "/api/video-codec/ffmpeg-upgrade")
+            self.assertEqual(st_dup, 409)
+            self.assertFalse(d_dup["ok"])
+            st_dup_up, d_dup_up = self._post_multipart("/api/video-codec/ffmpeg-upload", "ffmpeg.tar.xz", b"dummy")
+            self.assertEqual(st_dup_up, 409)
+            self.assertFalse(d_dup_up["ok"])
+
+            # Release worker and wait for done
+            gate.set()
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                _, done_snap = self.req("GET", "/api/video-codec/ffmpeg-upgrade")
+                if done_snap.get("state") == "done":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(done_snap["state"], "done")
+            self.assertTrue(done_snap["ok"])
+            self.assertTrue(done_snap["codec_status"]["hybrid_supported"])
+            self.assertEqual(done_snap["codec_status"]["ffmpeg_version"], "7.0.2-static")
+            self.assertGreaterEqual(len(invalidated), 1)
+            self.assertIn("--upgrade-static", seen_cmds[0])
+
+            # 4. Upload validation: reject bad extension (.zip -> 400)
+            st_bad, d_bad = self._post_multipart("/api/video-codec/ffmpeg-upload", "wrong.zip", b"PK\x03\x04")
+            self.assertEqual(st_bad, 400)
+            self.assertFalse(d_bad["ok"])
+
+            # 5. Valid offline .tar.xz upload runs --archive and cleans temp file afterward
+            st_up, d_up = self._post_multipart(
+                "/api/video-codec/ffmpeg-upload", "ffmpeg-arm64-7.0.2-static (1).tar.xz", b"OK-TARXZ"
+            )
+            self.assertEqual(st_up, 200)
+            self.assertTrue(d_up["ok"])
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                _, up_done = self.req("GET", "/api/video-codec/ffmpeg-upgrade")
+                if up_done.get("state") in ("done", "error"):
+                    break
+                time.sleep(0.02)
+            self.assertEqual(up_done["state"], "done")
+            arc_cmd = seen_cmds[-1]
+            self.assertIn("--archive", arc_cmd)
+            arc_tmp = arc_cmd[arc_cmd.index("--archive") + 1]
+            self.assertFalse(os.path.exists(arc_tmp), "uploaded temp archive must be deleted after install")
+
+            # 6. Failing archive surfaces clean error message and also deletes temp file
+            st_fail_up, _ = self._post_multipart("/api/video-codec/ffmpeg-upload", "bad.tar.xz", b"FAIL-ARCHIVE")
+            self.assertEqual(st_fail_up, 200)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                _, err_snap = self.req("GET", "/api/video-codec/ffmpeg-upgrade")
+                if err_snap.get("state") == "error":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(err_snap["state"], "error")
+            self.assertFalse(err_snap["ok"])
+            self.assertIn("离线包不含 ARM64 可执行文件", err_snap["msg"])
+            fail_tmp = seen_cmds[-1][seen_cmds[-1].index("--archive") + 1]
+            self.assertFalse(os.path.exists(fail_tmp))
+
 
 if __name__ == "__main__":
     unittest.main()

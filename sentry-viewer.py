@@ -438,6 +438,7 @@ OTA_SIDECARS = (
     ("preview_engine.py", "preview_engine.py", b"def preview_part", 2000),
     ("diag_logger.py", "diag_logger.py", b"def start_recording", 2000),
     ("scripts/vpu-load.sh", "vpu-load.sh", b"#!/bin/sh", 200),
+    ("scripts/ffmpeg-system.py", "ffmpeg-system.py", b"def ensure", 2000),
     ("scripts/prepare-card.py", "prepare-card.py", b"def discover_cards", 2000),
     ("scripts/mu300-usb-boot.py", "mu300-usb-boot.py", b"def apply", 1000),
     ("scripts/tesla-gadget.sh", "tesla-gadget.sh", b"#!/bin/sh", 200),
@@ -458,7 +459,7 @@ OTA_SIDECARS = (
     ("static/apple-touch-icon.png", "static/apple-touch-icon.png", b"\x89PNG\r\n\x1a\n", 1000),
 )
 OTA_SIDECAR_ALLOW_CREATE = frozenset((
-    "exfat_volume.py", "image_media.py", "storage_resize.py", "vpu_codec.py", "vpu-load.sh",
+    "exfat_volume.py", "image_media.py", "storage_resize.py", "vpu_codec.py", "vpu-load.sh", "ffmpeg-system.py",
     "watermark_ass.py", "notify_service.py", "ota_updater.py", "export_worker.py", "preview_engine.py", "diag_logger.py",
     "prepare-card.py", "mu300-usb-boot.py", "tesla-usb-start.sh", "static/hls.light.min.js",
     "static/index.html", "static/app.css", "static/app.js", "static/i18n.json",
@@ -922,9 +923,11 @@ def video_power_profile():
 
 
 def video_codec_status(auto_load=False, force_ffmpeg=False):
-    return vpu_codec.get_codec_status(
+    st = vpu_codec.get_codec_status(
         load_settings(), auto_load=auto_load, ffmpeg_bin=FFMPEG_BIN, force_ffmpeg=force_ffmpeg
     )
+    st["ffmpeg_upgrade"] = ffmpeg_upgrade_snapshot(include_codec=False)
+    return st
 
 
 _POWER_PROFILE_LABELS = {
@@ -981,6 +984,215 @@ def video_codec_set(mode=None, codec=None, profile=None):
     else:
         msg = "已切换为 %s · %s" % (m_lbl, c_lbl)
     return True, msg, st, 200
+
+
+_FFMPEG_UPG_LOCK = threading.Lock()
+_FFMPEG_UPG = {
+    "state": "idle",
+    "phase": "",
+    "msg": "",
+    "source": "",
+    "started_at": 0.0,
+    "finished_at": 0.0,
+    "ok": True,
+}
+_FFMPEG_UPLOAD_MAX = 64 * 1048576
+_FFMPEG_ARCHIVE_SUFFIXES = (".tar.xz", ".txz", ".tar.gz", ".tgz")
+_FFMPEG_UPG_TIMEOUT = 600
+_FFMPEG_PROG_RE = re.compile(r"^\[ffmpeg:([a-z0-9_-]+)\]\s*(.+)$")
+
+
+def _find_ffmpeg_system_script():
+    tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
+    candidates = [
+        os.path.join(tsf_dir, "ffmpeg-system.py"),
+        os.path.join(_SCRIPT_DIR, "ffmpeg-system.py"),
+        os.path.join(_SCRIPT_DIR, "scripts", "ffmpeg-system.py"),
+    ]
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    return ""
+
+
+def _pick_ffmpeg_upload_dir():
+    tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
+    candidates = [
+        os.path.dirname(os.path.abspath(FFMPEG_BIN)),
+        tsf_dir,
+        tempfile.gettempdir(),
+    ]
+    min_free = 80 * 1048576
+    fallback = tempfile.gettempdir()
+    for d in candidates:
+        if not d or not os.path.isdir(d) or not os.access(d, os.W_OK):
+            continue
+        try:
+            if shutil.disk_usage(d).free >= min_free:
+                return d
+        except OSError:
+            continue
+        fallback = d
+    return fallback
+
+
+def ffmpeg_upgrade_snapshot(include_codec=False):
+    with _FFMPEG_UPG_LOCK:
+        snap = dict(_FFMPEG_UPG)
+    snap["ok"] = snap.get("state") != "error"
+    if include_codec and snap.get("state") == "done":
+        snap["codec_status"] = video_codec_status(auto_load=False)
+    return snap
+
+
+def _ffmpeg_upgrade_err_from_lines(lines, rc):
+    for line in reversed(lines):
+        if "视频依赖检查失败：" in line:
+            return line.split("视频依赖检查失败：", 1)[1].strip() or line
+    for line in reversed(lines):
+        s = line.strip()
+        if s and not s.startswith("[ffmpeg:"):
+            return s
+    return "升级脚本执行失败（退出码 %s）" % rc
+
+
+def ffmpeg_upgrade_start(archive_path=None, filename=""):
+    script = _find_ffmpeg_system_script()
+    if not script:
+        if archive_path:
+            try:
+                os.unlink(archive_path)
+            except OSError:
+                pass
+        snap = ffmpeg_upgrade_snapshot(include_codec=False)
+        return False, "未找到 ffmpeg-system.py 升级脚本，请先更新系统版本", snap, 500
+
+    src_tag = ("upload:" + filename) if archive_path else "online"
+    init_msg = ("正在校验并安装离线包：%s…" % filename) if archive_path else "正在连接镜像源下载 FFmpeg 7.0.2…"
+    with _FFMPEG_UPG_LOCK:
+        if _FFMPEG_UPG["state"] == "running":
+            snap = dict(_FFMPEG_UPG, ok=False)
+            return False, "FFmpeg 升级正在进行中，请稍候", snap, 409
+        _FFMPEG_UPG.update({
+            "state": "running",
+            "phase": "prepare",
+            "msg": init_msg,
+            "source": src_tag,
+            "started_at": time.time(),
+            "finished_at": 0.0,
+            "ok": True,
+        })
+        snap = dict(_FFMPEG_UPG)
+
+    cmd = [sys.executable, "-B", script]
+    if archive_path:
+        cmd.extend(["--archive", archive_path])
+    else:
+        cmd.append("--upgrade-static")
+
+    diag_log("INFO", "ffmpeg", "upgrade_start", source=src_tag)
+
+    def _worker():
+        proc = None
+        watchdog = None
+        timed_out = [False]
+        tail = []
+        rc = -1
+        try:
+            env = dict(os.environ, PYTHONUNBUFFERED="1")
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                env=env,
+            )
+
+            def _kill_timeout():
+                timed_out[0] = True
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+
+            watchdog = threading.Timer(_FFMPEG_UPG_TIMEOUT, _kill_timeout)
+            watchdog.daemon = True
+            watchdog.start()
+            if proc.stdout is not None:
+                for raw in proc.stdout:
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    tail.append(line)
+                    if len(tail) > 12:
+                        tail.pop(0)
+                    m = _FFMPEG_PROG_RE.match(line)
+                    if m:
+                        stage, detail = m.group(1), m.group(2).strip()
+                        with _FFMPEG_UPG_LOCK:
+                            if _FFMPEG_UPG["state"] == "running":
+                                _FFMPEG_UPG["phase"] = stage
+                                _FFMPEG_UPG["msg"] = detail
+            rc = proc.wait()
+            if timed_out[0]:
+                err_msg = "FFmpeg 升级超时，请检查网络连接或改用离线包安装"
+                with _FFMPEG_UPG_LOCK:
+                    _FFMPEG_UPG.update({
+                        "state": "error", "phase": "error", "msg": err_msg,
+                        "finished_at": time.time(), "ok": False,
+                    })
+                diag_log("WARN", "ffmpeg", "upgrade_timeout", source=src_tag)
+            elif rc == 0:
+                vpu_codec.invalidate_ffmpeg_probe_cache()
+                _clear_hw_preview_failed()
+                st = video_codec_status(auto_load=False, force_ffmpeg=True)
+                ver = st.get("ffmpeg_version") or ""
+                if st.get("hybrid_supported"):
+                    done_msg = "FFmpeg 已升级至 %s，已解锁均衡与性能最强模式" % (ver or "新版")
+                else:
+                    done_msg = "FFmpeg 已更新（%s），请刷新检查兼容性" % (ver or "完成")
+                with _FFMPEG_UPG_LOCK:
+                    _FFMPEG_UPG.update({
+                        "state": "done", "phase": "done", "msg": done_msg,
+                        "finished_at": time.time(), "ok": True,
+                    })
+                diag_log("INFO", "ffmpeg", "upgrade_done", source=src_tag, version=ver,
+                         hybrid=bool(st.get("hybrid_supported")))
+            else:
+                err_msg = _ffmpeg_upgrade_err_from_lines(tail, rc)
+                with _FFMPEG_UPG_LOCK:
+                    _FFMPEG_UPG.update({
+                        "state": "error", "phase": "error", "msg": err_msg,
+                        "finished_at": time.time(), "ok": False,
+                    })
+                diag_log("WARN", "ffmpeg", "upgrade_fail", source=src_tag, rc=rc, err=err_msg[:240])
+        except Exception as exc:
+            err_msg = "FFmpeg 升级异常：%s" % exc
+            with _FFMPEG_UPG_LOCK:
+                _FFMPEG_UPG.update({
+                    "state": "error", "phase": "error", "msg": err_msg,
+                    "finished_at": time.time(), "ok": False,
+                })
+            diag_log("WARN", "ffmpeg", "upgrade_exception", source=src_tag, err=str(exc)[:240])
+        finally:
+            if watchdog is not None:
+                watchdog.cancel()
+            if proc is not None and proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+            if archive_path:
+                try:
+                    os.unlink(archive_path)
+                except OSError:
+                    pass
+
+    threading.Thread(target=_worker, name="ffmpeg-upgrade", daemon=True).start()
+    return True, init_msg, snap, 200
 
 
 def save_settings(patch):
@@ -8367,6 +8579,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     vpu_codec.ensure_vpu_ready(force=True)
             self._json(video_codec_status(auto_load=not force_load, force_ffmpeg=force_load))
+        elif path == "/api/video-codec/ffmpeg-upgrade":
+            self._json(ffmpeg_upgrade_snapshot(include_codec=True))
         elif path == "/api/system/adb":
             self._json(usb_adb_status())
         elif path == "/api/font":
@@ -9283,6 +9497,63 @@ class Handler(BaseHTTPRequestHandler):
             st["ok"] = ok
             st["msg"] = msg
             self._json(st, code)
+        elif path == "/api/video-codec/ffmpeg-upgrade":
+            ok, msg, snap, code = ffmpeg_upgrade_start()
+            snap["ok"] = ok
+            snap["msg"] = msg
+            self._json(snap, code)
+        elif path == "/api/video-codec/ffmpeg-upload":
+            fn, data, _fields = self._read_upload(max_bytes=_FFMPEG_UPLOAD_MAX + 65536)
+            if fn == "TOOBIG":
+                self._json({"ok": False, "msg": "离线包超过 64 MB 上限，请确认是否选错文件"}, 413)
+                return
+            clean_fn = os.path.basename(fn or "").strip()[:120]
+            low_fn = clean_fn.lower()
+            matched_ext = ""
+            for ext in _FFMPEG_ARCHIVE_SUFFIXES:
+                if low_fn.endswith(ext):
+                    matched_ext = ext
+                    break
+            if not clean_fn or not data or not matched_ext:
+                self._json({"ok": False, "msg": "请选择 .tar.xz / .txz / .tar.gz / .tgz 格式的 FFmpeg 离线包"}, 400)
+                return
+            if len(data) > _FFMPEG_UPLOAD_MAX:
+                self._json({"ok": False, "msg": "离线包超过 64 MB 上限，请确认是否选错文件"}, 413)
+                return
+            with _FFMPEG_UPG_LOCK:
+                if _FFMPEG_UPG["state"] == "running":
+                    self._json(dict(_FFMPEG_UPG, ok=False, msg="FFmpeg 升级正在进行中，请稍候"), 409)
+                    return
+            up_dir = _pick_ffmpeg_upload_dir()
+            tmp_path = ""
+            try:
+                fd, tmp_path = tempfile.mkstemp(prefix=".tsf-ff-up-", suffix=matched_ext, dir=up_dir)
+                try:
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(data)
+                except Exception:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    raise
+            except OSError as exc:
+                if tmp_path:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                self._json({"ok": False, "msg": "保存上传文件失败：%s" % exc}, 500)
+                return
+            ok, msg, snap, code = ffmpeg_upgrade_start(archive_path=tmp_path, filename=clean_fn)
+            if not ok and tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            snap["ok"] = ok
+            snap["msg"] = msg
+            self._json(snap, code)
         elif path == "/api/system/adb":
             body = self._read_json()
             if body == "TOOBIG":

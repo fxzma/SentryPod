@@ -8388,6 +8388,8 @@ async function pwSave() {
 let vcState = null;
 let vcBusy = false;
 let vcHybridRestricted = false;
+let vcFfPollTimer = null;
+let vcFfUpgrading = false;
 const VC_MODE_DESC = {
   performance: '极速出画，适合快速回看与频繁拖拽；持续播放温升较高（高温时自动切回低温硬解）。',
   balanced: '默认推荐：兼顾流畅出画与低发热，同时为系统保留充裕余量，高温时自动降载保护。',
@@ -8514,16 +8516,176 @@ function vcRender(j) {
     stBr.textContent = '当前浏览器 H.265 预览：' + brTxt;
     stBr.title = stBr.textContent;
   }
+  const ffUpgBtn = document.getElementById('vc-ff-upg');
+  const ffUpBtn = document.getElementById('vc-ff-upload-btn');
+  const needFfUpg = !!(j && (j.ffmpeg_present === false || j.hybrid_supported === false));
+  if (ffUpgBtn) ffUpgBtn.hidden = !needFfUpg;
+  if (ffUpBtn) ffUpBtn.hidden = !needFfUpg;
+  const upg = j && j.ffmpeg_upgrade;
+  if (upg && upg.state === 'running') {
+    vcFfUpgrading = true;
+    vcSetDisabled(true);
+    const msg = document.getElementById('vc-msg');
+    const txt = upg.msg || '正在升级系统 FFmpeg…';
+    if (msg) { msg.textContent = txt; msg.style.color = ''; msg.title = txt; }
+    vcPollFfmpegUpgrade();
+  }
 }
 function vcSetDisabled(disabled) {
-  vcBusy = !!disabled;
-  ['vc-mode-perf', 'vc-mode-bal', 'vc-mode-cool', 'vc-mode-sw', 'vc-codec-h264', 'vc-codec-h265', 'vc-refresh'].forEach(id => {
+  vcBusy = !!disabled || vcFfUpgrading;
+  ['vc-mode-perf', 'vc-mode-bal', 'vc-mode-cool', 'vc-mode-sw', 'vc-codec-h264', 'vc-codec-h265', 'vc-refresh', 'vc-ff-upg', 'vc-ff-upload-btn'].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
     const locked = vcHybridRestricted && (id === 'vc-mode-perf' || id === 'vc-mode-bal');
     el.disabled = vcBusy || locked;
     if (id.startsWith('vc-mode-')) el.setAttribute('aria-disabled', String(vcBusy || locked));
   });
+}
+function vcStopFfmpegPoll() {
+  if (vcFfPollTimer) { clearTimeout(vcFfPollTimer); vcFfPollTimer = null; }
+}
+async function vcPollFfmpegUpgrade() {
+  vcStopFfmpegPoll();
+  const msg = document.getElementById('vc-msg');
+  try {
+    const j = await (await fetch('/api/video-codec/ffmpeg-upgrade', { cache: 'no-store' })).json();
+    if (!j || j.state === 'idle') {
+      vcFfUpgrading = false;
+      vcSetDisabled(false);
+      return;
+    }
+    if (j.state === 'running') {
+      vcFfUpgrading = true;
+      vcSetDisabled(true);
+      const txt = j.msg || '正在升级系统 FFmpeg…';
+      if (msg) { msg.textContent = txt; msg.style.color = ''; msg.title = txt; }
+      vcFfPollTimer = setTimeout(vcPollFfmpegUpgrade, 1200);
+      return;
+    }
+    vcFfUpgrading = false;
+    vcSetDisabled(false);
+    if (j.state === 'done') {
+      if (j.codec_status) vcRender(j.codec_status);
+      else await vcLoad(false);
+      const okTxt = '✅ ' + (j.msg || '系统 FFmpeg 升级完成');
+      if (msg) { msg.textContent = okTxt; msg.style.color = 'var(--success-text)'; msg.title = okTxt; }
+      toast(okTxt);
+      return;
+    }
+    const errTxt = '❌ ' + (j.msg || '系统 FFmpeg 升级失败');
+    if (msg) { msg.textContent = errTxt; msg.style.color = 'var(--danger-text)'; msg.title = errTxt; }
+    toast(errTxt);
+  } catch (e) {
+    if (vcFfUpgrading) {
+      vcFfPollTimer = setTimeout(vcPollFfmpegUpgrade, 2000);
+    }
+  }
+}
+async function vcUpgradeFfmpeg() {
+  if (vcBusy || vcFfUpgrading) return;
+  const ok = await uiConfirm({
+    title: '升级系统 FFmpeg',
+    message: '将自动通过国内加速镜像下载并校验安装静态 FFmpeg 7.0.2（约 18 MB），校验通过后原子替换 /usr/bin/ffmpeg 与 /usr/bin/ffprobe，并自动解锁「均衡」与「性能最强」模式。确认开始？',
+    okText: '开始升级'
+  });
+  if (!ok) return;
+  const msg = document.getElementById('vc-msg');
+  vcFfUpgrading = true;
+  vcSetDisabled(true);
+  if (msg) { msg.textContent = '正在连接镜像源下载 FFmpeg 7.0.2…'; msg.style.color = ''; msg.title = msg.textContent; }
+  try {
+    const r = await fetch('/api/video-codec/ffmpeg-upgrade', { method: 'POST' });
+    const j = await r.json();
+    if (!j || (!j.ok && j.state !== 'running')) {
+      const em = (j && j.msg) || '启动 FFmpeg 升级失败';
+      vcFfUpgrading = false;
+      vcSetDisabled(false);
+      if (msg) { msg.textContent = '❌ ' + em; msg.style.color = 'var(--danger-text)'; msg.title = msg.textContent; }
+      toast('❌ ' + em);
+      return;
+    }
+    if (msg && j.msg) { msg.textContent = j.msg; msg.style.color = ''; msg.title = j.msg; }
+    vcPollFfmpegUpgrade();
+  } catch (e) {
+    vcFfUpgrading = false;
+    vcSetDisabled(false);
+    const em = '启动 FFmpeg 升级失败: ' + e;
+    if (msg) { msg.textContent = '❌ ' + em; msg.style.color = 'var(--danger-text)'; msg.title = msg.textContent; }
+    toast('❌ ' + em);
+  }
+}
+function vcPickFfmpegArchive() {
+  if (vcBusy || vcFfUpgrading) return;
+  const inp = document.getElementById('vc-ff-file');
+  if (inp) { inp.value = ''; inp.click(); }
+}
+async function vcUploadFfmpegArchive(inp) {
+  const file = inp && inp.files && inp.files[0];
+  if (inp) inp.value = '';
+  if (!file || vcBusy || vcFfUpgrading) return;
+  const msg = document.getElementById('vc-msg');
+  const low = String(file.name || '').toLowerCase();
+  if (!low.endsWith('.tar.xz') && !low.endsWith('.txz') && !low.endsWith('.tar.gz') && !low.endsWith('.tgz')) {
+    const em = '请选择 .tar.xz / .txz / .tar.gz / .tgz 格式的 FFmpeg 离线包';
+    if (msg) { msg.textContent = '⚠️ ' + em; msg.style.color = 'var(--warn-text, var(--muted))'; msg.title = em; }
+    toast('⚠️ ' + em);
+    return;
+  }
+  if (file.size > 64 * 1024 * 1024) {
+    const em = '离线包超过 64 MB 上限，请确认是否选错文件';
+    if (msg) { msg.textContent = '⚠️ ' + em; msg.style.color = 'var(--warn-text, var(--muted))'; msg.title = em; }
+    toast('⚠️ ' + em);
+    return;
+  }
+  const szMb = (file.size / (1024 * 1024)).toFixed(2);
+  const ok = await uiConfirm({
+    title: '上传 FFmpeg 离线包',
+    message: '使用本地离线包「' + file.name + '」(' + szMb + ' MB) 升级系统 FFmpeg？\n设备会校验架构、编码器与混合加速支持，全部通过后原子替换 /usr/bin/ffmpeg 与 /usr/bin/ffprobe。',
+    okText: '上传并安装'
+  });
+  if (!ok) return;
+  vcFfUpgrading = true;
+  vcSetDisabled(true);
+  if (msg) { msg.textContent = '正在上传 FFmpeg 离线包… 0%'; msg.style.color = ''; msg.title = msg.textContent; }
+  try {
+    const j = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/video-codec/ffmpeg-upload', true);
+      xhr.upload.onprogress = ev => {
+        if (ev && ev.lengthComputable && ev.total > 0 && msg) {
+          const pct = Math.min(100, Math.round(ev.loaded * 100 / ev.total));
+          msg.textContent = pct >= 100 ? '上传完成，正在解压并校验 FFmpeg…' : ('正在上传 FFmpeg 离线包… ' + pct + '%');
+          msg.title = msg.textContent;
+        }
+      };
+      xhr.onload = () => {
+        try { resolve(JSON.parse(xhr.responseText || '{}')); }
+        catch (e) { reject(new Error('HTTP ' + xhr.status)); }
+      };
+      xhr.onerror = () => reject(new Error('网络中断'));
+      xhr.ontimeout = () => reject(new Error('上传超时'));
+      xhr.timeout = 300000;
+      const fd = new FormData();
+      fd.append('file', file, file.name);
+      xhr.send(fd);
+    });
+    if (!j || (!j.ok && j.state !== 'running')) {
+      const em = (j && j.msg) || '离线安装 FFmpeg 失败';
+      vcFfUpgrading = false;
+      vcSetDisabled(false);
+      if (msg) { msg.textContent = '❌ ' + em; msg.style.color = 'var(--danger-text)'; msg.title = msg.textContent; }
+      toast('❌ ' + em);
+      return;
+    }
+    if (msg && j.msg) { msg.textContent = j.msg; msg.style.color = ''; msg.title = j.msg; }
+    vcPollFfmpegUpgrade();
+  } catch (e) {
+    vcFfUpgrading = false;
+    vcSetDisabled(false);
+    const em = '离线安装 FFmpeg 失败: ' + (e && e.message ? e.message : e);
+    if (msg) { msg.textContent = '❌ ' + em; msg.style.color = 'var(--danger-text)'; msg.title = msg.textContent; }
+    toast('❌ ' + em);
+  }
 }
 async function vcLoad(forceLoad) {
   const msg = document.getElementById('vc-msg');

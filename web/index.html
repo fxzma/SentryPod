@@ -890,6 +890,9 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
     </div>
     <div class="updbtns" style="margin-top:10px">
       <button type="button" class="mini" id="vc-refresh" style="flex:none;padding:0 16px" onclick="vcLoad(true)">刷新 / 检测硬解与 FFmpeg</button>
+      <button type="button" class="mini primary" id="vc-ff-upg" style="flex:none;padding:0 16px" hidden onclick="vcUpgradeFfmpeg()">升级系统 FFmpeg</button>
+      <button type="button" class="mini" id="vc-ff-upload-btn" style="flex:none;padding:0 16px" hidden onclick="vcPickFfmpegArchive()">上传 FFmpeg 离线包</button>
+      <input type="file" id="vc-ff-file" accept=".xz,.txz,.gz,.tgz" hidden onchange="vcUploadFfmpegArchive(this)">
     </div>
     <div class="hint" id="vc-msg" role="status" aria-live="polite"></div>
   </div>

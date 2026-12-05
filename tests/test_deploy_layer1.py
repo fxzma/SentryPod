@@ -98,6 +98,7 @@ class DeployLayer1Test(unittest.TestCase):
                 raise self.ffmpeg_mod.MediaError('missing system ffmpeg')
 
         with patch.object(self.ffmpeg_mod, 'check', side_effect=fake_check), \
+                patch.object(self.ffmpeg_mod, 'has_hls_segment_options', return_value=True), \
                 patch.object(self.ffmpeg_mod.urllib.request, 'urlopen', return_value=FakeResp(archive_bytes)):
             src = self.ffmpeg_mod.ensure(download_url='https://example.invalid/ffmpeg.tar.xz', expected_sha256=archive_sha)
         self.assertEqual(src, 'downloaded')

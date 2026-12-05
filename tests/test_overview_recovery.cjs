@@ -1664,7 +1664,7 @@ function makeVideoStub(cam, opts = {}) {
 // 21. FFmpeg capability gating in Video Settings UI (vcRender/vcSetDisabled) + hls_err diagMark reporting
 {
   const makeEl = id => ({
-    id, disabled: false, textContent: '', innerHTML: '', title: '', className: '',
+    id, disabled: false, hidden: false, textContent: '', innerHTML: '', title: '', className: '',
     attrs: {}, style: {},
     classes: new Set(),
     classList: {
@@ -1679,26 +1679,32 @@ function makeVideoStub(cam, opts = {}) {
     'vc-mode-perf', 'vc-mode-bal', 'vc-mode-cool', 'vc-mode-sw',
     'vc-codec-h264', 'vc-codec-h265', 'vc-mode-badge', 'vc-mode-desc',
     'vc-codec-badge', 'vc-st-eff', 'vc-st-hw', 'vc-st-ffmpeg', 'vc-st-browser',
-    'vc-refresh', 'vc-msg',
+    'vc-refresh', 'vc-ff-upg', 'vc-ff-upload-btn', 'vc-msg',
   ]) {
     const e = makeEl(id);
     e.classList._s = e.classes;
     els[id] = e;
   }
+  els['vc-ff-upg'].hidden = true;
+  els['vc-ff-upload-btn'].hidden = true;
   const codecJs = fs.readFileSync(require('path').join(__dirname, '..', 'web', 'js', '70-notify-codec-adb.js'), 'utf8');
   const startIdx = codecJs.indexOf('let vcState = null;');
   const endIdx = codecJs.indexOf('/* ---------- USB ADB');
+  let scheduledPolls = 0;
   const ctx = vm.createContext({
     document: { getElementById: id => els[id] || null },
     esc: s => String(s || ''),
     supportsHevcMse: () => true,
     toast: () => {},
-    fetch: async () => ({ json: async () => ({}) }),
+    uiConfirm: async () => true,
+    setTimeout: () => { scheduledPolls++; return scheduledPolls; },
+    clearTimeout: () => {},
+    fetch: async () => ({ json: async () => ({ state: 'running', msg: '正在从 ghfast.top 下载… 50%' }) }),
     console,
   });
   vm.runInContext(codecJs.slice(startIdx, endIdx), ctx);
 
-  // Legacy FFmpeg 4.x with persisted profile='performance' -> locks perf & bal, highlights cool, renders FFmpeg status
+  // Legacy FFmpeg 4.x with persisted profile='performance' -> locks perf & bal, highlights cool, shows FFmpeg upgrade buttons
   ctx.vcRender({
     ok: true, mode: 'hw', profile: 'performance', effective_profile: 'cool',
     hybrid_supported: false, profile_restricted: true, codec: 'h265',
@@ -1713,18 +1719,24 @@ function makeVideoStub(cam, opts = {}) {
   assert.equal(els['vc-mode-sw'].disabled, false, 'sw button remains enabled on legacy FFmpeg');
   assert.equal(els['vc-mode-cool'].classes.has('on'), true, 'cool button highlighted as effective profile');
   assert.equal(els['vc-mode-perf'].classes.has('on'), false, 'perf button not highlighted when restricted');
+  assert.equal(els['vc-ff-upg'].hidden, false, 'online FFmpeg upgrade button shown on legacy FFmpeg');
+  assert.equal(els['vc-ff-upload-btn'].hidden, false, 'offline FFmpeg upload button shown on legacy FFmpeg');
   assert.ok(els['vc-st-ffmpeg'].textContent.includes('4.4.4'), 'FFmpeg status line shows version');
   assert.ok(els['vc-st-ffmpeg'].textContent.includes('不支持混合加速'), 'FFmpeg status line explains restriction');
   assert.ok(els['vc-mode-desc'].textContent.includes('温度最低'), 'mode desc explains automatic cool restriction');
 
-  // Re-enabling after vcSetDisabled(false) MUST keep perf & bal locked
+  // Re-enabling after vcSetDisabled(false) MUST keep perf & bal locked, and restore upgrade buttons
   ctx.vcSetDisabled(true);
+  assert.equal(els['vc-ff-upg'].disabled, true, 'upgrade button disabled while busy');
+  assert.equal(els['vc-ff-upload-btn'].disabled, true, 'upload button disabled while busy');
   ctx.vcSetDisabled(false);
   assert.equal(els['vc-mode-perf'].disabled, true, 'perf stays locked after busy cycle');
   assert.equal(els['vc-mode-bal'].disabled, true, 'bal stays locked after busy cycle');
   assert.equal(els['vc-mode-cool'].disabled, false, 'cool unlocked after busy cycle');
+  assert.equal(els['vc-ff-upg'].disabled, false, 'upgrade button re-enabled after busy cycle');
+  assert.equal(els['vc-ff-upload-btn'].disabled, false, 'upload button re-enabled after busy cycle');
 
-  // After upgrading FFmpeg to 7.0.2 -> perf & bal immediately unlock!
+  // After upgrading FFmpeg to 7.0.2 -> perf & bal immediately unlock and upgrade buttons hide cleanly!
   ctx.vcRender({
     ok: true, mode: 'hw', profile: 'balanced', effective_profile: 'balanced',
     hybrid_supported: true, profile_restricted: false, codec: 'h265',
@@ -1736,7 +1748,23 @@ function makeVideoStub(cam, opts = {}) {
   assert.equal(els['vc-mode-perf'].disabled, false, 'perf unlocked on FFmpeg 7.0.2');
   assert.equal(els['vc-mode-bal'].disabled, false, 'bal unlocked on FFmpeg 7.0.2');
   assert.equal(els['vc-mode-bal'].classes.has('on'), true, 'bal highlighted when unlocked');
+  assert.equal(els['vc-ff-upg'].hidden, true, 'online FFmpeg upgrade button hidden once FFmpeg 7.0.2 is ready');
+  assert.equal(els['vc-ff-upload-btn'].hidden, true, 'offline FFmpeg upload button hidden once FFmpeg 7.0.2 is ready');
   assert.ok(els['vc-st-ffmpeg'].textContent.includes('7.0.2-static') && els['vc-st-ffmpeg'].textContent.includes('支持混合加速'));
+
+  // Missing FFmpeg also reveals both upgrade buttons, and running upgrade state disables controls + resumes status text
+  ctx.vcRender({
+    ok: true, mode: 'hw', profile: 'balanced', effective_profile: 'cool',
+    hybrid_supported: false, profile_restricted: true, codec: 'h265',
+    effective_mode: 'hw', hw_available: true, fallback_active: false,
+    ffmpeg_present: false, ffmpeg_version: '',
+    ffmpeg_upgrade: { state: 'running', phase: 'download', msg: '正在从 ghfast.top 下载… 45%' },
+  });
+  assert.equal(els['vc-ff-upg'].hidden, false, 'upgrade button shown when FFmpeg is missing');
+  assert.equal(els['vc-ff-upload-btn'].hidden, false, 'upload button shown when FFmpeg is missing');
+  assert.equal(els['vc-ff-upg'].disabled, true, 'upgrade button disabled while upgrade is running');
+  assert.equal(els['vc-refresh'].disabled, true, 'refresh disabled while upgrade is running');
+  assert.ok(els['vc-msg'].textContent.includes('ghfast.top'), 'running upgrade status shown in fixed #vc-msg slot');
 
   // hls.on(ERROR) reports WARN on 409 HW->SW fallback and ERROR on fatal media/network errors
   const marks = [];

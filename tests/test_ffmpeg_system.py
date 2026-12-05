@@ -211,7 +211,7 @@ class SystemMediaTest(unittest.TestCase):
         # 2. Legacy system FFmpeg 4.x without hls_segment_options upgrades automatically when online
         with patch.object(self.module, 'check'), \
              patch.object(self.module, 'has_hls_segment_options', return_value=False), \
-             patch.object(self.module, 'install_from_archive') as dl:
+             patch.object(self.module, 'install_from_candidates') as dl:
             self.assertEqual(self.module.ensure(allow_download=True), 'downloaded')
         dl.assert_called_once()
 
@@ -219,7 +219,7 @@ class SystemMediaTest(unittest.TestCase):
         err_buf = io.StringIO()
         with patch.object(self.module, 'check'), \
              patch.object(self.module, 'has_hls_segment_options', return_value=False), \
-             patch.object(self.module, 'install_from_archive', side_effect=self.module.MediaError('network down')), \
+             patch.object(self.module, 'install_from_candidates', side_effect=self.module.MediaError('network down')), \
              contextlib.redirect_stderr(err_buf):
             self.assertEqual(self.module.ensure(allow_download=True), 'system')
         self.assertIn('hls_segment_options', err_buf.getvalue())
@@ -228,11 +228,73 @@ class SystemMediaTest(unittest.TestCase):
         err_buf2 = io.StringIO()
         with patch.object(self.module, 'check'), \
              patch.object(self.module, 'has_hls_segment_options', return_value=False), \
-             patch.object(self.module, 'install_from_archive') as dl, \
+             patch.object(self.module, 'install_from_candidates') as dl, \
              contextlib.redirect_stderr(err_buf2):
             self.assertEqual(self.module.ensure(allow_download=False), 'system')
         dl.assert_not_called()
         self.assertIn('hls_segment_options', err_buf2.getvalue())
+
+        # 5. Explicit force_upgrade=True (--upgrade-static) fails loud so Web UI gets real error
+        with patch.object(self.module, 'install_from_candidates', side_effect=self.module.MediaError('all mirrors failed')):
+            with self.assertRaisesRegex(self.module.MediaError, 'all mirrors failed'):
+                self.module.ensure(allow_download=True, force_upgrade=True)
+
+    def test_download_candidates_order_and_multi_mirror_failover(self):
+        with patch.dict(self.module.os.environ, {'TSF_FFMPEG_MIRROR': 'https://mirror.cn/assets'}, clear=False):
+            cands = self.module.download_candidates()
+        urls = [u for u, _ in cands]
+        self.assertEqual(urls[0], 'https://mirror.cn/assets/' + self.module.DEFAULT_ASSET_NAME)
+        self.assertTrue(urls[1].startswith('https://ghfast.top/https://github.com/fxzma/SentryPod/releases/download/ffmpeg-arm64-7.0.2/'))
+        self.assertIn('https://github.com/fxzma/SentryPod/releases/download/ffmpeg-arm64-7.0.2/' + self.module.DEFAULT_ASSET_NAME, urls)
+        self.assertEqual(urls[-1], self.module.DEFAULT_STATIC_URL)
+        # Pinned SHA-256 applies to fixed asset mirrors, empty for rolling upstream fallback
+        self.assertEqual(cands[0][1], self.module.DEFAULT_ASSET_SHA256)
+        self.assertEqual(cands[1][1], self.module.DEFAULT_ASSET_SHA256)
+        self.assertEqual(cands[-1][1], '')
+
+        # Failover: first mirror fails (HTML/bad SHA), second mirror succeeds
+        tried = []
+        def fake_dl(url, expected_sha256='', **kw):
+            tried.append((url, expected_sha256))
+            if len(tried) == 1:
+                raise self.module.MediaError('bad mirror')
+        with patch.object(self.module, 'install_from_archive', side_effect=fake_dl), \
+             contextlib.redirect_stdout(io.StringIO()):
+            winner = self.module.install_from_candidates([('https://m1/a.tar.xz', 'abc'), ('https://m2/a.tar.xz', 'abc')])
+        self.assertEqual(winner, 'https://m2/a.tar.xz')
+        self.assertEqual(len(tried), 2)
+
+    def test_install_from_local_archive_validates_sha_elf_and_hls_opts(self):
+        _bundle, targets = self.prepare_install()
+        root = targets.parents[1]
+        archive = root / 'ffmpeg-test.tar.gz'
+        with tarfile.open(archive, 'w:gz') as tf:
+            for name in ('ffmpeg', 'ffprobe'):
+                data = b'\x7fELF\x02\x01' + bytes(12) + b'\xb7\x00' + (name * 4).encode()
+                info = tarfile.TarInfo('ffmpeg-7.0.2-arm64-static/' + name)
+                info.size = len(data)
+                info.mode = 0o755
+                tf.addfile(info, io.BytesIO(data))
+        good_sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+        # 1. Wrong SHA-256 rejected before extraction
+        with self.assertRaisesRegex(self.module.MediaError, 'SHA-256'), contextlib.redirect_stdout(io.StringIO()):
+            self.module.install_from_local_archive(archive, expected_sha256='0' * 64)
+
+        # 2. Legacy FFmpeg missing hls_segment_options rejected when require_hls_opts=True
+        with patch.object(self.module, 'check'), \
+             patch.object(self.module, 'has_hls_segment_options', return_value=False), \
+             contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(self.module.MediaError, 'hls_segment_options'):
+                self.module.install_from_local_archive(archive, expected_sha256=good_sha, require_hls_opts=True)
+        self.assertEqual(list(targets.iterdir()), [])
+
+        # 3. Valid modern archive installs atomically via file:// URL too
+        with patch.object(self.module, 'check'), \
+             patch.object(self.module, 'has_hls_segment_options', return_value=True), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.module.install_from_archive(archive.as_uri(), expected_sha256=good_sha, require_hls_opts=True)
+        self.assertEqual(sorted(p.name for p in targets.iterdir()), ['ffmpeg', 'ffprobe'])
 
 
 if __name__ == '__main__':
