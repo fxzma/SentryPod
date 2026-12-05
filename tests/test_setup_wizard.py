@@ -1,4 +1,4 @@
-"""Unit tests for TF card guardrails, Web setup wizard API/security, .run builder, and OpenWrt .apk staging."""
+"""Unit tests for TF card guardrails, Web setup wizard API/security, and .run installer builder."""
 import hashlib
 import http.client
 import importlib.util
@@ -585,27 +585,6 @@ class PackagingBuildersTest(unittest.TestCase):
             for mf_name in ('version.json', 'version.json.sig'):
                 self.assertIn(mf_name, names)
                 self.assertEqual(tf.extractfile(mf_name).read(), (REPO / mf_name).read_bytes())
-
-    def test_build_openwrt_apk_staging_layout_and_luci_assets(self):
-        mod = load_mod('scripts/build-openwrt-apk.py', 'build_apk_test')
-        td = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        res = mod.build_apk(REPO, '', stage_only=str(td / 'stage'))
-        stage = Path(res['stage_dir'])
-        rootfs = stage / 'rootfs'
-        self.assertTrue((rootfs / 'etc/init.d/tesla-setup').is_file())
-        self.assertTrue((rootfs / 'usr/share/tesla-sentry-installer/scripts/setup-wizard.py').is_file())
-        menu = json.loads((rootfs / 'usr/share/luci/menu.d/luci-app-tesla-sentry.json').read_text(encoding='utf-8'))
-        self.assertIn('admin/services/tesla-sentry', menu)
-        acl = json.loads((rootfs / 'usr/share/rpcd/acl.d/luci-app-tesla-sentry.json').read_text(encoding='utf-8'))
-        self.assertIn('luci-app-tesla-sentry', acl)
-        self.assertTrue((rootfs / 'www/luci-static/resources/view/tesla-sentry/status.js').is_file())
-        meta = json.loads((stage / 'metadata.json').read_text(encoding='utf-8'))
-        self.assertEqual(meta['name'], 'sentrypod')
-        self.assertIn('tesla-sentry-f50', meta.get('replaces', []))
-        self.assertIn('e2fsprogs', meta['depends'])
-        self.assertIn('python3', meta['depends'])
-        for script_path in (rootfs / 'etc/init.d/tesla-setup', stage / 'post-install', stage / 'pre-deinstall'):
-            self.assertNotIn(b'\r\n', script_path.read_bytes())
 
 
 if __name__ == '__main__':

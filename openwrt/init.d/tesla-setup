@@ -1,6 +1,6 @@
 #!/bin/sh /etc/rc.common
-# First-run Web setup wizard service (installed by OpenWrt .apk package).
-# Automatically exits once /etc/tesla-sentry.conf or installation.json exists.
+# Optional first-run Web setup wizard procd service.
+# Automatically exits once /opt/tesla-sentry/installation.json exists.
 
 START=98
 STOP=10

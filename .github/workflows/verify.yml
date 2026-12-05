@@ -28,7 +28,7 @@ jobs:
             echo "=== $f ==="
             node "$f"
           done
-      - name: Self-extracting .run and OpenWrt .apk smoke check
+      - name: Self-extracting .run smoke check
         run: |
           python3 -B scripts/build-run-installer.py --allow-dirty --output "$RUNNER_TEMP/tsf-test.run"
           sh "$RUNNER_TEMP/tsf-test.run" --help
@@ -36,8 +36,8 @@ jobs:
           busybox ash -n "$RUNNER_TEMP/tsf-extracted/bootstrap-f50.sh"
           busybox ash -n "$RUNNER_TEMP/tsf-extracted/openwrt/init.d/tesla-setup"
           test -f "$RUNNER_TEMP/tsf-extracted/scripts/setup-wizard.py"
-          python3 -B scripts/build-openwrt-apk.py --stage-only "$RUNNER_TEMP/tsf-apk-stage"
-          test -f "$RUNNER_TEMP/tsf-apk-stage/rootfs/etc/init.d/tesla-setup"
+          test -f "$RUNNER_TEMP/tsf-extracted/version.json"
+          test -f "$RUNNER_TEMP/tsf-extracted/version.json.sig"
       - name: Viewer module and encoder checks
         run: |
           export TSF_CACHE="$RUNNER_TEMP/tsf-cache" TSF_ARCHIVE="$RUNNER_TEMP/tsf-archive"

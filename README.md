@@ -49,7 +49,7 @@
 ## 详细安装说明（给人类看 · 手把手教程）
 
 ### 安装前准备（30 秒确认）
-1. 一台已刷入 OpenWrt（如 MU300-Linux）且可 SSH 登录的中兴 F50，已连上可访问网络的 Wi-Fi / 蜂窝网（无网环境请用「方式三：离线完整包」）。
+1. 一台已刷入 OpenWrt（如 MU300-Linux）且可 SSH 登录的中兴 F50，已连上可访问网络的 Wi-Fi / 蜂窝网（无网环境请用下方「更多进阶方式 → 无外网离线完整包」）。
 2. 一张外置 TF 卡（推荐 64 GB 以上，128 GB / 256 GB 更佳；**256G 存储版可不插卡**）。**不需要提前在电脑上格式化**——全新未分区或 exFAT TF 卡直接插进 F50，安装向导会带防误格护栏帮你安全初始化。
 3. 记下 F50 的管理 IP（如 `10.10.1.240` 或 `192.168.0.1`）与 SSH `root` 密码。
 
@@ -82,23 +82,10 @@
 
 ---
 
-### 方式二：OpenWrt 25.12 原生 `.apk` 软件包（适合习惯 LuCI 路由管理的用户）
+### 方式二：已有设备如何升级 & 首次登录核对
 
-> 注意：这里的 `.apk` 是 **OpenWrt 25.12 的路由器系统软件包**，不是安卓手机 App！
-
-1. 从 [Releases](https://github.com/fxzma/SentryPod/releases) 下载 `sentrypod-<版本>-r1.apk`。
-2. 在路由器 **LuCI → 系统 → 软件包 → 上传软件包** 安装，或上传到 `/tmp/` 后在 SSH 执行：
-   ```sh
-   apk add --allow-untrusted /tmp/sentrypod-<版本>-r1.apk
-   ```
-3. **全新设备**：安装后自动启动向导，直接点击 LuCI 菜单 **服务 → SentryPod**（或访问 `http://<F50的IP>:8088`）完成 5 步配置；
-   **已有设备**：安装后自动走无损原地升级，保留全部录像与设置。
-
----
-
-### 方式三：已有设备如何升级 & 首次登录核对
-
-- **最简单（推荐）**：进入 SentryPod 网页 → 右上角 **设置 → 更新 → 检查更新 → 立即升级**（约 5 秒自动完成，录像、账号、推送与主题配置全部保留）。
+- **在线升级（推荐）**：进入 SentryPod 网页 → 右上角 **设置 → 系统更新 → 检查更新 → 立即升级**（录像、账号、推送与主题配置全部保留）。
+- **网页离线包升级（国内网络受限 / 无外网推荐）**：从 [Releases](https://github.com/fxzma/SentryPod/releases) 下载 `sentrypod-<版本>.run`，在 **设置 → 系统更新 → 离线包升级** 直接上传，校验官方数字签名后自动完成升级并支持一键回滚。
 - **命令行无损升级**：
   ```sh
   sh /tmp/sentrypod-<版本>.run --upgrade --start
@@ -194,7 +181,7 @@
 
 | 模块 | 路径 | 说明 |
 | --- | --- | --- |
-| 启动与运行入口 | [bootstrap-f50.sh](bootstrap-f50.sh)、[install.sh](install.sh)、[openwrt/](openwrt) | 环境引导、安装入口与 OpenWrt 服务及 LuCI 集成 |
+| 启动与运行入口 | [bootstrap-f50.sh](bootstrap-f50.sh)、[install.sh](install.sh)、[openwrt/](openwrt) | 环境引导、安装入口与 OpenWrt 服务脚本 |
 | Web 主服务与前端资源 | [sentry-viewer.py](sentry-viewer.py)、[web/](web)、[static/](static)、[scripts/build-web.py](scripts/build-web.py) | HTTP 路由、鉴权、前端模块化源码与零依赖构建产物（强缓存） |
 | 预览转码与硬件加速 | [preview_engine.py](preview_engine.py)、[vpu_codec.py](vpu_codec.py)、[vpu-runtime/](vpu-runtime) | RAM LRU 预览缓存、软/硬温控分级、HLS fMP4 分片调度与 F50 硬件运行时 |
 | 领域功能模块 | [watermark_ass.py](watermark_ass.py)、[export_worker.py](export_worker.py)、[notify_service.py](notify_service.py)、[ota_updater.py](ota_updater.py)、[diag_logger.py](diag_logger.py) | 遥测水印、服务端导出、三通道推送、验签 OTA 与详细日志诊断包 |

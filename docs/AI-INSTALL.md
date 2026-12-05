@@ -15,7 +15,7 @@
    - 用户配置与凭据（**严禁在升级时删除或覆盖**）：`/opt/tesla-sentry/{auth.conf,notify.json,storage.json,settings.json,installation.json}`
    - 外置 TF 卡挂载点：`/mnt/mmc`（物理 ext4 分区，目录 `/mnt/mmc/tesla-sentry/` 下存放 `teslacam.img`、`archive/`、`cache/`、`logs/`）
    - 256G 存储版机身数据目录：`/opt/tesla-sentry/data/`
-   - 服务脚本：`/etc/init.d/{tsf-mount,tesla-gadget,tesla-live,tesla-viewer}`（首次安装向导为 `/etc/init.d/tesla-setup`，端口 `8088`）
+   - 服务脚本：`/etc/init.d/{tsf-mount,tesla-gadget,tesla-live,tesla-viewer}`（可选首次安装向导服务 `/etc/init.d/tesla-setup`，端口 `8088`）
 4. **F50 内存盘与闪存保护**：`/tmp` 为 tmpfs 内存盘；运行期预览缓存位于 `/tmp/tsf-preview-cache`，诊断包位于 `/tmp/tsf-diag/`。切勿将大体积录像/临时文件写入 `/root` 或根分区 `/`（根分区较小）。
 
 ---
@@ -50,12 +50,7 @@ ls -la /sys/class/udc/ 2>/dev/null || true
   # 将 sentrypod-<版本>.run 传至 /tmp/ 后执行：
   sh /tmp/sentrypod-<版本>.run --upgrade --start
   ```
-- **方式 A2（OpenWrt 25.12 `.apk` 包）**：
-  ```sh
-  apk add --allow-untrusted /tmp/sentrypod-<版本>-r1.apk
-  # post-install 检测到 installation.json 会自动执行安全原地升级并重启服务
-  ```
-- **方式 A3（仓库源码）**：
+- **方式 A2（仓库源码）**：
   ```sh
   sh bootstrap-f50.sh --upgrade --start
   ```
@@ -65,7 +60,6 @@ ls -la /sys/class/udc/ 2>/dev/null || true
 - **首选（推荐让用户通过可视化向导完成，风险最低）**：
   ```sh
   sh /tmp/sentrypod-<版本>.run
-  # 或安装 .apk：apk add --allow-untrusted /tmp/sentrypod-<版本>-r1.apk
   ```
   随后把终端输出的 `http://<F50_IP>:8088/` 和 6 位配对码（`/tmp/tsf-setup-token`）告知用户，引导用户在浏览器完成 5 步向导。
 - **如果用户明确要求你全程命令行静默安装**：

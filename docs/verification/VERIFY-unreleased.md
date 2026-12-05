@@ -104,3 +104,23 @@
   - 5 个部署文件 SHA-256 校验 `5/5` 一致，`--ota-check` 返回 `ok 26.6.2`；
   - 用真实打包生成的 `0.99 MiB` `.run`（65 文件）在 F50 上调用原生 `/bin/usign` 实测：`NATIVE_USIGN_VERIFY_REAL_RUN=True`，单字节篡改 `version.json` 触发 `NATIVE_USIGN_TAMPER_REJECTED=True`；
   - 重启 `tesla-viewer` 后 `/api/ver`、`/static/app.css`、`/static/app.js` 均返回 `200 OK` 并核验新上传入口与脚本。
+
+---
+
+## 2026-12-05 · 移除 OpenWrt `.apk` 打包链路，统一仅发布单文件 `.run` 安装包
+
+### 关键改动
+- **删除冗余 `.apk` 打包与 LuCI 资源**：
+  - 删除 `scripts/build-openwrt-apk.py` 及 `openwrt/luci/`（`acl.d/luci-app-tesla-sentry.json`、`menu.d/luci-app-tesla-sentry.json`、`view/tesla-sentry/status.js`）；
+  - 保留 `openwrt/init.d/tesla-setup`（仍纳入 `.run` 与安装向导兼容清理链路），更新首行注释去除 `.apk` 表述并保持纯 LF 换行。
+- **精简 GitHub Actions 工作流**：
+  - `.github/workflows/release-packages.yml`：移除 `build-openwrt-apk`（`alpine:edge`）Job，`publish-release` 改为仅依赖 `needs: [build-run]`，对外 Release 统一仅发布 `sentrypod-<版本>.run` 与 `.sha256`；
+  - `.github/workflows/verify.yml`：移除 `build-openwrt-apk.py --stage-only` 校验，保留 `.run` 构建/解压/`busybox ash -n` 冒烟并补充校验 `version.json` 与 `version.json.sig` 存在。
+- **同步清理测试、文档与规则**：
+  - `tests/test_setup_wizard.py`：移除 `test_build_openwrt_apk_staging_layout_and_luci_assets`；
+  - `README.md`、`docs/INSTALL-F50.md`、`docs/AI-INSTALL.md` 与 `D:/AI/F50/AGENTS.md`：移除 `.apk` / LuCI 安装分支，补充网页端「设置 → 系统更新 → 离线包升级」上传 `.run` 说明。
+
+### 自动化验证
+- 工作流 YAML 校验：`.github/workflows/release-packages.yml`（`jobs=['build-run', 'publish-release']`）与 `.github/workflows/verify.yml`（`jobs=['regression']`）均解析通过；
+- 全仓引用复查：除历史 `CHANGELOG.md`、历史 `VERIFY-26.*.md`、`.gitignore` 与无关的 `luci-proto-wireguard` 外，零残余 `.apk` / `build-openwrt-apk` / `openwrt/luci` 引用；
+- 单元测试与打包冒烟：`scripts/build-web.py --check --check-js` 全绿；`test_setup_wizard`、`test_ota_history`、`test_deploy_layer1`、`test_video_codec`（**55/55**）与 `test_architecture_hardening -k test_3_`（**1/1**）全通过；`openwrt/init.d/tesla-setup` LF 校验通过；`scripts/build-run-installer.py --allow-dirty` 成功构建 `1,042,325 B`（65 文件）`.run` 与 `.sha256`。

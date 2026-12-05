@@ -69,6 +69,9 @@ sh bootstrap-f50.sh --apply --start --format-card mmcblk1 --confirm-wipe mmcblk1
 
 对已安装设备升级程序与脚本，保留 `auth.conf`、`notify.json`、`storage.json`、`settings.json`、`/etc/tesla-sentry.conf`、`teslacam.img` 与全部历史录像，且不中断当前车机 USB 导出：
 
+- **网页端升级（推荐）**：进入 SentryPod 网页 **设置 → 系统更新**，可点击「检查更新」在线升级，或点击「离线包升级」直接上传官方 `sentrypod-<版本>.run`（强制校验官方签名与文件完整性，并支持一键回滚）。
+- **SSH 命令行升级**：
+
 ```sh
 sh /tmp/sentrypod-<版本>.run --upgrade --start
 # 或在仓库目录内执行：
@@ -96,21 +99,6 @@ sh bootstrap-f50.sh --upgrade --start
 | `--ffmpeg-url <url> --ffmpeg-sha256 <hash>` | 指定自定义 ARM64 静态 FFmpeg 下载地址与 SHA-256 |
 | `--env <file> [--force-config]` | 应用外置设备配置文件（见第 4 节） |
 | `--skip-pkgs` / `--skip-font` / `--no-download` | 跳过包管理、字体安装或禁止联网下载 |
-
----
-
-## 2.5 OpenWrt 25.12 原生 `.apk` 安装包（含 LuCI 入口）
-
-除单文件 `.run` 外，项目提供 [scripts/build-openwrt-apk.py](../scripts/build-openwrt-apk.py) 与 GitHub Actions 工作流 [.github/workflows/release-packages.yml](../.github/workflows/release-packages.yml)，可直接构建 OpenWrt 25.12 原生 `.apk` 包（内置依赖声明、首次向导服务 `tesla-setup` 及 LuCI 菜单「服务 → SentryPod」）：
-
-```sh
-# 在 F50 SSH 中安装（或通过 LuCI「系统 -> 软件包」上传安装）
-apk add --allow-untrusted /tmp/sentrypod-<版本>-r1.apk
-```
-
-- **全新设备**：安装后自动启用 `tesla-setup` 启动 Web 安装向导，点击 LuCI 菜单 **服务 → SentryPod** 或打开 `http://<F50-IP>:8088/` 即可一步步完成初始化；完成后 `tesla-setup` 自动禁用退出。
-- **已安装设备**：`post-install` 检测到 `/etc/tesla-sentry.conf` 或 `installation.json` 后自动走安全原地升级，不触碰数据盘和录像。
-- **卸载保护**：`apk del sentrypod` 仅停止向导服务并移除安装器文件，不会删除 `/mnt/mmc` 上的录像与配置。
 
 ---
 
