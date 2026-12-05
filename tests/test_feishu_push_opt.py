@@ -466,7 +466,11 @@ class FeishuPushOptimizationTest(unittest.TestCase):
             routed["ow"] = ow
             routed["oh"] = oh
             routed["max_kbps"] = max_kbps
-            return [sys.executable, "-c", f"open({op!r}, 'wb').write(b'x' * 204800); print('out_time_us=30000000')"]
+            # Simulate real VPU raw-stream copy muxer where out_time_us=N/A and total_size ticks live
+            return [sys.executable, "-c", (
+                f"open({op!r}, 'wb').write(b'x' * 204800); "
+                "print('out_time_us=N/A\\ntotal_size=1500000\\nprogress=continue', flush=True)"
+            )]
 
         stages_seen = []
 

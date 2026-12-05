@@ -1826,6 +1826,7 @@ def build_export_single_hw_cmd(fp, inp, out_path, ss, seg_dur, ow, oh, fps, ass_
     raw_fmt = "hevc" if c == "h265" else "h264"
     mux_parts = [
         ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-probesize", "262144", "-analyzeduration", "50000",
         "-r", str(int(fps)), "-f", raw_fmt, "-i", "-", "-map", "0:v:0", "-c:v", "copy",
     ]
     if c == "h265":
@@ -1988,6 +1989,7 @@ def build_export_multicam_hw_cmd(cam_items, tmpdir, out_path, cells, positions, 
     raw_fmt = "hevc" if c == "h265" else "h264"
     mux_parts = [
         ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-probesize", "262144", "-analyzeduration", "50000",
         "-r", str(int(fps)), "-f", raw_fmt, "-i", "-", "-map", "0:v:0", "-c:v", "copy",
     ]
     if c == "h265":
@@ -2080,6 +2082,7 @@ def build_export_multiseg_hw_enc_cmd(cam_segs, out_path, cells, positions, ow, o
     raw_fmt = "hevc" if c == "h265" else "h264"
     mux_parts = [
         ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-probesize", "262144", "-analyzeduration", "50000",
         "-r", str(fps_i), "-f", raw_fmt, "-i", "-", "-map", "0:v:0", "-c:v", "copy",
     ]
     if c == "h265":

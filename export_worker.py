@@ -227,7 +227,7 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
             if fcnf:
                 env["FONTCONFIG_FILE"] = fcnf
 
-        def _run_progress_cmd(run_cmd, base_pct, span_pct):
+        def _run_progress_cmd(run_cmd, base_pct, span_pct, est_bytes=0):
             pkw = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
             if os.name == "posix":
                 pkw["start_new_session"] = True
@@ -242,6 +242,7 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
             except OSError:
                 pass
             deadline = time.time() + max(600, (total or 60) * 40)
+            saw_time = False
             try:
                 for raw in p.stdout:
                     if is_cancelled():
@@ -251,7 +252,15 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
                     if line.startswith("out_time_us=") and total:
                         try:
                             done = int(line.split("=", 1)[1]) / 1000000.0
+                            saw_time = True
                             setpct(base_pct + min(span_pct, done / float(total) * span_pct))
+                        except ValueError:
+                            pass
+                    elif not saw_time and est_bytes > 0 and line.startswith("total_size="):
+                        try:
+                            sz_b = int(line.split("=", 1)[1])
+                            if sz_b > 0:
+                                setpct(base_pct + min(span_pct * 0.95, sz_b / float(est_bytes) * span_pct))
                         except ValueError:
                             pass
                     if time.time() > deadline:
@@ -293,7 +302,11 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
             if hw_cmd:
                 c_tag = "H.265" if codec == "h265" else "H.264"
                 setpct(5, "正在 VPU 硬件加速合成 %s MP4…" % c_tag)
-                code, err = _run_progress_cmd(hw_cmd, 5, max(1, enc_cap - 5))
+                est_kbps = host.vpu_codec.hw_export_bitrate_kbps(
+                    OW, OH, fps, codec=codec, quality=q, max_kbps=push_max_kbps,
+                )
+                est_bytes = int(max(0.0, float(total or 0.0)) * est_kbps * 125.0)
+                code, err = _run_progress_cmd(hw_cmd, 5, max(1, enc_cap - 5), est_bytes=est_bytes)
                 if is_cancelled():
                     try:
                         if os.path.isfile(out_path):
