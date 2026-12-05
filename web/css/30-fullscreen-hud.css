@@ -113,6 +113,7 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .app-header h1 { font-size:17px; }
   .app-header .blogo { width:25px; height:25px; }
   .app-header .tab { font-size:12px; min-width:0; }
+  .app-header #gear { margin-inline-end:-8px; }
   .app-header #gear span { display:none; }
   .library-page { padding:16px 12px 28px; }
   .storwrap { margin-bottom:12px; }
@@ -151,7 +152,7 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .player-extra .pdl .ic { width:17px; height:17px; }
   :is(:root:fullscreen,:root:-webkit-full-screen) .player .transport,.player.expanded .transport { padding:20px 10px max(14px,env(safe-area-inset-bottom)); }
   :is(:root:fullscreen,:root:-webkit-full-screen) .player .player-actions,.player.expanded .player-actions { display:none; }
-  .player .pscroll { padding:8px 10px max(14px,env(safe-area-inset-bottom)); gap:8px; }
+  .player .pscroll { padding:8px 12px max(14px,env(safe-area-inset-bottom)); gap:8px; }
   .player .cambar button { flex:1; min-width:0; min-height:40px; height:40px; padding:4px; font-size:12px; }
   .sxh-top { padding:4px 8px 12px; gap:6px; font-size:10px; }
   .sxh-cam,.sxh-cam-sep,.sxh-gps { display:none; }
@@ -292,9 +293,16 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
 @media (max-width:600px) {
   :root { --app-header:132px; }
   .app-header { height:auto; }
-  .system-status { order:1; flex:1 0 100%; min-width:0; min-height:28px; flex-wrap:wrap; align-content:center; justify-content:flex-start; gap:2px 8px; }
-  .system-readings,.play-traffic { max-width:100%; flex-wrap:wrap; gap:2px 5px; }
-  .play-traffic { gap:9px; }
+  .system-status { order:1; flex:1 0 100%; min-width:0; min-height:28px; flex-wrap:wrap; align-content:center; justify-content:space-between; gap:2px 8px; }
+  .system-readings,.play-traffic { max-width:100%; flex-wrap:wrap; gap:2px 6px; }
+  .system-readings { --number-width:3.05ch; --fraction-width:1.3ch; --compact-digits:2; }
+  .system-readings strong > :first-child { margin-inline-start:-.4ch; }
+  #sys-mem { --number-width:1.85ch; }
+  .play-traffic { --number-width:3.85ch; --fraction-width:2.25ch; --compact-digits:1.85; gap:2px 7px; }
+  .play-traffic > span { column-gap:2px; }
+  .play-traffic strong { column-gap:3px; }
+  .play-traffic strong > :first-child { margin-inline-start:-.3ch; }
+  .system-status strong.is-empty > :first-child { text-align:center; margin-inline-start:0; }
   :is(:root:fullscreen,body:has(.player.expanded)) .app-header { padding-inline:6px; }
   .player .ptop { flex-wrap:wrap; }
   .player .ptitle { min-width:0; }
@@ -337,7 +345,9 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
 }
 @media (max-width:380px) {
   :root { --app-header:144px; --status-strip:40px; }
-  .system-status { min-height:40px; flex-direction:column; align-items:flex-start; align-content:flex-start; justify-content:center; gap:2px; }
+  .system-status { min-height:40px; flex-direction:column; align-items:stretch; align-content:stretch; justify-content:center; gap:2px; }
+  .system-readings,.play-traffic { width:100%; justify-content:space-between; }
+  :is(:root:fullscreen,:root:-webkit-full-screen,body:has(.player.expanded)) :is(.system-readings,.play-traffic) { width:auto; justify-content:center; }
   .player .playtools { gap:4px; }
   .player .playtools .play-step { gap:3px; }
   .player .playtools .play-step #skip-back,.player .playtools .play-step #skip-next { width:32px; padding:0; font-size:11px; }

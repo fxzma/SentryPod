@@ -51,6 +51,19 @@ assert.doesNotMatch(
   '.system-status strong.is-empty must not shrink column width to max-content'
 );
 
+// 3b. Mobile portrait status strip aligns flush with header/card edges and tightens fixed slots without layout shift.
+for (const rule of [
+  '.app-header #gear { margin-inline-end:-8px; }',
+  '.player .pscroll { padding:8px 12px max(14px,env(safe-area-inset-bottom)); gap:8px; }',
+  'justify-content:space-between; gap:2px 8px;',
+  '.system-readings { --number-width:3.05ch; --fraction-width:1.3ch; --compact-digits:2; }',
+  '.play-traffic { --number-width:3.85ch; --fraction-width:2.25ch; --compact-digits:1.85; gap:2px 7px; }',
+  '.system-status strong.is-empty > :first-child { text-align:center; margin-inline-start:0; }',
+  '.system-readings,.play-traffic { width:100%; justify-content:space-between; }',
+]) {
+  assert(cssAll.includes(rule), `missing mobile status alignment/slot CSS rule: ${rule}`);
+}
+
 // 4. closePlayer(true) skips redundant render/scroll, while closePlayer() still restores list scroll.
 {
   const rendered = [];
