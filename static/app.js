@@ -1708,6 +1708,7 @@ function hasPreviewLead(video, at = video.currentTime) {
 }
 
 function previewLeadForQuality(q = curQ) {
+  if (q === 'orig') return (typeof camSel !== 'undefined' && camSel === 'all') ? 1.8 : PREVIEW_START_SECONDS;
   if (q === '720p') return PREVIEW_HD_START_SECONDS;
   if (q === '360p') return PREVIEW_360_START_SECONDS;
   if (q === '480p') return PREVIEW_480_START_SECONDS;
@@ -1842,17 +1843,33 @@ function hlsBufferedLead(v) {
   return 0;
 }
 
-function setHlsLoading(v, shouldLoad, startPos) {
+function setHlsLoading(v, shouldLoad, startPos, soft = false) {
   if (!v || !v._hls) return;
   if (shouldLoad) {
     if (v._hlsPausedLoad) {
+      const wasSoft = !!v._hlsSoftPaused;
       v._hlsPausedLoad = false;
-      const pos = startPos !== undefined ? startPos
-        : (Number.isFinite(v.currentTime) && v.currentTime >= 0 ? v.currentTime : -1);
-      try { v._hls.startLoad(pos, true); } catch (e) {}
+      v._hlsSoftPaused = false;
+      if (wasSoft && typeof v._hls.resumeBuffering === 'function') {
+        try { v._hls.resumeBuffering(); } catch (e) {}
+      } else {
+        const pos = startPos !== undefined ? startPos
+          : (Number.isFinite(v.currentTime) && v.currentTime >= 0 ? v.currentTime : -1);
+        try { v._hls.startLoad(pos, true); } catch (e) {}
+      }
     }
-  } else if (!v._hlsPausedLoad) {
+  } else if (soft && typeof v._hls.pauseBuffering === 'function') {
+    // Graceful fairness throttle during active playback: let the in-flight segment finish cleanly
+    // (0 aborted HTTP transfers, 0 wasted Wi-Fi bytes, 0 transmuxer reset, 0 m3u8 refetch on resume).
+    if (!v._hlsPausedLoad) {
+      v._hlsPausedLoad = true;
+      v._hlsSoftPaused = true;
+      try { v._hls.pauseBuffering(); } catch (e) {}
+    }
+  } else if (!v._hlsPausedLoad || v._hlsSoftPaused) {
+    // Hard stop (user pause, seek drag, parked off-grid cell): abort in-flight request immediately.
     v._hlsPausedLoad = true;
+    v._hlsSoftPaused = false;
     try { v._hls.stopLoad(); } catch (e) {}
   }
 }
@@ -1888,18 +1905,33 @@ function syncHlsFairness(videos) {
   const inHold = typeof overviewPosition !== 'undefined' && overviewPosition !== null;
   let minPeerLead = Infinity;
   const leads = new Map();
+  const atClipEnd = v => {
+    if (!v.buffered || !v.buffered.length || !Number.isFinite(v.duration) || v.duration <= 0) return false;
+    return v.buffered.end(v.buffered.length - 1) >= v.duration - 0.15;
+  };
   for (const v of hlsVids) {
     const l = hlsBufferedLead(v);
     leads.set(v, l);
-    if (l < minPeerLead) minPeerLead = l;
+    if (!atClipEnd(v) && l < minPeerLead) minPeerLead = l;
+  }
+  if (!Number.isFinite(minPeerLead)) {
+    for (const v of hlsVids) setHlsLoading(v, true);
+    return;
   }
   for (const v of hlsVids) {
     const lead = leads.get(v) || 0;
-    const readyEnough = typeof hasPreviewLead === 'function' ? hasPreviewLead(v) : lead >= 1.5;
-    if (inHold && readyEnough && minPeerLead < 1.5) {
-      setHlsLoading(v, false);
-    } else if (lead - minPeerLead >= 6 * rate && lead >= 6 * rate) {
-      setHlsLoading(v, false);
+    const isOrig = !!(v.dataset && v.dataset.origHls);
+    // Only soft-throttle a camera that is genuinely well ahead of the lagging peer.
+    // Never abort in-flight loads or self-throttle all cameras when everyone is still building initial buffer.
+    const holdMinLead = isOrig ? 4.0 : 2.5;
+    const holdGap = isOrig ? 2.0 : 1.5;
+    const holdPeerLow = isOrig ? 1.5 : 1.2;
+    const runGap = (isOrig ? 5 : 6) * rate;
+    const runMinLead = 6 * rate;
+    if (inHold && lead >= holdMinLead && lead - minPeerLead >= holdGap && minPeerLead < holdPeerLow) {
+      setHlsLoading(v, false, undefined, true);
+    } else if (lead - minPeerLead >= runGap && lead >= runMinLead) {
+      setHlsLoading(v, false, undefined, true);
     } else if (v._hlsPausedLoad && (lead - minPeerLead <= 2.5 * rate || lead < 4 * rate || (!inHold && minPeerLead >= 1.5))) {
       setHlsLoading(v, true);
     }
@@ -1935,6 +1967,7 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
       const active = curHls;
       curHls = null;
       video._hlsPausedLoad = false;
+      video._hlsSoftPaused = false;
       if (active && video._hls === active) video._hls = null;
       if (active) { try { active.destroy(); } catch (e) {} }
     };
@@ -2393,6 +2426,7 @@ function origHlsStream(video, file, offset, signal, failed) {
     const active = curHls;
     curHls = null;
     video._hlsPausedLoad = false;
+    video._hlsSoftPaused = false;
     if (active && video._hls === active) video._hls = null;
     if (active) { try { active.destroy(); } catch (e) {} }
   };
@@ -2440,8 +2474,8 @@ function origHlsStream(video, file, offset, signal, failed) {
     video.dataset.mse = '1';
     video.dataset.origHls = '1';
     video.dataset.startBuffer = '1';
-    video.dataset.previewLead = String(PREVIEW_START_SECONDS);
     const isOverview = camSel === 'all';
+    video.dataset.previewLead = String(isOverview ? 1.8 : PREVIEW_START_SECONDS);
     const hls = new HlsCtor({
       enableWorker: false,
       startPosition: startPos,
@@ -3095,6 +3129,20 @@ function syncOverview(videos) {
     // when the target range is already buffered; letting tryPlay() run wakes the decoder.
     return v.readyState === 1 && !!(v._unparkedAt && now - v._unparkedAt < 3000);
   };
+  // Active-playback hysteresis for MSE/HLS overview (especially 4-6 cam iOS origHls):
+  // when already playing smoothly (overviewPosition === null) at readyState >= 3, do NOT
+  // slam holdOverview() and seek backwards merely because forward buffer dipped under previewLead
+  // (e.g. 0.4s remaining while the next 1.5s segment is finishing); only hold if actually near dry (<0.12s).
+  const msePlayingOk = v => {
+    if (mseReady(v)) return true;
+    if (v.readyState >= 3 && typeof hasBufferedTime === 'function' && v.buffered && v.buffered.length) {
+      const clipEnd = (typeof currentClip === 'function' && currentClip()?.length) || Infinity;
+      const end = Math.min(Number.isFinite(v.duration) && v.duration > 0 ? v.duration : Infinity, clipEnd);
+      const through = Math.max(v.currentTime, Math.min(v.currentTime + 0.12, end - 0.08));
+      return hasBufferedTime(v, v.currentTime, through);
+    }
+    return false;
+  };
   // Track iOS WebKit AVPlayer phantom-seeking bug: a re-attached native <video> can finish
   // seeking (readyState=4, currentTime==target, full buffer) yet leave v.seeking===true forever.
   for (const v of playing) {
@@ -3112,7 +3160,7 @@ function syncOverview(videos) {
   };
   const effSeeking = v => !!(v._deferSeek || (v.seeking && !phantomSeeking(v)));
   const needsHold = v => v.paused || effSeeking(v) || v.dataset.positioning || v.dataset.startBuffer ||
-    (v.dataset.mse ? !mseReady(v) : !nativeReady(v));
+    (v.dataset.mse ? (overviewPosition === null ? !msePlayingOk(v) : !mseReady(v)) : !nativeReady(v));
   const rateNow = Math.max(1, typeof baseRate === 'number' ? baseRate : 1);
   const driftLimit = Math.max(0.45, 0.35 * rateNow);
   if (playing.some(needsHold) || Math.max(...times) - Math.min(...times) > driftLimit) holdOverview();
@@ -3628,13 +3676,20 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   if (reused) {
     if (typeof clearPlayWatch === 'function') clearPlayWatch(v, true);
     v.playbackRate = baseRate;
-    if (v._hls && v._hls.config && !v.dataset.origHls) {
-      const sdAhead = typeof PREVIEW_READ_AHEAD_SECONDS === 'number' ? PREVIEW_READ_AHEAD_SECONDS : 35;
-      const hdAhead = typeof PREVIEW_HD_READ_AHEAD_SECONDS === 'number' ? PREVIEW_HD_READ_AHEAD_SECONDS : 24;
+    if (v._hls && v._hls.config) {
       const isOv = camSel === 'all';
-      v._hls.config.maxBufferLength = isOv ? (curQ === '720p' ? 12 : 16) : (curQ === '720p' ? hdAhead : sdAhead);
-      v._hls.config.maxMaxBufferLength = isOv ? 24 : 45;
-      v._hls.config.maxBufferSize = isOv ? 12 * 1000 * 1000 : 30 * 1000 * 1000;
+      if (v.dataset.origHls) {
+        v._hls.config.maxBufferLength = isOv ? 8 : 16;
+        v._hls.config.maxMaxBufferLength = isOv ? 14 : 28;
+        v._hls.config.maxBufferSize = isOv ? 16 * 1000 * 1000 : 32 * 1000 * 1000;
+        v.dataset.previewLead = String(typeof previewLeadForQuality === 'function' ? previewLeadForQuality('orig') : (isOv ? 1.8 : 0.55));
+      } else {
+        const sdAhead = typeof PREVIEW_READ_AHEAD_SECONDS === 'number' ? PREVIEW_READ_AHEAD_SECONDS : 35;
+        const hdAhead = typeof PREVIEW_HD_READ_AHEAD_SECONDS === 'number' ? PREVIEW_HD_READ_AHEAD_SECONDS : 24;
+        v._hls.config.maxBufferLength = isOv ? (curQ === '720p' ? 12 : 16) : (curQ === '720p' ? hdAhead : sdAhead);
+        v._hls.config.maxMaxBufferLength = isOv ? 24 : 45;
+        v._hls.config.maxBufferSize = isOv ? 12 * 1000 * 1000 : 30 * 1000 * 1000;
+      }
     }
     status.hidden = v.readyState >= 2 && (!v.dataset.startBuffer || !wantedPlay);
     if (camSel === 'all' && wantedPlay) v.pause();
@@ -3771,13 +3826,20 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   const preStills = new Map();
   const holdScope = (camSel !== 'all' || curQ === 'orig') ? 'single' : 'overview';
   const applyHlsCaps = v => {
-    if (v && v._hls && v._hls.config && !v.dataset.origHls) {
-      const sdAhead = typeof PREVIEW_READ_AHEAD_SECONDS === 'number' ? PREVIEW_READ_AHEAD_SECONDS : 35;
-      const hdAhead = typeof PREVIEW_HD_READ_AHEAD_SECONDS === 'number' ? PREVIEW_HD_READ_AHEAD_SECONDS : 24;
+    if (v && v._hls && v._hls.config) {
       const isOv = camSel === 'all';
-      v._hls.config.maxBufferLength = isOv ? (curQ === '720p' ? 12 : 16) : (curQ === '720p' ? hdAhead : sdAhead);
-      v._hls.config.maxMaxBufferLength = isOv ? 24 : 45;
-      v._hls.config.maxBufferSize = isOv ? 12 * 1000 * 1000 : 30 * 1000 * 1000;
+      if (v.dataset.origHls) {
+        v._hls.config.maxBufferLength = isOv ? 8 : 16;
+        v._hls.config.maxMaxBufferLength = isOv ? 14 : 28;
+        v._hls.config.maxBufferSize = isOv ? 16 * 1000 * 1000 : 32 * 1000 * 1000;
+        v.dataset.previewLead = String(typeof previewLeadForQuality === 'function' ? previewLeadForQuality('orig') : (isOv ? 1.8 : 0.55));
+      } else {
+        const sdAhead = typeof PREVIEW_READ_AHEAD_SECONDS === 'number' ? PREVIEW_READ_AHEAD_SECONDS : 35;
+        const hdAhead = typeof PREVIEW_HD_READ_AHEAD_SECONDS === 'number' ? PREVIEW_HD_READ_AHEAD_SECONDS : 24;
+        v._hls.config.maxBufferLength = isOv ? (curQ === '720p' ? 12 : 16) : (curQ === '720p' ? hdAhead : sdAhead);
+        v._hls.config.maxMaxBufferLength = isOv ? 24 : 45;
+        v._hls.config.maxBufferSize = isOv ? 12 * 1000 * 1000 : 30 * 1000 * 1000;
+      }
     }
   };
   let visibleCells = [];
@@ -4019,8 +4081,14 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
       }
       if (v._hls) {
         if (!hasLead || (isPlaying && v._hlsPausedLoad)) {
+          const wasSoft = !!v._hlsSoftPaused;
           v._hlsPausedLoad = false;
-          try { v._hls.startLoad(targetPos, true); } catch (e) {}
+          v._hlsSoftPaused = false;
+          if (wasSoft && hasLead && typeof v._hls.resumeBuffering === 'function') {
+            try { v._hls.resumeBuffering(); } catch (e) {}
+          } else {
+            try { v._hls.startLoad(targetPos, true); } catch (e) {}
+          }
         }
       }
       const st = v.parentElement?.querySelector?.('.cload');
@@ -6319,6 +6387,7 @@ function seekWall(target, direction = 1) {
       if (v.readyState < 1 || v.dataset.positioning) {
         if (v._hls) {
           v._hlsPausedLoad = false;
+          v._hlsSoftPaused = false;
           try { v._hls.startLoad(offset, true); } catch (e) {}
         }
         return;
@@ -6341,6 +6410,7 @@ function seekWall(target, direction = 1) {
       setVideoTime(v, target);
       if (v._hls && !hasPreviewLead(v, target)) {
         v._hlsPausedLoad = false;
+        v._hlsSoftPaused = false;
         try { v._hls.startLoad(target, true); } catch (e) {}
       }
       status.hidden = !v.dataset.startBuffer;

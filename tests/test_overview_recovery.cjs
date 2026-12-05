@@ -1550,3 +1550,113 @@ function makeVideoStub(cam, opts = {}) {
   ctx.showClip(1, 0, false, false, false);
   assert.equal(released.length, 6, 'clip change releases visible + all 5 in-place parked videos');
 }
+
+// 24. iPhone Safari multi-cam origHls stutter fix:
+//     (a) syncHlsFairness uses graceful pauseBuffering/resumeBuffering (0 stopLoad aborts / 0 m3u8 refetch)
+//         and never self-throttles 6-cam origHls cameras while building initial 1.2s-3.5s buffer;
+//     (b) explicit pause / seek drag still escalates to hard stopLoad (zero idle traffic);
+//     (c) syncOverview playing hysteresis keeps readyState>=3 MSE playing down to 0.12s without holdOverview ping-pong.
+{
+  const mkOrigV = (cam, ct, bufEnd) => {
+    const ops = [];
+    return {
+      ops,
+      currentTime: ct,
+      duration: 60,
+      readyState: 4,
+      paused: false,
+      ended: false,
+      error: null,
+      seeking: false,
+      dataset: {cam, mse: '1', hls: '1', origHls: '1', previewLead: '1.8'},
+      buffered: {length: bufEnd > ct ? 1 : 0, start: () => ct, end: () => bufEnd},
+      pause() { this.paused = true; },
+      _hls: {
+        stopLoad() { ops.push('stopLoad'); },
+        startLoad(pos, skip) { ops.push(['startLoad', pos, !!skip]); },
+        pauseBuffering() { ops.push('pauseBuf'); },
+        resumeBuffering() { ops.push('resumeBuf'); },
+      },
+      _hlsPausedLoad: false,
+      _hlsSoftPaused: false,
+    };
+  };
+  const cams6 = [
+    mkOrigV('front', 12.8, 14.0),         // 1.2s lead
+    mkOrigV('back', 12.8, 14.0),          // 1.2s lead
+    mkOrigV('left_repeater', 12.8, 14.0), // 1.2s lead
+    mkOrigV('right_repeater', 12.8, 14.0),// 1.2s lead
+    mkOrigV('left_pillar', 12.8, 14.0),   // 1.2s lead
+    mkOrigV('right_pillar', 12.8, 13.1),  // 0.3s lead (lagging peer)
+  ];
+  const hasBuffered = (v, s, e = s) => {
+    if (!v.buffered || !v.buffered.length) return false;
+    return v.buffered.start(0) <= s + 0.05 && v.buffered.end(0) >= e - 0.05;
+  };
+  const ctx = vm.createContext({
+    wantedPlay: true, editingSeek: false, camSel: 'all', curQ: 'orig',
+    overviewPosition: 12.8, clipOffset: 12.8, baseRate: 1,
+    PREVIEW_START_SECONDS: 0.55, PREVIEW_360_START_SECONDS: 0.55,
+    PREVIEW_480_START_SECONDS: 0.55, PREVIEW_HD_START_SECONDS: 0.55,
+    currentClip: () => ({length: 60}),
+    videoDuration: v => v.duration,
+    hasBufferedTime: hasBuffered,
+    bufferedPosition: (_v, t) => t,
+    activeVideos: () => cams6,
+    resetPlaybackClock() {}, revealOverviewCurtain() {}, maybeRevealOverview() {},
+    clearPlayWatch() {}, tryPlay(v) { v.paused = false; },
+    console,
+  });
+  vm.runInContext([
+    fn('hasPreviewLead'), fn('previewLeadForQuality'),
+    fn('hlsBufferedLead'), fn('setHlsLoading'), fn('pauseHlsLoads'), fn('syncHlsFairness'),
+    fn('holdOverview'), fn('syncOverview'),
+  ].join('\n'), ctx);
+  assert.equal(ctx.previewLeadForQuality('orig'), 1.8, 'multi-cam orig uses 1.8s startup/recovery cushion');
+  // (a) Mid-clip switch during inHold (5 cams at 1.2s, 1 cam at 0.3s): ZERO throttling, ZERO stopLoad aborts!
+  ctx.syncHlsFairness(cams6);
+  for (const v of cams6) {
+    assert.equal(v._hlsPausedLoad, false, `${v.dataset.cam} must keep downloading initial orig buffer`);
+    assert.deepEqual(v.ops, [], `${v.dataset.cam} must not abort in-flight orig segment`);
+  }
+  // When front races far ahead (7.5s lead) while right_pillar is at 1.0s: uses soft pauseBuffering (NEVER stopLoad)!
+  cams6[0].buffered = {length: 1, start: () => 12.8, end: () => 20.3};
+  cams6[5].buffered = {length: 1, start: () => 12.8, end: () => 13.8};
+  ctx.overviewPosition = null;
+  ctx.syncHlsFairness(cams6);
+  assert.equal(cams6[0]._hlsPausedLoad, true);
+  assert.equal(cams6[0]._hlsSoftPaused, true);
+  assert.deepEqual(cams6[0].ops, ['pauseBuf'], 'fairness throttle must use graceful pauseBuffering, never stopLoad');
+  // All peers catch up to 6.0s lead -> resumes via resumeBuffering (0 startLoad / 0 m3u8 refetch)!
+  for (let i = 1; i < cams6.length; i++) {
+    cams6[i].buffered = {length: 1, start: () => 12.8, end: () => 18.8};
+  }
+  ctx.syncHlsFairness(cams6);
+  assert.equal(cams6[0]._hlsPausedLoad, false);
+  assert.deepEqual(cams6[0].ops, ['pauseBuf', 'resumeBuf']);
+  // (b) Explicit user pause escalates soft-paused camera to hard stopLoad immediately (0 idle traffic)
+  cams6[0].buffered = {length: 1, start: () => 12.8, end: () => 20.3};
+  cams6[5].buffered = {length: 1, start: () => 12.8, end: () => 13.8};
+  ctx.syncHlsFairness(cams6);
+  assert.equal(cams6[0]._hlsSoftPaused, true);
+  ctx.pauseHlsLoads();
+  assert.equal(cams6[0]._hlsSoftPaused, false);
+  assert.equal(cams6[0].ops.at(-1), 'stopLoad', 'explicit pauseHlsLoads must hard-stop soft-paused stream');
+  // (c) syncOverview playing hysteresis: at overviewPosition===null and readyState===4, a temporary dip to 0.40s
+  //     (< 1.8s recovery cushion, >= 0.12s floor) must NOT trigger holdOverview() / backward seek stutter!
+  cams6.forEach(v => { v.paused = false; v.readyState = 4; v.currentTime = 14.0; v.buffered = {length: 1, start: () => 12.8, end: () => 17.0}; });
+  cams6[5].buffered = {length: 1, start: () => 12.8, end: () => 14.40}; // 0.40s forward buffer left
+  ctx.overviewPosition = null;
+  assert.equal(ctx.syncOverview(cams6), true, 'readyState=4 with 0.40s buffered must keep playing smoothly without holdOverview');
+  assert.equal(ctx.overviewPosition, null);
+  // Only when forward buffer truly runs dry (< 0.12s) does holdOverview engage, requiring 1.8s cushion to resume!
+  cams6[5].buffered = {length: 1, start: () => 12.8, end: () => 14.05}; // 0.05s left -> starved
+  assert.equal(ctx.syncOverview(cams6), false, 'truly starved camera (<0.12s) must hold overview');
+  assert.notEqual(ctx.overviewPosition, null);
+  // While holding, 1.0s (< 1.8s cushion) is not enough to resume; 1.9s resumes cleanly!
+  cams6[5].buffered = {length: 1, start: () => 12.8, end: () => 15.0};
+  assert.equal(ctx.syncOverview(cams6), false, 'orig overview recovery waits for 1.8s cushion before resuming');
+  cams6[5].buffered = {length: 1, start: () => 12.8, end: () => 16.0};
+  assert.equal(ctx.syncOverview(cams6), true, 'orig overview resumes smoothly once 1.8s cushion is built');
+  assert.equal(ctx.overviewPosition, null);
+}
