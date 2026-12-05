@@ -336,18 +336,14 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   label.className = 'clabel'; label.textContent = camLabel(cam);
   status.className = 'cload';
   cell.append(label, status);
-  if (camSel === 'all') {
-    cell.onclick = e => {
-      if (typeof shouldIgnoreStageToggleClick === 'function' && shouldIgnoreStageToggleClick(e)) return;
+  cell.onclick = e => {
+    if (typeof shouldIgnoreStageToggleClick === 'function' && shouldIgnoreStageToggleClick(e)) return;
+    if (camSel === 'all') {
       setCam(cam);
-    };
-  } else {
-    cell.onclick = e => {
-      if (typeof allCameras === 'undefined' || allCameras.length <= 1) return;
-      if (typeof shouldIgnoreStageToggleClick === 'function' && shouldIgnoreStageToggleClick(e)) return;
+    } else if (typeof allCameras !== 'undefined' && allCameras.length > 1) {
       setCam('all');
-    };
-  }
+    }
+  };
   if (!file || (file.duration > 0 && offset >= file.duration)) {
     status.hidden = true;
     return cell;
@@ -376,7 +372,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   }
   const signal = v._streamAbort ? v._streamAbort.signal : clipRequest.signal;
   const position = () => {
-    if (generation !== renderId) return;
+    if (v._renderId !== renderId) return;
     const length = videoDuration(v);
     if (length) {
       const group = currentClip();
@@ -476,7 +472,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     if (v._bufShowTimer) { clearTimeout(v._bufShowTimer); v._bufShowTimer = null; }
   };
   v.onloadeddata = v.oncanplay = () => {
-    if (generation !== renderId) return;
+    if (v._renderId !== renderId || v._parked) return;
     clearBufDelay();
     if (v._loadWatch) { clearTimeout(v._loadWatch); v._loadWatch = null; }
     if (!v.seeking && !v.dataset.positioning && v.readyState >= 2 && !v.error && !v.dataset.loadFailed &&
@@ -492,7 +488,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     }
   };
   v.onplaying = () => {
-    if (generation !== renderId) return;
+    if (v._renderId !== renderId || v._parked) return;
     clearBufDelay();
     if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
     delete v.dataset.wxRetried;
@@ -503,7 +499,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   };
   v.onwaiting = () => {
     // A queued waiting event can arrive after decoding recovered or the clip changed.
-    if (generation !== renderId || !wantedPlay || v.readyState >= 3) return;
+    if (v._renderId !== renderId || v._parked || !wantedPlay || v.readyState >= 3) return;
     if (!v.dataset.mse && v._nativeFresh) {
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const lead = typeof nativeBufferedLead === 'function' ? nativeBufferedLead(v) : 0;
@@ -525,14 +521,14 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     if (typeof syncStageBuffering === 'function') syncStageBuffering();
   };
   v.onended = () => {
-    if (generation !== renderId) return;
+    if (v._renderId !== renderId || v._parked) return;
     clearBufDelay();
     status.hidden = true;
     if (typeof syncStageBuffering === 'function') syncStageBuffering();
     tick();
   };
   const failed = () => {
-    if (generation !== renderId) return;
+    if (v._renderId !== renderId) return;
     clearBufDelay();
     v.dataset.loadFailed = '1';
     cell.classList?.remove?.('is-cold');
@@ -555,10 +551,10 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   v.onerror = failed;
   v._onStreamFail = failed;
   const armSourceStart = () => {
-    if (generation !== renderId || signal.aborted || !wantedPlay) return;
+    if (v._renderId !== renderId || v._parked || signal.aborted || !wantedPlay) return;
     if (!v.dataset.mse && typeof isWeChatBrowser === 'function' && isWeChatBrowser()) {
       wechatKickPlay(() => {
-        if (generation !== renderId || signal.aborted || !wantedPlay || !v.isConnected || v.error || v.dataset.loadFailed) return;
+        if (v._renderId !== renderId || v._parked || signal.aborted || !wantedPlay || !v.isConnected || v.error || v.dataset.loadFailed) return;
         if (v.readyState === 0) { try { v.load(); } catch (e) {} }
         if (camSel !== 'all' && v.paused) tryPlay(v);
       });
@@ -566,7 +562,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     if (v._loadWatch) clearTimeout(v._loadWatch);
     v._loadWatch = setTimeout(() => {
       v._loadWatch = null;
-      if (generation !== renderId || signal.aborted || !wantedPlay || !v.isConnected || v.error || v.dataset.loadFailed) return;
+      if (v._renderId !== renderId || v._parked || signal.aborted || !wantedPlay || !v.isConnected || v.error || v.dataset.loadFailed) return;
       // MSE 切片模式下由 previewStream() 主动 fetch 驱动缓冲, 转码首帧超过 2s 时不可误判为自动播放被拦截
       if (v.dataset.mse && v.dataset.startBuffer) return;
       if (v.readyState < 2 && v.paused && v.networkState !== 2 && !v.dataset.playPending) {
@@ -638,13 +634,27 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
 
 function clearParkedVideos(exceptSet = null) {
   const parked = showClip._parked;
-  if (!parked) return;
-  showClip._parked = null;
-  for (const v of parked.videos.values()) {
-    if (exceptSet && exceptSet.has(v)) continue;
-    v._parked = false;
-    v.onerror = v.onended = null;
-    releaseVideo(v);
+  if (parked) {
+    showClip._parked = null;
+    for (const v of parked.videos.values()) {
+      if (exceptSet && exceptSet.has(v)) continue;
+      v._parked = false;
+      v.onerror = v.onended = null;
+      releaseVideo(v);
+    }
+  }
+  const grid = typeof byId === 'function' ? byId('vgrid') : null;
+  if (grid && grid.children) {
+    for (const cell of [...grid.children]) {
+      if (!cell || !cell.classList || !cell.classList.contains || !cell.classList.contains('is-parked')) continue;
+      const v = cell.querySelector ? cell.querySelector('video') : null;
+      if (v && (!exceptSet || !exceptSet.has(v))) {
+        v._parked = false;
+        v.onerror = v.onended = null;
+        releaseVideo(v);
+      }
+      cell.remove?.();
+    }
   }
 }
 
@@ -696,130 +706,225 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   lastTick = performance.now();
   const grid = byId('vgrid');
   const channels = camSel === 'all' ? allCameras : [camSel];
-  const old = activeVideos();
-  const prevParked = showClip._parked;
-  const canUseParked = !!(reuseExisting && ix === previousIx && prevParked &&
-    prevParked.clipKey === group.key && prevParked.quality === curQ);
-  const previous = new Map();
-  if (canUseParked) {
-    for (const [cam, v] of prevParked.videos) previous.set(cam, v);
+  const existingCells = new Map();
+  if (grid && grid.children) {
+    for (const c of [...grid.children]) {
+      if (c && c.dataset && c.dataset.cam) existingCells.set(c.dataset.cam, c);
+    }
   }
-  for (const v of old) previous.set(v.dataset.cam, v);
+  const canSwitchInPlace = !!(reuseExisting && ix === previousIx && existingCells.size > 0 &&
+    typeof grid.append === 'function');
   const reusedByCam = new Map();
   const reusedVideos = new Set();
   const preparedByCam = new Map();
   const preStills = new Map();
   const holdScope = (camSel !== 'all' || curQ === 'orig') ? 'single' : 'overview';
-  for (const cam of channels) {
-    const file = group.vids.find(v => v.cam === cam);
-    const last = previous.get(cam);
-    if (reuseExisting && ix === previousIx && file && last && !last.error && !last.dataset.loadFailed &&
-        !last.dataset.positioning && last.readyState >= 1 &&
-        last.dataset.fileUrl === file.url && last.dataset.quality === curQ &&
-        (!file.duration || offset < file.duration)) {
-      const wasParked = !!last._parked;
-      last._parked = false;
-      if (wasParked) {
-        last._unparkedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        if (!last.dataset.mse && !(typeof IS_IOS !== 'undefined' && IS_IOS)) {
-          last._nativeFresh = true;
-          last._nativeFreshUntil = 0;
-        }
-      }
-      reusedByCam.set(cam, last);
-      reusedVideos.add(last);
-      continue;
+  const applyHlsCaps = v => {
+    if (v && v._hls && v._hls.config && !v.dataset.origHls) {
+      const sdAhead = typeof PREVIEW_READ_AHEAD_SECONDS === 'number' ? PREVIEW_READ_AHEAD_SECONDS : 35;
+      const hdAhead = typeof PREVIEW_HD_READ_AHEAD_SECONDS === 'number' ? PREVIEW_HD_READ_AHEAD_SECONDS : 24;
+      const isOv = camSel === 'all';
+      v._hls.config.maxBufferLength = isOv ? (curQ === '720p' ? 12 : 16) : (curQ === '720p' ? hdAhead : sdAhead);
+      v._hls.config.maxMaxBufferLength = isOv ? 24 : 45;
+      v._hls.config.maxBufferSize = isOv ? 12 * 1000 * 1000 : 30 * 1000 * 1000;
     }
-    let prepared = null;
-    if (file && prefetch?.quality === curQ) {
-      if (prefetch.videos?.has(file.url)) {
-        prepared = prefetch.videos.get(file.url);
-        prefetch.videos.delete(file.url);
-        if (prefetch.video === prepared) prefetch.video = null;
-      } else if (prefetch.file?.url === file.url && prefetch.video) {
-        prepared = prefetch.video;
-        prefetch.video = null;
-      }
-    }
-    if (prepared) preparedByCam.set(cam, prepared);
-    if ((continuous || seekStartup) && last && last.videoWidth && (!prepared || prepared.readyState < 2) &&
-        typeof snapshotHoldCanvas === 'function') {
-      const still = snapshotHoldCanvas(last, holdScope);
-      if (still) preStills.set(cam, still);
-    }
-  }
-  // Release old non-reused streams (480P hls.js XHRs & unused prefetch <video> sockets) BEFORE
-  // updateDemand() and mountCell() so Chrome's 6-connection pool is immediately free for new orig/480P loads.
-  // When zooming from multi-cam to single-cam on the same clip & quality, park healthy sibling <video>
-  // elements (paused + stopLoad = 0 bytes/s traffic) so returning to 4/6-cam overview is instant with
-  // zero buffer-bar reset and zero re-buffering.
-  if (!continuous || prefetch?.nextKey !== group.key || prefetch.done || prefetch?.videos || prefetch?.warmedSec !== undefined) dropPrefetch();
-  const canParkSiblings = !!(reuseExisting && ix === previousIx && camSel !== 'all');
-  const nextParked = canParkSiblings ? new Map() : null;
-  const disposeOrPark = v => {
-    if (reusedVideos.has(v)) return;
-    if (nextParked && !v.error && !v.dataset.loadFailed && !v.dataset.outside &&
-        !v.dataset.positioning && v.readyState >= 1 && v.dataset.fileUrl && v.dataset.quality === curQ &&
-        !nextParked.has(v.dataset.cam)) {
-      v._parked = true;
-      v._deferSeek = false;
-      v._seekingSince = 0;
-      if (typeof clearPlayWatch === 'function') clearPlayWatch(v, true);
-      if (v._bufShowTimer) { clearTimeout(v._bufShowTimer); v._bufShowTimer = null; }
-      if (v._loadWatch) { clearTimeout(v._loadWatch); v._loadWatch = null; }
-      try { v.pause(); } catch (e) {}
-      if (v._hls) {
-        if (typeof setHlsLoading === 'function') setHlsLoading(v, false);
-        else { v._hlsPausedLoad = true; try { v._hls.stopLoad(); } catch (e) {} }
-      }
-      nextParked.set(v.dataset.cam, v);
-      return;
-    }
-    v._parked = false;
-    v.onerror = v.onended = null;
-    releaseVideo(v);
   };
-  old.forEach(disposeOrPark);
-  if (prevParked) {
-    for (const v of prevParked.videos.values()) {
-      if (old.includes(v)) continue;
-      if (canUseParked) disposeOrPark(v);
-      else if (!reusedVideos.has(v)) {
+  let visibleCells = [];
+  if (canSwitchInPlace) {
+    // True zero-detach in-place viewport switch: keep every reusable .vcell & <video> connected
+    // in #vgrid (siblings parked via .is-parked + pause + stopLoad = 0 traffic, 0 AVPlayerLayer
+    // teardown across 360P / 480P / 720P / orig on iOS Safari & Desktop Chromium).
+    if (showClip._parked) clearParkedVideos();
+    const isPlaying = typeof wantedPlay !== 'undefined' && wantedPlay;
+    const keptCells = new Map();
+    for (const cam of channels) {
+      const file = group.vids.find(v => v.cam === cam);
+      const cell = existingCells.get(cam);
+      const v = cell && cell.querySelector ? cell.querySelector('video') : null;
+      if (file && cell && v && !v.error && !v.dataset.loadFailed && !v.dataset.positioning &&
+          v.readyState >= 1 && v.dataset.fileUrl === file.url && v.dataset.quality === curQ &&
+          (!file.duration || offset < file.duration)) {
+        const wasParked = !!v._parked;
         v._parked = false;
-        v.onerror = v.onended = null;
-        releaseVideo(v);
+        v._deferSeek = false;
+        v._seekingSince = 0;
+        v._renderId = generation;
+        v.playbackRate = baseRate;
+        applyHlsCaps(v);
+        cell.classList?.remove?.('is-parked');
+        if (wasParked) {
+          v._unparkedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          if (!v.dataset.mse && !(typeof IS_IOS !== 'undefined' && IS_IOS)) {
+            v._nativeFresh = true;
+            v._nativeFreshUntil = 0;
+          }
+        }
+        if (camSel === 'all' && isPlaying) {
+          if (typeof clearPlayWatch === 'function') clearPlayWatch(v, true);
+          v.pause();
+        }
+        keptCells.set(cam, cell);
+        reusedByCam.set(cam, v);
+        reusedVideos.add(v);
       }
     }
-  }
-  showClip._parked = nextParked && nextParked.size
-    ? { clipKey: group.key, quality: curQ, videos: nextParked }
-    : null;
-  updateDemand();
-  const cells = channels.map(cam => {
-    const file = group.vids.find(v => v.cam === cam);
-    const reused = reusedByCam.get(cam) || null;
-    const prepared = preparedByCam.get(cam) || null;
-    const cell = mountCell(cam, file, prepared, offset, generation, seekStartup, reused);
-    const incoming = cell.querySelector('video');
-    const preStill = preStills.get(cam) || null;
-    if (preStill && !reused && incoming && incoming.readyState < 2) {
-      if (holdScope === 'single' && typeof armSingleHold === 'function') {
-        armSingleHold(cell, null, incoming, preStill);
-      } else if (typeof attachHoldCanvas === 'function') {
-        const still = attachHoldCanvas(cell, preStill);
-        if (still) {
-          if (camSel !== 'all') incoming.addEventListener('loadeddata', () => still.remove(), {once:true});
-          incoming.addEventListener('error', () => still.remove(), {once:true});
+    if (!continuous || prefetch?.nextKey !== group.key || prefetch.done || prefetch?.videos || prefetch?.warmedSec !== undefined) dropPrefetch();
+    const canParkSiblings = camSel !== 'all';
+    for (const [cam, cell] of existingCells) {
+      if (keptCells.has(cam)) continue;
+      const v = cell.querySelector ? cell.querySelector('video') : null;
+      if (canParkSiblings && v && !v.error && !v.dataset.loadFailed && !v.dataset.outside &&
+          !v.dataset.positioning && v.readyState >= 1 && v.dataset.fileUrl && v.dataset.quality === curQ) {
+        v._parked = true;
+        v._deferSeek = false;
+        v._seekingSince = 0;
+        if (typeof clearPlayWatch === 'function') clearPlayWatch(v, true);
+        if (v._bufShowTimer) { clearTimeout(v._bufShowTimer); v._bufShowTimer = null; }
+        if (v._loadWatch) { clearTimeout(v._loadWatch); v._loadWatch = null; }
+        try { v.pause(); } catch (e) {}
+        if (v._hls) {
+          if (typeof setHlsLoading === 'function') setHlsLoading(v, false);
+          else { v._hlsPausedLoad = true; try { v._hls.stopLoad(); } catch (e) {} }
+        }
+        cell.classList?.add?.('is-parked');
+      } else {
+        if (v) {
+          v._parked = false;
+          v.onerror = v.onended = null;
+          releaseVideo(v);
+        }
+        cell.remove?.();
+      }
+    }
+    updateDemand();
+    visibleCells = channels.map(cam => {
+      if (keptCells.has(cam)) return keptCells.get(cam);
+      const file = group.vids.find(v => v.cam === cam);
+      const cell = mountCell(cam, file, null, offset, generation, seekStartup, null);
+      grid.append(cell);
+      return cell;
+    });
+  } else {
+    const oldAll = typeof allGridVideos === 'function' ? allGridVideos() : activeVideos();
+    const old = oldAll.filter(v => !v._parked);
+    const prevParked = showClip._parked;
+    const canUseParked = !!(reuseExisting && ix === previousIx && prevParked &&
+      prevParked.clipKey === group.key && prevParked.quality === curQ);
+    const previous = new Map();
+    if (canUseParked) {
+      for (const [cam, v] of prevParked.videos) previous.set(cam, v);
+    }
+    for (const v of oldAll) {
+      if (v._parked && reuseExisting && ix === previousIx && v.dataset.quality === curQ) previous.set(v.dataset.cam, v);
+    }
+    for (const v of old) previous.set(v.dataset.cam, v);
+    for (const cam of channels) {
+      const file = group.vids.find(v => v.cam === cam);
+      const last = previous.get(cam);
+      if (reuseExisting && ix === previousIx && file && last && !last.error && !last.dataset.loadFailed &&
+          !last.dataset.positioning && last.readyState >= 1 &&
+          last.dataset.fileUrl === file.url && last.dataset.quality === curQ &&
+          (!file.duration || offset < file.duration)) {
+        const wasParked = !!last._parked;
+        last._parked = false;
+        if (wasParked) {
+          last._unparkedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          if (!last.dataset.mse && !(typeof IS_IOS !== 'undefined' && IS_IOS)) {
+            last._nativeFresh = true;
+            last._nativeFreshUntil = 0;
+          }
+        }
+        reusedByCam.set(cam, last);
+        reusedVideos.add(last);
+        continue;
+      }
+      let prepared = null;
+      if (file && prefetch?.quality === curQ) {
+        if (prefetch.videos?.has(file.url)) {
+          prepared = prefetch.videos.get(file.url);
+          prefetch.videos.delete(file.url);
+          if (prefetch.video === prepared) prefetch.video = null;
+        } else if (prefetch.file?.url === file.url && prefetch.video) {
+          prepared = prefetch.video;
+          prefetch.video = null;
+        }
+      }
+      if (prepared) preparedByCam.set(cam, prepared);
+      if ((continuous || seekStartup) && last && last.videoWidth && (!prepared || prepared.readyState < 2) &&
+          typeof snapshotHoldCanvas === 'function') {
+        const still = snapshotHoldCanvas(last, holdScope);
+        if (still) preStills.set(cam, still);
+      }
+    }
+    // Release old non-reused streams (including any parked siblings) BEFORE updateDemand() & mountCell().
+    if (!continuous || prefetch?.nextKey !== group.key || prefetch.done || prefetch?.videos || prefetch?.warmedSec !== undefined) dropPrefetch();
+    const canParkSiblings = !!(reuseExisting && ix === previousIx && camSel !== 'all');
+    const nextParked = canParkSiblings ? new Map() : null;
+    const disposeOrPark = v => {
+      if (reusedVideos.has(v)) return;
+      if (nextParked && !v.error && !v.dataset.loadFailed && !v.dataset.outside &&
+          !v.dataset.positioning && v.readyState >= 1 && v.dataset.fileUrl && v.dataset.quality === curQ &&
+          !nextParked.has(v.dataset.cam)) {
+        v._parked = true;
+        v._deferSeek = false;
+        v._seekingSince = 0;
+        if (typeof clearPlayWatch === 'function') clearPlayWatch(v, true);
+        if (v._bufShowTimer) { clearTimeout(v._bufShowTimer); v._bufShowTimer = null; }
+        if (v._loadWatch) { clearTimeout(v._loadWatch); v._loadWatch = null; }
+        try { v.pause(); } catch (e) {}
+        if (v._hls) {
+          if (typeof setHlsLoading === 'function') setHlsLoading(v, false);
+          else { v._hlsPausedLoad = true; try { v._hls.stopLoad(); } catch (e) {} }
+        }
+        nextParked.set(v.dataset.cam, v);
+        return;
+      }
+      v._parked = false;
+      v.onerror = v.onended = null;
+      releaseVideo(v);
+    };
+    oldAll.forEach(disposeOrPark);
+    if (prevParked) {
+      for (const v of prevParked.videos.values()) {
+        if (oldAll.includes(v)) continue;
+        if (canUseParked) disposeOrPark(v);
+        else if (!reusedVideos.has(v)) {
+          v._parked = false;
+          v.onerror = v.onended = null;
+          releaseVideo(v);
         }
       }
     }
-    return cell;
-  });
-  grid.replaceChildren(...cells);
+    showClip._parked = nextParked && nextParked.size
+      ? { clipKey: group.key, quality: curQ, videos: nextParked }
+      : null;
+    updateDemand();
+    visibleCells = channels.map(cam => {
+      const file = group.vids.find(v => v.cam === cam);
+      const reused = reusedByCam.get(cam) || null;
+      const prepared = preparedByCam.get(cam) || null;
+      const cell = mountCell(cam, file, prepared, offset, generation, seekStartup, reused);
+      const incoming = cell.querySelector('video');
+      const preStill = preStills.get(cam) || null;
+      if (preStill && !reused && incoming && incoming.readyState < 2) {
+        if (holdScope === 'single' && typeof armSingleHold === 'function') {
+          armSingleHold(cell, null, incoming, preStill);
+        } else if (typeof attachHoldCanvas === 'function') {
+          const still = attachHoldCanvas(cell, preStill);
+          if (still) {
+            if (camSel !== 'all') incoming.addEventListener('loadeddata', () => still.remove(), {once:true});
+            incoming.addEventListener('error', () => still.remove(), {once:true});
+          }
+        }
+      }
+      return cell;
+    });
+    grid.replaceChildren(...visibleCells);
+  }
   grid.classList.remove('loading');
-  grid.classList.toggle('one', cells.length === 1);
+  grid.classList.toggle('one', visibleCells.length === 1);
   grid.classList.toggle('can-overview', typeof allCameras !== 'undefined' && allCameras.length > 1);
-  const incomingVideos = cells.map(c => c.querySelector?.('video')).filter(Boolean);
+  const incomingVideos = visibleCells.map(c => c.querySelector?.('video')).filter(Boolean);
   const needCurtain = camSel === 'all' && curQ !== 'orig' && incomingVideos.length > 1 &&
     incomingVideos.some(v => !v.error && !v.dataset.loadFailed && !v.dataset.outside && (v.readyState < 2 || v.dataset.positioning));
   if (needCurtain) {
@@ -829,8 +934,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   }
   layoutPlayer();
   // Perform seeks, hls.js startLoad (with skipSeekToStartPosition=true so stale lastCurrentTime
-  // never fights currentTime), and play resumption AFTER grid.replaceChildren() + layoutPlayer()
-  // so every reused/unparked <video> is connected to the live DOM before Chromium decodes/seeks.
+  // never fights currentTime), and play resumption AFTER DOM/layout updates.
   if (reusedVideos.size) {
     const isPlaying = typeof wantedPlay !== 'undefined' && wantedPlay;
     for (const v of incomingVideos) {
@@ -853,10 +957,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
           else v.currentTime = targetPos;
           if (isPlaying && camSel !== 'all' && typeof tryPlay === 'function') tryPlay(v);
         };
-        // On iOS WebKit, seeking a newly re-attached native <video> synchronously before the
-        // compositor rebinds AVPlayerLayer can wedge v.seeking=true forever (readyState=4).
-        // Deferring by 1 frame eliminates the race cleanly.
-        if (!v.dataset.mse && v._unparkedAt &&
+        if (!canSwitchInPlace && !v.dataset.mse && v._unparkedAt &&
             (typeof requestAnimationFrame === 'function' || typeof setTimeout === 'function')) {
           v._deferSeek = true;
           const sched = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb => setTimeout(cb, 16));
@@ -875,7 +976,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
       if (st && !v.dataset.outside && !v.dataset.loadFailed && !v.error) {
         st.hidden = v.readyState >= 2 && (!v.dataset.startBuffer || !isPlaying);
       }
-      if (isPlaying && camSel !== 'all' && !v._deferSeek && typeof tryPlay === 'function') tryPlay(v);
+      if (isPlaying && camSel !== 'all' && !v._deferSeek && v.paused && typeof tryPlay === 'function') tryPlay(v);
     }
   }
   cameraBar();

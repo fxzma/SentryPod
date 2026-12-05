@@ -867,9 +867,10 @@ body.watching { overflow:hidden; }
 .player .ptitle { color:var(--text); font-size:14px; font-weight:600; }
 .player .pscroll { padding:16px clamp(12px,3vw,32px) max(18px,env(safe-area-inset-bottom)); gap:10px; }
 .player .vwrap { order:0; border-radius:8px; }
-.player .vgrid { background:#101215; }
+.player .vgrid { position:relative; background:#101215; }
 .player .vgrid.loading { display:flex; align-items:center; justify-content:center; gap:10px; min-height:26vh; color:#d0d6dc; }
 .player .vcell { aspect-ratio:auto; min-width:0; min-height:0; }
+.player .vcell.is-parked { position:absolute !important; top:0; left:0; width:2px !important; height:2px !important; opacity:0 !important; pointer-events:none !important; z-index:-1 !important; overflow:hidden !important; }
 .player .vcell video { object-fit:cover; transition:opacity .16s cubic-bezier(0.22,1,0.36,1); }
 .player .vgrid.one.can-overview .vcell { cursor:zoom-out; }
 .player .vgrid.one:not(.can-overview) .vcell { cursor:default; }

@@ -1073,6 +1073,7 @@ function addLiveCameras(previous) {
   const files = new Map(group.vids.map(file => [file.cam, file]));
   const oldFiles = new Map(previous.vids.map(file => [file.cam, file]));
   const grid = byId('vgrid');
+  if ([...grid.children].some(c => c.classList?.contains?.('is-parked'))) return false;
   const cells = new Map([...grid.children].map(cell => [cell.dataset.cam, cell]));
   const channels = camSel === 'all' ? allCameras : [camSel];
   for (const [camera, cell] of cells) {

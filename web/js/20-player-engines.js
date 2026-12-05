@@ -1384,7 +1384,9 @@ function syncStageBuffering() {
   if (!wrap || !grid) return;
   const mask = typeof byId === 'function' ? byId('startmask') : null;
   const maskShown = !!(mask && mask.classList && mask.classList.contains && mask.classList.contains('show'));
-  const cells = grid.querySelectorAll ? [...grid.querySelectorAll('.vcell')] : [];
+  const cells = grid.querySelectorAll
+    ? [...grid.querySelectorAll('.vcell')].filter(c => !(c && c.classList && c.classList.contains && c.classList.contains('is-parked')))
+    : [];
   let activeBuf = 0;
   let readyCount = 0;
   let totalCams = 0;

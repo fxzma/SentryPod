@@ -720,7 +720,8 @@ let indexRequest = null, clipRequest = null;
 let gapRequest = null, gapTimer = null, gapSignature = '';
 const gapEvidence = new Map();
 let allCameras = [];
-const activeVideos = () => [...byId('vgrid').querySelectorAll('video')];
+const allGridVideos = () => [...byId('vgrid').querySelectorAll('video')];
+const activeVideos = () => allGridVideos().filter(v => !v._parked);
 const currentClip = () => curClips[curClipIx];
 const wallLabel = value => fmtTelDate(new Date(value * 1000)).slice(-8);
 const videoDuration = v => Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
@@ -862,7 +863,9 @@ function normalizeVideoRatio(videoWidth, videoHeight, fallback = 0.75) {
   return raw;
 }
 function layoutPlayer() {
-  const grid = byId('vgrid'), count = grid.children.length;
+  const grid = byId('vgrid');
+  const visibleCells = [...grid.children].filter(c => !(c && c.classList && c.classList.contains && c.classList.contains('is-parked')));
+  const count = visibleCells.length;
   const player = byId('player');
   const listVisible = matchMedia('(max-width:999px)').matches
     ? player.classList.contains('library-open') : !player.classList.contains('library-collapsed');
@@ -871,8 +874,8 @@ function layoutPlayer() {
   const [cols, rows] = gridDims(count);
   if (count > 4 && typeof CAM_ORDER_6_PORTRAIT !== 'undefined' && typeof CAM_ORDER_6 !== 'undefined') {
     const order = cols === 2 ? CAM_ORDER_6_PORTRAIT : CAM_ORDER_6;
-    for (let i = 0; i < grid.children.length; i++) {
-      const cell = grid.children[i];
+    for (let i = 0; i < visibleCells.length; i++) {
+      const cell = visibleCells[i];
       if (!cell || !cell.style || !cell.dataset) continue;
       const idx = order.indexOf(cell.dataset.cam);
       cell.style.order = idx >= 0 ? String(idx) : '';
@@ -880,10 +883,14 @@ function layoutPlayer() {
       cell.dataset.hudRow = visualIdx < cols ? 'top' : 'other';
     }
   } else {
-    for (let i = 0; i < grid.children.length; i++) {
-      const cell = grid.children[i];
-      if (cell && cell.style && cell.style.order) cell.style.order = '';
-      if (cell && cell.dataset) cell.dataset.hudRow = i < cols ? 'top' : 'other';
+    const order4 = (count > 1 && typeof allCameras !== 'undefined' && Array.isArray(allCameras)) ? allCameras : null;
+    for (let i = 0; i < visibleCells.length; i++) {
+      const cell = visibleCells[i];
+      if (!cell) continue;
+      const idx = (order4 && cell.dataset) ? order4.indexOf(cell.dataset.cam) : -1;
+      if (cell.style) cell.style.order = idx >= 0 ? String(idx) : '';
+      const visualIdx = idx >= 0 ? idx : i;
+      if (cell.dataset) cell.dataset.hudRow = visualIdx < cols ? 'top' : 'other';
     }
   }
   const immersive = isImmersivePlayer();
@@ -910,7 +917,7 @@ function layoutPlayer() {
     if (innerW > 0) width = Math.min(innerW, maxW);
   }
   if (!(width > 0)) return;
-  const videos = grid.querySelectorAll ? [...grid.querySelectorAll('video')] : [];
+  const videos = grid.querySelectorAll ? [...grid.querySelectorAll('video')].filter(v => !v._parked) : [];
   const sizedVideo = videos.find(v => v.videoWidth > 0 && v.videoHeight > 0);
   const ratio = sizedVideo
     ? (lastPlayerRatio = normalizeVideoRatio(sizedVideo.videoWidth, sizedVideo.videoHeight, lastPlayerRatio))

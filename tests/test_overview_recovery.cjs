@@ -1438,3 +1438,115 @@ function makeVideoStub(cam, opts = {}) {
   assert.equal(ctx.overviewPosition, null);
   assert.deepEqual(played, [['front', true], ['back', true]]);
 }
+
+// 23. Zero-detach in-place .is-parked switching: 6-cam <-> 1-cam (both native MP4 and hls.js)
+//     keeps ALL 6 .vcell & <video> elements connected in #vgrid with 0 replaceChildren / 0 detach.
+{
+  const cams = ['front', 'back', 'left_pillar', 'right_pillar', 'left_repeater', 'right_repeater'];
+  const mkClassList = () => {
+    const s = new Set();
+    return {
+      add: (...ns) => ns.forEach(n => s.add(n)),
+      remove: (...ns) => ns.forEach(n => s.delete(n)),
+      contains: n => s.has(n),
+      toggle: (n, f) => { const on = f === undefined ? !s.has(n) : !!f; if (on) s.add(n); else s.delete(n); return on; },
+    };
+  };
+  const mkCell = (cam, isNative) => {
+    const ops = [];
+    const v = {
+      ops,
+      dataset: {cam, fileUrl: `/media/ev/c0-${cam}.mp4`, quality: '480p', ...(isNative ? {} : {mse: '1', hls: '1'})},
+      readyState: 4, currentTime: 10, duration: 60, paused: false, seeking: false,
+      videoWidth: 640, videoHeight: 480, error: null, onerror: null, onended: null,
+      buffered: {length: 1, start: () => 0, end: () => isNative ? 59.99 : 28},
+      pause() { this.paused = true; ops.push('pause'); },
+      ...(isNative ? {} : {
+        _hls: {
+          config: {maxBufferLength: 16, maxMaxBufferLength: 24, maxBufferSize: 12000000},
+          stopLoad() { ops.push('stopLoad'); },
+          startLoad(pos, skip) { ops.push(['startLoad', pos, !!skip]); },
+        },
+        _hlsPausedLoad: false,
+      }),
+    };
+    return {
+      dataset: {cam},
+      classList: mkClassList(),
+      style: {order: ''},
+      _v: v,
+      querySelector: sel => sel === 'video' ? v : null,
+      remove() { const ix = gridEl.children.indexOf(this); if (ix >= 0) gridEl.children.splice(ix, 1); },
+    };
+  };
+  let replaceCount = 0;
+  let mountCount = 0;
+  const released = [];
+  const gridEl = {
+    children: cams.map(c => mkCell(c, c === 'front')),
+    classList: mkClassList(),
+    append(el) { this.children.push(el); },
+    replaceChildren(...els) { replaceCount++; this.children = els; },
+    querySelectorAll: sel => sel === 'video' ? gridEl.children.map(c => c._v) : [],
+  };
+  const clip0 = {
+    key: 'k0', length: 60, event: {name: 'ev0', meta: {}},
+    vids: cams.map(cam => ({cam, url: `/media/ev/c0-${cam}.mp4`, duration: 60})),
+  };
+  const clip1 = {
+    key: 'k1', length: 60, event: {name: 'ev1', meta: {}},
+    vids: cams.map(cam => ({cam, url: `/media/ev/c1-${cam}.mp4`, duration: 60})),
+  };
+  const ctx = vm.createContext({
+    AbortController,
+    clipRequest: null, renderId: 1, seekGen: 1, curClipIx: 0, curQ: '480p', camSel: 'all', baseRate: 1,
+    allCameras: cams, liveMode: false, cur: clip0.event, clipOffset: 10, atEnd: false, wantedPlay: true,
+    overviewPosition: null, lastTick: 0, prefetch: null, curClips: [clip0, clip1],
+    performance: {now: () => 2000},
+    setTimeout: () => 1,
+    byId: id => id === 'vgrid' ? gridEl : {querySelectorAll: () => [], classList: mkClassList()},
+    allGridVideos: () => gridEl.children.map(c => c._v),
+    activeVideos: () => gridEl.children.map(c => c._v).filter(v => !v._parked),
+    clearPlayWatch() {},
+    hasPreviewLead: () => true,
+    hasBufferedTime: () => true,
+    setVideoTime(v, t) { v.currentTime = t; },
+    syncOverview: () => true,
+    resetPlaybackClock() {}, dropPrefetch() {}, updateDemand() {},
+    releaseVideo(v) { released.push(v.dataset.cam); },
+    mountCell(cam) { mountCount++; return mkCell(cam, false); },
+    armOverviewCurtain() {}, revealOverviewCurtain() {},
+    layoutPlayer() {}, cameraBar() {}, renderInfo() {}, drawTimeline() {}, updateControls() {},
+    scheduleTelemetry() {}, console,
+  });
+  vm.runInContext([fn('clearParkedVideos'), fn('showClip')].join('\n'), ctx);
+  // 1. 6-cam -> 1-cam (left_repeater): parks native MP4 front + 4 HLS siblings IN-PLACE in #vgrid!
+  ctx.camSel = 'left_repeater';
+  ctx.showClip(0, 10, false, false, true);
+  assert.equal(replaceCount, 0, 'in-place zoom must NEVER call grid.replaceChildren');
+  assert.equal(mountCount, 0, 'in-place zoom must NEVER recreate cells');
+  assert.equal(released.length, 0, 'in-place zoom must NEVER release healthy siblings');
+  assert.equal(gridEl.children.length, 6, 'all 6 cells remain connected in #vgrid');
+  const lrCell = gridEl.children.find(c => c.dataset.cam === 'left_repeater');
+  const frontCell = gridEl.children.find(c => c.dataset.cam === 'front');
+  assert.equal(lrCell.classList.contains('is-parked'), false);
+  assert.equal(lrCell._v.paused, false, 'zoomed camera keeps playing without a single pause');
+  assert.equal(frontCell.classList.contains('is-parked'), true, 'native MP4 front parked in-place via .is-parked');
+  assert.equal(frontCell._v._parked, true);
+  assert.equal(frontCell._v.paused, true);
+  assert.equal(ctx.activeVideos().length, 1, 'activeVideos() exposes only the 1 visible camera');
+  // 2. 1-cam -> 6-cam at t=18s: unparks all 5 IN-PLACE (0 replaceChildren, 0 mountCell, 0 detach)!
+  ctx.camSel = 'all';
+  ctx.showClip(0, 18, false, false, true);
+  assert.equal(replaceCount, 0, 'returning to 6-cam must NEVER call grid.replaceChildren');
+  assert.equal(mountCount, 0, 'returning to 6-cam must NEVER recreate cells');
+  assert.equal(ctx.activeVideos().length, 6, 'all 6 cameras active again');
+  assert.equal(frontCell.classList.contains('is-parked'), false);
+  assert.equal(frontCell._v.currentTime, 18, 'in-place native MP4 front sought cleanly to 18s');
+  // 3. Clip change releases ALL 6 videos (including any parked in-place)!
+  ctx.camSel = 'front';
+  ctx.showClip(0, 18, false, false, true);
+  assert.equal(ctx.activeVideos().length, 1);
+  ctx.showClip(1, 0, false, false, false);
+  assert.equal(released.length, 6, 'clip change releases visible + all 5 in-place parked videos');
+}
