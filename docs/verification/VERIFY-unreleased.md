@@ -109,6 +109,12 @@
   - 根因定位：`hls.js` `startLoad(-1)` 未传第 2 参数 `skipSeekToStartPosition=true` 时会用驻留前旧 `lastCurrentTime` 覆盖 `startPosition` 并与 `syncOverview()` 争抢定位；同时此前在 `grid.replaceChildren()` 挂回 DOM 前就对离屏 `<video>` 调用了 `setVideoTime()`，且驻留时未清 `clearPlayWatch()`、原画降 `preload='metadata'` 会使 Chromium 暂停态解码管线停在 `readyState=1/2` 触发 `syncOverview()` 死等。
   - 修复（[20-player-engines.js](../../web/js/20-player-engines.js)、[30-player-ui.js](../../web/js/30-player-ui.js)、[50-export-controls.js](../../web/js/50-export-controls.js)）：全部 `hls.startLoad(pos, true)` 统一传入 `skipSeekToStartPosition=true`；驻留与复用前清理 `clearPlayWatch(v, true)` 且不对原画改 `preload`；把复用视频的定位、`startLoad` 与恢复播放延后到 `grid.replaceChildren()` + `layoutPlayer()` 之后，并在 `syncOverview()` 为刚复用的 MSE/原画视频补齐解码唤醒通道（`mseReady` + `_nativeFresh`）。
   - 14/14 JS 套件全过；已热更部署 `static/app.js` (`425,271 B`, `faae16207d33`) 到 F50 并核验 HTTP SHA256 一致。
+- **iPhone iOS 18.7 Safari 复现抓包与根治（2026-12-05 10:34）**：
+  - 实机探针抓到精确根因：5 路 `hls.js`（`mse=1`）镜头在单路→6 路返回时 69ms 内全部就绪（`rs=4, sk=0`），但预热整段 MP4 的 `front`（`mse=0` 原生 `AVPlayer`）在离屏驻留后刚挂回 DOM 的同一拍内被同步赋 `currentTime=7.66`，触发 iOS WebKit `AVPlayer` 缺陷——`front` 已到 `ct=7.66`、`rs=4`、`buf=[0, 59.99]`，却永久卡在 `front.seeking === true`（长达 33s+ 永不派发 `seeked`），把 `syncOverview()` 锁死。
+  - 修复（[web/js/30-player-ui.js](../../web/js/30-player-ui.js)）：
+    1. 对刚复用的原生 `<video>`（`!v.dataset.mse && v._unparkedAt`）将 `setVideoTime()` 延后 1 帧（`requestAnimationFrame`）执行，待 WebKit 合成器重新绑定 `AVPlayerLayer` 后再定位，从源头避免竞态；
+    2. 在 `syncOverview()` 新增通用假性卡 `seeking` 自愈：凡 `v.seeking === true` 且 `readyState >= 3`、`currentTime` 已在目标 `±0.15s` 内且已缓冲，卡满 `350ms` 自动轻推 `+10ms` 解除 `AVPlayer` 僵死，若满 `750ms` 仍卡 `seeking` 则直接放行 `tryPlay()` 唤醒续播。
+  - 新增 `test_overview_recovery.cjs` Test 22 回归测试；14/14 JS 套件全过；已彻底清理 F50 临时探针并部署干净 `static/app.js`（`427,665 B`, `46d7679dc69d`），`--ota-check` 与 HTTP SHA256 校验通过。
 - **启动前自检**：`python3 -B /opt/tesla-sentry/sentry-viewer.py --ota-check` → `ok 26.5.1`（exit 0）。
 - **服务重启**：`/etc/init.d/tesla-viewer restart` → 进程正常常驻（PID `20910`）。
 - **HTTP 接口轻冒烟（零拉流）**：

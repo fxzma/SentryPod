@@ -1393,3 +1393,48 @@ function makeVideoStub(cam, opts = {}) {
   assert.equal(ctx.showClip._parked, null, 'clip change clears parked pool');
   assert.equal(released.length, 6, 'clip change releases both active front and all 5 parked siblings');
 }
+
+// 22. iOS WebKit stuck-seeking self-heal: a re-attached native <video> stuck with seeking=true
+//     while readyState=4 and currentTime==target must nudge at >=350ms and auto-resume by >=750ms.
+{
+  let now = 1000;
+  const nudges = [];
+  const played = [];
+  const mkReady = (cam, extra = {}) => ({
+    dataset: {cam, mse: extra.mse ? '1' : ''},
+    readyState: 4, paused: true, seeking: false, ended: false, error: null,
+    currentTime: 7.66, duration: 60,
+    buffered: {length: 1, start: () => 0, end: () => 59.99},
+    pause() { this.paused = true; },
+    ...extra,
+  });
+  const vFront = mkReady('front', {mse: false, seeking: true});
+  const vBack = mkReady('back', {mse: true, seeking: false});
+  const ctx = vm.createContext({
+    camSel: 'all', wantedPlay: true, overviewPosition: 7.66, clipOffset: 7.66, baseRate: 1, IS_IOS: true,
+    performance: {now: () => now},
+    activeVideos: () => [vFront, vBack],
+    bufferedPosition: (_v, t) => t,
+    hasPreviewLead: () => true,
+    hasBufferedTime: () => true,
+    setVideoTime(v, t) { nudges.push([v.dataset.cam, +t.toFixed(3)]); v.currentTime = t; },
+    resetPlaybackClock() {},
+    revealOverviewCurtain() {},
+    maybeRevealOverview() {},
+    tryPlay(v, sync) { played.push([v.dataset.cam, !!sync]); v.paused = false; },
+    console,
+  });
+  vm.runInContext([fn('holdOverview'), fn('syncOverview')].join('\n'), ctx);
+  // t=1000ms: seeking just started -> waits cleanly
+  assert.equal(ctx.syncOverview([vFront, vBack]), false);
+  assert.equal(nudges.length, 0);
+  // t=1400ms (400ms stuck with readyState=4 & ct==target): nudges +10ms once to cancel wedged AVPlayer seek
+  now = 1400;
+  assert.equal(ctx.syncOverview([vFront, vBack]), false);
+  assert.deepEqual(nudges, [['front', 7.67]], 'stuck seeking must nudge +10ms after 350ms');
+  // t=1800ms (800ms still stuck seeking=true): phantomSeeking bypasses limbo and resumes all cameras!
+  now = 1800;
+  assert.equal(ctx.syncOverview([vFront, vBack]), true, 'phantom stuck-seeking must auto-resume by 750ms');
+  assert.equal(ctx.overviewPosition, null);
+  assert.deepEqual(played, [['front', true], ['back', true]]);
+}

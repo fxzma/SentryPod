@@ -45,7 +45,23 @@ function syncOverview(videos) {
     // when the target range is already buffered; letting tryPlay() run wakes the decoder.
     return v.readyState === 1 && !!(v._unparkedAt && now - v._unparkedAt < 3000);
   };
-  const needsHold = v => v.paused || v.seeking || v.dataset.positioning || v.dataset.startBuffer ||
+  // Track iOS WebKit AVPlayer phantom-seeking bug: a re-attached native <video> can finish
+  // seeking (readyState=4, currentTime==target, full buffer) yet leave v.seeking===true forever.
+  for (const v of playing) {
+    if (v.seeking) {
+      if (!v._seekingSince) v._seekingSince = now;
+    } else {
+      v._seekingSince = 0;
+    }
+  }
+  const phantomSeeking = v => {
+    if (!v.seeking || v._deferSeek || v.readyState < 3 || !v._seekingSince || now - v._seekingSince < 750) return false;
+    const refPos = overviewPosition !== null ? bufferedPosition(v, overviewPosition) : (typeof clipOffset === 'number' ? clipOffset : v.currentTime);
+    if (Math.abs(v.currentTime - refPos) > 0.15) return false;
+    return v.dataset.mse ? hasPreviewLead(v, refPos) : (typeof hasBufferedTime !== 'function' || hasBufferedTime(v, refPos));
+  };
+  const effSeeking = v => !!(v._deferSeek || (v.seeking && !phantomSeeking(v)));
+  const needsHold = v => v.paused || effSeeking(v) || v.dataset.positioning || v.dataset.startBuffer ||
     (v.dataset.mse ? !mseReady(v) : !nativeReady(v));
   const rateNow = Math.max(1, typeof baseRate === 'number' ? baseRate : 1);
   const driftLimit = Math.max(0.45, 0.35 * rateNow);
@@ -55,17 +71,25 @@ function syncOverview(videos) {
     return true;
   }
   for (const v of playing) {
+    if (v._deferSeek) continue;
     const target = bufferedPosition(v, overviewPosition);
     if (v.readyState >= 1 && !v.dataset.positioning && !v.seeking &&
         (Math.abs(v.currentTime - target) > .04 || v.currentTime < target && target !== overviewPosition)) {
       v.dataset.seekTarget = String(target);
       v.dataset.appSeek = String(target);
       v.currentTime = target;
+    } else if (v.seeking && v.readyState >= 3 && v._seekingSince && now - v._seekingSince >= 350 &&
+        (!v._seekNudgeAt || v._seekNudgeAt < v._seekingSince) && Math.abs(v.currentTime - target) <= 0.15) {
+      v._seekNudgeAt = now;
+      const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+      const nudged = dur ? Math.min(Math.max(0, dur - 0.02), target + 0.01) : target + 0.01;
+      if (typeof setVideoTime === 'function') setVideoTime(v, nudged);
+      else v.currentTime = nudged;
     } else if (!v.dataset.mse && typeof recoverNativeStall === 'function') {
       recoverNativeStall(v, now, true);
     }
   }
-  if (playing.some(v => v.seeking || v.dataset.positioning ||
+  if (playing.some(v => effSeeking(v) || v.dataset.positioning ||
       (v.dataset.mse ? !mseReady(v) : (v.readyState < 2 || !nativeReady(v))))) {
     if (typeof maybeRevealOverview === 'function') maybeRevealOverview(videos);
     return false;
@@ -738,6 +762,8 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
         !v.dataset.positioning && v.readyState >= 1 && v.dataset.fileUrl && v.dataset.quality === curQ &&
         !nextParked.has(v.dataset.cam)) {
       v._parked = true;
+      v._deferSeek = false;
+      v._seekingSince = 0;
       if (typeof clearPlayWatch === 'function') clearPlayWatch(v, true);
       if (v._bufShowTimer) { clearTimeout(v._bufShowTimer); v._bufShowTimer = null; }
       if (v._loadWatch) { clearTimeout(v._loadWatch); v._loadWatch = null; }
@@ -820,8 +846,24 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
         v.dataset.seekTarget = String(targetPos);
         v.dataset.seekRevision = String((Number(v.dataset.seekRevision) || 0) + 1);
         if (v.dataset.mse && !hasLead) v.dataset.startBuffer = '1';
-        if (typeof setVideoTime === 'function') setVideoTime(v, targetPos);
-        else v.currentTime = targetPos;
+        const doSeek = () => {
+          v._deferSeek = false;
+          if (generation !== renderId || v._parked) return;
+          if (typeof setVideoTime === 'function') setVideoTime(v, targetPos);
+          else v.currentTime = targetPos;
+          if (isPlaying && camSel !== 'all' && typeof tryPlay === 'function') tryPlay(v);
+        };
+        // On iOS WebKit, seeking a newly re-attached native <video> synchronously before the
+        // compositor rebinds AVPlayerLayer can wedge v.seeking=true forever (readyState=4).
+        // Deferring by 1 frame eliminates the race cleanly.
+        if (!v.dataset.mse && v._unparkedAt &&
+            (typeof requestAnimationFrame === 'function' || typeof setTimeout === 'function')) {
+          v._deferSeek = true;
+          const sched = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb => setTimeout(cb, 16));
+          sched(doSeek);
+        } else {
+          doSeek();
+        }
       }
       if (v._hls) {
         if (!hasLead || (isPlaying && v._hlsPausedLoad)) {
@@ -833,7 +875,7 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
       if (st && !v.dataset.outside && !v.dataset.loadFailed && !v.error) {
         st.hidden = v.readyState >= 2 && (!v.dataset.startBuffer || !isPlaying);
       }
-      if (isPlaying && camSel !== 'all' && typeof tryPlay === 'function') tryPlay(v);
+      if (isPlaying && camSel !== 'all' && !v._deferSeek && typeof tryPlay === 'function') tryPlay(v);
     }
   }
   cameraBar();
