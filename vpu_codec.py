@@ -43,6 +43,30 @@ VPU_LIBS = (
     "libomx_hevcdec_hw_sprd.so",
     "libomx_hevcenc_hw_sprd.so",
 )
+# Android 13 Bionic library search path inside MU300 chroot (mirrors /opt/mu300/bin/android-run;
+# clean/newer MU300 images keep libc/libm/libdl only under /apex/com.android.runtime/lib64/bionic
+# with an empty /linkerconfig/ld.config.txt).
+ANDROID_CHROOT_LIB_DIRS = (
+    "/apex/com.android.runtime/lib64/bionic",
+    "/system/lib64",
+    "/vendor/lib64",
+    "/apex/com.android.vndk.v33/lib64",
+)
+ANDROID_BIONIC_LIBC_CANDIDATES = (
+    "apex/com.android.runtime/lib64/bionic/libc.so",
+    "system/lib64/libc.so",
+    "system/lib64/bootstrap/libc.so",
+)
+
+
+def _vpu_chroot_ld_library_path(probe):
+    """Build per-command LD_LIBRARY_PATH for chroot VPU binaries without leaking to host FFmpeg."""
+    vpu_dir = (probe.get("chroot_dir") or CHROOT_CANDIDATES[0]).rstrip("/") or CHROOT_CANDIDATES[0]
+    dirs = [vpu_dir]
+    for d in ANDROID_CHROOT_LIB_DIRS:
+        if d not in dirs:
+            dirs.append(d)
+    return ":".join(dirs)
 
 # Exact RFC 6381 MSE MIME strings verified from F50 VPU & FFmpeg outputs
 MIME_HW_H264 = 'video/mp4; codecs="avc1.4D4029"'
@@ -434,6 +458,7 @@ def probe_vpu_status(auto_load=False, android_root=None):
         os.path.lexists(os.path.join(aroot, "system/bin/linker64"))
         or os.path.isfile(os.path.join(aroot, "apex/com.android.runtime/bin/linker64"))
     )
+    bionic_ok = any(os.path.lexists(os.path.join(aroot, rel)) for rel in ANDROID_BIONIC_LIBC_CANDIDATES)
     dev_vsp = _dev_synced("/dev/sprd_vsp", os.path.join(aroot, "dev/sprd_vsp"))
     dev_enc0 = _dev_synced("/dev/vpu_enc0", os.path.join(aroot, "dev/vpu_enc0"))
     dev_enc1 = (not _is_char_dev("/dev/vpu_enc1")) or _dev_synced("/dev/vpu_enc1", os.path.join(aroot, "dev/vpu_enc1"))
@@ -445,7 +470,7 @@ def probe_vpu_status(auto_load=False, android_root=None):
     libs = {lib: os.path.isfile(os.path.join(vpu_dir, lib)) for lib in VPU_LIBS}
 
     hw_ok = bool(
-        chroot_bin and linker_ok and dev_vsp and dev_enc0 and dev_enc1 and dev_ion
+        chroot_bin and linker_ok and bionic_ok and dev_vsp and dev_enc0 and dev_enc1 and dev_ion
         and all(bins[b] for b in VPU_CORE_BINARIES) and all(libs.values())
     )
     reason = ""
@@ -454,6 +479,8 @@ def probe_vpu_status(auto_load=False, android_root=None):
             reason = "非 Linux F50 设备环境"
         elif not linker_ok:
             reason = "未检测到 MU300 Android 运行环境 (/opt/mu300/android)"
+        elif not bionic_ok:
+            reason = "未检测到 Android Bionic 运行库 (libc.so)"
         elif not chroot_bin:
             reason = "系统缺少 chroot 工具"
         elif not (dev_vsp and dev_enc0 and dev_enc1 and dev_ion):
@@ -1216,22 +1243,24 @@ def hw_export_bitrate_kbps(width, height, fps, codec="h264", quality="720p", max
 
 def _vpu_dec_cmd(src_codec, src_w, src_h, scale_wh, probe):
     dec_bin = "vpu_h265_dec" if src_codec == "hevc" else "vpu_h264_dec"
+    ld_path = shlex.quote(_vpu_chroot_ld_library_path(probe))
     chroot_bin = shlex.quote(probe["chroot_bin"])
     aroot = shlex.quote(probe["android_root"])
     bin_path = shlex.quote(probe["chroot_dir"].rstrip("/") + "/" + dec_bin)
     if scale_wh:
-        return "%s %s %s %d %d %d %d" % (chroot_bin, aroot, bin_path, src_w, src_h, scale_wh[0], scale_wh[1])
-    return "%s %s %s %d %d" % (chroot_bin, aroot, bin_path, src_w, src_h)
+        return "LD_LIBRARY_PATH=%s %s %s %s %d %d %d %d" % (ld_path, chroot_bin, aroot, bin_path, src_w, src_h, scale_wh[0], scale_wh[1])
+    return "LD_LIBRARY_PATH=%s %s %s %s %d %d" % (ld_path, chroot_bin, aroot, bin_path, src_w, src_h)
 
 
 def _vpu_enc_cmd(out_codec, width, height, fps, bps, gop, probe):
     enc_bin = "vpu_h265_enc" if normalize_video_codec(out_codec) == "h265" else "vpu_h264_enc"
+    ld_path = shlex.quote(_vpu_chroot_ld_library_path(probe))
     chroot_bin = shlex.quote(probe["chroot_bin"])
     aroot = shlex.quote(probe["android_root"])
     bin_path = shlex.quote(probe["chroot_dir"].rstrip("/") + "/" + enc_bin)
     # CLI signature: <width> <height> <fps> <bitrate_bps> [yuv_fmt=2(NV12)] [gop=fps]
-    return "%s %s %s %d %d %d %d 2 %d" % (
-        chroot_bin, aroot, bin_path, int(width), int(height), int(fps), int(bps), int(gop)
+    return "LD_LIBRARY_PATH=%s %s %s %s %d %d %d %d 2 %d" % (
+        ld_path, chroot_bin, aroot, bin_path, int(width), int(height), int(fps), int(bps), int(gop)
     )
 
 
@@ -1311,6 +1340,7 @@ def _parse_local_mp4_input(inp):
 
 def _build_vpu_transcode_cmd(probe, in_path, offset, size, out_dir, args, oom_adj=300):
     """Build single-process zero-copy chroot command using host-inherited FDs (zero bind mounts, zero pipes)."""
+    ld_path = shlex.quote(_vpu_chroot_ld_library_path(probe))
     chroot_bin = shlex.quote(probe["chroot_bin"])
     aroot = shlex.quote(probe["android_root"])
     bin_path = shlex.quote(probe["chroot_dir"].rstrip("/") + "/vpu_transcode")
@@ -1327,13 +1357,13 @@ def _build_vpu_transcode_cmd(probe, in_path, offset, size, out_dir, args, oom_ad
         "echo %d > /proc/self/oom_score_adj 2>/dev/null; "
         "mkdir -p %s 2>/dev/null; "
         "exec 3<%s; exec 4<%s; "
-        "exec %s %s %s %s"
+        "LD_LIBRARY_PATH=%s exec %s %s %s %s"
     ) % (
         int(oom_adj),
         shlex.quote(out_dir_use),
         shlex.quote(in_path),
         shlex.quote(out_dir_use),
-        chroot_bin, aroot, bin_path, arg_str,
+        ld_path, chroot_bin, aroot, bin_path, arg_str,
     )
     return ["sh", "-c", script]
 

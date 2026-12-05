@@ -2363,6 +2363,63 @@ class VideoCodecApiTest(unittest.TestCase):
             self.assertTrue(d_ok["ok"])
             self.assertEqual(d_ok["effective_profile"], "balanced")
 
+    def test_vpu_chroot_commands_inject_android_bionic_ld_library_path_without_leaking_to_host(self):
+        vpu_codec = self.viewer.vpu_codec
+        probe = {
+            "hw_available": True,
+            "chroot_bin": "/usr/sbin/chroot",
+            "android_root": "/opt/mu300/android",
+            "chroot_dir": "/opt/vpu-runtime",
+            "binaries": {"h264_dec": True, "h265_dec": True, "h264_enc": True, "h265_enc": True, "transcode": True},
+        }
+        want_ld = (
+            "LD_LIBRARY_PATH=/opt/vpu-runtime:"
+            "/apex/com.android.runtime/lib64/bionic:"
+            "/system/lib64:/vendor/lib64:/apex/com.android.vndk.v33/lib64"
+        )
+        # 1. _vpu_dec_cmd and _vpu_enc_cmd apply per-command LD_LIBRARY_PATH directly on chroot (no export)
+        dec_cmd = vpu_codec._vpu_dec_cmd("h264", 1280, 960, (640, 480), probe)
+        enc_cmd = vpu_codec._vpu_enc_cmd("h265", 640, 480, 24, 900000, 48, probe)
+        self.assertTrue(dec_cmd.startswith(want_ld + " /usr/sbin/chroot /opt/mu300/android /opt/vpu-runtime/vpu_h264_dec"))
+        self.assertTrue(enc_cmd.startswith(want_ld + " /usr/sbin/chroot /opt/mu300/android /opt/vpu-runtime/vpu_h265_enc"))
+        self.assertNotIn("export LD_LIBRARY_PATH", dec_cmd)
+        self.assertNotIn("export LD_LIBRARY_PATH", enc_cmd)
+
+        # 2. _build_vpu_transcode_cmd clears host LD_* first, then scopes LD_LIBRARY_PATH to exec chroot
+        xcd_cmd = vpu_codec._build_vpu_transcode_cmd(probe, "/mnt/mmc/a.mp4", 0, 0, "/tmp/out", ["--format", "mp4"])
+        self.assertEqual(xcd_cmd[:2], ["sh", "-c"])
+        self.assertIn("unset LD_PRELOAD LD_LIBRARY_PATH;", xcd_cmd[2])
+        self.assertIn(want_ld + " exec /usr/sbin/chroot /opt/mu300/android /opt/vpu-runtime/vpu_transcode", xcd_cmd[2])
+        self.assertNotIn("export LD_LIBRARY_PATH", xcd_cmd[2])
+
+        # 3. probe_vpu_status accepts clean MU300 layout where libc.so only lives under /apex/.../bionic
+        aroot = self.root / "fake-mu300-android"
+        (aroot / "apex/com.android.runtime/bin").mkdir(parents=True)
+        (aroot / "apex/com.android.runtime/bin/linker64").write_bytes(b"\x7fELF")
+        (aroot / "apex/com.android.runtime/lib64/bionic").mkdir(parents=True)
+        vpu_dir = aroot / "opt/vpu-runtime"
+        vpu_dir.mkdir(parents=True)
+        for b in vpu_codec.VPU_BINARIES:
+            (vpu_dir / b).write_bytes(b"\x7fELF")
+        for lib in vpu_codec.VPU_LIBS:
+            (vpu_dir / lib).write_bytes(b"\x7fELF")
+
+        vpu_codec.invalidate_vpu_probe_cache()
+        with patch.object(vpu_codec.shutil, "which", return_value="/usr/sbin/chroot"), \
+             patch.object(vpu_codec, "_dev_synced", return_value=True), \
+             patch.object(vpu_codec, "_is_char_dev", return_value=False), \
+             patch.object(vpu_codec.os, "name", "posix"), \
+             patch.object(vpu_codec.platform, "system", return_value="Linux"):
+            st_missing = vpu_codec.probe_vpu_status(auto_load=False, android_root=str(aroot))
+            self.assertFalse(st_missing["hw_available"])
+            self.assertIn("libc.so", st_missing["hw_reason"])
+
+            (aroot / "apex/com.android.runtime/lib64/bionic/libc.so").write_bytes(b"\x7fELF")
+            vpu_codec.invalidate_vpu_probe_cache()
+            st_apex = vpu_codec.probe_vpu_status(auto_load=False, android_root=str(aroot))
+            self.assertTrue(st_apex["hw_available"], st_apex["hw_reason"])
+            self.assertEqual(st_apex["hw_reason"], "")
+
 
 if __name__ == "__main__":
     unittest.main()
