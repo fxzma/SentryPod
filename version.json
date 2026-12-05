@@ -1,8 +1,9 @@
 {
-  "version": "26.5.1",
+  "version": "26.6.0",
   "date": "2026-12-05",
   "files": [
     "sentry-viewer.py",
+    "image_media.py",
     "vpu_codec.py",
     "diag_logger.py",
     "preview_engine.py",
@@ -16,11 +17,22 @@
     "static/i18n.json"
   ],
   "notes": [
-    "取消电脑宽屏与高分屏播放区固定宽度限制，大幅增大 1080p 6 路及 2K/4K/带鱼屏观看面积，底栏进度条自动贴合画面左右边缘",
-    "优化 4G/5G 移动网络与跨网远程访问下的视频传输流畅度与上行速度，改善多路并发排队延迟与速率波动",
-    "修复手机竖屏播放页底栏错位，恢复右侧固定清晰度/倍速/全屏、左侧单行可左滑拉出低频操作的紧凑布局"
+    "优化回看回拖、单/多路切换与倍速播放衔接，暂停/拖动/导出时停止后台拉取，降低播放页耗电",
+    "修正 360P/480P/720P 画面偏灰问题并提高清晰度，宽画幅车型在线预览保持原生比例，加快 720P 多路加载",
+    "提高合成导出默认流畅度，改善 5–6 路合成导出速度与温升，飞书导出推送自动控制体积不超限",
+    "优化列表加载、原画下载、6 路实时预览与旧封面/临时文件清理，修复手机多路切原画一秒一卡及遥测详情无法复制问题"
   ],
   "history": [
+    {
+      "version": "26.6.0",
+      "date": "2026-12-05",
+      "notes": [
+        "优化回看回拖、单/多路切换与倍速播放衔接，暂停/拖动/导出时停止后台拉取，降低播放页耗电",
+        "修正 360P/480P/720P 画面偏灰问题并提高清晰度，宽画幅车型在线预览保持原生比例，加快 720P 多路加载",
+        "提高合成导出默认流畅度，改善 5–6 路合成导出速度与温升，飞书导出推送自动控制体积不超限",
+        "优化列表加载、原画下载、6 路实时预览与旧封面/临时文件清理，修复手机多路切原画一秒一卡及遥测详情无法复制问题"
+      ]
+    },
     {
       "version": "26.5.1",
       "date": "2026-12-05",
@@ -107,17 +119,17 @@
     }
   ],
   "files_sha256": {
-    "sentry-viewer.py": "d0171f7a7b063636116081840f642478495b630c1fb3c1910ccc333b58c133b2",
+    "sentry-viewer.py": "67150a72e811c961bad19ea8d69718dc402e541063a0afb646da9a3a5d4dc48e",
     "exfat_volume.py": "f899ed1edfeaccc3e0acf96c8e5995b83baa88cc5ef46b295094fbc782f2583c",
-    "image_media.py": "51cf3edab35edaad47a84a449352048c76e7e847b57893d991ddc676a3f7ac70",
+    "image_media.py": "c90c84ecf1826efd7de6ae747630bab0a569873ece32f6046d772752da752a2a",
     "storage_allocation.py": "e59e2a13896ab1e917fc12a4bc0fef3461324a8fcc248ebcea658c027085c9c5",
     "storage_resize.py": "446b7cdc33b6f8a0467a2f76c9a56443ca8cd510262924699f19b95acc3ac184",
-    "vpu_codec.py": "543089e3b71bef2d7d967b14ca542f9b7e406ada47072f729b4e182801fcd5db",
+    "vpu_codec.py": "c5ba81b157500d8df6ca1931529d7a3bf2bd9492079a389bb81cca8a94913aa1",
     "watermark_ass.py": "210f4558a3d38f5948aaf88d409fd754c249d988d86e899f360f588fbd09fc4f",
     "notify_service.py": "548a6c110a0193f044666de01043020998e7700af1d64c334635ddc4aefd0126",
-    "ota_updater.py": "fc2e72c4d289bfb52bff420599c1de5913e5d68e718ad439111e5b36fd642869",
-    "export_worker.py": "fc812f613aaaac16c21a451d7cdec6d7f281d59c4050017e63013dc867a60c94",
-    "preview_engine.py": "cc6e79d9ab31c81d62e7fd9ee20d8a37ab72d2e54b75cd48e9ba714495f3c1b8",
+    "ota_updater.py": "12d8e7603d3ec9d9bbafc414317522b4068415eb0038e0aeeb773f8198beea28",
+    "export_worker.py": "370381312c4a325fdd334cb6657334b7f525f4458e54bffe15acd24ff50df732",
+    "preview_engine.py": "fac56ea5d5e3c5da26590e9ee8b79e2717b838e7573ddf0ec426c5d1d5e8a99f",
     "diag_logger.py": "006cb761ce97fb6ccb54233396c0d97cc6cb7575b238918aaeaee72219ca415c",
     "scripts/vpu-load.sh": "bd0f7400ab5fe204d77664b727f01e1ff6083b23c2daab71bf640c139cf9c03c",
     "scripts/prepare-card.py": "cc8eeb8fd7045293ab3639f3b738f172382269cbd6e355052982e1afd4a4a902",
@@ -133,8 +145,8 @@
     "tesla-live-sync.py": "0fd860a1bfe35e36d9628a2a4d7044bee915f19fd61dc145c17b84eab9106915",
     "static/hls.light.min.js": "482cccb3a224554f64d8c2cf0d335dba4a3819bdb726afbfddfe15de4c277d82",
     "static/index.html": "60985d2c24798e223edafb50379eb06a55980e79670df3d941032133d4edfaa3",
-    "static/app.css": "e37a46d61567b064aba6df4b611f740d6b173ef908cb3d96f9a078828119f593",
-    "static/app.js": "6da6d524ffebc352edae6581d10843ddb1feda07843e8134ea475075d8db8708",
+    "static/app.css": "76e8796895369d3abc09b2fd750a9ac4c5a5b9670f75187e29e06cb90def8956",
+    "static/app.js": "39a829a552f59dcc5d2d3fdf943fdf809ef606dd9d3048c0cc5fee90484741f3",
     "static/i18n.json": "2bfe897ed355a9ef3f63defaa938bf238cf2bcfcb1e8d10897fe8da6647141c3",
     "static/brand-logo.png": "ca94efc1bb4e05cc61bea61044d9791d7aceb08969d613c805cd8471ef0f240e",
     "static/apple-touch-icon.png": "4d1c517360a704b63f5cf08da7d95b3db10b90adf9a80647f3b4c090988a2546",
@@ -145,7 +157,7 @@
     "vpu-runtime/bin/vpu_h265_dec": "e1460c9080e97ca466864b4974cd73e48253f1bce271ad4549f6956dd754f447",
     "vpu-runtime/bin/vpu_h264_enc": "96ca04c5269c55d33cd70914a79a6bd1aecaf3f8f488a8232a491a07b8a08de1",
     "vpu-runtime/bin/vpu_h265_enc": "5c710b95260f33a3243ca2951dbb826221959357b03a5c20067c6024ff56975f",
-    "vpu-runtime/bin/vpu_transcode": "0b25d4eb040f7ce749cfd33b96a5366f57b5b91f7f285823b2dbc4e73b16a62b",
+    "vpu-runtime/bin/vpu_transcode": "84f090b848577a03212c4a1f22a4dac6be42b117fc3337080415331cf8ab031e",
     "vpu-runtime/lib/libmemion.so": "b0a1d1932c05f7dbff5f558e5ecf7d22f1faaa1010acacbe9d290b6dd1d9703b",
     "vpu-runtime/lib/libomx_avcdec_hw_sprd.so": "77f36e1979ed6bb5651da57ffad6ec61fe2e4eda7dad584f827d17802ec4b0e2",
     "vpu-runtime/lib/libomx_avcenc_hw_sprd.so": "0e126903f558ed2e56d10263e3b845eb75c394ae6878442da9a2f776bc66d542",
