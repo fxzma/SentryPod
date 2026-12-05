@@ -41,7 +41,9 @@ function syncOverview(videos) {
   const needsHold = v => v.paused || v.seeking || v.dataset.positioning || v.dataset.startBuffer ||
     (v.dataset.mse ? (v.readyState < 2 || (v.readyState < 3 && !hasPreviewLead(v)))
       : !nativeReady(v));
-  if (playing.some(needsHold) || Math.max(...times) - Math.min(...times) > .15) holdOverview();
+  const rateNow = Math.max(1, typeof baseRate === 'number' ? baseRate : 1);
+  const driftLimit = Math.max(0.45, 0.35 * rateNow);
+  if (playing.some(needsHold) || Math.max(...times) - Math.min(...times) > driftLimit) holdOverview();
   if (overviewPosition === null) {
     if (typeof maybeRevealOverview === 'function') maybeRevealOverview(videos);
     return true;
@@ -394,8 +396,9 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
       if (v._renderId !== renderId) return;
       if (!v.seeking && !v.dataset.positioning && v.readyState >= 2 && !v.error && !v.dataset.loadFailed &&
           typeof markCellFrameState === 'function') {
-        markCellFrameState(v, true, cell);
+        markCellFrameState(v, true, v.parentElement || cell);
       }
+      if (!wantedPlay && v._hls && typeof syncHlsFairness === 'function') syncHlsFairness();
       if (v.dataset.origHls && wantedPlay) {
         if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(activeVideos());
         else if (v.dataset.startBuffer && typeof tryPlay === 'function') tryPlay(v);

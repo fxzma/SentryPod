@@ -1,0 +1,100 @@
+# 未发布 — 工程改动与验证记录（第一波性能优化）
+
+> **当前状态**：本机全套单元测试已 100% 通过；因 2026-12-05 08:40–09:11 期间目标 F50（`10.10.1.240`）SSH 超时不可达，**真机部署与设备端验收待盒子恢复联网后补充执行**。
+
+---
+
+## 1. 改动背景与目标
+
+基于 `v26.5.1` 的全栈性能、传输效率与渲染开销系统审计，第一波（Wave 1）聚焦**高收益、零画质损失、零架构破坏**的四类瓶颈：
+
+1. **后端高频热路径开销**：消除设备侧无谓 `blkid` / `taskset` 子进程 fork、exFAT 5,632 次 Python 校验循环、重复磁盘读取与 tmpfs 冗余字节拷贝。
+2. **HTTP 缓存失效与传输冗余**：消除分片 URL 上的易变查询参数导致的浏览器缓存 0% 命中，补充 `.m3u8` / `/api/telemetry` gzip 压缩与 ETag 缓存，放大 Keep-Alive 复用上限，修复 6 路预热截断。
+3. **前端播放器与多路公平性**：关闭纯 CMAF fMP4 的 `hls.js` Blob Worker、接入暂停/拖动/导出期止流与多路防抢跑公平调度、放宽倍速漂移容差、修复 `seekWall` 恢复加载与离屏回调泄漏。
+4. **HUD 渲染与后台轮询开销**：消除隐藏悬浮 Canvas 的 60fps 空转绘制与 `O(N)` 帧扫描、复写遥测详情 DOM 节点、为遥测拉取增加 LRU 缓存与 `AbortController`、抑制后台/播放态全量目录轮询。
+
+---
+
+## 2. 工程改动清单
+
+### 2.1 后端热路径开销削减
+- [vpu_codec.py](../../vpu_codec.py)
+  - `probe_vpu_status()` 新增 5s TTL 缓存（`_PROBE_STATUS_CACHE`）与 `invalidate_vpu_probe_cache()`，在 `ensure_vpu_ready()` 与 `sentry-viewer.py:video_codec_set()` 主动失效，避免每次请求重复扫描 `/dev` 与 VPU 二进制。
+- [sentry-viewer.py](../../sentry-viewer.py)
+  - `load_settings()` 新增基于 `(SETTINGS_FILE, st_ino, st_size, st_mtime_ns)` 的内存缓存 `_SETTINGS_CACHE`，`save_settings()` 写入后立即失效。
+  - `_card_state()` 内新增与挂载点绑定的 `blkid` 缓存（`_CARD_CACHE["blkid"]`，key 含 `(src, target, fstype, options, CARD_ROOT, id(pc.probe_blkid))`），在 `_invalidate_card_cache()` 同步清空，消除每分钟 40–60 次 `blkid` 子进程 fork。
+- [image_media.py](../../image_media.py)
+  - `ImageIndex.verify_entry()` 新增 2s TTL `_verify_cache`（在 `invalidate()` / `_clear_locked()` 清空），并用 128 字节 `exfat_volume.pread(fd, 128, voff)` VBR 签名比对替代原有 5,632 次 Python 循环校验，既保留原地重新格式化检测又大幅降低 CPU。
+- [preview_engine.py](../../preview_engine.py)
+  - 新增 `_has_taskset()` 缓存 `shutil.which("taskset")`（key 为 `id(shutil.which)` 兼容测试 mock）；`run_variant()` 在非 `jobs` 且目标核集等于进程全部可用核时跳过冗余 `taskset` 包装，并支持可调用 `poll_interval`。
+  - `encode_preview_parts()` 的 `publish()` 在 `used_xcd=True` 时改用 `os.replace(part_tmp, final_path)` 零拷贝原子落盘；新增 `consec_missing >= 2` 提前跳出（减少约 95% 无效 `stat()`）；轮询间隔改为自适应 `lambda: 0.01 if not published else 0.04` 降低首片 `seg0` 延迟。
+
+### 2.2 规范化 HTTP 缓存、压缩与 6 路预热
+- [sentry-viewer.py](../../sentry-viewer.py)
+  - `Handler.keep_alive_max_requests` 由 `100` 提升至 `1000`。
+  - `/api/playback-preview/warm-next` 截断上限由 `[:4]` 放宽至 `[:6]`，覆盖 6 路车型的左右 B 柱。
+  - 新增 `Handler._req_hint()`、`_req_watch()` 与 `_send_m3u8()`（对 `>= 512B` 的 `.m3u8` 在客户端支持时自动 gzip 压缩）。
+  - `_playback_preview()` 与 `_orig_hls()` 优先从 `X-TSF-Watch` / `X-TSF-Gen` / `X-TSF-Pri` / `X-TSF-Ahead` / `X-TSF-Prime` / `X-TSF-Lead` 请求头读取易变调度提示，同时完整兼容原有 query 参数。
+  - `index.m3u8` 收到 `hdr=1` 时输出不含 `watch=` / `g=` / `ahead=` 的规范化分片 URL，使浏览器 `max-age=600` 缓存可在回拖、切视角、切画质后直接命中；未带 `hdr=1` 的原生 Safari 路径保持原样不变。
+  - `/api/telemetry` 新增 `ETag` + `If-None-Match` (`304`) + `Cache-Control: private, max-age=3600` + gzip（`>= 1024B`）。
+
+### 2.3 前端播放引擎、止流与多路公平性
+- [web/js/20-player-engines.js](../../web/js/20-player-engines.js)
+  - `readySource()` 复用多清晰度 `_partsSpecCache.mimes` 缓存。
+  - `previewStream` 与 `origHlsStream` 的 `Hls` 配置关闭 `enableWorker: false`（纯 CMAF fMP4 无需每次切段新建 389KB Blob Worker）；全览模式下收紧 `previewStream` 的缓冲上限（`maxBufferLength: 12/16`, `maxMaxBufferLength: 24`, `maxBufferSize: 12MB`）。
+  - `hls.js` 播放列表附带 `hdr=1`，`xhrSetup` 与原生 MSE `fetch` 剥离 URL 易变参数并改以 `X-TSF-*` 请求头上报实时 `seekGen`、优先级（0 紧急 / 1 低水位 / 2 预读）与缓冲余量，共享 `init.mp4` 保持零改写直通缓存。
+  - 新增 `hlsBufferedLead()`、`setHlsLoading()`、`pauseHlsLoads()` 与 `syncHlsFairness()`：暂停、拖动进度条、导出弹窗或全览单路领先最慢视角 `>= 6*rate` 时立即 `stopLoad()`，待回落至滞回阈值后 `startLoad()`。
+  - `snapshotHoldCanvas` / `captureHoldCanvas` 全览宽度由 `640` 降至 `400`；`armSingleHold()` 绑定 `targetVideo._streamAbort.signal` 消除回调泄漏。
+- [web/js/30-player-ui.js](../../web/js/30-player-ui.js)
+  - `syncOverview()` 漂移暂停阈值由固定 `0.15s` 调整为 `Math.max(0.45, 0.35 * baseRate)`，消除 2×/4× 倍速多路频繁回退暂停。
+  - 修复复用 `<video>` 的 `seeked` 监听对旧 `cell` 的闭包捕获并触发暂停态 `syncHlsFairness()`。
+- [web/js/50-export-controls.js](../../web/js/50-export-controls.js)
+  - `seekWall()` 对全部 `v._hls`（含预览与原画 HLS）统一恢复 `startLoad(offset)` 并清除 `_hlsPausedLoad`。
+  - `tick()` 在 `document.hidden` 或 `!wantedPlay && overviewPosition === null` 时直接早退；`pauseAll()` / `touchstart` / `onpointerdown` 立即调用 `pauseHlsLoads()`；`playAll()` / `finishSeek()` 恢复 `syncHlsFairness()`。
+  - 拖动进度条期间缓存 `seekDragRect` 并在 `onpointermove` 早退，消除拖拽过程中的重复强制重排；`closePlayback()` 中止未完成的遥测请求；`closePlayer()` 返回列表后触发一次 `refreshLive()`。
+
+### 2.4 HUD 渲染、G-Force 预计算与库轮询优化
+- [web/js/40-telemetry-live.js](../../web/js/40-telemetry-live.js)
+  - `renderTelDetails()` 原地复用 `container._rowRefs` DOM 节点并做脏值比对，消除每帧重建 48 个节点并保留文本选中态；`renderHud()` 缓存上一帧并跳过未打开或非遥测标签时的详情刷新；移除无用 `--thr-pct` 变量写入。
+  - `loadTelemetry()` 增加 20 条上限的内存 LRU 缓存（按完整 `key` 含 revision 索引）与 `AbortController` 请求取消。
+  - G-Force HUD 新增 `gforcePrefixPeaks()` 一次性前缀极值预计算（`Float64Array`，查表 `O(1)`）及历史窗口二分切片；新增 `isGhudCanvasVisible()`，当 SpaceX S2 HUD 通过 CSS 隐藏 `#ghud-wrap` 时跳过 2D Canvas 绘制、跳过 `trail/zWave` 分配并停止 60fps `requestAnimationFrame` 循环，同时对 S2 内联 G 表数值与 SVG 属性做脏值比对。
+- [web/js/10-library.js](../../web/js/10-library.js)
+  - `render()` 按分类清理已失效的 `recordingRows` 缓存条目防止 DOM 节点泄漏。
+  - `refreshLive()` 在 `document.hidden` 时直接跳过（切回前台时立即补刷），在播放器打开期间跳过重型 `/api/events` 全量轮询。
+
+---
+
+## 3. 本机自动化验证结果
+
+- **前端资源构建与语法校验**：
+  - `python -B scripts/build-web.py --check --check-js`：**PASS**（`static/app.js` `418971 bytes [fa863a8bb558]`）
+- **JavaScript 单元测试（14/14 全部通过）**：
+  - `test_autoplay_recovery.cjs` — PASS
+  - `test_buffered_timeline.cjs` — PASS
+  - `test_date_picker.cjs` — PASS
+  - `test_gforce_hud.cjs` — PASS（新增 SpaceX S2 隐藏 Canvas 跳过 60fps rAF 与 `O(1)` 前缀极值一致性校验）
+  - `test_header_stability.cjs` — PASS
+  - `test_live_follow.cjs` — PASS
+  - `test_missing_skip.cjs` — PASS
+  - `test_overview_recovery.cjs` — PASS（更新 1×/4× 倍速漂移容差、`X-TSF-*` 规范化 URL 与 `enableWorker: false`，新增 `pauseHlsLoads` / `syncHlsFairness` 公平性回归测试）
+  - `test_playback_timeline.cjs` — PASS
+  - `test_player_stage_ux.cjs` — PASS
+  - `test_preview_request_budget.cjs` — PASS（更新为校验规范化 URL + `X-TSF-Ahead` / `X-TSF-Prime` 请求头）
+  - `test_seek_drag.cjs` — PASS
+  - `test_storage_ui.cjs` — PASS
+  - `test_telemetry_state.cjs` — PASS（新增 `renderTelDetails` DOM 原地复用与 `loadTelemetry` LRU 缓存命中校验）
+- **Python 单元测试（82/82 全部通过）**：
+  - `test_http_keepalive.py` — 12/12 OK（更新 `Keep-Alive max=999/998/990`，新增 `/api/telemetry` ETag+304+gzip、`index.m3u8?hdr=1` 规范化 URL+gzip、兼容旧版无 `hdr=1` 与 `/warm-next` 6 路预热验证）
+  - `test_image_media.py` — 10/10 OK（含 2s TTL + 128B VBR 原地格式化重检）
+  - `test_video_codec.py` — 25/25 OK（含全核掩码跳过 `taskset` 包装验证）
+  - `test_ota_history.py` — 8/8 OK
+  - `test_storage_card_standby.py` — 8/8 OK
+  - `test_orig_faststart.py` — 6/6 OK
+  - `test_setup_wizard.py` — 13/13 OK
+
+---
+
+## 4. 真机部署与验收状态
+
+- **状态**：待执行（2026-12-05 09:11 检测 `10.10.1.240:22` 超时不可达）。
+- **待补充项**：设备上线后原子部署 `vpu_codec.py`、`sentry-viewer.py`、`image_media.py`、`preview_engine.py`、`static/app.js`，重启 `tesla-viewer`，核验 `--ota-check` 与实机接口/播放冒烟。

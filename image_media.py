@@ -462,17 +462,20 @@ class ImageIndex:
         self._ready_cache = {}
         self._meta_cache = {}
         self._dir_cache = {}
+        self._verify_cache = None
 
     def invalidate(self):
         with self._lock:
             self._checked_at = 0.0
             self._img_sig = None
+            self._verify_cache = None
 
     def _clear_locked(self):
         self._cats = {c: {} for c in CATS}
         self._vol_id = ""
         self._img_ino = 0
         self._img_sig = None
+        self._verify_cache = None
 
     def _trim_caches_locked(self):
         if len(self._ready_cache) > _READY_CACHE_MAX:
@@ -895,10 +898,26 @@ class ImageIndex:
             if st.st_ino != entry.img_ino:
                 self.invalidate()
                 return False
+            now = time.monotonic()
+            with self._lock:
+                vc = self._verify_cache
+            if (vc is not None and (now - vc[0]) < 2.0
+                    and vc[1] == entry.img_path and vc[2] == entry.img_ino
+                    and vc[3] == st.st_size and vc[4] == entry.vol_id):
+                # Fast 128-byte VBR signature check (catches any in-place reformat/serial change
+                # without running the 5,632-iteration full exFAT boot checksum every request).
+                hdr = exfat_volume.pread(fd, 128, vc[5])
+                if hdr == vc[6]:
+                    return True
             vol = exfat_volume.detect_volume(fd)
             if vol["identity"] != entry.vol_id:
                 self.invalidate()
                 return False
+            voff = int(vol.get("offset", 0))
+            vbr_sig = exfat_volume.pread(fd, 128, voff)
+            if len(vbr_sig) == 128:
+                with self._lock:
+                    self._verify_cache = (now, entry.img_path, entry.img_ino, st.st_size, entry.vol_id, voff, vbr_sig)
             return True
         except (OSError, ValueError):
             self.invalidate()

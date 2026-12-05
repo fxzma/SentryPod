@@ -86,18 +86,34 @@ function makeVideoStub(cam, opts = {}) {
   assert.equal(ctx.overviewPosition, null);
   assert.deepEqual(played, [['front', true], ['left_repeater', true], ['right_repeater', true]]);
 
-  // Case C: small drift <= 0.15s does not force-pause overview; > 0.15s still holds to realign.
+  // Case C: rate-scaled drift tolerance (max(0.45, 0.35 * baseRate)) lets tick() smooth minor drift
+  // without pause/seek stutter at 1x/2x/4x, while larger drift still holds to realign.
+  ctx.baseRate = 1;
   ctx._videos = [
     makeVideoStub('front', {currentTime: 12.0}),
-    makeVideoStub('back', {currentTime: 12.10}),
+    makeVideoStub('back', {currentTime: 12.25}),
   ];
   assert.equal(vm.runInContext('syncOverview(_videos)', ctx), true,
-    'small drift within 0.15s should be smoothed by playbackRate instead of pausing');
-  ctx._videos[1].currentTime = 12.25;
+    'drift <= 0.45s at 1x should be smoothed by playbackRate instead of pausing');
+  ctx._videos[1].currentTime = 12.55;
   ctx._videos[1]._needsLead = true;
   ctx._videos[1].dataset.mse = '1';
   assert.equal(vm.runInContext('syncOverview(_videos)', ctx), false,
-    'drift > 0.15s still pauses overview to realign');
+    'drift > 0.45s at 1x still pauses overview to realign');
+  ctx.overviewPosition = null;
+  ctx.baseRate = 4;
+  ctx._videos = [
+    makeVideoStub('front', {currentTime: 12.0}),
+    makeVideoStub('back', {currentTime: 13.0}),
+  ];
+  assert.equal(vm.runInContext('syncOverview(_videos)', ctx), true,
+    '1.0s drift at 4x (<= 1.40s cap) should stay smooth without pause storm');
+  ctx._videos[1].currentTime = 13.6;
+  ctx._videos[1]._needsLead = true;
+  ctx._videos[1].dataset.mse = '1';
+  assert.equal(vm.runInContext('syncOverview(_videos)', ctx), false,
+    'drift > 1.40s at 4x still pauses overview to realign');
+  ctx.baseRate = 1;
 
   // Case D: all cameras failed -> syncOverview returns true without throwing or locking.
   ctx._videos = [
@@ -589,7 +605,7 @@ function makeVideoStub(cam, opts = {}) {
     console,
   });
   vm.runInContext([
-    fn('previewMime'), fn('supportsPreviewMse'), fn('usesHlsJs'), fn('previewLeadForQuality'), fn('previewStream'),
+    fn('previewMime'), fn('supportsPreviewMse'), fn('usesHlsJs'), fn('previewLeadForQuality'), fn('hlsBufferedLead'), fn('previewStream'),
   ].join('\n'), ctx);
   ctx._v = video;
   ctx._sig = ac.signal;
@@ -598,24 +614,46 @@ function makeVideoStub(cam, opts = {}) {
   assert.equal(created.length, 1);
   assert.equal(created[0].attached, video);
   assert.equal(created[0].cfg.startPosition, 20.5);
+  assert.equal(created[0].cfg.enableWorker, false, 'pure CMAF fMP4 must disable 389KB Blob worker');
   assert.ok(created[0].loadedUrl.includes('/api/playback-preview/index.m3u8?'));
   assert.ok(created[0].loadedUrl.includes('codec=h265'));
+  assert.ok(created[0].loadedUrl.includes('hdr=1'), 'hls.js requests canonical header-hint m3u8');
   assert.ok(created[0].loadedUrl.includes('g=5'));
-  // Test xhrSetup stamps live seekGen and pri=0 for target segment vs pri=2 for far-ahead segment.
+  // Test xhrSetup strips volatile query params for HTTP cache hits and sends X-TSF-* headers instead.
   ctx.seekGen = 9;
   const opened = [];
-  const fakeXhr = {open(m, u) { opened.push([m, u]); }};
-  created[0].cfg.xhrSetup(fakeXhr, 'http://10.10.1.240:8080/api/playback-preview/part.m4s?file=x&part=10&g=5');
-  assert.ok(opened[0][1].includes('g=9') && opened[0][1].includes('pri=0'), 'target segment gets live g and pri=0');
-  created[0].cfg.xhrSetup(fakeXhr, 'http://10.10.1.240:8080/api/playback-preview/part.m4s?file=x&part=20&g=5');
-  assert.ok(opened[1][1].includes('g=9') && opened[1][1].includes('pri=2'), 'far-ahead segment gets live g and pri=2');
+  const makeFakeXhr = () => {
+    const rec = {method: '', url: '', headers: {}};
+    opened.push(rec);
+    return {
+      open(m, u) { rec.method = m; rec.url = u; },
+      setRequestHeader(k, v) { rec.headers[k] = v; },
+    };
+  };
+  video.buffered = {length: 1, start: () => 20, end: () => 28};
+  created[0].cfg.xhrSetup(makeFakeXhr(), 'http://10.10.1.240:8080/api/playback-preview/part.m4s?file=x&part=10&g=5&watch=old');
+  assert.ok(!opened[0].url.includes('g=') && !opened[0].url.includes('watch=') && !opened[0].url.includes('pri='),
+    'segment URL must stay canonical without volatile query params');
+  assert.equal(opened[0].headers['X-TSF-Gen'], '9');
+  assert.equal(opened[0].headers['X-TSF-Pri'], '0', 'target segment gets X-TSF-Pri: 0');
+  assert.equal(opened[0].headers['X-TSF-Ahead'], '0');
+  created[0].cfg.xhrSetup(makeFakeXhr(), 'http://10.10.1.240:8080/api/playback-preview/part.m4s?file=x&part=20&g=5');
+  assert.ok(!opened[1].url.includes('g=') && !opened[1].url.includes('pri='), 'far-ahead URL stays canonical');
+  assert.equal(opened[1].headers['X-TSF-Gen'], '9');
+  assert.equal(opened[1].headers['X-TSF-Pri'], '2', 'far-ahead segment with healthy lead gets X-TSF-Pri: 2');
+  assert.equal(opened[1].headers['X-TSF-Ahead'], '1');
+  // Low-water buffer (<3.5s) promotes far-ahead segment to X-TSF-Pri: 1
+  video.buffered = {length: 1, start: () => 20, end: () => 22};
+  created[0].cfg.xhrSetup(makeFakeXhr(), 'http://10.10.1.240:8080/api/playback-preview/part.m4s?file=x&part=20&g=5');
+  assert.equal(opened[2].headers['X-TSF-Pri'], '1', 'low-water lead promotes ahead segment to X-TSF-Pri: 1');
   // Shared immutable init.mp4 (no file= param) MUST NOT be rewritten so Chrome HTTP cache hits at 0ms.
-  created[0].cfg.xhrSetup(fakeXhr, 'http://10.10.1.240:8080/api/playback-preview/init.mp4?q=360p&codec=h265&m=hw&v=6-2');
-  assert.equal(opened.length, 2, 'shared immutable init.mp4 URL must stay untouched for browser cache hit');
-  // Cold per-file init.mp4 (with file= param) gets live seekGen.
-  created[0].cfg.xhrSetup(fakeXhr, 'http://10.10.1.240:8080/api/playback-preview/init.mp4?file=x&q=360p&at=10&g=5');
-  assert.equal(opened.length, 3);
-  assert.ok(opened[2][1].includes('g=9'), 'cold per-file init.mp4 gets live g');
+  const initXhr = makeFakeXhr();
+  created[0].cfg.xhrSetup(initXhr, 'http://10.10.1.240:8080/api/playback-preview/init.mp4?q=360p&codec=h265&m=hw&v=6-2');
+  assert.equal(opened[3].url, '', 'shared immutable init.mp4 URL must stay untouched for browser cache hit');
+  // Cold per-file init.mp4 (with file= param) strips g= from URL and sends X-TSF-Gen.
+  created[0].cfg.xhrSetup(makeFakeXhr(), 'http://10.10.1.240:8080/api/playback-preview/init.mp4?file=x&q=360p&at=10&g=5');
+  assert.ok(!opened[4].url.includes('g='), 'per-file init.mp4 URL stays canonical');
+  assert.equal(opened[4].headers['X-TSF-Gen'], '9', 'cold per-file init.mp4 gets live X-TSF-Gen header');
   created[0].handlers.hlsFragBuffered();
   assert.equal(timelineUpdates, 1);
   // Pitfall 2 regression: non-fatal HTTP 409 / X-TSF-Fallback: sw immediately destroys HW hls
@@ -1201,4 +1239,49 @@ function makeVideoStub(cam, opts = {}) {
   assert(iDrop >= 0 && iRel >= 0 && iDem >= 0 && iMnt >= 0, 'all lifecycle steps must run: ' + JSON.stringify(order));
   assert(iDrop < iDem && iRel < iDem && iDem < iMnt,
     'dropPrefetch & releaseVideo must run BEFORE updateDemand & mountCell: ' + JSON.stringify(order));
+}
+
+// 20. Wave 1: pauseHlsLoads() & syncHlsFairness() stop background traffic when paused and throttle runaway cameras in overview.
+{
+  const mkHlsVideo = (cam, ct, bufEnd, extra = {}) => {
+    const ops = [];
+    return {
+      ops,
+      currentTime: ct,
+      duration: 60,
+      readyState: 4,
+      ended: false,
+      error: null,
+      seeking: false,
+      dataset: {cam, ...extra},
+      buffered: {length: bufEnd > ct ? 1 : 0, start: () => ct, end: () => bufEnd},
+      _hls: {
+        stopLoad() { ops.push('stop'); },
+        startLoad() { ops.push('start'); },
+      },
+      _hlsPausedLoad: false,
+    };
+  };
+  const vFast = mkHlsVideo('front', 10, 22); // 12s lead
+  const vSlow = mkHlsVideo('back', 10, 12);  // 2s lead
+  const ctx = vm.createContext({
+    wantedPlay: false, editingSeek: false, camSel: 'all', overviewPosition: null, baseRate: 1,
+    activeVideos: () => [vFast, vSlow],
+    hasPreviewLead: v => (v.buffered.length ? v.buffered.end(0) - v.currentTime >= 2 : false),
+    console,
+  });
+  vm.runInContext([fn('hlsBufferedLead'), fn('setHlsLoading'), fn('pauseHlsLoads'), fn('syncHlsFairness')].join('\n'), ctx);
+  // Paused -> both stop loading immediately
+  ctx.syncHlsFairness();
+  assert.equal(vFast._hlsPausedLoad, true, 'paused video stops hls.js loading');
+  assert.equal(vSlow._hlsPausedLoad, true, 'paused video stops hls.js loading');
+  // Resume playing in overview: vFast (12s lead) is 10s ahead of vSlow (2s lead) >= 6s -> vFast stays paused, vSlow loads!
+  ctx.wantedPlay = true;
+  ctx.syncHlsFairness();
+  assert.equal(vSlow._hlsPausedLoad, false, 'lagging camera resumes hls.js loading');
+  assert.equal(vFast._hlsPausedLoad, true, 'runaway camera yields bandwidth/VPU to lagging peer');
+  // Once vSlow catches up to 10s lead (delta=2s <= 2.5s hysteresis), vFast resumes loading!
+  vSlow.buffered = {length: 1, start: () => 10, end: () => 20};
+  ctx.syncHlsFairness();
+  assert.equal(vFast._hlsPausedLoad, false, 'fast camera resumes once peer catches up');
 }

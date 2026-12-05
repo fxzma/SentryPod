@@ -432,6 +432,7 @@ function updateSystemStatus(sys) {
 }
 let liveRefreshId = 0, appliedLiveRefreshId = 0;
 async function refreshLive() {
+  if (typeof document !== 'undefined' && document.hidden) return;
   const refreshId = ++liveRefreshId;
   const refreshEvents = libraryReady && !libraryLoadPending;
   let live = null;
@@ -498,8 +499,9 @@ async function refreshLive() {
     // 总占用: 整盘已用 / 整盘容量 (三行统一按 storColor 的占用比例取色)
     tset('stortot', dk.disk_used, dk.disk_total, 'stortotbar');
   }
-  // 实时预览单独检查 RecentClips，避免全量归档请求与视频争用连接。
-  if (!refreshEvents || liveMode || libraryLoadPending) return;
+  // 实时预览或播放器全屏观看时跳过全量归档轮询，避免与视频拉流争用连接和设备磁盘 IO。
+  const playerOpen = !!document.getElementById('player')?.classList.contains('open');
+  if (!refreshEvents || liveMode || libraryLoadPending || playerOpen) return;
   // 事件有变化时无缝重绘 (不打断播放器)
   try {
     const response = await fetch('/api/events');
@@ -586,6 +588,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { if (systemRequest) systemRequest.abort(); }
   else {
     refreshSystemStatus();
+    refreshLive();
     if (liveMode) {
       if (followLatest && (!liveStream || liveStream.readyState === 2)) liveRestart();
       else if (typeof syncLiveStream === 'function') syncLiveStream();
@@ -972,6 +975,12 @@ function render(cat) {
       prevDay = day;
     }
     rows.push(row.card);
+  }
+  const allCatKeys = (reasonFilter === 'all' && dateFilter === 'all')
+    ? activeKeys
+    : new Set((data[cat] || []).map(ev => recordingRowKey(ev, cat)));
+  for (const k of recordingRows.keys()) {
+    if (k.startsWith(cat + '|') && !allCatKeys.has(k)) recordingRows.delete(k);
   }
 
   const keep = new Set(rows);
@@ -1772,7 +1781,11 @@ async function readySource(file, quality, signal, openParts) {
   const {state, seconds, codec, mime} = info;
   if (state === 'parts' && openParts && !signal.aborted) {
     if (typeof _partsSpecCache !== 'undefined') {
-      _partsSpecCache = {quality, hevc: wantHevc, seconds, codec, mime, at: performance.now()};
+      const prevMimes = (_partsSpecCache && _partsSpecCache.mimes) ? _partsSpecCache.mimes : {};
+      _partsSpecCache = {
+        quality, hevc: wantHevc, seconds, codec, mime, at: performance.now(),
+        mimes: mime ? Object.assign({}, prevMimes, {[quality]: mime}) : prevMimes,
+      };
     }
     return openParts(seconds, quality, codec, mime);
   }
@@ -1781,14 +1794,88 @@ async function readySource(file, quality, signal, openParts) {
   return file.url + '?q=' + quality + '&exact=1&watch=' + watchId + gPart;
 }
 
+function hlsBufferedLead(v) {
+  if (!v || !v.buffered || !v.buffered.length) return 0;
+  const cur = v.dataset?.positioning
+    ? (Number(v.dataset.seekTarget) || 0)
+    : (v.seeking ? (Number(v.dataset.seekTarget) || v.currentTime) : v.currentTime);
+  const at = typeof bufferedPosition === 'function' ? bufferedPosition(v, cur) : cur;
+  for (let i = 0; i < v.buffered.length; i++) {
+    const s = v.buffered.start(i), e = v.buffered.end(i);
+    if (s <= at + 0.05 && at <= e) return Math.max(0, e - at);
+  }
+  return 0;
+}
+
+function setHlsLoading(v, shouldLoad, startPos) {
+  if (!v || !v._hls) return;
+  if (shouldLoad) {
+    if (v._hlsPausedLoad) {
+      v._hlsPausedLoad = false;
+      try { v._hls.startLoad(startPos !== undefined ? startPos : -1); } catch (e) {}
+    }
+  } else if (!v._hlsPausedLoad) {
+    v._hlsPausedLoad = true;
+    try { v._hls.stopLoad(); } catch (e) {}
+  }
+}
+
+function pauseHlsLoads() {
+  if (typeof activeVideos !== 'function') return;
+  for (const v of activeVideos()) {
+    if (v._hls) setHlsLoading(v, false);
+  }
+}
+
+function syncHlsFairness(videos) {
+  const list = videos || (typeof activeVideos === 'function' ? activeVideos() : []);
+  const hlsVids = list.filter(v => v && v._hls && !v.ended && !v.error && !v.dataset?.loadFailed && !v.dataset?.outside);
+  if (!hlsVids.length) return;
+  if (typeof editingSeek !== 'undefined' && editingSeek) {
+    for (const v of hlsVids) setHlsLoading(v, false);
+    return;
+  }
+  if (typeof wantedPlay !== 'undefined' && !wantedPlay) {
+    for (const v of hlsVids) {
+      const donePaused = v.readyState >= 2 && !v.seeking && !v.dataset?.positioning &&
+        (typeof hasPreviewLead !== 'function' || hasPreviewLead(v));
+      if (donePaused) setHlsLoading(v, false);
+    }
+    return;
+  }
+  const rate = Math.max(1, typeof baseRate === 'number' ? baseRate : 1);
+  if (typeof camSel === 'undefined' || camSel !== 'all' || hlsVids.length <= 1) {
+    for (const v of hlsVids) setHlsLoading(v, true);
+    return;
+  }
+  const inHold = typeof overviewPosition !== 'undefined' && overviewPosition !== null;
+  let minPeerLead = Infinity;
+  const leads = new Map();
+  for (const v of hlsVids) {
+    const l = hlsBufferedLead(v);
+    leads.set(v, l);
+    if (l < minPeerLead) minPeerLead = l;
+  }
+  for (const v of hlsVids) {
+    const lead = leads.get(v) || 0;
+    const readyEnough = typeof hasPreviewLead === 'function' ? hasPreviewLead(v) : lead >= 1.5;
+    if (inHold && readyEnough && minPeerLead < 1.5) {
+      setHlsLoading(v, false);
+    } else if (lead - minPeerLead >= 6 * rate && lead >= 6 * rate) {
+      setHlsLoading(v, false);
+    } else if (v._hlsPausedLoad && (lead - minPeerLead <= 2.5 * rate || lead < 4 * rate || (!inHold && minPeerLead >= 1.5))) {
+      setHlsLoading(v, true);
+    }
+  }
+}
+
 function previewStream(video, file, seconds, quality, signal, failed, codec, mimeOverride) {
   video.dataset.parts = '1';
-  const params = new URLSearchParams({file:file.url, q:quality, watch:watchId});
+  const params = new URLSearchParams({file:file.url, q:quality});
   if (codec) params.set('codec', codec);
   const targetVal = Number(video.dataset.seekTarget);
   const baseOffset = typeof clipOffset !== 'undefined' ? (clipOffset || 0) : 0;
   const startPos = Number.isFinite(targetVal) && targetVal >= 0 ? targetVal : baseOffset;
-  if (typeof seekGen === 'number' && seekGen > 0) params.set('g', String(seekGen));
   const mime = previewMime(quality, codec, mimeOverride);
   if (typeof usesHlsJs === 'function' && usesHlsJs(quality, codec, mimeOverride)) {
     const HlsCtor = typeof window !== 'undefined' ? window.Hls : Hls;
@@ -1800,12 +1887,17 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
       : (quality === '720p' ? PREVIEW_HD_START_SECONDS : PREVIEW_START_SECONDS));
     const sdReadAhead = typeof PREVIEW_READ_AHEAD_SECONDS === 'number' ? PREVIEW_READ_AHEAD_SECONDS : 35;
     const readAhead = quality === '720p' ? PREVIEW_HD_READ_AHEAD_SECONDS : sdReadAhead;
+    const isOverview = typeof camSel !== 'undefined' && camSel === 'all';
+    const hlsMaxBuf = isOverview ? (quality === '720p' ? 12 : 16) : readAhead;
+    const hlsMaxMaxBuf = isOverview ? 24 : 45;
+    const hlsMaxSize = isOverview ? 12 * 1000 * 1000 : 30 * 1000 * 1000;
     let curHls = null, stopped = false, swFallback = false, netRecover = 0, mediaRecover = 0;
     const stop = () => {
       if (stopped) return;
       stopped = true;
       const active = curHls;
       curHls = null;
+      video._hlsPausedLoad = false;
       if (active && video._hls === active) video._hls = null;
       if (active) { try { active.destroy(); } catch (e) {} }
     };
@@ -1813,15 +1905,19 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
     const attachHls = (forcedMode, resumeAt) => {
       if (stopped || signal.aborted) return;
       const m3u8Params = new URLSearchParams(params);
+      if (typeof watchId !== 'undefined' && watchId) m3u8Params.set('watch', watchId);
       if (typeof seekGen === 'number' && seekGen > 0) m3u8Params.set('g', String(seekGen));
       if (forcedMode) m3u8Params.set('m', forcedMode);
+      m3u8Params.set('hdr', '1');
       m3u8Params.set('at', String(resumeAt));
       const m3u8Url = '/api/playback-preview/index.m3u8?' + m3u8Params;
       const hls = new HlsCtor({
+        enableWorker: false,
         startPosition: resumeAt,
         autoStartLoad: true,
-        maxBufferLength: readAhead,
-        maxMaxBufferLength: 60,
+        maxBufferLength: hlsMaxBuf,
+        maxMaxBufferLength: hlsMaxMaxBuf,
+        maxBufferSize: hlsMaxSize,
         backBufferLength: 15,
         maxBufferHole: 0.5,
         nudgeOffset: 0.05,
@@ -1846,20 +1942,36 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
           try {
             const baseOrigin = (typeof location !== 'undefined' && location.origin) || 'http://127.0.0.1';
             const u = new URL(reqUrl, baseOrigin);
-            if (u.pathname.endsWith('/part.m4s') || (u.pathname.endsWith('/init.mp4') && u.searchParams.has('file'))) {
-              if (typeof seekGen === 'number' && seekGen > 0) u.searchParams.set('g', String(seekGen));
-              if (u.pathname.endsWith('/part.m4s')) {
-                const pIdx = Number(u.searchParams.get('part'));
-                const curTarget = video.dataset.positioning
-                  ? (Number(video.dataset.seekTarget) || 0)
-                  : (video.seeking ? (Number(video.dataset.seekTarget) || video.currentTime) : video.currentTime);
-                const segStart = pIdx * seconds;
-                const dist = segStart - curTarget;
-                const isUrgent = Number.isFinite(pIdx) && dist <= seconds * 1.5 && dist >= -seconds;
-                u.searchParams.set('pri', isUrgent ? '0' : '2');
-                u.searchParams.set('ahead', isUrgent ? '0' : '1');
-              }
+            const isPart = u.pathname.endsWith('/part.m4s');
+            const isPerFileInit = u.pathname.endsWith('/init.mp4') && u.searchParams.has('file');
+            if (isPart || isPerFileInit) {
+              // Keep segment/init URLs canonical (no volatile watch/g/pri/ahead/lead query params)
+              // so browser HTTP cache (max-age=600) hits across seeks, cam toggles & quality switches.
+              u.searchParams.delete('watch');
+              u.searchParams.delete('g');
+              u.searchParams.delete('pri');
+              u.searchParams.delete('ahead');
+              u.searchParams.delete('lead');
               xhr.open('GET', u.pathname + u.search, true);
+              if (typeof xhr.setRequestHeader === 'function') {
+                if (typeof watchId !== 'undefined' && watchId) xhr.setRequestHeader('X-TSF-Watch', watchId);
+                if (typeof seekGen === 'number' && seekGen > 0) xhr.setRequestHeader('X-TSF-Gen', String(seekGen));
+                if (isPart) {
+                  const pIdx = Number(u.searchParams.get('part'));
+                  const curTarget = video.dataset.positioning
+                    ? (Number(video.dataset.seekTarget) || 0)
+                    : (video.seeking ? (Number(video.dataset.seekTarget) || video.currentTime) : video.currentTime);
+                  const segStart = pIdx * seconds;
+                  const dist = segStart - curTarget;
+                  const leadSec = typeof hlsBufferedLead === 'function' ? hlsBufferedLead(video) : 0;
+                  const rate = Math.max(1, typeof baseRate === 'number' ? baseRate : 1);
+                  const isUrgent = Number.isFinite(pIdx) && dist <= seconds * 1.5 && dist >= -seconds;
+                  const isLowWater = !isUrgent && leadSec < 3.5 * rate;
+                  xhr.setRequestHeader('X-TSF-Pri', isUrgent ? '0' : (isLowWater ? '1' : '2'));
+                  xhr.setRequestHeader('X-TSF-Ahead', isUrgent ? '0' : '1');
+                  xhr.setRequestHeader('X-TSF-Lead', String(Math.min(999, Math.round(leadSec * 10))));
+                }
+              }
             }
           } catch (e) {}
         },
@@ -1871,7 +1983,16 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
           syncOverview(activeVideos());
         } else if (wantedPlay && video.dataset.startBuffer && typeof tryPlay === 'function') {
           tryPlay(video);
+        } else if (!wantedPlay && video.dataset.startBuffer && typeof hasPreviewLead === 'function' && hasPreviewLead(video)) {
+          delete video.dataset.startBuffer;
+          const st = video.parentElement?.querySelector?.('.cload');
+          if (st && !video.dataset.outside && !video.dataset.loadFailed && !video.error) st.hidden = true;
+          if (video.readyState >= 2 && !video.seeking && !video.dataset.positioning && typeof markCellFrameState === 'function') {
+            markCellFrameState(video, true);
+          }
+          if (typeof syncStageBuffering === 'function') syncStageBuffering();
         }
+        if (typeof syncHlsFairness === 'function') syncHlsFairness();
       });
       hls.on(HlsCtor.Events.ERROR, (_ev, data) => {
         if (stopped || signal.aborted || curHls !== hls || !data) return;
@@ -2105,13 +2226,14 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
     const remaining = Math.max(0, 30000 - (performance.now() - waitingSince));
     const timeout = setTimeout(() => { timedOut = true; request.abort(); }, remaining);
     try {
-      params.set('part', String(index));
-      params.set('ahead', ahead ? '1' : '0');
-      if (prime) params.set('prime', '1');
-      else params.delete('prime');
-      if (camSel === 'all' && ahead) params.set('lead', String(Math.min(999, Math.round(bufferedLead * 10))));
-      else params.delete('lead');
-      const response = await fetch('/api/playback-preview/part.mp4?' + params, {signal:request.signal});
+      const partParams = new URLSearchParams(params);
+      partParams.set('part', String(index));
+      const hdrs = {'X-TSF-Ahead': ahead ? '1' : '0'};
+      if (typeof watchId !== 'undefined' && watchId) hdrs['X-TSF-Watch'] = watchId;
+      if (typeof seekGen === 'number' && seekGen > 0) hdrs['X-TSF-Gen'] = String(seekGen);
+      if (prime) hdrs['X-TSF-Prime'] = '1';
+      if (camSel === 'all' && ahead) hdrs['X-TSF-Lead'] = String(Math.min(999, Math.round(bufferedLead * 10)));
+      const response = await fetch('/api/playback-preview/part.mp4?' + partParams, {signal:request.signal, headers:hdrs});
       if (response.status === 503) {
         if (performance.now() - waitingSince > 30000) throw Error('preview timeout');
         retryAt = performance.now() + 500;
@@ -2223,6 +2345,8 @@ function origHlsStream(video, file, offset, signal, failed) {
   const hasStdMse = typeof window !== 'undefined' ? !!window.MediaSource : typeof MediaSource !== 'undefined';
   const hasManagedMse = typeof window !== 'undefined' ? !!window.ManagedMediaSource : typeof ManagedMediaSource !== 'undefined';
   const canHlsJs = !!(HlsCtor && typeof HlsCtor.isSupported === 'function' && HlsCtor.isSupported() && (hasStdMse || hasManagedMse));
+  if (canHlsJs) params.set('hdr', '1');
+  const hlsM3u8Url = '/api/orig-hls/index.m3u8?' + params;
 
   let curHls = null, stopped = false, fellBack = false, metaFired = false, netRecover = 0, mediaRecover = 0;
   video.addEventListener('loadedmetadata', () => { metaFired = true; }, {once: true});
@@ -2231,6 +2355,7 @@ function origHlsStream(video, file, offset, signal, failed) {
     stopped = true;
     const active = curHls;
     curHls = null;
+    video._hlsPausedLoad = false;
     if (active && video._hls === active) video._hls = null;
     if (active) { try { active.destroy(); } catch (e) {} }
   };
@@ -2281,6 +2406,7 @@ function origHlsStream(video, file, offset, signal, failed) {
     video.dataset.previewLead = String(PREVIEW_START_SECONDS);
     const isOverview = camSel === 'all';
     const hls = new HlsCtor({
+      enableWorker: false,
       startPosition: startPos,
       autoStartLoad: true,
       maxBufferLength: isOverview ? 8 : 16,
@@ -2290,6 +2416,19 @@ function origHlsStream(video, file, offset, signal, failed) {
       maxBufferHole: 0.5,
       nudgeOffset: 0.05,
       nudgeMaxRetry: 8,
+      xhrSetup(xhr, reqUrl) {
+        try {
+          const baseOrigin = (typeof location !== 'undefined' && location.origin) || 'http://127.0.0.1';
+          const u = new URL(reqUrl, baseOrigin);
+          if (u.pathname.endsWith('/part.m4s') || u.pathname.endsWith('/init.mp4')) {
+            u.searchParams.delete('watch');
+            xhr.open('GET', u.pathname + u.search, true);
+            if (typeof xhr.setRequestHeader === 'function' && typeof watchId !== 'undefined' && watchId) {
+              xhr.setRequestHeader('X-TSF-Watch', watchId);
+            }
+          }
+        } catch (e) {}
+      },
       fragLoadPolicy: {
         default: {
           maxTimeToFirstByteMs: 15000,
@@ -2314,7 +2453,7 @@ function origHlsStream(video, file, offset, signal, failed) {
         syncOverview(activeVideos());
       } else if (wantedPlay && video.dataset.startBuffer && typeof tryPlay === 'function') {
         tryPlay(video);
-      } else if (!wantedPlay && video.dataset.startBuffer && hasPreviewLead(video)) {
+      } else if (!wantedPlay && video.dataset.startBuffer && typeof hasPreviewLead === 'function' && hasPreviewLead(video)) {
         delete video.dataset.startBuffer;
         const st = video.parentElement?.querySelector?.('.cload');
         if (st && !video.dataset.outside && !video.dataset.loadFailed && !video.error) st.hidden = true;
@@ -2324,6 +2463,7 @@ function origHlsStream(video, file, offset, signal, failed) {
         if (typeof syncStageBuffering === 'function') syncStageBuffering();
         if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
       }
+      if (typeof syncHlsFairness === 'function') syncHlsFairness();
     });
     hls.on(HlsCtor.Events.ERROR, (_ev, data) => {
       if (stopped || signal.aborted || curHls !== hls || !data) return;
@@ -2350,7 +2490,7 @@ function origHlsStream(video, file, offset, signal, failed) {
     });
     curHls = hls;
     video._hls = hls;
-    hls.loadSource(m3u8Url);
+    hls.loadSource(hlsM3u8Url);
     hls.attachMedia(video);
     return '__hls__';
   }
@@ -2673,7 +2813,8 @@ function snapshotHoldCanvas(srcVideo, scope = 'overview') {
     const still = document.createElement('canvas');
     still.className = 'hold';
     if (still.dataset) still.dataset.holdScope = scope;
-    still.width = Math.min(640, srcVideo.videoWidth);
+    const maxW = scope === 'overview' ? 400 : 640;
+    still.width = Math.min(maxW, srcVideo.videoWidth);
     still.height = Math.round(still.width * srcVideo.videoHeight / srcVideo.videoWidth);
     still.getContext('2d').drawImage(srcVideo, 0, 0, still.width, still.height);
     return still;
@@ -2765,7 +2906,8 @@ function captureHoldCanvas(cell, srcVideo, scope = 'overview') {
     const still = document.createElement('canvas');
     still.className = 'hold';
     if (still.dataset) still.dataset.holdScope = scope;
-    still.width = Math.min(640, srcVideo.videoWidth);
+    const maxW = scope === 'overview' ? 400 : 640;
+    still.width = Math.min(maxW, srcVideo.videoWidth);
     still.height = Math.round(still.width * srcVideo.videoHeight / srcVideo.videoWidth);
     still.getContext('2d').drawImage(srcVideo, 0, 0, still.width, still.height);
     if (cell.classList && typeof cell.classList.remove === 'function') cell.classList.remove('frame-ready', 'is-cold');
@@ -2784,14 +2926,20 @@ function armSingleHold(cell, srcVideo, targetVideo, preCanvas = null) {
   let cleared = false;
   let timer = null;
   const evs = ['loadeddata', 'canplay', 'seeked', 'playing'];
+  const abortSig = targetVideo._streamAbort?.signal || null;
   const clear = () => {
     if (cleared) return;
     cleared = true;
     if (timer) { clearTimeout(timer); timer = null; }
     evs.forEach(ev => targetVideo.removeEventListener(ev, scheduleReveal));
     targetVideo.removeEventListener('error', clear);
+    if (abortSig && typeof abortSig.removeEventListener === 'function') abortSig.removeEventListener('abort', clear);
     still.remove();
   };
+  if (abortSig && typeof abortSig.addEventListener === 'function') {
+    if (abortSig.aborted) { clear(); return still; }
+    abortSig.addEventListener('abort', clear, {once: true});
+  }
   function scheduleReveal() {
     if (cleared) return;
     if (targetVideo.seeking || targetVideo.dataset.positioning || targetVideo.readyState < 2) return;
@@ -2904,7 +3052,9 @@ function syncOverview(videos) {
   const needsHold = v => v.paused || v.seeking || v.dataset.positioning || v.dataset.startBuffer ||
     (v.dataset.mse ? (v.readyState < 2 || (v.readyState < 3 && !hasPreviewLead(v)))
       : !nativeReady(v));
-  if (playing.some(needsHold) || Math.max(...times) - Math.min(...times) > .15) holdOverview();
+  const rateNow = Math.max(1, typeof baseRate === 'number' ? baseRate : 1);
+  const driftLimit = Math.max(0.45, 0.35 * rateNow);
+  if (playing.some(needsHold) || Math.max(...times) - Math.min(...times) > driftLimit) holdOverview();
   if (overviewPosition === null) {
     if (typeof maybeRevealOverview === 'function') maybeRevealOverview(videos);
     return true;
@@ -3257,8 +3407,9 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
       if (v._renderId !== renderId) return;
       if (!v.seeking && !v.dataset.positioning && v.readyState >= 2 && !v.error && !v.dataset.loadFailed &&
           typeof markCellFrameState === 'function') {
-        markCellFrameState(v, true, cell);
+        markCellFrameState(v, true, v.parentElement || cell);
       }
+      if (!wantedPlay && v._hls && typeof syncHlsFairness === 'function') syncHlsFairness();
       if (v.dataset.origHls && wantedPlay) {
         if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(activeVideos());
         else if (v.dataset.startBuffer && typeof tryPlay === 'function') tryPlay(v);
@@ -3855,14 +4006,30 @@ function renderTelDetails(frame, telemetry) {
     [t('遥测'), telemetry ? 'SEI · ' + telemetry.count + ' 帧 @ ' + telemetry.fps + 'fps' : '—']
   ];
   const container = byId('tp-rows');
+  const refs = container._rowRefs;
+  if (refs && refs.length === rows.length && container.children.length === rows.length &&
+      refs.every((r, i) => r.label === rows[i][0])) {
+    for (let i = 0; i < rows.length; i++) {
+      const text = String(rows[i][1]);
+      if (refs[i].text !== text) {
+        refs[i].text = text;
+        refs[i].val.textContent = text;
+      }
+    }
+    return;
+  }
+  const nextRefs = [];
   container.replaceChildren(...rows.map(([label, value]) => {
     const row = document.createElement('div'), name = document.createElement('span'), val = document.createElement('span');
+    const text = String(value);
     name.className = 'k'; name.textContent = label;
-    val.className = 'v'; val.textContent = String(value);
+    val.className = 'v'; val.textContent = text;
     if (label === t('遥测')) row.className = 'v-nowrap';
     row.append(name, val);
+    nextRefs.push({ label, val, text });
     return row;
   }));
+  container._rowRefs = nextRefs;
 }
 function fmtHudGps(lat, lon) {
   const la = Number(lat), lo = Number(lon);
@@ -3897,7 +4064,6 @@ function resetHud() {
   if (gear) { gear.classList.remove('gear-d', 'gear-r', 'gear-p', 'gear-n'); gear.classList.add('idle'); }
   if (thr) {
     thr.classList.add('idle'); thr.classList.remove('active');
-    if (thr.style && typeof thr.style.setProperty === 'function') thr.style.setProperty('--thr-pct', '0%');
     thr.title = t('油门');
   }
   q('tp-brk').classList.remove('on');
@@ -3920,6 +4086,7 @@ function resetHud() {
   const rpin = q('sxh-rpin'), angEl = q('sxh-ang');
   if (rpin && rpin.style) rpin.style.left = '50%';
   if (angEl) angEl.textContent = '—';
+  if (typeof renderHud === 'function') renderHud._lastF = null;
   if (typeof renderHudMeta === 'function') renderHudMeta(null);
   renderTelDetails(null, null);
   if (typeof resetGforceHud === 'function') resetGforceHud();
@@ -3976,19 +4143,40 @@ function loadTelemetry(url, meta) {
   if (!byId('tp-details').classList.contains('open')) byId('tp-fold').setAttribute('aria-expanded', 'false');
   resetHud();
   layoutPlayer();
+  if (loadTelemetry._abort) {
+    try { loadTelemetry._abort.abort(); } catch (e) {}
+    loadTelemetry._abort = null;
+  }
   if (!url) return;
   const m = url.split('/').pop().match(/(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})/);
   if (m) telT0 = new Date(+m[1], +m[2]-1, +m[3], +m[4], +m[5], +m[6]);
   if (typeof renderHudMeta === 'function') renderHudMeta(null);
   renderTelDetails(null, null);
-  fetch('/api/telemetry?path=' + encodeURIComponent(url.replace('/media/', '/archive/')))
+  const cache = loadTelemetry._cache || (loadTelemetry._cache = new Map());
+  const cached = cache.get(key);
+  if (cached) {
+    cache.delete(key);
+    cache.set(key, cached);
+    TEL = cached;
+    updateHud(playbackOffset());
+    return;
+  }
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  loadTelemetry._abort = ctrl;
+  const fetchOpts = ctrl ? { signal: ctrl.signal } : undefined;
+  fetch('/api/telemetry?path=' + encodeURIComponent(url.replace('/media/', '/archive/')), fetchOpts)
     .then(r => r.json())
     .then(d => {
+      if (loadTelemetry._abort === ctrl) loadTelemetry._abort = null;
       if (requestId !== telRequestId || key !== TEL_KEY) return;
       if (!d.ok || !d.frames || !d.frames.length) return;
+      cache.set(key, d);
+      while (cache.size > 20) cache.delete(cache.keys().next().value);
       TEL = d;
       updateHud(playbackOffset());
-    }).catch(() => {});
+    }).catch(() => {
+      if (loadTelemetry._abort === ctrl) loadTelemetry._abort = null;
+    });
 }
 function fmtTelDate(dt) {
   const z = n => (n < 10 ? '0' : '') + n;
@@ -3997,6 +4185,12 @@ function fmtTelDate(dt) {
 }
 function renderHud(f) {
   // f: 0=t 1=挡位 2=车速km/h 3=油门% 4=方向盘角度 5=刹车 6=转向灯 7=AP 8=lat 9=lon 10=heading 11=Ax 12=Ay 13=Az
+  const detailsOpen = byId('tp-details').classList.contains('open') &&
+    (typeof inspectorTab === 'undefined' || inspectorTab === 'tel');
+  if (renderHud._lastF === f && renderHud._lastTel === TEL && renderHud._lastDetailsOpen === detailsOpen) return;
+  renderHud._lastF = f;
+  renderHud._lastTel = TEL;
+  renderHud._lastDetailsOpen = detailsOpen;
   const q = id => document.getElementById(id);
   const gear = q('tp-gear'), thr = q('tp-thr');
   const gCode = String(f[1] || '').toUpperCase();
@@ -4033,7 +4227,6 @@ function renderHud(f) {
   if (thr) {
     thr.classList.remove('idle');
     thr.classList.toggle('active', thrPct > 0);
-    if (thr.style && typeof thr.style.setProperty === 'function') thr.style.setProperty('--thr-pct', thrPct + '%');
     thr.title = t('油门') + ' ' + f[3] + '%';
   }
   q('tp-brk-n').textContent = brkOn ? t('踩下') : t('未踩');
@@ -4059,7 +4252,7 @@ function renderHud(f) {
     angEl.textContent = (aInt > 0 ? '+' : '') + aInt + '°';
   }
   if (typeof renderHudMeta === 'function') renderHudMeta(f);
-  if (byId('tp-details').classList.contains('open')) renderTelDetails(f, TEL);
+  if (detailsOpen) renderTelDetails(f, TEL);
 }
 function toggleTelRows() {
   const details = byId('tp-details');
@@ -4233,7 +4426,45 @@ const GHUD_STORAGE_KEY = 'tsf_ghud_s2';
 let ghudEnabled = (typeof localStorage === 'undefined' || localStorage.getItem(GHUD_STORAGE_KEY) !== 'off');
 let ghudUnit = (typeof localStorage !== 'undefined' && localStorage.getItem('tsf_ghud_unit')) === 'mps2' ? 'mps2' : 'g';
 let ghudPos = (typeof localStorage !== 'undefined' && GHUD_POSITIONS.includes(localStorage.getItem('tsf_ghud_pos'))) ? localStorage.getItem('tsf_ghud_pos') : 'br';
-let ghudRaf = 0, ghudRippleAt = 0, ghudLastShock = 0, ghudLastTime = 0;
+let ghudRaf = 0, ghudRippleAt = 0, ghudLastShock = 0, ghudLastTime = 0, ghudPrefsSig = '';
+
+function isGhudCanvasVisible(wrap) {
+  if (!wrap || wrap.hidden) return false;
+  if (wrap.offsetParent === null) return false;
+  if (typeof getComputedStyle === 'function') {
+    try { if (getComputedStyle(wrap).display === 'none') return false; } catch {}
+  }
+  return true;
+}
+
+function gforcePrefixPeaks(frames) {
+  const n = frames.length;
+  if (frames._gfPeaks && frames._gfPeaks.len === n) return frames._gfPeaks;
+  const brake = new Float64Array(n), accel = new Float64Array(n);
+  const left = new Float64Array(n), right = new Float64Array(n);
+  const xy = new Float64Array(n), zPos = new Float64Array(n), zNeg = new Float64Array(n);
+  let mBrake = 0, mAccel = 0, mLeft = 0, mRight = 0, mXy = 0, mZPos = 0, mZNeg = 0;
+  for (let i = 0; i < n; i++) {
+    const fr = frames[i];
+    const gx = -(Number(fr && fr[11]) || 0) / G_ACCEL;
+    const gy = (Number(fr && fr[12]) || 0) / G_ACCEL;
+    const gz = (Number(fr && fr[13]) || 0) / G_ACCEL;
+    const tot = Math.hypot(gx, gy);
+    if (gy > mBrake) mBrake = gy;
+    if (-gy > mAccel) mAccel = -gy;
+    if (-gx > mLeft) mLeft = -gx;
+    if (gx > mRight) mRight = gx;
+    if (tot > mXy) mXy = tot;
+    if (gz > mZPos) mZPos = gz;
+    if (-gz > mZNeg) mZNeg = -gz;
+    brake[i] = mBrake; accel[i] = mAccel; left[i] = mLeft; right[i] = mRight;
+    xy[i] = mXy; zPos[i] = mZPos; zNeg[i] = mZNeg;
+  }
+  const pf = { len: n, brake, accel, left, right, xy, zPos, zNeg };
+  try { Object.defineProperty(frames, '_gfPeaks', { value: pf, configurable: true, writable: true }); }
+  catch { frames._gfPeaks = pf; }
+  return pf;
+}
 
 function gforceVector(frame) {
   // 经 F50 实车 SEI 标定: ax<0 左转 / ax>0 右转, ay>0 制动 / ay<0 加速, az 已扣除重力。
@@ -4259,7 +4490,7 @@ function gforceShockColor(absGz) {
   return '#38bdf8';
 }
 
-function gforceSlice(frames, t, windowSec = 5.0, trailSec = 1.6) {
+function gforceSlice(frames, t, windowSec = 5.0, trailSec = 1.6, needHistory = true) {
   if (!frames || !frames.length) return null;
   let lo = 0, hi = frames.length - 1, idx = 0;
   while (lo <= hi) {
@@ -4279,36 +4510,40 @@ function gforceSlice(frames, t, windowSec = 5.0, trailSec = 1.6) {
   } else {
     cur = gforceVector(f0);
   }
+  const pf = gforcePrefixPeaks(frames);
+  const brake = Math.max(pf.brake[idx], cur.gy);
+  const accel = Math.max(pf.accel[idx], -cur.gy);
+  const left = Math.max(pf.left[idx], -cur.gx);
+  const right = Math.max(pf.right[idx], cur.gx);
+  const xy = Math.max(pf.xy[idx], cur.total);
+  const zPos = Math.max(pf.zPos[idx], cur.gz);
+  const zNeg = Math.max(pf.zNeg[idx], -cur.gz);
   const trail = [], zWave = [];
-  const trailMin = t - trailSec, waveMin = t - windowSec;
-  let brake = 0, accel = 0, left = 0, right = 0, xy = 0, zPos = 0, zNeg = 0;
-  for (let i = 0; i <= idx; i++) {
-    const fr = frames[i];
-    const v = gforceVector(fr);
-    if (v.gy > brake) brake = v.gy;
-    if (-v.gy > accel) accel = -v.gy;
-    if (-v.gx > left) left = -v.gx;
-    if (v.gx > right) right = v.gx;
-    if (v.total > xy) xy = v.total;
-    if (v.gz > zPos) zPos = v.gz;
-    if (-v.gz > zNeg) zNeg = -v.gz;
-    const ft = fr[0];
-    if (ft >= trailMin && ft <= t) {
-      trail.push({ gx: v.gx, gy: v.gy, age: trailSec > 0 ? Math.max(0, Math.min(1, (ft - trailMin) / trailSec)) : 1 });
+  if (needHistory) {
+    const trailMin = t - trailSec, waveMin = t - windowSec;
+    const minT = Math.min(trailMin, waveMin);
+    let hLo = 0, hHi = idx, startIdx = idx;
+    while (hLo <= hHi) {
+      const mid = (hLo + hHi) >> 1;
+      if (frames[mid][0] >= minT) { startIdx = mid; hHi = mid - 1; } else { hLo = mid + 1; }
     }
-    if (ft >= waveMin && ft <= t) {
-      zWave.push({ dt: ft - t, gz: v.gz });
+    for (let i = startIdx; i <= idx; i++) {
+      const fr = frames[i];
+      const ft = fr[0];
+      if (ft > t) break;
+      if (ft >= trailMin) {
+        const gx = -(Number(fr && fr[11]) || 0) / G_ACCEL;
+        const gy = (Number(fr && fr[12]) || 0) / G_ACCEL;
+        trail.push({ gx, gy, age: trailSec > 0 ? Math.max(0, Math.min(1, (ft - trailMin) / trailSec)) : 1 });
+      }
+      if (ft >= waveMin) {
+        const gz = (Number(fr && fr[13]) || 0) / G_ACCEL;
+        zWave.push({ dt: ft - t, gz });
+      }
     }
+    trail.push({ gx: cur.gx, gy: cur.gy, age: 1 });
+    zWave.push({ dt: 0, gz: cur.gz });
   }
-  if (cur.gy > brake) brake = cur.gy;
-  if (-cur.gy > accel) accel = -cur.gy;
-  if (-cur.gx > left) left = -cur.gx;
-  if (cur.gx > right) right = cur.gx;
-  if (cur.total > xy) xy = cur.total;
-  if (cur.gz > zPos) zPos = cur.gz;
-  if (-cur.gz > zNeg) zNeg = -cur.gz;
-  trail.push({ gx: cur.gx, gy: cur.gy, age: 1 });
-  zWave.push({ dt: 0, gz: cur.gz });
   const refMax = Math.max(xy, cur.total);
   const scaleG = refMax <= 0.46 ? 0.5 : (refMax <= 0.94 ? 1.0 : 1.5);
   return {
@@ -4349,6 +4584,7 @@ function applyGforcePrefs() {
   if (sxhBox && sxhBox.classList) sxhBox.classList.toggle('collapsed', !ghudEnabled);
   const sxhLbl = document.getElementById('sxh-glbl');
   if (sxhLbl) sxhLbl.textContent = ghudUnit === 'mps2' ? 'm/s²' : 'G';
+  ghudPrefsSig = (ghudEnabled ? '1' : '0') + '|' + ghudUnit + '|' + ghudPos;
 }
 
 function resetGforceHud() {
@@ -4356,6 +4592,7 @@ function resetGforceHud() {
   ghudRippleAt = 0;
   ghudLastShock = 0;
   ghudLastTime = 0;
+  ghudPrefsSig = '';
   const wrap = document.getElementById('ghud-wrap');
   if (wrap) wrap.hidden = true;
   const sxhTog = document.getElementById('sxh-gtog');
@@ -4364,6 +4601,8 @@ function resetGforceHud() {
   if (sxhVal) sxhVal.textContent = ghudUnit === 'mps2' ? '0.0' : '0.00';
   const sxhBox = document.getElementById('sxh-gbox');
   if (sxhBox && sxhBox.classList) sxhBox.classList.add('collapsed');
+  const sxhGl = document.getElementById('sxh-gline');
+  if (sxhGl) sxhGl._last = '';
 }
 
 function toggleGforceHud(open, e) {
@@ -4615,6 +4854,7 @@ function renderGforceHud(t) {
   const sxhTog = document.getElementById('sxh-gtog');
   if (!wrap && !sxhTog) return;
   if (!TEL || !TEL.frames || !TEL.frames.length || libraryCat === 'SentryClips') {
+    ghudPrefsSig = '';
     if (wrap) wrap.hidden = true;
     if (sxhTog) sxhTog.hidden = true;
     const sxhBox = document.getElementById('sxh-gbox');
@@ -4622,15 +4862,47 @@ function renderGforceHud(t) {
     stopGforceLoop();
     return;
   }
-  if (wrap) wrap.hidden = false;
-  if (sxhTog) sxhTog.hidden = false;
-  applyGforcePrefs();
-  const slice = gforceSlice(TEL.frames, t);
+  if (wrap && wrap.hidden) wrap.hidden = false;
+  if (sxhTog && sxhTog.hidden) sxhTog.hidden = false;
+  const prefSig = (ghudEnabled ? '1' : '0') + '|' + ghudUnit + '|' + ghudPos;
+  if (prefSig !== ghudPrefsSig) applyGforcePrefs();
+  const canvasVis = isGhudCanvasVisible(wrap);
+  const slice = gforceSlice(TEL.frames, t, 5.0, 1.6, canvasVis);
   if (!slice) return;
   ghudLastTime = t;
   const { current, peaks, scaleG } = slice;
   const col = gforceZoneColor(current.total);
   const sxhCol = current.total >= 0.35 ? '#e5484d' : '#ffffff';
+  const totTxt = fmtGVal(current.total, false);
+  const sxhVal = document.getElementById('sxh-gval');
+  const sxhDot = document.getElementById('sxh-gdot');
+  if (sxhVal && sxhVal.textContent !== totTxt) sxhVal.textContent = totTxt;
+  if (sxhDot && sxhDot.style && sxhDot.style.backgroundColor !== sxhCol) sxhDot.style.backgroundColor = sxhCol;
+  if (ghudEnabled) {
+    const sxhAx = document.getElementById('sxh-ax');
+    const sxhAy = document.getElementById('sxh-ay');
+    const sxhAz = document.getElementById('sxh-az');
+    const axTxt = fmtGVal(current.gx, true), ayTxt = fmtGVal(current.gy, true), azTxt = fmtGVal(current.gz, true);
+    if (sxhAx && sxhAx.textContent !== axTxt) sxhAx.textContent = axTxt;
+    if (sxhAy && sxhAy.textContent !== ayTxt) sxhAy.textContent = ayTxt;
+    if (sxhAz && sxhAz.textContent !== azTxt) sxhAz.textContent = azTxt;
+    const sxhGl = document.getElementById('sxh-gline');
+    const sxhGb = document.getElementById('sxh-gball');
+    if (sxhGl && sxhGb && typeof sxhGl.setAttribute === 'function') {
+      const mag = Math.hypot(current.gx, current.gy);
+      const lim = mag > scaleG ? scaleG / mag : 1;
+      const bx = (16 + (current.gx * lim / scaleG) * 10.5).toFixed(1);
+      const by = (16 - (current.gy * lim / scaleG) * 10.5).toFixed(1);
+      const gSig = bx + '|' + by + '|' + sxhCol;
+      if (sxhGl._last !== gSig) {
+        sxhGl._last = gSig;
+        sxhGl.setAttribute('x2', bx); sxhGl.setAttribute('y2', by); sxhGl.setAttribute('stroke', sxhCol);
+        sxhGb.setAttribute('cx', bx); sxhGb.setAttribute('cy', by); sxhGb.setAttribute('fill', sxhCol);
+      }
+    }
+  }
+  if (!canvasVis) return;
+
   const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
   if (Math.abs(current.gz) >= 0.18 && nowMs - ghudLastShock > 360) {
     ghudRippleAt = nowMs;
@@ -4639,37 +4911,15 @@ function renderGforceHud(t) {
   const pillVal = document.getElementById('ghud-pill-val');
   const pillLbl = document.getElementById('ghud-pill-lbl');
   const pillDot = document.getElementById('ghud-pill-dot');
-  const totTxt = fmtGVal(current.total, false);
   if (pillVal) pillVal.textContent = totTxt;
   if (pillLbl) pillLbl.textContent = ghudUnit === 'mps2' ? 'm/s²' : 'G';
   if (pillDot) pillDot.style.backgroundColor = col;
-  const sxhVal = document.getElementById('sxh-gval');
-  const sxhDot = document.getElementById('sxh-gdot');
-  if (sxhVal) sxhVal.textContent = totTxt;
-  if (sxhDot && sxhDot.style) sxhDot.style.backgroundColor = sxhCol;
   if (!ghudEnabled) return;
-
-  const sxhAx = document.getElementById('sxh-ax');
-  const sxhAy = document.getElementById('sxh-ay');
-  const sxhAz = document.getElementById('sxh-az');
-  if (sxhAx) sxhAx.textContent = fmtGVal(current.gx, true);
-  if (sxhAy) sxhAy.textContent = fmtGVal(current.gy, true);
-  if (sxhAz) sxhAz.textContent = fmtGVal(current.gz, true);
-  const sxhGl = document.getElementById('sxh-gline');
-  const sxhGb = document.getElementById('sxh-gball');
-  if (sxhGl && sxhGb && typeof sxhGl.setAttribute === 'function') {
-    const mag = Math.hypot(current.gx, current.gy);
-    const lim = mag > scaleG ? scaleG / mag : 1;
-    const bx = (16 + (current.gx * lim / scaleG) * 10.5).toFixed(1);
-    const by = (16 - (current.gy * lim / scaleG) * 10.5).toFixed(1);
-    sxhGl.setAttribute('x2', bx); sxhGl.setAttribute('y2', by); sxhGl.setAttribute('stroke', sxhCol);
-    sxhGb.setAttribute('cx', bx); sxhGb.setAttribute('cy', by); sxhGb.setAttribute('fill', sxhCol);
-  }
 
   const dot = document.getElementById('ghud-dot');
   if (dot) dot.style.backgroundColor = col;
   const tot = document.getElementById('ghud-total');
-  if (tot) tot.textContent = fmtGVal(current.total, false);
+  if (tot) tot.textContent = totTxt;
   const ayEl = document.getElementById('ghud-ay');
   const axEl = document.getElementById('ghud-ax');
   const azEl = document.getElementById('ghud-az');
@@ -4692,14 +4942,16 @@ function renderGforceHud(t) {
 
 function gforceLoop() {
   ghudRaf = 0;
-  if (!ghudEnabled || !TEL || !TEL.frames || !TEL.frames.length || libraryCat === 'SentryClips' || !wantedPlay || atEnd || (typeof document !== 'undefined' && document.hidden)) return;
+  const wrap = document.getElementById('ghud-wrap');
+  if (!ghudEnabled || !isGhudCanvasVisible(wrap) || !TEL || !TEL.frames || !TEL.frames.length || libraryCat === 'SentryClips' || !wantedPlay || atEnd || (typeof document !== 'undefined' && document.hidden)) return;
   renderGforceHud(typeof playbackOffset === 'function' ? playbackOffset() : ghudLastTime);
   if (typeof requestAnimationFrame === 'function') ghudRaf = requestAnimationFrame(gforceLoop);
 }
 
 function syncGforceHud(t) {
   renderGforceHud(t);
-  if (ghudEnabled && TEL && TEL.frames && TEL.frames.length && libraryCat !== 'SentryClips' && wantedPlay && !atEnd && !(typeof document !== 'undefined' && document.hidden)) {
+  const wrap = document.getElementById('ghud-wrap');
+  if (ghudEnabled && isGhudCanvasVisible(wrap) && TEL && TEL.frames && TEL.frames.length && libraryCat !== 'SentryClips' && wantedPlay && !atEnd && !(typeof document !== 'undefined' && document.hidden)) {
     if (!ghudRaf && typeof requestAnimationFrame === 'function') ghudRaf = requestAnimationFrame(gforceLoop);
   } else {
     stopGforceLoop();
@@ -5729,7 +5981,8 @@ function seekWall(target, direction = 1) {
       v.dataset.seekRevision = String((Number(v.dataset.seekRevision) || 0) + 1);
       v.dataset.seekTarget = String(offset);
       if (v.readyState < 1 || v.dataset.positioning) {
-        if (v.dataset.origHls && v._hls) {
+        if (v._hls) {
+          v._hlsPausedLoad = false;
           try { v._hls.startLoad(offset); } catch (e) {}
         }
         return;
@@ -5751,6 +6004,7 @@ function seekWall(target, direction = 1) {
       const target = bufferedPosition(v, Math.min(offset, durCap));
       setVideoTime(v, target);
       if (v._hls && !hasPreviewLead(v, target)) {
+        v._hlsPausedLoad = false;
         try { v._hls.startLoad(target); } catch (e) {}
       }
       status.hidden = !v.dataset.startBuffer;
@@ -5801,9 +6055,18 @@ function advanceClip() {
 
 function tick() {
   if (!curClips.length || atEnd) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  if (!wantedPlay && overviewPosition === null) {
+    if (camSel === 'all' && typeof maybeRevealOverview === 'function' &&
+        typeof byId === 'function' && byId('vgrid')?.classList?.contains?.('curtain')) {
+      maybeRevealOverview(activeVideos());
+    }
+    return;
+  }
   const now = performance.now(), elapsed = (now - lastTick) / 1000;
   lastTick = now;
   const videos = activeVideos();
+  if (typeof syncHlsFairness === 'function') syncHlsFairness(videos);
   if (wantedPlay && camSel === 'all' && !syncOverview(videos)) {
     updateControls(); updateHud(clipOffset);
     return;
@@ -5919,6 +6182,7 @@ function playAll() {
   });
   if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(videos);
   else videos.forEach(v => tryPlay(v));
+  if (typeof syncHlsFairness === 'function') syncHlsFairness(videos);
   if (typeof cameraBar === 'function') cameraBar();
   if (typeof syncStageBuffering === 'function') syncStageBuffering();
   updateControls();
@@ -5930,6 +6194,7 @@ function pauseAll(keepFollow = false) {
   if (curClips.length) clipOffset = playbackOffset();
   wantedPlay = false;
   dropPrefetch();
+  if (typeof pauseHlsLoads === 'function') pauseHlsLoads();
   updateDemand();
   if (liveMode && !keepFollow) {
     followLatest = false;
@@ -5985,6 +6250,10 @@ function closePlayback() {
   if (gapRequest) gapRequest.abort();
   if (typeof cancelGapEvidenceTimer === 'function') cancelGapEvidenceTimer();
   if (typeof cancelTelemetryTimer === 'function') cancelTelemetryTimer();
+  if (typeof loadTelemetry === 'function' && loadTelemetry._abort) {
+    try { loadTelemetry._abort.abort(); } catch (e) {}
+    loadTelemetry._abort = null;
+  }
   gapSignature = ''; gapEvidence.clear();
   clearInterval(syncTimer); clearInterval(liveTimer);
   if (typeof stopLiveWaitPoll === 'function') stopLiveWaitPoll();
@@ -6044,6 +6313,7 @@ function closePlayer(skipRender = false) {
       if (ix >= 0) byId('tabs').children[ix].classList.add('active');
     }
     render(currentCat); window.scrollTo(0, listScroll);
+    if (typeof refreshLive === 'function') refreshLive();
   }
 }
 
@@ -6053,13 +6323,17 @@ byId('skip-back').onclick = () => { if (cur) seekWall(currentClip().start + play
 byId('skip-next').onclick = () => { if (cur) seekWall(currentClip().start + playbackOffset() + 10); };
 byId('trigger-marker').onclick = () => { if (triggerTime !== null) seekWall(triggerTime); };
 const seekEl = byId('seek');
-let seekTouchId = null, seekPointerId = null, seekDragValue = null, seekSkipChange = false;
-function seekValueAtClientX(clientX) {
-  const max = Number(seekEl.max) || 0;
-  if (!(max > 0)) return 0;
+let seekTouchId = null, seekPointerId = null, seekDragValue = null, seekSkipChange = false, seekDragRect = null;
+function measureSeekRect() {
   const bands = byId('track-bands');
   let rect = bands ? bands.getBoundingClientRect() : null;
   if (!rect || !(rect.width > 0)) rect = seekEl.getBoundingClientRect();
+  return (rect && rect.width > 0) ? rect : null;
+}
+function seekValueAtClientX(clientX) {
+  const max = Number(seekEl.max) || 0;
+  if (!(max > 0)) return 0;
+  const rect = seekDragRect || measureSeekRect();
   if (!rect || !(rect.width > 0)) return Number(seekEl.value) || 0;
   const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
   return ratio * max;
@@ -6078,7 +6352,9 @@ function previewSeekValue(raw) {
 }
 function finishSeek() {
   editingSeek = false;
+  seekDragRect = null;
   seekEl.classList.remove('dragging');
+  if (typeof syncHlsFairness === 'function') syncHlsFairness();
   if (isImmersivePlayer()) bumpFullscreenControls();
   // Flush a refresh deferred during the gesture, including manual-only live mode.
   setTimeout(() => { if (liveMode && liveDirty && !editingSeek) liveTick(); }, 0);
@@ -6113,8 +6389,10 @@ seekEl.addEventListener('touchstart', event => {
   seekTouchId = touch.identifier;
   seekPointerStart = touch.clientX;
   editingSeek = true;
+  seekDragRect = measureSeekRect();
   seekEl.classList.add('dragging');
   dropPrefetch();
+  if (typeof pauseHlsLoads === 'function') pauseHlsLoads();
   if (isImmersivePlayer()) bumpFullscreenControls();
   previewSeekValue(seekValueAtClientX(touch.clientX));
 }, { passive: false });
@@ -6142,8 +6420,10 @@ seekEl.onpointerdown = event => {
   seekPointerId = event.pointerId;
   seekPointerStart = event.clientX;
   editingSeek = true;
+  seekDragRect = measureSeekRect();
   seekEl.classList.add('dragging');
   dropPrefetch();
+  if (typeof pauseHlsLoads === 'function') pauseHlsLoads();
   if (isImmersivePlayer()) bumpFullscreenControls();
   try { seekEl.setPointerCapture?.(event.pointerId); } catch (e) {}
   previewSeekValue(seekValueAtClientX(event.clientX));
@@ -6152,6 +6432,7 @@ seekEl.onpointermove = function(event) {
   if (seekPointerId !== null && event.pointerId === seekPointerId) {
     if (isImmersivePlayer()) bumpFullscreenControls();
     previewSeekValue(seekValueAtClientX(event.clientX));
+    return;
   }
   const gap = timelineGapAt(event.clientX);
   if (gap) { this.title = gap.title; return; }

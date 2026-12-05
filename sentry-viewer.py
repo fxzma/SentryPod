@@ -802,6 +802,16 @@ def _load_static_binary(rel):
     return b""
 
 
+_SETTINGS_CACHE_LOCK = threading.Lock()
+_SETTINGS_CACHE = {"key": None, "val": None}
+
+
+def _invalidate_settings_cache():
+    with _SETTINGS_CACHE_LOCK:
+        _SETTINGS_CACHE["key"] = None
+        _SETTINGS_CACHE["val"] = None
+
+
 def load_settings():
     d = {
         "auto_update": True, "ui_style": "default", "brand_name": "", "brand_logo": "",
@@ -810,31 +820,43 @@ def load_settings():
         "video_codec": vpu_codec.DEFAULT_VIDEO_CODEC,
     }
     try:
-        with open(SETTINGS_FILE, encoding="utf-8") as f:
-            j = json.load(f)
-        if isinstance(j, dict):
-            if "auto_update" in j:
-                d["auto_update"] = bool(j["auto_update"])
-            st = str(j.get("ui_style") or "")
-            if st in ("default", "apple", "claude", "pixel"):
-                d["ui_style"] = st
-            # 自定义标题名: 只留纯文本 (页面与登录页都会用到, 不让 HTML 混进来)
-            nm = str(j.get("brand_name") or "").strip()[:BRAND_NAME_MAX]
-            nm = nm.replace("<", "").replace(">", "").replace("&", "").replace('"', "").replace("'", "")
-            if nm:
-                d["brand_name"] = nm
-            # 自定义图标: 只认 BRAND_DIR 里的裸文件名, 带路径的一律丢弃
-            lg = str(j.get("brand_logo") or "")
-            if lg and "/" not in lg and "\\" not in lg and lg.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
-                d["brand_logo"] = lg
-            if "video_decode_mode" in j:
-                d["video_decode_mode"] = vpu_codec.normalize_decode_mode(j.get("video_decode_mode"))
-            if "video_power_profile" in j:
-                d["video_power_profile"] = vpu_codec.normalize_power_profile(j.get("video_power_profile"))
-            if "video_codec" in j:
-                d["video_codec"] = vpu_codec.normalize_video_codec(j.get("video_codec"))
-    except (OSError, ValueError):
-        pass
+        st = os.stat(SETTINGS_FILE)
+        skey = (SETTINGS_FILE, st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        skey = (SETTINGS_FILE, None, None, None)
+    with _SETTINGS_CACHE_LOCK:
+        if _SETTINGS_CACHE["key"] == skey and _SETTINGS_CACHE["val"] is not None:
+            return dict(_SETTINGS_CACHE["val"])
+    if skey[1] is not None:
+        try:
+            with open(SETTINGS_FILE, encoding="utf-8") as f:
+                j = json.load(f)
+            if isinstance(j, dict):
+                if "auto_update" in j:
+                    d["auto_update"] = bool(j["auto_update"])
+                st_ui = str(j.get("ui_style") or "")
+                if st_ui in ("default", "apple", "claude", "pixel"):
+                    d["ui_style"] = st_ui
+                # 自定义标题名: 只留纯文本 (页面与登录页都会用到, 不让 HTML 混进来)
+                nm = str(j.get("brand_name") or "").strip()[:BRAND_NAME_MAX]
+                nm = nm.replace("<", "").replace(">", "").replace("&", "").replace('"', "").replace("'", "")
+                if nm:
+                    d["brand_name"] = nm
+                # 自定义图标: 只认 BRAND_DIR 里的裸文件名, 带路径的一律丢弃
+                lg = str(j.get("brand_logo") or "")
+                if lg and "/" not in lg and "\\" not in lg and lg.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+                    d["brand_logo"] = lg
+                if "video_decode_mode" in j:
+                    d["video_decode_mode"] = vpu_codec.normalize_decode_mode(j.get("video_decode_mode"))
+                if "video_power_profile" in j:
+                    d["video_power_profile"] = vpu_codec.normalize_power_profile(j.get("video_power_profile"))
+                if "video_codec" in j:
+                    d["video_codec"] = vpu_codec.normalize_video_codec(j.get("video_codec"))
+        except (OSError, ValueError):
+            pass
+    with _SETTINGS_CACHE_LOCK:
+        _SETTINGS_CACHE["key"] = skey
+        _SETTINGS_CACHE["val"] = dict(d)
     return d
 
 
@@ -885,6 +907,7 @@ def video_codec_set(mode=None, codec=None, profile=None):
     if not patch:
         return False, "未提供 mode、profile 或 codec 参数", video_codec_status(), 400
     save_settings(patch)
+    vpu_codec.invalidate_vpu_probe_cache()
     _clear_hw_preview_failed()
     if patch.get("video_decode_mode") == "hw":
         vpu_codec.ensure_vpu_ready(force=True)
@@ -902,6 +925,7 @@ def video_codec_set(mode=None, codec=None, profile=None):
 def save_settings(patch):
     d = load_settings()
     d.update(patch or {})
+    _invalidate_settings_cache()
     try:
         os.makedirs(os.path.dirname(SETTINGS_FILE) or ".", exist_ok=True)
         tmp = SETTINGS_FILE + ".tmp"
@@ -1227,7 +1251,7 @@ HTML = _load_html_template()
 
 
 _PREPARE_CARD_MOD = None
-_CARD_CACHE = {"t": 0.0, "mount": None, "state": None}
+_CARD_CACHE = {"t": 0.0, "mount": None, "state": None, "blkid": {}}
 _CARD_CACHE_LOCK = threading.Lock()
 _CARD_VIRTUAL_PREFIXES = ("loop", "ram", "zram", "mtd", "dm-", "nbd", "sr", "fd", "md", "pmem")
 
@@ -1255,6 +1279,7 @@ def _invalidate_card_cache():
         _CARD_CACHE["t"] = 0.0
         _CARD_CACHE["mount"] = None
         _CARD_CACHE["state"] = None
+        _CARD_CACHE["blkid"] = {}
 
 
 def _load_prepare_card():
@@ -1342,9 +1367,19 @@ def _mounted_card_info():
     label = ""
     pc = _load_prepare_card()
     if pc is not None:
-        info = pc.probe_blkid(src)
-        uuid = info.get("uuid", "")
-        label = info.get("label", "")
+        bkey = (src, entry["target"], entry["fstype"], tuple(entry["options"]), str(CARD_ROOT), id(pc.probe_blkid))
+        with _CARD_CACHE_LOCK:
+            b_hit = _CARD_CACHE["blkid"].get(bkey)
+        if b_hit is not None:
+            uuid, label = b_hit
+        else:
+            info = pc.probe_blkid(src)
+            uuid = info.get("uuid", "")
+            label = info.get("label", "")
+            with _CARD_CACHE_LOCK:
+                if len(_CARD_CACHE["blkid"]) > 8:
+                    _CARD_CACHE["blkid"].clear()
+                _CARD_CACHE["blkid"][bkey] = (uuid, label)
     if CARD_UUID and uuid and uuid != CARD_UUID:
         return None
     total_bytes = free_bytes = 0
@@ -6147,7 +6182,7 @@ class Handler(BaseHTTPRequestHandler):
     disable_nagle_algorithm = True  # 启用 TCP_NODELAY, 消除 Keep-Alive 下小包/分片头的 40ms Nagle 延迟
     timeout = SOCK_TIMEOUT          # 首次请求/活跃传输超时, 避免慢连接或半包长期占用线程
     keep_alive_timeout = 8.0        # Keep-Alive 复用空闲超时, 过期静默回收不刷日志
-    keep_alive_max_requests = 100   # 单连接最多复用 100 次后平滑换线
+    keep_alive_max_requests = 1000  # 单连接最多复用 1000 次后平滑换线, 避免多路 1s 分片每 100s 断连重握
 
     def log_message(self, fmt, *args):
         pass
@@ -6279,6 +6314,29 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
 
+    def _req_hint(self, query, key, header_name, default=""):
+        """Read volatile scheduling/watch hint from X-TSF-* header first, falling back to query param."""
+        hv = (self.headers.get(header_name) or "").strip()
+        if hv:
+            return hv
+        return query.get(key, [default])[0]
+
+    def _req_watch(self, query):
+        hv = (self.headers.get("X-TSF-Watch") or "").strip()
+        if hv and re.fullmatch(r"[0-9a-f]{32}", hv):
+            return hv
+        return playback_watch(query)
+
+    def _send_m3u8(self, body, extra_headers=None):
+        """Send HLS playlist with gzip compression when client supports it (>=512B)."""
+        hdrs = dict(extra_headers or {})
+        enc = text_encoding(",".join(self.headers.get_all("Accept-Encoding", [])))
+        if enc == "gzip" and len(body) >= 512:
+            body = gzip.compress(body, compresslevel=4, mtime=0)
+            hdrs["Content-Encoding"] = "gzip"
+            hdrs["Vary"] = "Accept-Encoding"
+        return self._send(200, body, "application/vnd.apple.mpegurl", cache="no-store", extra_headers=hdrs)
+
     def _playback_preview(self, path):
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         quality = query.get("q", [""])[0]
@@ -6297,9 +6355,9 @@ class Handler(BaseHTTPRequestHandler):
         )
         eff_mode = "sw" if explicit_mode == "sw" else ("hw" if eff_hw else "sw")
         eff_codec = part_codec or pref_codec
-        watch = playback_watch(query)
+        watch = self._req_watch(query)
         try:
-            gen = int(query.get("g", ["0"])[0] or 0)
+            gen = int(self._req_hint(query, "g", "X-TSF-Gen", "0") or 0)
         except ValueError:
             gen = 0
 
@@ -6314,7 +6372,7 @@ class Handler(BaseHTTPRequestHandler):
         # zero extra hidden <video>/hls.js decoders on mobile, runs strictly in cool Full-HW / SW
         # priority=3 and yields immediately if the user seeks).
         if path.endswith("/warm-next"):
-            urls = query.get("file", [])[:4]
+            urls = query.get("file", [])[:6]
             if not urls:
                 return self._json({"ok": False, "cached_sec": 0}, 400)
             try:
@@ -6441,13 +6499,15 @@ class Handler(BaseHTTPRequestHandler):
             playlist_mode = eff_mode
             if explicit_mode is None and playlist_mode == "hw" and _is_hw_preview_failed(fp, quality, eff_codec):
                 playlist_mode = "sw"
+            header_hints = query.get("hdr") == ["1"]
             fields = {"file": url, "q": quality, "m": playlist_mode}
             if part_codec:
                 fields["codec"] = part_codec
-            if watch:
-                fields["watch"] = watch
-            if gen > 0:
-                fields["g"] = str(gen)
+            if not header_hints:
+                if watch:
+                    fields["watch"] = watch
+                if gen > 0:
+                    fields["g"] = str(gen)
             params = urllib.parse.urlencode(fields)
             if playlist_mode == "hw" and _get_shared_init(quality, eff_codec, "hw"):
                 init_uri = "init.mp4?" + urllib.parse.urlencode({
@@ -6467,16 +6527,19 @@ class Handler(BaseHTTPRequestHandler):
             ]
             for index in range(total):
                 length = duration - index * seconds if index + 1 == total else seconds
-                ahead = int(index != at_part)
+                if header_hints:
+                    seg_uri = "part.m4s?" + params + "&part=%d" % index
+                else:
+                    ahead = int(index != at_part)
+                    seg_uri = "part.m4s?" + params + "&part=%d&ahead=%d" % (index, ahead)
                 playlist.extend((
                     "#EXTINF:%.6f," % length,
-                    "part.m4s?" + params + "&part=%d&ahead=%d" % (index, ahead),
+                    seg_uri,
                 ))
             playlist.append("#EXT-X-ENDLIST")
             if playlist_mode == "hw":
                 _kick_preview_prestart(fp, quality, at_part, duration, eff_codec, watch, gen)
-            return self._send(200, ("\n".join(playlist) + "\n").encode(), "application/vnd.apple.mpegurl",
-                              cache="no-store", extra_headers={"X-TSF-Source": src_tag})
+            return self._send_m3u8(("\n".join(playlist) + "\n").encode(), extra_headers={"X-TSF-Source": src_tag})
 
         if path.endswith("/init.mp4"):
             try:
@@ -6509,7 +6572,7 @@ class Handler(BaseHTTPRequestHandler):
                 409, b"hw preview fallback to sw", "text/plain",
                 cache="no-store", extra_headers={"X-TSF-Source": src_tag, "X-TSF-Fallback": "sw"},
             )
-        pri_raw = query.get("pri", [""])[0]
+        pri_raw = self._req_hint(query, "pri", "X-TSF-Pri", "")
         if pri_raw == "0":
             ahead = False
             prime = False
@@ -6517,11 +6580,11 @@ class Handler(BaseHTTPRequestHandler):
             ahead = True
             prime = True
         else:
-            ahead = query.get("ahead") == ["1"]
-            prime = transport in ("mp4", "m4s") and query.get("prime") == ["1"]
+            ahead = self._req_hint(query, "ahead", "X-TSF-Ahead", "0") == "1"
+            prime = transport in ("mp4", "m4s") and self._req_hint(query, "prime", "X-TSF-Prime", "0") == "1"
         cache_only = query.get("cache_only") == ["1"]
         try:
-            lead_ds = int(query.get("lead", ["999"])[0])
+            lead_ds = int(self._req_hint(query, "lead", "X-TSF-Lead", "999"))
         except ValueError:
             lead_ds = 999
         try:
@@ -6563,9 +6626,9 @@ class Handler(BaseHTTPRequestHandler):
         if not fp:
             return self._send(404, b"missing", "text/plain")
         src_tag = _source_tag(fp)
-        watch = playback_watch(query)
+        watch = self._req_watch(query)
         try:
-            gen = int(query.get("g", ["0"])[0] or 0)
+            gen = int(self._req_hint(query, "g", "X-TSF-Gen", "0") or 0)
         except ValueError:
             gen = 0
         if watch and path.endswith("/index.m3u8"):
@@ -6585,9 +6648,9 @@ class Handler(BaseHTTPRequestHandler):
                 at = max(0.0, float(query.get("at", ["0"])[0] or 0.0))
             except ValueError:
                 at = 0.0
-            body = _orig_hls_playlist(idx, url, watch=watch, at=at)
-            return self._send(
-                200, body, "application/vnd.apple.mpegurl", cache="no-store",
+            body = _orig_hls_playlist(idx, url, watch=("" if query.get("hdr") == ["1"] else watch), at=at)
+            return self._send_m3u8(
+                body,
                 extra_headers={"X-TSF-Source": src_tag, "X-TSF-Orig-HLS": "1", "X-TSF-Codec": idx.codec},
             )
 
@@ -7575,7 +7638,24 @@ class Handler(BaseHTTPRequestHandler):
             if not tel:
                 self._json({"ok": False, "reason": "no-sei"})
                 return
-            self._json({"ok": True, **tel})
+            raw = json.dumps({"ok": True, **tel}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            enc = text_encoding(",".join(self.headers.get_all("Accept-Encoding", [])))
+            use_gz = (enc == "gzip") and len(raw) >= 1024
+            etag = '"tel-%s-%s"' % ("gz" if use_gz else "id", hashlib.sha256(raw).hexdigest()[:24])
+            validators = ",".join(self.headers.get_all("If-None-Match", [])).split(",")
+            if any(tag.strip() in ("*", etag, "W/" + etag) for tag in validators):
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "private, max-age=3600")
+                self.send_header("Vary", "Accept-Encoding")
+                self.end_headers()
+                return
+            extra = {"ETag": etag, "Vary": "Accept-Encoding"}
+            if use_gz:
+                raw = gzip.compress(raw, compresslevel=4, mtime=0)
+                extra["Content-Encoding"] = "gzip"
+            self._send(200, raw, "application/json; charset=utf-8",
+                       cache="private, max-age=3600", extra_headers=extra)
         elif path == "/api/system-status":
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             watch = playback_watch(query)

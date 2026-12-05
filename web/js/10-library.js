@@ -141,6 +141,7 @@ function updateSystemStatus(sys) {
 }
 let liveRefreshId = 0, appliedLiveRefreshId = 0;
 async function refreshLive() {
+  if (typeof document !== 'undefined' && document.hidden) return;
   const refreshId = ++liveRefreshId;
   const refreshEvents = libraryReady && !libraryLoadPending;
   let live = null;
@@ -207,8 +208,9 @@ async function refreshLive() {
     // 总占用: 整盘已用 / 整盘容量 (三行统一按 storColor 的占用比例取色)
     tset('stortot', dk.disk_used, dk.disk_total, 'stortotbar');
   }
-  // 实时预览单独检查 RecentClips，避免全量归档请求与视频争用连接。
-  if (!refreshEvents || liveMode || libraryLoadPending) return;
+  // 实时预览或播放器全屏观看时跳过全量归档轮询，避免与视频拉流争用连接和设备磁盘 IO。
+  const playerOpen = !!document.getElementById('player')?.classList.contains('open');
+  if (!refreshEvents || liveMode || libraryLoadPending || playerOpen) return;
   // 事件有变化时无缝重绘 (不打断播放器)
   try {
     const response = await fetch('/api/events');
@@ -295,6 +297,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { if (systemRequest) systemRequest.abort(); }
   else {
     refreshSystemStatus();
+    refreshLive();
     if (liveMode) {
       if (followLatest && (!liveStream || liveStream.readyState === 2)) liveRestart();
       else if (typeof syncLiveStream === 'function') syncLiveStream();
@@ -681,6 +684,12 @@ function render(cat) {
       prevDay = day;
     }
     rows.push(row.card);
+  }
+  const allCatKeys = (reasonFilter === 'all' && dateFilter === 'all')
+    ? activeKeys
+    : new Set((data[cat] || []).map(ev => recordingRowKey(ev, cat)));
+  for (const k of recordingRows.keys()) {
+    if (k.startsWith(cat + '|') && !allCatKeys.has(k)) recordingRows.delete(k);
   }
 
   const keep = new Set(rows);

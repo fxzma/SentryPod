@@ -781,7 +781,8 @@ function seekWall(target, direction = 1) {
       v.dataset.seekRevision = String((Number(v.dataset.seekRevision) || 0) + 1);
       v.dataset.seekTarget = String(offset);
       if (v.readyState < 1 || v.dataset.positioning) {
-        if (v.dataset.origHls && v._hls) {
+        if (v._hls) {
+          v._hlsPausedLoad = false;
           try { v._hls.startLoad(offset); } catch (e) {}
         }
         return;
@@ -803,6 +804,7 @@ function seekWall(target, direction = 1) {
       const target = bufferedPosition(v, Math.min(offset, durCap));
       setVideoTime(v, target);
       if (v._hls && !hasPreviewLead(v, target)) {
+        v._hlsPausedLoad = false;
         try { v._hls.startLoad(target); } catch (e) {}
       }
       status.hidden = !v.dataset.startBuffer;
@@ -853,9 +855,18 @@ function advanceClip() {
 
 function tick() {
   if (!curClips.length || atEnd) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  if (!wantedPlay && overviewPosition === null) {
+    if (camSel === 'all' && typeof maybeRevealOverview === 'function' &&
+        typeof byId === 'function' && byId('vgrid')?.classList?.contains?.('curtain')) {
+      maybeRevealOverview(activeVideos());
+    }
+    return;
+  }
   const now = performance.now(), elapsed = (now - lastTick) / 1000;
   lastTick = now;
   const videos = activeVideos();
+  if (typeof syncHlsFairness === 'function') syncHlsFairness(videos);
   if (wantedPlay && camSel === 'all' && !syncOverview(videos)) {
     updateControls(); updateHud(clipOffset);
     return;
@@ -971,6 +982,7 @@ function playAll() {
   });
   if (camSel === 'all' && typeof syncOverview === 'function') syncOverview(videos);
   else videos.forEach(v => tryPlay(v));
+  if (typeof syncHlsFairness === 'function') syncHlsFairness(videos);
   if (typeof cameraBar === 'function') cameraBar();
   if (typeof syncStageBuffering === 'function') syncStageBuffering();
   updateControls();
@@ -982,6 +994,7 @@ function pauseAll(keepFollow = false) {
   if (curClips.length) clipOffset = playbackOffset();
   wantedPlay = false;
   dropPrefetch();
+  if (typeof pauseHlsLoads === 'function') pauseHlsLoads();
   updateDemand();
   if (liveMode && !keepFollow) {
     followLatest = false;
@@ -1037,6 +1050,10 @@ function closePlayback() {
   if (gapRequest) gapRequest.abort();
   if (typeof cancelGapEvidenceTimer === 'function') cancelGapEvidenceTimer();
   if (typeof cancelTelemetryTimer === 'function') cancelTelemetryTimer();
+  if (typeof loadTelemetry === 'function' && loadTelemetry._abort) {
+    try { loadTelemetry._abort.abort(); } catch (e) {}
+    loadTelemetry._abort = null;
+  }
   gapSignature = ''; gapEvidence.clear();
   clearInterval(syncTimer); clearInterval(liveTimer);
   if (typeof stopLiveWaitPoll === 'function') stopLiveWaitPoll();
@@ -1096,6 +1113,7 @@ function closePlayer(skipRender = false) {
       if (ix >= 0) byId('tabs').children[ix].classList.add('active');
     }
     render(currentCat); window.scrollTo(0, listScroll);
+    if (typeof refreshLive === 'function') refreshLive();
   }
 }
 
@@ -1105,13 +1123,17 @@ byId('skip-back').onclick = () => { if (cur) seekWall(currentClip().start + play
 byId('skip-next').onclick = () => { if (cur) seekWall(currentClip().start + playbackOffset() + 10); };
 byId('trigger-marker').onclick = () => { if (triggerTime !== null) seekWall(triggerTime); };
 const seekEl = byId('seek');
-let seekTouchId = null, seekPointerId = null, seekDragValue = null, seekSkipChange = false;
-function seekValueAtClientX(clientX) {
-  const max = Number(seekEl.max) || 0;
-  if (!(max > 0)) return 0;
+let seekTouchId = null, seekPointerId = null, seekDragValue = null, seekSkipChange = false, seekDragRect = null;
+function measureSeekRect() {
   const bands = byId('track-bands');
   let rect = bands ? bands.getBoundingClientRect() : null;
   if (!rect || !(rect.width > 0)) rect = seekEl.getBoundingClientRect();
+  return (rect && rect.width > 0) ? rect : null;
+}
+function seekValueAtClientX(clientX) {
+  const max = Number(seekEl.max) || 0;
+  if (!(max > 0)) return 0;
+  const rect = seekDragRect || measureSeekRect();
   if (!rect || !(rect.width > 0)) return Number(seekEl.value) || 0;
   const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
   return ratio * max;
@@ -1130,7 +1152,9 @@ function previewSeekValue(raw) {
 }
 function finishSeek() {
   editingSeek = false;
+  seekDragRect = null;
   seekEl.classList.remove('dragging');
+  if (typeof syncHlsFairness === 'function') syncHlsFairness();
   if (isImmersivePlayer()) bumpFullscreenControls();
   // Flush a refresh deferred during the gesture, including manual-only live mode.
   setTimeout(() => { if (liveMode && liveDirty && !editingSeek) liveTick(); }, 0);
@@ -1165,8 +1189,10 @@ seekEl.addEventListener('touchstart', event => {
   seekTouchId = touch.identifier;
   seekPointerStart = touch.clientX;
   editingSeek = true;
+  seekDragRect = measureSeekRect();
   seekEl.classList.add('dragging');
   dropPrefetch();
+  if (typeof pauseHlsLoads === 'function') pauseHlsLoads();
   if (isImmersivePlayer()) bumpFullscreenControls();
   previewSeekValue(seekValueAtClientX(touch.clientX));
 }, { passive: false });
@@ -1194,8 +1220,10 @@ seekEl.onpointerdown = event => {
   seekPointerId = event.pointerId;
   seekPointerStart = event.clientX;
   editingSeek = true;
+  seekDragRect = measureSeekRect();
   seekEl.classList.add('dragging');
   dropPrefetch();
+  if (typeof pauseHlsLoads === 'function') pauseHlsLoads();
   if (isImmersivePlayer()) bumpFullscreenControls();
   try { seekEl.setPointerCapture?.(event.pointerId); } catch (e) {}
   previewSeekValue(seekValueAtClientX(event.clientX));
@@ -1204,6 +1232,7 @@ seekEl.onpointermove = function(event) {
   if (seekPointerId !== null && event.pointerId === seekPointerId) {
     if (isImmersivePlayer()) bumpFullscreenControls();
     previewSeekValue(seekValueAtClientX(event.clientX));
+    return;
   }
   const gap = timelineGapAt(event.clientX);
   if (gap) { this.title = gap.title; return; }

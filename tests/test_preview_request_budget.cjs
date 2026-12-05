@@ -22,8 +22,8 @@ async function player() {
     performance:{now:()=>now},
     setTimeout:(cb, ms)=>{ deadlines.push(ms); return deadlines.length; },clearTimeout(){},
     setInterval:cb=>{tick=cb; return 1;},clearInterval(){},
-    fetch:(url,{signal})=>new Promise((resolve,reject)=>{
-      const request={url,resolve,reject,aborted:false}; requests.push(request);
+    fetch:(url,{signal,headers}={})=>new Promise((resolve,reject)=>{
+      const request={url,headers:headers||{},resolve,reject,aborted:false}; requests.push(request);
       signal.addEventListener('abort',()=>{request.aborted=true; reject(Error('aborted'));});
     }),
     previewMime:()=>'',supportsPreviewMse:()=>true,hasPreviewLead:()=>false,
@@ -76,7 +76,8 @@ async function sourceRequest(mode) {
   p.video.currentTime=11.2;
   p.tick();await p.flush();p.tick();
   assert.equal(p.requests[0].aborted,true);
-  assert.match(p.requests[1].url,/ahead=0/);
+  assert.doesNotMatch(p.requests[1].url,/(ahead|watch|prime|lead)=/,'canonical URL must omit volatile hints');
+  assert.equal(p.requests[1].headers['X-TSF-Ahead'],'0');
   assert.equal(p.deadlines[1],30000,'explicit seek gets a fresh budget after replacing old read-ahead');
 
   const retry=await player();
@@ -113,7 +114,8 @@ async function sourceRequest(mode) {
   group.ctx.camSel='all';group.ctx.overviewPosition=10.4;
   group.tick();await group.flush();group.tick();
   assert.equal(group.requests[0].aborted,true,'group recovery must promote its existing ordinary read-ahead');
-  assert.match(group.requests[1].url,/ahead=1&prime=1/,'a paused camera without startBuffer still needs recovery priority');
+  assert.equal(group.requests[1].headers['X-TSF-Ahead'],'1','a paused camera without startBuffer still needs recovery priority');
+  assert.equal(group.requests[1].headers['X-TSF-Prime'],'1','a paused camera without startBuffer still needs recovery priority');
   group.ranges[0][1]=15;group.ctx.hasPreviewLead=()=>true;
   group.tick();await group.flush();group.tick();
   assert.equal(group.requests[1].aborted,true,'a ready camera yields bandwidth and encoding to its lagging peers');
@@ -130,8 +132,9 @@ async function sourceRequest(mode) {
   seam.video.dataset.seekTarget='36.99999976158142';seam.video.dataset.startBuffer='1';
   seam.ctx.camSel='all';seam.ctx.overviewPosition=36.99999976158142;
   seam.tick();await seam.flush();seam.tick();
-  assert.match(seam.requests[1].url,/part=37&ahead=0/,
+  assert.match(seam.requests[1].url,/part=37(&|$)/,
     'truncated part-end boundary must request next required part instead of looping on part 36');
+  assert.equal(seam.requests[1].headers['X-TSF-Ahead'],'0');
 
   // Regression: a sub-second gap between Range 0 ([1, 4.541667]) and Range 1 ([5, 6]) must advance
   // straight to part 6 instead of re-fetching already-buffered part 5 in an infinite 70 req/s loop.
@@ -139,8 +142,9 @@ async function sourceRequest(mode) {
   gap.ranges.length=0;gap.ranges.push([1,4.541667],[5,6]);
   gap.video.currentTime=4.5;gap.video.dataset.seekTarget='4.5';
   gap.tick();await gap.flush();gap.tick();
-  assert.match(gap.requests[1].url,/part=6&ahead=1/,
+  assert.match(gap.requests[1].url,/part=6(&|$)/,
     'sub-second gap before an already-buffered next part must advance to part 6 instead of looping on part 5');
+  assert.equal(gap.requests[1].headers['X-TSF-Ahead'],'1');
 
   // Regression: in four-view playback, a pending ordinary read-ahead (priority 2) must promote
   // immediately to prime=1 once remaining buffer drains below 3.5s, well before hitting 0s stall.
@@ -150,12 +154,15 @@ async function sourceRequest(mode) {
   lw.video.currentTime=12.2;
   lw.tick();await lw.flush();lw.tick();
   const baseReq=lw.requests[lw.requests.length-1];
-  assert.match(baseReq.url,/part=18&ahead=1/);
-  assert.doesNotMatch(baseReq.url,/prime=1/,'5.8s lead starts as ordinary priority-2 read-ahead');
+  assert.match(baseReq.url,/part=18(&|$)/);
+  assert.equal(baseReq.headers['X-TSF-Ahead'],'1');
+  assert.equal(baseReq.headers['X-TSF-Prime'],undefined,'5.8s lead starts as ordinary priority-2 read-ahead');
   lw.video.currentTime=15.0; // lead drops to 3.0s (< 3.5s low-water threshold)
   lw.tick();await lw.flush();lw.tick();
   assert.equal(baseReq.aborted,true,'draining below 3.5s must promote pending ordinary read-ahead');
-  assert.match(lw.requests[lw.requests.length-1].url,/part=18&ahead=1.*&prime=1/,
-    'promoted low-water request must carry prime=1 before buffer runs dry');
+  assert.match(lw.requests[lw.requests.length-1].url,/part=18(&|$)/);
+  assert.equal(lw.requests[lw.requests.length-1].headers['X-TSF-Ahead'],'1');
+  assert.equal(lw.requests[lw.requests.length-1].headers['X-TSF-Prime'],'1',
+    'promoted low-water request must carry X-TSF-Prime: 1 before buffer runs dry');
   console.log('PASS: request budgets, seek promotion, low-water promotion, gap loop guard and fair four-camera recovery');
 })().catch(error=>{console.error(error);process.exitCode=1;});

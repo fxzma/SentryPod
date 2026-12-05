@@ -313,7 +313,11 @@ async function readySource(file, quality, signal, openParts) {
   const {state, seconds, codec, mime} = info;
   if (state === 'parts' && openParts && !signal.aborted) {
     if (typeof _partsSpecCache !== 'undefined') {
-      _partsSpecCache = {quality, hevc: wantHevc, seconds, codec, mime, at: performance.now()};
+      const prevMimes = (_partsSpecCache && _partsSpecCache.mimes) ? _partsSpecCache.mimes : {};
+      _partsSpecCache = {
+        quality, hevc: wantHevc, seconds, codec, mime, at: performance.now(),
+        mimes: mime ? Object.assign({}, prevMimes, {[quality]: mime}) : prevMimes,
+      };
     }
     return openParts(seconds, quality, codec, mime);
   }
@@ -322,14 +326,88 @@ async function readySource(file, quality, signal, openParts) {
   return file.url + '?q=' + quality + '&exact=1&watch=' + watchId + gPart;
 }
 
+function hlsBufferedLead(v) {
+  if (!v || !v.buffered || !v.buffered.length) return 0;
+  const cur = v.dataset?.positioning
+    ? (Number(v.dataset.seekTarget) || 0)
+    : (v.seeking ? (Number(v.dataset.seekTarget) || v.currentTime) : v.currentTime);
+  const at = typeof bufferedPosition === 'function' ? bufferedPosition(v, cur) : cur;
+  for (let i = 0; i < v.buffered.length; i++) {
+    const s = v.buffered.start(i), e = v.buffered.end(i);
+    if (s <= at + 0.05 && at <= e) return Math.max(0, e - at);
+  }
+  return 0;
+}
+
+function setHlsLoading(v, shouldLoad, startPos) {
+  if (!v || !v._hls) return;
+  if (shouldLoad) {
+    if (v._hlsPausedLoad) {
+      v._hlsPausedLoad = false;
+      try { v._hls.startLoad(startPos !== undefined ? startPos : -1); } catch (e) {}
+    }
+  } else if (!v._hlsPausedLoad) {
+    v._hlsPausedLoad = true;
+    try { v._hls.stopLoad(); } catch (e) {}
+  }
+}
+
+function pauseHlsLoads() {
+  if (typeof activeVideos !== 'function') return;
+  for (const v of activeVideos()) {
+    if (v._hls) setHlsLoading(v, false);
+  }
+}
+
+function syncHlsFairness(videos) {
+  const list = videos || (typeof activeVideos === 'function' ? activeVideos() : []);
+  const hlsVids = list.filter(v => v && v._hls && !v.ended && !v.error && !v.dataset?.loadFailed && !v.dataset?.outside);
+  if (!hlsVids.length) return;
+  if (typeof editingSeek !== 'undefined' && editingSeek) {
+    for (const v of hlsVids) setHlsLoading(v, false);
+    return;
+  }
+  if (typeof wantedPlay !== 'undefined' && !wantedPlay) {
+    for (const v of hlsVids) {
+      const donePaused = v.readyState >= 2 && !v.seeking && !v.dataset?.positioning &&
+        (typeof hasPreviewLead !== 'function' || hasPreviewLead(v));
+      if (donePaused) setHlsLoading(v, false);
+    }
+    return;
+  }
+  const rate = Math.max(1, typeof baseRate === 'number' ? baseRate : 1);
+  if (typeof camSel === 'undefined' || camSel !== 'all' || hlsVids.length <= 1) {
+    for (const v of hlsVids) setHlsLoading(v, true);
+    return;
+  }
+  const inHold = typeof overviewPosition !== 'undefined' && overviewPosition !== null;
+  let minPeerLead = Infinity;
+  const leads = new Map();
+  for (const v of hlsVids) {
+    const l = hlsBufferedLead(v);
+    leads.set(v, l);
+    if (l < minPeerLead) minPeerLead = l;
+  }
+  for (const v of hlsVids) {
+    const lead = leads.get(v) || 0;
+    const readyEnough = typeof hasPreviewLead === 'function' ? hasPreviewLead(v) : lead >= 1.5;
+    if (inHold && readyEnough && minPeerLead < 1.5) {
+      setHlsLoading(v, false);
+    } else if (lead - minPeerLead >= 6 * rate && lead >= 6 * rate) {
+      setHlsLoading(v, false);
+    } else if (v._hlsPausedLoad && (lead - minPeerLead <= 2.5 * rate || lead < 4 * rate || (!inHold && minPeerLead >= 1.5))) {
+      setHlsLoading(v, true);
+    }
+  }
+}
+
 function previewStream(video, file, seconds, quality, signal, failed, codec, mimeOverride) {
   video.dataset.parts = '1';
-  const params = new URLSearchParams({file:file.url, q:quality, watch:watchId});
+  const params = new URLSearchParams({file:file.url, q:quality});
   if (codec) params.set('codec', codec);
   const targetVal = Number(video.dataset.seekTarget);
   const baseOffset = typeof clipOffset !== 'undefined' ? (clipOffset || 0) : 0;
   const startPos = Number.isFinite(targetVal) && targetVal >= 0 ? targetVal : baseOffset;
-  if (typeof seekGen === 'number' && seekGen > 0) params.set('g', String(seekGen));
   const mime = previewMime(quality, codec, mimeOverride);
   if (typeof usesHlsJs === 'function' && usesHlsJs(quality, codec, mimeOverride)) {
     const HlsCtor = typeof window !== 'undefined' ? window.Hls : Hls;
@@ -341,12 +419,17 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
       : (quality === '720p' ? PREVIEW_HD_START_SECONDS : PREVIEW_START_SECONDS));
     const sdReadAhead = typeof PREVIEW_READ_AHEAD_SECONDS === 'number' ? PREVIEW_READ_AHEAD_SECONDS : 35;
     const readAhead = quality === '720p' ? PREVIEW_HD_READ_AHEAD_SECONDS : sdReadAhead;
+    const isOverview = typeof camSel !== 'undefined' && camSel === 'all';
+    const hlsMaxBuf = isOverview ? (quality === '720p' ? 12 : 16) : readAhead;
+    const hlsMaxMaxBuf = isOverview ? 24 : 45;
+    const hlsMaxSize = isOverview ? 12 * 1000 * 1000 : 30 * 1000 * 1000;
     let curHls = null, stopped = false, swFallback = false, netRecover = 0, mediaRecover = 0;
     const stop = () => {
       if (stopped) return;
       stopped = true;
       const active = curHls;
       curHls = null;
+      video._hlsPausedLoad = false;
       if (active && video._hls === active) video._hls = null;
       if (active) { try { active.destroy(); } catch (e) {} }
     };
@@ -354,15 +437,19 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
     const attachHls = (forcedMode, resumeAt) => {
       if (stopped || signal.aborted) return;
       const m3u8Params = new URLSearchParams(params);
+      if (typeof watchId !== 'undefined' && watchId) m3u8Params.set('watch', watchId);
       if (typeof seekGen === 'number' && seekGen > 0) m3u8Params.set('g', String(seekGen));
       if (forcedMode) m3u8Params.set('m', forcedMode);
+      m3u8Params.set('hdr', '1');
       m3u8Params.set('at', String(resumeAt));
       const m3u8Url = '/api/playback-preview/index.m3u8?' + m3u8Params;
       const hls = new HlsCtor({
+        enableWorker: false,
         startPosition: resumeAt,
         autoStartLoad: true,
-        maxBufferLength: readAhead,
-        maxMaxBufferLength: 60,
+        maxBufferLength: hlsMaxBuf,
+        maxMaxBufferLength: hlsMaxMaxBuf,
+        maxBufferSize: hlsMaxSize,
         backBufferLength: 15,
         maxBufferHole: 0.5,
         nudgeOffset: 0.05,
@@ -387,20 +474,36 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
           try {
             const baseOrigin = (typeof location !== 'undefined' && location.origin) || 'http://127.0.0.1';
             const u = new URL(reqUrl, baseOrigin);
-            if (u.pathname.endsWith('/part.m4s') || (u.pathname.endsWith('/init.mp4') && u.searchParams.has('file'))) {
-              if (typeof seekGen === 'number' && seekGen > 0) u.searchParams.set('g', String(seekGen));
-              if (u.pathname.endsWith('/part.m4s')) {
-                const pIdx = Number(u.searchParams.get('part'));
-                const curTarget = video.dataset.positioning
-                  ? (Number(video.dataset.seekTarget) || 0)
-                  : (video.seeking ? (Number(video.dataset.seekTarget) || video.currentTime) : video.currentTime);
-                const segStart = pIdx * seconds;
-                const dist = segStart - curTarget;
-                const isUrgent = Number.isFinite(pIdx) && dist <= seconds * 1.5 && dist >= -seconds;
-                u.searchParams.set('pri', isUrgent ? '0' : '2');
-                u.searchParams.set('ahead', isUrgent ? '0' : '1');
-              }
+            const isPart = u.pathname.endsWith('/part.m4s');
+            const isPerFileInit = u.pathname.endsWith('/init.mp4') && u.searchParams.has('file');
+            if (isPart || isPerFileInit) {
+              // Keep segment/init URLs canonical (no volatile watch/g/pri/ahead/lead query params)
+              // so browser HTTP cache (max-age=600) hits across seeks, cam toggles & quality switches.
+              u.searchParams.delete('watch');
+              u.searchParams.delete('g');
+              u.searchParams.delete('pri');
+              u.searchParams.delete('ahead');
+              u.searchParams.delete('lead');
               xhr.open('GET', u.pathname + u.search, true);
+              if (typeof xhr.setRequestHeader === 'function') {
+                if (typeof watchId !== 'undefined' && watchId) xhr.setRequestHeader('X-TSF-Watch', watchId);
+                if (typeof seekGen === 'number' && seekGen > 0) xhr.setRequestHeader('X-TSF-Gen', String(seekGen));
+                if (isPart) {
+                  const pIdx = Number(u.searchParams.get('part'));
+                  const curTarget = video.dataset.positioning
+                    ? (Number(video.dataset.seekTarget) || 0)
+                    : (video.seeking ? (Number(video.dataset.seekTarget) || video.currentTime) : video.currentTime);
+                  const segStart = pIdx * seconds;
+                  const dist = segStart - curTarget;
+                  const leadSec = typeof hlsBufferedLead === 'function' ? hlsBufferedLead(video) : 0;
+                  const rate = Math.max(1, typeof baseRate === 'number' ? baseRate : 1);
+                  const isUrgent = Number.isFinite(pIdx) && dist <= seconds * 1.5 && dist >= -seconds;
+                  const isLowWater = !isUrgent && leadSec < 3.5 * rate;
+                  xhr.setRequestHeader('X-TSF-Pri', isUrgent ? '0' : (isLowWater ? '1' : '2'));
+                  xhr.setRequestHeader('X-TSF-Ahead', isUrgent ? '0' : '1');
+                  xhr.setRequestHeader('X-TSF-Lead', String(Math.min(999, Math.round(leadSec * 10))));
+                }
+              }
             }
           } catch (e) {}
         },
@@ -412,7 +515,16 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
           syncOverview(activeVideos());
         } else if (wantedPlay && video.dataset.startBuffer && typeof tryPlay === 'function') {
           tryPlay(video);
+        } else if (!wantedPlay && video.dataset.startBuffer && typeof hasPreviewLead === 'function' && hasPreviewLead(video)) {
+          delete video.dataset.startBuffer;
+          const st = video.parentElement?.querySelector?.('.cload');
+          if (st && !video.dataset.outside && !video.dataset.loadFailed && !video.error) st.hidden = true;
+          if (video.readyState >= 2 && !video.seeking && !video.dataset.positioning && typeof markCellFrameState === 'function') {
+            markCellFrameState(video, true);
+          }
+          if (typeof syncStageBuffering === 'function') syncStageBuffering();
         }
+        if (typeof syncHlsFairness === 'function') syncHlsFairness();
       });
       hls.on(HlsCtor.Events.ERROR, (_ev, data) => {
         if (stopped || signal.aborted || curHls !== hls || !data) return;
@@ -646,13 +758,14 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
     const remaining = Math.max(0, 30000 - (performance.now() - waitingSince));
     const timeout = setTimeout(() => { timedOut = true; request.abort(); }, remaining);
     try {
-      params.set('part', String(index));
-      params.set('ahead', ahead ? '1' : '0');
-      if (prime) params.set('prime', '1');
-      else params.delete('prime');
-      if (camSel === 'all' && ahead) params.set('lead', String(Math.min(999, Math.round(bufferedLead * 10))));
-      else params.delete('lead');
-      const response = await fetch('/api/playback-preview/part.mp4?' + params, {signal:request.signal});
+      const partParams = new URLSearchParams(params);
+      partParams.set('part', String(index));
+      const hdrs = {'X-TSF-Ahead': ahead ? '1' : '0'};
+      if (typeof watchId !== 'undefined' && watchId) hdrs['X-TSF-Watch'] = watchId;
+      if (typeof seekGen === 'number' && seekGen > 0) hdrs['X-TSF-Gen'] = String(seekGen);
+      if (prime) hdrs['X-TSF-Prime'] = '1';
+      if (camSel === 'all' && ahead) hdrs['X-TSF-Lead'] = String(Math.min(999, Math.round(bufferedLead * 10)));
+      const response = await fetch('/api/playback-preview/part.mp4?' + partParams, {signal:request.signal, headers:hdrs});
       if (response.status === 503) {
         if (performance.now() - waitingSince > 30000) throw Error('preview timeout');
         retryAt = performance.now() + 500;
@@ -764,6 +877,8 @@ function origHlsStream(video, file, offset, signal, failed) {
   const hasStdMse = typeof window !== 'undefined' ? !!window.MediaSource : typeof MediaSource !== 'undefined';
   const hasManagedMse = typeof window !== 'undefined' ? !!window.ManagedMediaSource : typeof ManagedMediaSource !== 'undefined';
   const canHlsJs = !!(HlsCtor && typeof HlsCtor.isSupported === 'function' && HlsCtor.isSupported() && (hasStdMse || hasManagedMse));
+  if (canHlsJs) params.set('hdr', '1');
+  const hlsM3u8Url = '/api/orig-hls/index.m3u8?' + params;
 
   let curHls = null, stopped = false, fellBack = false, metaFired = false, netRecover = 0, mediaRecover = 0;
   video.addEventListener('loadedmetadata', () => { metaFired = true; }, {once: true});
@@ -772,6 +887,7 @@ function origHlsStream(video, file, offset, signal, failed) {
     stopped = true;
     const active = curHls;
     curHls = null;
+    video._hlsPausedLoad = false;
     if (active && video._hls === active) video._hls = null;
     if (active) { try { active.destroy(); } catch (e) {} }
   };
@@ -822,6 +938,7 @@ function origHlsStream(video, file, offset, signal, failed) {
     video.dataset.previewLead = String(PREVIEW_START_SECONDS);
     const isOverview = camSel === 'all';
     const hls = new HlsCtor({
+      enableWorker: false,
       startPosition: startPos,
       autoStartLoad: true,
       maxBufferLength: isOverview ? 8 : 16,
@@ -831,6 +948,19 @@ function origHlsStream(video, file, offset, signal, failed) {
       maxBufferHole: 0.5,
       nudgeOffset: 0.05,
       nudgeMaxRetry: 8,
+      xhrSetup(xhr, reqUrl) {
+        try {
+          const baseOrigin = (typeof location !== 'undefined' && location.origin) || 'http://127.0.0.1';
+          const u = new URL(reqUrl, baseOrigin);
+          if (u.pathname.endsWith('/part.m4s') || u.pathname.endsWith('/init.mp4')) {
+            u.searchParams.delete('watch');
+            xhr.open('GET', u.pathname + u.search, true);
+            if (typeof xhr.setRequestHeader === 'function' && typeof watchId !== 'undefined' && watchId) {
+              xhr.setRequestHeader('X-TSF-Watch', watchId);
+            }
+          }
+        } catch (e) {}
+      },
       fragLoadPolicy: {
         default: {
           maxTimeToFirstByteMs: 15000,
@@ -855,7 +985,7 @@ function origHlsStream(video, file, offset, signal, failed) {
         syncOverview(activeVideos());
       } else if (wantedPlay && video.dataset.startBuffer && typeof tryPlay === 'function') {
         tryPlay(video);
-      } else if (!wantedPlay && video.dataset.startBuffer && hasPreviewLead(video)) {
+      } else if (!wantedPlay && video.dataset.startBuffer && typeof hasPreviewLead === 'function' && hasPreviewLead(video)) {
         delete video.dataset.startBuffer;
         const st = video.parentElement?.querySelector?.('.cload');
         if (st && !video.dataset.outside && !video.dataset.loadFailed && !video.error) st.hidden = true;
@@ -865,6 +995,7 @@ function origHlsStream(video, file, offset, signal, failed) {
         if (typeof syncStageBuffering === 'function') syncStageBuffering();
         if (camSel === 'all' && typeof maybeRevealOverview === 'function') maybeRevealOverview();
       }
+      if (typeof syncHlsFairness === 'function') syncHlsFairness();
     });
     hls.on(HlsCtor.Events.ERROR, (_ev, data) => {
       if (stopped || signal.aborted || curHls !== hls || !data) return;
@@ -891,7 +1022,7 @@ function origHlsStream(video, file, offset, signal, failed) {
     });
     curHls = hls;
     video._hls = hls;
-    hls.loadSource(m3u8Url);
+    hls.loadSource(hlsM3u8Url);
     hls.attachMedia(video);
     return '__hls__';
   }
@@ -1214,7 +1345,8 @@ function snapshotHoldCanvas(srcVideo, scope = 'overview') {
     const still = document.createElement('canvas');
     still.className = 'hold';
     if (still.dataset) still.dataset.holdScope = scope;
-    still.width = Math.min(640, srcVideo.videoWidth);
+    const maxW = scope === 'overview' ? 400 : 640;
+    still.width = Math.min(maxW, srcVideo.videoWidth);
     still.height = Math.round(still.width * srcVideo.videoHeight / srcVideo.videoWidth);
     still.getContext('2d').drawImage(srcVideo, 0, 0, still.width, still.height);
     return still;
@@ -1306,7 +1438,8 @@ function captureHoldCanvas(cell, srcVideo, scope = 'overview') {
     const still = document.createElement('canvas');
     still.className = 'hold';
     if (still.dataset) still.dataset.holdScope = scope;
-    still.width = Math.min(640, srcVideo.videoWidth);
+    const maxW = scope === 'overview' ? 400 : 640;
+    still.width = Math.min(maxW, srcVideo.videoWidth);
     still.height = Math.round(still.width * srcVideo.videoHeight / srcVideo.videoWidth);
     still.getContext('2d').drawImage(srcVideo, 0, 0, still.width, still.height);
     if (cell.classList && typeof cell.classList.remove === 'function') cell.classList.remove('frame-ready', 'is-cold');
@@ -1325,14 +1458,20 @@ function armSingleHold(cell, srcVideo, targetVideo, preCanvas = null) {
   let cleared = false;
   let timer = null;
   const evs = ['loadeddata', 'canplay', 'seeked', 'playing'];
+  const abortSig = targetVideo._streamAbort?.signal || null;
   const clear = () => {
     if (cleared) return;
     cleared = true;
     if (timer) { clearTimeout(timer); timer = null; }
     evs.forEach(ev => targetVideo.removeEventListener(ev, scheduleReveal));
     targetVideo.removeEventListener('error', clear);
+    if (abortSig && typeof abortSig.removeEventListener === 'function') abortSig.removeEventListener('abort', clear);
     still.remove();
   };
+  if (abortSig && typeof abortSig.addEventListener === 'function') {
+    if (abortSig.aborted) { clear(); return still; }
+    abortSig.addEventListener('abort', clear, {once: true});
+  }
   function scheduleReveal() {
     if (cleared) return;
     if (targetVideo.seeking || targetVideo.dataset.positioning || targetVideo.readyState < 2) return;

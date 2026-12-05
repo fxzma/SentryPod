@@ -2038,7 +2038,7 @@ class VideoCodecApiTest(unittest.TestCase):
             ok2 = self.viewer.run_variant(["echo", "ok"], lambda: True, preferred=(4, 5, 6, 7), hw_pipeline=True, hw_affinity=None)
         self.assertTrue(ok1 and ok2)
         self.assertEqual(captured_cmds[0][:3], ["taskset", "-c", "0,1"])
-        self.assertEqual(captured_cmds[1][:3], ["taskset", "-c", "0,1,2,3,4,5,6,7"])
+        self.assertEqual(captured_cmds[1], ["echo", "ok"])  # full affinity mask skips redundant taskset wrapper
 
     def test_kill_proc_tree_waits_for_group_orphans_and_cancel_blocks_gap_race(self):
         # 1. When sh leader exits immediately on SIGTERM (poll() != None) while pipeline children

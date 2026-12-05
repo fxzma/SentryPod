@@ -12,6 +12,17 @@ import threading
 import time
 import urllib.parse
 
+_TASKSET_CACHE = [None, False]
+
+
+def _has_taskset():
+    fn = shutil.which
+    key = id(fn)
+    if _TASKSET_CACHE[0] != key:
+        _TASKSET_CACHE[0] = key
+        _TASKSET_CACHE[1] = bool(fn("taskset"))
+    return _TASKSET_CACHE[1]
+
 
 # ---------------- Persistent RES_DIR Cleanup & tmpfs RAM Preview LRU ----------------
 
@@ -693,9 +704,13 @@ def run_variant(host, cmd, wanted, jobs=None, key=None, preferred=None, hd_previ
                         "if ctypes.CDLL(None).prctl(1,signal.SIGKILL,0,0,0) or os.getppid()!=%d: raise SystemExit(1)\n"
                         % os.getpid()) + launcher
         cpu_list = ','.join(map(str, mask))
-        pin = [sys.executable, '-c', launcher, cpu_list]
-        if (preferred or hw_target) and not jobs and shutil.which('taskset'):
+        full_mask = (not jobs) and (len(mask) == len(available)) and (set(mask) == set(available))
+        if full_mask:
+            pin = []
+        elif (preferred or hw_target) and not jobs and _has_taskset():
             pin = ['taskset', '-c', cpu_list]
+        else:
+            pin = [sys.executable, '-c', launcher, cpu_list]
         popen_kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if os.name == "posix":
             popen_kw["start_new_session"] = True
@@ -726,7 +741,8 @@ def run_variant(host, cmd, wanted, jobs=None, key=None, preferred=None, hd_previ
             host.vpu_codec.kill_proc_tree(proc, host.signal.SIGCONT)
         while time.monotonic() < deadline:
             try:
-                _rv_rc = proc.wait(timeout=poll_interval)
+                wait_iv = poll_interval() if callable(poll_interval) else poll_interval
+                _rv_rc = proc.wait(timeout=wait_iv)
                 return _rv_rc == 0
             except subprocess.TimeoutExpired:
                 if on_poll is not None:
@@ -1424,12 +1440,17 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
                         init_state["published"] = True
             if init_state["timescale"] > 0:
                 ts = init_state["timescale"]
+                consec_missing = 0
                 for part in range(index, index + count):
                     if part in published:
                         continue
                     part_tmp = tmp % part
                     if not os.path.isfile(part_tmp):
+                        consec_missing += 1
+                        if not finished and consec_missing >= 2:
+                            break
                         continue
+                    consec_missing = 0
                     try:
                         with open(part_tmp, "rb") as f:
                             sb = f.read()
@@ -1445,10 +1466,27 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
                         except OSError:
                             pass
                         continue
-                    rebased = sb if init_state["used_xcd"] else host.vpu_codec.rebase_fmp4_segment(
+                    final_path = "%s%d.m4s" % (prefix, part)
+                    if init_state["used_xcd"]:
+                        # vpu_transcode already atomically renamed part_tmp inside pdir;
+                        # zero-copy os.replace skips writing a redundant tmpfs copy + unlink.
+                        for attempt in range(2):
+                            try:
+                                os.replace(part_tmp, final_path)
+                                host._preview_lru_record(final_path, len(sb))
+                                published.add(part)
+                                if stream_meta is not None:
+                                    stream_meta["published_count"] = len(published)
+                                moved = True
+                                break
+                            except OSError as ex:
+                                if attempt == 0 and ex.errno == errno.ENOSPC and host._preview_lru_evict_fraction(0.5):
+                                    continue
+                                break
+                        continue
+                    rebased = host.vpu_codec.rebase_fmp4_segment(
                         sb, ts, part * seconds, seq_num=part + 1
                     )
-                    final_path = "%s%d.m4s" % (prefix, part)
                     pub_tmp = "%s.pub-%s" % (final_path, run_tag)
                     for attempt in range(2):
                         try:
@@ -1501,8 +1539,9 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
         camera_index = host.CAM_ORDER6.index(cam) if cam in host.CAM_ORDER6 else 0
         rot_pool = host._BIG_CORE_ROTATIONS if cores >= 3 else host._BIG_CORE_ROTATIONS_2
         preferred = rot_pool[(index + camera_index) % len(rot_pool)]
+        poll_iv = (lambda: 0.01 if not published else 0.04)
         complete = host.run_variant(cmd, connected, preferred=preferred, hd_preview=fast_hd,
-                                    startup_boost=fast_hd and startup_boost, on_poll=publish, poll_interval=0.04,
+                                    startup_boost=fast_hd and startup_boost, on_poll=publish, poll_interval=poll_iv,
                                     hw_pipeline=used_hw, hw_affinity=(hw_affinity if used_hw else None))
         publish(complete)
         cancelled = bool(stream_meta and stream_meta.get("cancelled"))

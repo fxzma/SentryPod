@@ -51,6 +51,9 @@ MIME_H265 = 'video/mp4; codecs="hvc1.1.6.L120.B0"'
 
 _LOAD_LOCK = threading.Lock()
 _LAST_LOAD_ATTEMPT = 0.0
+_PROBE_STATUS_CACHE = {}
+_PROBE_STATUS_LOCK = threading.Lock()
+_PROBE_STATUS_TTL = 5.0
 _PROBE_CACHE = OrderedDict()
 _PROBE_CACHE_LOCK = threading.Lock()
 _PROBE_CACHE_MAX = 256
@@ -194,18 +197,37 @@ def ensure_vpu_ready(force=False, android_root=None):
             env["VPU_CHROOT_TARGET"] = override
         try:
             r = subprocess.run(["/bin/sh", loader], capture_output=True, timeout=15, env=env)
+            invalidate_vpu_probe_cache()
             return r.returncode == 0
         except (OSError, subprocess.SubprocessError):
+            invalidate_vpu_probe_cache()
             return False
 
 
+def invalidate_vpu_probe_cache():
+    """Clear cached probe_vpu_status() snapshots (e.g. after module reload or codec switch)."""
+    with _PROBE_STATUS_LOCK:
+        _PROBE_STATUS_CACHE.clear()
+
+
 def probe_vpu_status(auto_load=False, android_root=None):
-    """Probe whether Unisoc T760 VPU hardware decode/encode is available on this device."""
+    """Probe whether Unisoc T760 VPU hardware decode/encode is available on this device (5s TTL cache)."""
     aroot = android_root or ANDROID_ROOT
     if auto_load:
         ensure_vpu_ready(force=False, android_root=aroot)
 
     kver = platform.release()
+    override = (os.environ.get("VPU_CHROOT_TARGET") or os.environ.get("TSF_VPU_CHROOT_REL") or "").strip()
+    cache_key = (aroot, kver, EXPECTED_KERNEL, override)
+    now = time.monotonic()
+    with _PROBE_STATUS_LOCK:
+        hit = _PROBE_STATUS_CACHE.get(cache_key)
+        if hit is not None and (now - hit[0]) < _PROBE_STATUS_TTL:
+            res = dict(hit[1])
+            res["devices"] = dict(res["devices"])
+            res["binaries"] = dict(res["binaries"])
+            return res
+
     chroot_bin = shutil.which("chroot") or ("/usr/sbin/chroot" if os.path.isfile("/usr/sbin/chroot") else "")
     # Inside Android 13 chroot, /system/bin/linker64 is often an absolute symlink to /apex/...
     linker_ok = (
@@ -246,7 +268,7 @@ def probe_vpu_status(auto_load=False, android_root=None):
             missing = [k for k, ok in libs.items() if not ok]
             reason = "缺少展锐 VPU 动态库: %s" % ", ".join(missing)
 
-    return {
+    result = {
         "hw_available": hw_ok,
         "hw_reason": reason,
         "kernel": kver,
@@ -265,6 +287,14 @@ def probe_vpu_status(auto_load=False, android_root=None):
         },
         "libs_ok": all(libs.values()),
     }
+    with _PROBE_STATUS_LOCK:
+        if len(_PROBE_STATUS_CACHE) > 8:
+            _PROBE_STATUS_CACHE.clear()
+        _PROBE_STATUS_CACHE[cache_key] = (now, result)
+    out = dict(result)
+    out["devices"] = dict(result["devices"])
+    out["binaries"] = dict(result["binaries"])
+    return out
 
 
 def get_codec_status(settings_dict, auto_load=False, android_root=None):

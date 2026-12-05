@@ -205,6 +205,32 @@ function makeHarness(category = 'DriveClips') {
   assert.equal(sentry.nodes.get('ghud-wrap').hidden, true, 'SentryClips hides G-Force HUD');
   assert.equal(sentry.nodes.get('sxh-gtog').hidden, true, 'SentryClips hides S2 top G toggle');
   assert.equal(sentry.nodes.get('sxh-gbox').classList.contains('collapsed'), true, 'SentryClips collapses S2 G-meter');
+
+  // 4. Wave 1: SpaceX S2 hidden-canvas fast path (offsetParent === null) skips 2D canvas & 60fps rAF
+  //    while keeping O(1) prefix peaks identical and updating inline S2 readout cleanly.
+  const s2h = makeHarness('DriveClips');
+  let ctxDraws = 0;
+  s2h.nodes.get('ghud-wrap').offsetParent = null;
+  s2h.nodes.get('ghud-canvas').getContext = () => { ctxDraws++; return null; };
+  s2h.nodes.get('ghud-wave').getContext = () => { ctxDraws++; return null; };
+  s2h.ctx.TEL = {
+    frames: [
+      [0.0, 'D', 40, 0, 0, 1, 0, 0, 0, 0, 0, -2.0, 2.5, 1.9],
+      [0.2, 'D', 36, 0, 0, 1, 0, 0, 0, 0, 0, -2.4, 3.0, 0.4]
+    ]
+  };
+  const fullSlice = s2h.ctx.gforceSlice(s2h.ctx.TEL.frames, 0.1, 5.0, 1.6, true);
+  const lightSlice = s2h.ctx.gforceSlice(s2h.ctx.TEL.frames, 0.1, 5.0, 1.6, false);
+  assert.deepEqual(lightSlice.peaks, fullSlice.peaks, 'needHistory=false preserves exact O(1) prefix peaks');
+  assert.equal(lightSlice.scaleG, fullSlice.scaleG);
+  assert.equal(lightSlice.trail.length, 0, 'needHistory=false skips trail allocation');
+  assert.equal(lightSlice.zWave.length, 0, 'needHistory=false skips zWave allocation');
+  s2h.ctx.wantedPlay = true;
+  s2h.ctx.syncGforceHud(0.1);
+  assert.equal(ctxDraws, 0, 'hidden floating #ghud-wrap must not draw 2D canvas');
+  assert.equal(s2h.stats().rafCount, 0, 'hidden floating #ghud-wrap must not start 60fps rAF loop');
+  assert.match(s2h.nodes.get('sxh-ax').textContent, /^[+-]\d+\.\d{2}$/, 'S2 inline LAT still updates when canvas hidden');
+  assert(s2h.nodes.get('sxh-gball')._attrs.cx, 'S2 inline vector dot still updates when canvas hidden');
 }
 
 console.log('PASS: F1 floating G-Force HUD calibration, interpolation, peaks, auto-scale and lifecycle');

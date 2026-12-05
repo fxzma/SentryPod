@@ -84,7 +84,7 @@ class HttpKeepAliveTest(unittest.TestCase):
             self.assertEqual(r.status, 200)
             self.assertEqual(r.version, 11)
             self.assertEqual((r.getheader("Connection") or "").lower(), "keep-alive")
-            self.assertEqual(r.getheader("Keep-Alive"), "timeout=8, max=99")
+            self.assertEqual(r.getheader("Keep-Alive"), "timeout=8, max=999")
             self.assertGreater(len(body), 100)
             sock_name = conn.sock.getsockname()
 
@@ -94,7 +94,7 @@ class HttpKeepAliveTest(unittest.TestCase):
             _ = r.read()
             self.assertEqual(r.status, 200)
             self.assertEqual(conn.sock.getsockname(), sock_name)
-            self.assertEqual(r.getheader("Keep-Alive"), "timeout=8, max=98")
+            self.assertEqual(r.getheader("Keep-Alive"), "timeout=8, max=998")
             hls_etag = r.getheader("ETag")
             self.assertTrue(hls_etag)
 
@@ -167,7 +167,7 @@ class HttpKeepAliveTest(unittest.TestCase):
             self.assertEqual(r.status, 200)
             self.assertIn("v", json.loads(body.decode("utf-8")))
             self.assertEqual(conn.sock.getsockname(), sock_name)
-            self.assertEqual(r.getheader("Keep-Alive"), "timeout=8, max=90")
+            self.assertEqual(r.getheader("Keep-Alive"), "timeout=8, max=990")
         finally:
             conn.close()
         self.assertTrue(self._wait_idle_workers())
@@ -459,6 +459,90 @@ class HttpKeepAliveTest(unittest.TestCase):
             tc_bin="/sbin/tc", force=True,
         )
         self.assertEqual(res2, {"sysctls": [], "qdiscs": []})
+
+    def test_wave1_canonical_m3u8_gzip_telemetry_cache_and_6cam_warm_next(self):
+        import gzip
+        self._start_server()
+        # 1. /api/telemetry returns ETag + max-age=3600 + gzip + 304 on If-None-Match
+        sample_tel = {
+            "frames": [[i * 0.1, "D", 45, 20, 0, 0, 0, 1, 39.9, 116.4, 0, 0.1, 0.2, 0.0] for i in range(60)],
+            "brake_ratio": 5,
+            "count": 60,
+            "fps": 10,
+        }
+        tel_path = f"/archive/SentryClips/2026-12-01_10-00-00/{self.clip_name}"
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            with patch.object(self.viewer, "telemetry_cached", return_value=sample_tel):
+                conn.request("GET", f"/api/telemetry?path={tel_path}", headers={"Accept-Encoding": "gzip"})
+                r = conn.getresponse()
+                raw = r.read()
+                self.assertEqual(r.status, 200)
+                self.assertEqual(r.getheader("Content-Encoding"), "gzip")
+                self.assertIn("max-age=3600", r.getheader("Cache-Control") or "")
+                etag = r.getheader("ETag")
+                self.assertTrue(etag)
+                decoded = json.loads(gzip.decompress(raw).decode("utf-8"))
+                self.assertEqual(decoded["count"], 60)
+
+                # Conditional GET returns 304 Not Modified
+                conn.request("GET", f"/api/telemetry?path={tel_path}",
+                             headers={"Accept-Encoding": "gzip", "If-None-Match": etag})
+                r2 = conn.getresponse()
+                self.assertEqual(r2.status, 304)
+                self.assertEqual(r2.read(), b"")
+
+            # 2. /api/playback-preview/index.m3u8?hdr=1 omits watch=/g= from segment URLs and gzips >=512B
+            media_url = f"/media/SentryClips/2026-12-01_10-00-00/{self.clip_name}"
+            valid_watch = "a" * 32
+            with patch.object(self.viewer, "media_duration", return_value=60.0), \
+                 patch.object(self.viewer, "video_codec_prefs", return_value=("sw", "h264")):
+                conn.request(
+                    "GET",
+                    f"/api/playback-preview/index.m3u8?file={media_url}&q=360p&hdr=1&watch={valid_watch}&g=7",
+                    headers={"Accept-Encoding": "gzip"},
+                )
+                rm = conn.getresponse()
+                mraw = rm.read()
+                self.assertEqual(rm.status, 200)
+                self.assertEqual(rm.getheader("Content-Encoding"), "gzip")
+                m3u8 = gzip.decompress(mraw).decode("utf-8")
+                self.assertIn("part.m4s?", m3u8)
+                self.assertNotIn("watch=", m3u8)
+                self.assertNotIn("&g=", m3u8)
+
+                # Legacy Safari without hdr=1 retains watch=/g= query params
+                conn.request(
+                    "GET",
+                    f"/api/playback-preview/index.m3u8?file={media_url}&q=360p&watch={valid_watch}&g=7",
+                    headers={"Accept-Encoding": "identity"},
+                )
+                rl = conn.getresponse()
+                lraw = rl.read().decode("utf-8")
+                self.assertEqual(rl.status, 200)
+                self.assertIn(f"watch={valid_watch}", lraw)
+                self.assertIn("&g=7", lraw)
+
+            # 3. /api/playback-preview/warm-next accepts all 6 cameras (no [:4] truncation)
+            ev_dir = self.archive / "SentryClips" / "2026-12-01_10-00-00"
+            cams = ["front", "back", "left_repeater", "right_repeater", "left_pillar", "right_pillar"]
+            qs_parts = ["q=360p", "sec=4"]
+            for c in cams:
+                fn = f"2026-12-01_10-00-00-{c}.mp4"
+                (ev_dir / fn).write_bytes(self.clip_bytes)
+                qs_parts.append(f"file=/media/SentryClips/2026-12-01_10-00-00/{fn}")
+            warmed = []
+            with patch.object(self.viewer, "media_duration", return_value=60.0), \
+                 patch.object(self.viewer, "video_codec_prefs", return_value=("sw", "h264")), \
+                 patch.object(self.viewer, "preview_part", side_effect=lambda *a, **kw: warmed.append(a[0])):
+                conn.request("GET", "/api/playback-preview/warm-next?" + "&".join(qs_parts))
+                rw = conn.getresponse()
+                wjson = json.loads(rw.read().decode("utf-8"))
+                self.assertEqual(rw.status, 200)
+                self.assertTrue(wjson.get("ok"))
+                self.assertEqual(len(warmed), 6)
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

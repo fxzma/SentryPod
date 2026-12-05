@@ -190,5 +190,29 @@ async function flush() {
   assert.equal(s2.nodes.get('tp-ap-n').textContent, 'MAN');
   assert.equal(s2.nodes.get('sxh-ang').textContent, '+4°');
 
+  // Wave 1: renderTelDetails reuses DOM row nodes in-place (zero allocations & keeps text selection)
+  //         and loadTelemetry serves repeat visits from its in-memory LRU cache.
+  s2.nodes.get('tp-details').classList.add('open');
+  s2.ctx.renderTelDetails([1, 'D', 50, 10, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0], telemetry);
+  const firstRowNode = s2.nodes.get('tp-rows').children[5];
+  s2.ctx.renderTelDetails([2, 'D', 75, 20, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0], telemetry);
+  assert.strictEqual(s2.nodes.get('tp-rows').children[5], firstRowNode, 'renderTelDetails must patch existing DOM rows in-place');
+  assert.equal(firstRowNode.children[1].textContent, '75 km/h');
+
+  const lru = player();
+  setClip(lru.ctx, {key:'clip-1', url:'/media/front-2026-11-23_10-00-00.mp4'});
+  lru.ctx.loadTelemetry('/media/front-2026-11-23_10-00-00.mp4', {});
+  respond(lru.requests[0]); await flush();
+  assert.equal(lru.requests.length, 1);
+  setClip(lru.ctx, {key:'clip-2', url:'/media/front-2026-11-23_10-01-00.mp4', event:'clip-2'});
+  lru.ctx.loadTelemetry('/media/front-2026-11-23_10-01-00.mp4', {});
+  respond(lru.requests[1]); await flush();
+  assert.equal(lru.requests.length, 2);
+  // Returning to clip-1 hits LRU cache with 0 network requests
+  setClip(lru.ctx, {key:'clip-1', url:'/media/front-2026-11-23_10-00-00.mp4', event:'clip-a'});
+  lru.ctx.loadTelemetry('/media/front-2026-11-23_10-00-00.mp4', {});
+  assert.equal(lru.requests.length, 2, 'returning to cached clip hits telemetry LRU cache');
+  assert.equal(lru.nodes.get('tp-spd').textContent, '42');
+
   console.log('PASS: telemetry reuse, stale-response guards, revisions, Sentry watermark data, and SpaceX S2 zero-shift HUD');
 })().catch(error => { console.error(error); process.exitCode = 1; });
