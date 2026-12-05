@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -450,6 +452,127 @@ def ota_usign_pubkey(host):
     return host.OTA_USIGN_PUBKEY
 
 
+_RUN_PAYLOAD_MARKER = b"__TSF_PAYLOAD_BELOW__"
+_RUN_MAX_FILES = 200
+_RUN_MAX_UNCOMPRESSED = 16 << 20
+_PUBLIC_RAW_HOSTS = frozenset((
+    "raw.githubusercontent.com",
+    "cdn.jsdelivr.net",
+    "gcore.jsdelivr.net",
+    "fastly.jsdelivr.net",
+    "ghfast.top",
+    "ghproxy.net",
+    "gh-proxy.org",
+    "gh-proxy.com",
+    "api.github.com",
+))
+
+
+def ota_extract_run_archive(run_bytes):
+    """Safely parse a SentryPod .run (or raw .tar.gz) in memory WITHOUT executing its shell header.
+
+    Returns dict[repo_rel_path -> bytes]. Rejects corrupted payloads, symlinks, path traversal,
+    and oversized decompression bombs.
+    """
+    if not isinstance(run_bytes, (bytes, bytearray)) or len(run_bytes) < 128:
+        raise ValueError("升级包内容为空或格式无效")
+    raw = bytes(run_bytes)
+    if raw[:2] == b"\x1f\x8b":
+        payload = raw
+    else:
+        head_scan = raw[:32768]
+        idx = head_scan.find(_RUN_PAYLOAD_MARKER)
+        if idx < 0:
+            raise ValueError("不是有效的 SentryPod .run 安装包（缺少归档标记）")
+        nl = raw.find(b"\n", idx)
+        if nl < 0 or nl + 1 >= len(raw):
+            raise ValueError("安装包载荷截断，请重新下载")
+        header = raw[:nl + 1]
+        payload = raw[nl + 1:]
+        m_sha = re.search(rb'PAYLOAD_SHA256="([0-9a-fA-F]{64})"', header)
+        if m_sha:
+            exp_psha = m_sha.group(1).decode("ascii").lower()
+            if hashlib.sha256(payload).hexdigest().lower() != exp_psha:
+                raise ValueError("安装包载荷 SHA-256 校验失败，文件可能已损坏")
+    if len(payload) < 64 or payload[:2] != b"\x1f\x8b":
+        raise ValueError("安装包内嵌载荷不是有效的 gzip 归档")
+
+    files = {}
+    total_bytes = 0
+    try:
+        with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as tf:
+            members = tf.getmembers()
+            if len(members) > _RUN_MAX_FILES:
+                raise ValueError("升级包文件数超出安全上限")
+            for m in members:
+                if not m.isfile():
+                    continue
+                name = (m.name or "").replace("\\", "/").strip()
+                while name.startswith("./"):
+                    name = name[2:]
+                name = name.lstrip("/")
+                parts = [p for p in name.split("/") if p]
+                if not parts or any(p in (".", "..") for p in parts):
+                    raise ValueError("升级包包含非法路径: %s" % m.name)
+                rel = "/".join(parts)
+                if m.size < 0 or m.size > (8 << 20):
+                    raise ValueError("升级包单个文件超出大小上限: %s" % rel)
+                total_bytes += m.size
+                if total_bytes > _RUN_MAX_UNCOMPRESSED:
+                    raise ValueError("升级包解压体积超出安全上限")
+                fp = tf.extractfile(m)
+                if fp is None:
+                    continue
+                data = fp.read(m.size + 1)
+                if len(data) != m.size:
+                    raise ValueError("升级包文件读取长度异常: %s" % rel)
+                files[rel] = data
+    except ValueError:
+        raise
+    except Exception as ex:
+        raise ValueError("解压升级包失败: %s" % ex) from ex
+    if not files:
+        raise ValueError("升级包内没有可安装文件")
+    return files
+
+
+def ota_verify_manifest_sig_bytes(host, raw_manifest, sig_data, require_sig=True):
+    """Verify raw version.json bytes against version.json.sig via OpenWrt usign (Ed25519)."""
+    if not isinstance(raw_manifest, (bytes, bytearray)) or not raw_manifest:
+        if require_sig:
+            raise RuntimeError("更新清单缺少原始字节，无法校验数字签名")
+        return False
+    usign_bin = shutil.which("usign")
+    if not usign_bin:
+        if require_sig:
+            raise RuntimeError("设备缺少 usign 工具，无法校验更新清单签名")
+        return False
+    if not isinstance(sig_data, (bytes, bytearray)) or len(sig_data) < 40 or b"untrusted comment:" not in sig_data:
+        if require_sig:
+            raise RuntimeError("未获取到有效的更新清单签名 (version.json.sig)，已拒绝升级")
+        return False
+    pubkey = host._ota_usign_pubkey()
+    if not pubkey or not pubkey.strip():
+        if require_sig:
+            raise RuntimeError("缺少 OTA 验签公钥，已拒绝升级")
+        return False
+    with tempfile.TemporaryDirectory(prefix="tsf-usign-") as td:
+        msg_p = os.path.join(td, "version.json")
+        sig_p = os.path.join(td, "version.json.sig")
+        pub_p = os.path.join(td, "ota.pub")
+        with open(msg_p, "wb") as f:
+            f.write(raw_manifest)
+        with open(sig_p, "wb") as f:
+            f.write(sig_data)
+        with open(pub_p, "w", encoding="utf-8", newline="\n") as f:
+            f.write(pubkey.rstrip("\r\n") + "\n")
+        r = subprocess.run([usign_bin, "-V", "-q", "-p", pub_p, "-m", msg_p, "-x", sig_p],
+                           capture_output=True, timeout=10)
+        if r.returncode != 0:
+            raise RuntimeError("更新清单数字签名校验失败，已拒绝安装")
+    return True
+
+
 def ota_verify_manifest_sig(host, manifest, base):
     """Verify version.json.sig via OpenWrt usign (Ed25519) when present or required."""
     require_sig = (os.environ.get("TSF_OTA_REQUIRE_SIG") == "1") or bool((manifest or {}).get("signed"))
@@ -458,8 +581,7 @@ def ota_verify_manifest_sig(host, manifest, base):
         if require_sig:
             raise RuntimeError("更新清单缺少原始字节，无法校验数字签名")
         return False
-    usign_bin = shutil.which("usign")
-    if not usign_bin:
+    if not shutil.which("usign"):
         if require_sig:
             raise RuntimeError("设备缺少 usign 工具，无法校验更新清单签名")
         return False
@@ -473,26 +595,153 @@ def ota_verify_manifest_sig(host, manifest, base):
         if require_sig:
             raise RuntimeError("未获取到更新清单签名 (version.json.sig)，已拒绝升级")
         return False
-    pubkey = host._ota_usign_pubkey()
-    if not pubkey or not pubkey.strip():
-        if require_sig:
-            raise RuntimeError("缺少 OTA 验签公钥，已拒绝升级")
-        return False
-    with tempfile.TemporaryDirectory(prefix="tsf-usign-") as td:
-        msg_p = os.path.join(td, "version.json")
-        sig_p = os.path.join(td, "version.json.sig")
-        pub_p = os.path.join(td, "ota.pub")
-        with open(msg_p, "wb") as f:
-            f.write(raw)
-        with open(sig_p, "wb") as f:
-            f.write(sig_data)
-        with open(pub_p, "w", encoding="utf-8", newline="\n") as f:
-            f.write(pubkey.rstrip("\r\n") + "\n")
-        r = subprocess.run([usign_bin, "-V", "-q", "-p", pub_p, "-m", msg_p, "-x", sig_p],
-                           capture_output=True, timeout=10)
-        if r.returncode != 0:
-            raise RuntimeError("更新清单数字签名校验失败，已拒绝安装")
-    return True
+    return ota_verify_manifest_sig_bytes(host, raw, sig_data, require_sig=require_sig)
+
+
+def ota_release_run_urls(host, version, manifest=None):
+    """Build ordered candidate URLs for single-file sentrypod-<version>.run download.
+
+    Priority:
+      1. Explicit TSF_OTA_RUN_URLS env var (custom domestic CDN / COS / OSS)
+      2. Signed manifest['run_urls'] (https:// only, protected by Ed25519 version.json.sig)
+      3. Custom non-GitHub bases in host.OTA_SOURCES (<base>/sentrypod-<version>.run)
+      4. Accelerated GitHub Releases mirrors + direct GitHub Releases URL
+    """
+    ver = str(version or "").strip().lstrip("v")
+    if not ver:
+        return []
+    fname = "sentrypod-%s.run" % ver
+    urls = []
+
+    def _add(u):
+        s = str(u or "").strip()
+        if not s or not s.startswith(("https://", "http://")):
+            return
+        if s not in urls:
+            urls.append(s)
+
+    raw_env = os.environ.get("TSF_OTA_RUN_URLS", "")
+    for item in raw_env.split(","):
+        it = item.strip()
+        if not it:
+            continue
+        if "{version}" in it:
+            _add(it.replace("{version}", ver))
+        elif it.endswith(".run"):
+            _add(it)
+        else:
+            _add(it.rstrip("/") + "/" + fname)
+
+    if isinstance((manifest or {}).get("run_urls"), list):
+        for item in manifest["run_urls"]:
+            s = str(item or "").strip()
+            if s.startswith("https://"):
+                _add(s.replace("{version}", ver))
+
+    for base in (getattr(host, "OTA_SOURCES", ()) or ()):
+        b = str(base or "").strip().rstrip("/")
+        if not b:
+            continue
+        netloc = urllib.parse.urlsplit(b).netloc.lower()
+        if netloc and netloc not in _PUBLIC_RAW_HOSTS:
+            _add(b + "/" + fname)
+
+    repo = getattr(host, "OTA_REPO", "fxzma/SentryPod")
+    gh_rel = "https://github.com/%s/releases/download/v%s/%s" % (repo, ver, fname)
+    for prefix in (
+        "https://ghfast.top/",
+        "https://ghproxy.net/",
+        "https://gh-proxy.org/",
+        "https://gh-proxy.com/",
+        "",
+    ):
+        _add(prefix + gh_rel)
+    return urls
+
+
+def ota_race_urls(host, urls, timeout=35, limit=16 << 20, validate=None):
+    """Concurrently race explicit full URLs and return (data, matched_url) for first valid response."""
+    order = [u for u in (urls or ()) if u]
+    if not order:
+        return None
+    lock = threading.Lock()
+    winner = [None]
+    done = [0]
+
+    def _worker(u):
+        try:
+            data = host._http_get(u, timeout=timeout, limit=limit)
+            if data and (validate is None or validate(data)):
+                with lock:
+                    if winner[0] is None:
+                        winner[0] = (data, u)
+        except Exception:
+            pass
+        finally:
+            with lock:
+                done[0] += 1
+
+    for u in order:
+        threading.Thread(target=_worker, args=(u,), daemon=True).start()
+    deadline = time.time() + timeout + 1.0
+    while time.time() < deadline:
+        with lock:
+            if winner[0] is not None or done[0] >= len(order):
+                return winner[0]
+        time.sleep(0.05)
+    with lock:
+        return winner[0]
+
+
+def ota_fetch_run_bundle(host, latest, manifest):
+    """Try downloading & verifying the single-file sentrypod-<latest>.run release bundle.
+
+    Returns (archive_files_dict, matched_url) or None when unavailable (caller falls back per-file).
+    """
+    urls = ota_release_run_urls(host, latest, manifest=manifest)
+    if not urls:
+        return None
+    sha_map = (manifest or {}).get("files_sha256") if isinstance((manifest or {}).get("files_sha256"), dict) else {}
+    viewer_sha = sha_map.get("sentry-viewer.py")
+    run_sha = str((manifest or {}).get("run_sha256") or "").strip().lower()
+    extracted_holder = [None]
+    lock = threading.Lock()
+
+    def _validate_run(data):
+        if len(data) < 100000:
+            return False
+        if run_sha and not ota_sha256_ok(data, run_sha):
+            return False
+        try:
+            files = ota_extract_run_archive(data)
+        except Exception:
+            return False
+        vdata = files.get("sentry-viewer.py")
+        if not vdata or len(vdata) < 50000:
+            return False
+        if b"APP_VERSION" not in vdata or b"--ota-check" not in vdata or b"/api/events" not in vdata:
+            return False
+        if viewer_sha and not ota_sha256_ok(vdata, viewer_sha):
+            return False
+        m = re.search(rb'APP_VERSION\s*=\s*"([^"]+)"', vdata)
+        if not m or m.group(1).decode("utf-8", "replace") != str(latest):
+            return False
+        with lock:
+            if extracted_holder[0] is None:
+                extracted_holder[0] = files
+        return True
+
+    hit = ota_race_urls(host, urls, timeout=30, limit=16 << 20, validate=_validate_run)
+    if not hit:
+        return None
+    raw_run, matched_url = hit
+    files = extracted_holder[0]
+    if files is None:
+        try:
+            files = ota_extract_run_archive(raw_run)
+        except Exception:
+            return None
+    return files, matched_url
 
 
 def ota_resolve_manifest_dest(rel):
@@ -788,8 +1037,8 @@ def ota_restart():
         os._exit(1)
 
 
-def ota_stage_components(host, base, tsf_dir, stage_dir, manifest=None):
-    """Download and verify all changed sidecars and eligible VPU binaries into stage_dir BEFORE modifying live files."""
+def _ota_collect_component_specs(host, manifest=None):
+    """Build normalized (sha_map, sidecar_specs, vpu_specs) from host defaults + signed manifest."""
     sha_map = {}
     if isinstance((manifest or {}).get("files_sha256"), dict):
         for k, v in manifest["files_sha256"].items():
@@ -821,6 +1070,99 @@ def ota_stage_components(host, base, tsf_dir, stage_dir, manifest=None):
         sig = b"#!/bin/sh" if dest_rel.endswith(".sh") else b""
         sidecar_specs.append((r, dest_rel, sig, 64))
         known_rels.add(r)
+    return sha_map, sidecar_specs, vpu_specs
+
+
+def ota_stage_components_from_archive(host, archive_files, tsf_dir, stage_dir, manifest=None):
+    """Stage and strictly verify all changed sidecars and eligible VPU binaries from an in-memory .run archive."""
+    sha_map, sidecar_specs, vpu_specs = _ota_collect_component_specs(host, manifest=manifest)
+    staged = []
+    skipped = 0
+    core_static = (
+        "static/index.html", "static/app.css", "static/app.js",
+        "static/i18n.json", "static/brand-logo.png", "static/apple-touch-icon.png",
+    )
+    for rel, name, sig, minsz in sidecar_specs:
+        dest = os.path.join(tsf_dir, name)
+        allow_create = (name in host.OTA_SIDECAR_ALLOW_CREATE) or (rel in sha_map)
+        if not os.path.isfile(dest) and not allow_create:
+            skipped += 1
+            continue
+        expected_sha = sha_map.get(rel)
+        if expected_sha and os.path.isfile(dest):
+            try:
+                with open(dest, "rb") as f:
+                    if ota_sha256_ok(f.read(), expected_sha):
+                        continue
+            except OSError:
+                pass
+        data = archive_files.get(rel)
+        ok_data = (
+            isinstance(data, (bytes, bytearray))
+            and len(data) >= minsz
+            and (not sig or sig in data)
+            and ota_sha256_ok(data, expected_sha)
+        )
+        if not ok_data:
+            if expected_sha and (name.endswith(".py") or name in core_static):
+                raise RuntimeError("升级包中核心组件 %s 缺失或 SHA-256 校验失败" % name)
+            skipped += 1
+            continue
+        if os.path.isfile(dest):
+            try:
+                with open(dest, "rb") as f:
+                    if f.read() == data:
+                        continue
+            except OSError:
+                pass
+        sp = os.path.join(stage_dir, name)
+        os.makedirs(os.path.dirname(sp), exist_ok=True)
+        with open(sp, "wb") as f:
+            f.write(data)
+        mode = 0o755 if name.endswith(".sh") else 0o644
+        staged.append((name, sp, mode, False, expected_sha))
+
+    if host._ota_vpu_platform_eligible():
+        for rel, dest_rel, minsz, is_exec in vpu_specs:
+            dest = os.path.join(tsf_dir, dest_rel)
+            expected_sha = sha_map.get(rel)
+            if expected_sha and os.path.isfile(dest):
+                try:
+                    with open(dest, "rb") as f:
+                        if ota_sha256_ok(f.read(), expected_sha):
+                            continue
+                except OSError:
+                    pass
+            data = archive_files.get(rel)
+            ok_vpu = (
+                isinstance(data, (bytes, bytearray))
+                and len(data) >= minsz
+                and data[:4] == b"\x7fELF"
+                and ota_sha256_ok(data, expected_sha)
+            )
+            if not ok_vpu:
+                if expected_sha:
+                    raise RuntimeError("升级包中硬件加速组件 %s 缺失或 SHA-256 校验失败" % dest_rel)
+                skipped += 1
+                continue
+            if os.path.isfile(dest):
+                try:
+                    with open(dest, "rb") as f:
+                        if f.read() == data:
+                            continue
+                except OSError:
+                    pass
+            sp = os.path.join(stage_dir, dest_rel)
+            os.makedirs(os.path.dirname(sp), exist_ok=True)
+            with open(sp, "wb") as f:
+                f.write(data)
+            staged.append((dest_rel, sp, 0o755 if is_exec else 0o644, True, expected_sha))
+    return staged, skipped
+
+
+def ota_stage_components(host, base, tsf_dir, stage_dir, manifest=None):
+    """Download and verify all changed sidecars and eligible VPU binaries into stage_dir BEFORE modifying live files."""
+    sha_map, sidecar_specs, vpu_specs = _ota_collect_component_specs(host, manifest=manifest)
 
     staged = []
     skipped = 0
@@ -976,8 +1318,130 @@ def ota_restore_bundle(host, tsf_dir):
     return restored
 
 
+def _ota_finalize_staged_install(host, latest, data, staged_items, skipped, stage_dir, tsf_dir,
+                                 sig_verified, has_sha_map, source_label="online"):
+    """Shared py_compile, --ota-check, backup, atomic swap, service reload, and restart tail."""
+    tmp = os.path.join(stage_dir, "sentry-viewer.py")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+        r = subprocess.run([sys.executable or "python3", "-m", "py_compile", tmp],
+                           capture_output=True, timeout=90)
+        if r.returncode != 0:
+            return False, "语法校验失败: " + r.stderr.decode("utf-8", "replace")[-160:]
+        chk_env = dict(os.environ)
+        here_dir = os.path.dirname(os.path.realpath(host.__file__))
+        prev_pp = chk_env.get("PYTHONPATH", "")
+        chk_env["PYTHONPATH"] = os.pathsep.join(
+            p for p in (stage_dir, here_dir, prev_pp) if p
+        )
+        r = subprocess.run([sys.executable or "python3", tmp, "--ota-check"],
+                           capture_output=True, timeout=90, env=chk_env)
+        if r.returncode != 0 or b"ok" not in (r.stdout or b"").lower():
+            return False, "启动自检失败: " + (r.stderr or r.stdout).decode("utf-8", "replace")[-160:]
+    except Exception as ex:
+        return False, "校验异常: %s" % ex
+
+    here = os.path.realpath(host.__file__)
+    try:
+        os.makedirs(os.path.dirname(host.OTA_BACKUP) or ".", exist_ok=True)
+        shutil.copy2(here, host.OTA_BACKUP)
+        if os.path.isdir(tsf_dir) and staged_items:
+            host._ota_backup_bundle(tsf_dir, staged_items)
+    except Exception as ex:
+        return False, "备份旧版本失败: %s" % ex
+
+    prev = host.APP_VERSION
+    upd = []
+    ko_updated = False
+    vpu_updated = False
+    try:
+        for dest_rel, sp, mode, is_vpu, _sha in staged_items:
+            dest = os.path.join(tsf_dir, dest_rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            try:
+                os.chmod(sp, mode)
+            except OSError:
+                pass
+            os.replace(sp, dest)
+            try:
+                storage_allocation.sync_directory(os.path.dirname(dest))
+            except OSError:
+                pass
+            upd.append(dest_rel)
+            if dest_rel == "static/hls.light.min.js":
+                try:
+                    host.hls_js_representations.cache_clear()
+                except Exception:
+                    pass
+            elif dest_rel.startswith("static/"):
+                host._refresh_web_asset_caches()
+            if dest_rel == "vpu/ko/vpu.ko":
+                ko_updated = True
+            if is_vpu:
+                vpu_updated = True
+        host._write_each(host._self_paths(), data)
+    except Exception as ex:
+        return False, "写入失败: %s" % ex
+
+    if ko_updated and os.name == "posix" and os.path.isfile("/proc/modules"):
+        try:
+            with open("/proc/modules", encoding="ascii", errors="ignore") as f:
+                mods = f.read()
+            if any(line.startswith("vpu ") for line in mods.splitlines()):
+                subprocess.run(["rmmod", "vpu"], capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if host.vpu_codec is not None and (vpu_updated or "vpu-load.sh" in upd):
+        try:
+            host.vpu_codec.ensure_vpu_ready(force=True)
+        except Exception as ex:
+            print("ota vpu ensure_vpu_ready skip: %s" % ex)
+        if hasattr(host, "_apply_network_tuning"):
+            try:
+                host._apply_network_tuning()
+            except Exception:
+                pass
+    if any(n in upd for n in ("tesla-live-sync.py", "exfat_volume.py", "storage_allocation.py")):
+        try:
+            if os.path.isfile("/etc/init.d/tesla-live"):
+                subprocess.Popen(["/etc/init.d/tesla-live", "restart"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif shutil.which("systemctl"):
+                subprocess.Popen(["systemctl", "restart", "tesla-live.service"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+
+    try:
+        with open(host.OTA_STATE, "w", encoding="utf-8") as f:
+            json.dump({"applied": latest, "prev": prev, "at": int(time.time()),
+                       "signed": bool(sig_verified), "sha256": bool(has_sha_map),
+                       "source": source_label}, f)
+    except OSError:
+        pass
+    if source_label == "offline-run":
+        verb = "已通过离线安装包重装/修复" if vtuple(latest) == vtuple(prev) else "已通过离线安装包升级到"
+        msg = "%s %s, 服务正在重启…" % (verb, latest)
+    elif source_label == "online-run":
+        msg = "已通过整包升级到 %s, 服务正在重启…" % latest
+    else:
+        msg = "已升级到 %s, 服务正在重启…" % latest
+    if upd:
+        vpu_n = sum(1 for x in upd if x.startswith("vpu/"))
+        shown = [x for x in upd if not x.startswith("vpu/")]
+        if vpu_n:
+            shown.append("vpu-runtime(%d项)" % vpu_n)
+        msg += " 配套组件已更新: " + ", ".join(shown)
+    if skipped:
+        msg += " (%d 项源不可用, 保持原文件)" % skipped
+    host.diag_log("INFO", "ota", "apply_done", target=latest, prev=prev, updated=len(upd), skipped=skipped, src=source_label)
+    threading.Timer(1.2, host._ota_restart).start()
+    return True, msg
+
+
 def ota_apply(host):
-    """下载、校验、暂存并原子安装最新版; 返回 (成功?, 提示/错误)"""
+    """下载、校验、暂存并原子安装最新版（优先单文件 .run 整包，不可用时无缝回退逐文件拉取）。"""
     if not host._OTA_APPLY_LOCK.acquire(blocking=False):
         return False, "已有升级任务正在进行，请稍候"
     host.diag_incr("ota_apply")
@@ -1001,6 +1465,40 @@ def ota_apply(host):
             return False, str(ex)
         sha_map = j.get("files_sha256") if isinstance(j.get("files_sha256"), dict) else {}
         viewer_sha = sha_map.get("sentry-viewer.py")
+
+        tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
+        stage_parent = tsf_dir if os.path.isdir(tsf_dir) else tempfile.gettempdir()
+        stage_dir = tempfile.mkdtemp(prefix=".ota-stage.", dir=stage_parent)
+
+        # Fast path: fetch single-file sentrypod-<latest>.run (~1 MB) so 40+ file fetches collapse into 1.
+        run_hit = None
+        if hasattr(host, "_ota_fetch_run_bundle"):
+            try:
+                run_hit = host._ota_fetch_run_bundle(latest, j)
+            except Exception:
+                run_hit = None
+
+        if run_hit is not None:
+            archive_files, matched_url = run_hit
+            data = archive_files["sentry-viewer.py"]
+            staged_items, skipped = [], 0
+            if os.path.isdir(tsf_dir):
+                try:
+                    staged_items, skipped = ota_stage_components_from_archive(
+                        host, archive_files, tsf_dir, stage_dir, manifest=j,
+                    )
+                except Exception as ex:
+                    host.diag_log("WARN", "ota", "run_bundle_stage_fallback", str(ex), url=matched_url)
+                    shutil.rmtree(stage_dir, ignore_errors=True)
+                    stage_dir = tempfile.mkdtemp(prefix=".ota-stage.", dir=stage_parent)
+                    run_hit = None
+            if run_hit is not None:
+                return _ota_finalize_staged_install(
+                    host, latest, data, staged_items, skipped, stage_dir, tsf_dir,
+                    sig_verified, bool(sha_map), source_label="online-run",
+                )
+
+        # Fallback path: per-file download (pin jsdelivr @main -> @v<latest> when possible to avoid stale CDN cache).
         try:
             data, base = host._race_get(
                 "/sentry-viewer.py?ts=%d" % int(time.time()), timeout=60, limit=8 << 20,
@@ -1018,9 +1516,8 @@ def ota_apply(host):
         if not m or m.group(1).decode() != latest:
             return False, "版本校验失败 (文件 %s / 清单 %s)" % (m.group(1).decode() if m else "?", latest)
 
-        tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
-        stage_parent = tsf_dir if os.path.isdir(tsf_dir) else tempfile.gettempdir()
-        stage_dir = tempfile.mkdtemp(prefix=".ota-stage.", dir=stage_parent)
+        if isinstance(base, str) and "jsdelivr.net/" in base and base.endswith("@main"):
+            base = base[:-5] + "@v" + latest
 
         staged_items, skipped = [], 0
         if os.path.isdir(tsf_dir):
@@ -1029,116 +1526,100 @@ def ota_apply(host):
             except Exception as ex:
                 return False, str(ex)
 
-        tmp = os.path.join(stage_dir, "sentry-viewer.py")
+        return _ota_finalize_staged_install(
+            host, latest, data, staged_items, skipped, stage_dir, tsf_dir,
+            sig_verified, bool(sha_map), source_label="online",
+        )
+    finally:
+        if stage_dir:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+        host._OTA_APPLY_LOCK.release()
+
+
+def ota_apply_run_bytes(host, run_bytes, filename=""):
+    """Verify & atomically apply an offline uploaded official .run installer WITHOUT executing its shell header."""
+    if not host._OTA_APPLY_LOCK.acquire(blocking=False):
+        return False, "已有升级任务正在进行，请稍候"
+    host.diag_incr("ota_apply")
+    host.diag_log("INFO", "ota", "offline_apply_start", current=host.APP_VERSION, file=os.path.basename(str(filename or "")))
+    stage_dir = None
+    try:
         try:
-            with open(tmp, "wb") as f:
-                f.write(data)
-            r = subprocess.run([sys.executable or "python3", "-m", "py_compile", tmp],
-                               capture_output=True, timeout=90)
-            if r.returncode != 0:
-                return False, "语法校验失败: " + r.stderr.decode("utf-8", "replace")[-160:]
-            chk_env = dict(os.environ)
-            here_dir = os.path.dirname(os.path.realpath(host.__file__))
-            prev_pp = chk_env.get("PYTHONPATH", "")
-            chk_env["PYTHONPATH"] = os.pathsep.join(
-                p for p in (stage_dir, here_dir, prev_pp) if p
+            archive_files = ota_extract_run_archive(run_bytes)
+        except Exception as ex:
+            host.diag_incr("ota_fail")
+            host.diag_log("ERROR", "ota", "offline_apply_fail", str(ex), stage="extract")
+            return False, str(ex)
+
+        raw_manifest = archive_files.get("version.json")
+        sig_data = archive_files.get("version.json.sig")
+        if not raw_manifest or not sig_data:
+            host.diag_incr("ota_fail")
+            return False, "离线安装包缺少官方签名清单 (version.json / version.json.sig)，请使用官方发布的 .run 安装包"
+
+        try:
+            sig_verified = ota_verify_manifest_sig_bytes(host, raw_manifest, sig_data, require_sig=True)
+        except Exception as ex:
+            host.diag_incr("ota_fail")
+            host.diag_log("ERROR", "ota", "offline_apply_fail", str(ex), stage="verify_sig")
+            return False, str(ex)
+
+        try:
+            manifest = json.loads(raw_manifest.decode("utf-8", "replace"))
+            if not isinstance(manifest, dict):
+                raise ValueError("invalid manifest json")
+        except Exception:
+            host.diag_incr("ota_fail")
+            return False, "离线安装包内的版本清单格式无效"
+
+        latest = str(manifest.get("version") or "").strip()
+        if not latest:
+            host.diag_incr("ota_fail")
+            return False, "离线安装包缺少版本号"
+        if vtuple(latest) < vtuple(host.APP_VERSION):
+            return False, "离线安装包版本 (v%s) 低于当前版本 (v%s)，已拒绝降级；如需退回上一版请使用「回滚」" % (
+                latest, host.APP_VERSION,
             )
-            r = subprocess.run([sys.executable or "python3", tmp, "--ota-check"],
-                               capture_output=True, timeout=90, env=chk_env)
-            if r.returncode != 0 or b"ok" not in (r.stdout or b"").lower():
-                return False, "启动自检失败: " + (r.stderr or r.stdout).decode("utf-8", "replace")[-160:]
-        except Exception as ex:
-            return False, "校验异常: %s" % ex
 
-        here = os.path.realpath(host.__file__)
-        try:
-            os.makedirs(os.path.dirname(host.OTA_BACKUP) or ".", exist_ok=True)
-            shutil.copy2(here, host.OTA_BACKUP)
-            if os.path.isdir(tsf_dir) and staged_items:
-                host._ota_backup_bundle(tsf_dir, staged_items)
-        except Exception as ex:
-            return False, "备份旧版本失败: %s" % ex
+        sha_map = manifest.get("files_sha256") if isinstance(manifest.get("files_sha256"), dict) else {}
+        viewer_sha = sha_map.get("sentry-viewer.py")
+        if not sha_map or not viewer_sha:
+            host.diag_incr("ota_fail")
+            return False, "离线安装包清单缺少完整性校验哈希 (files_sha256)，已拒绝安装"
 
-        prev = host.APP_VERSION
-        upd = []
-        ko_updated = False
-        vpu_updated = False
-        try:
-            for dest_rel, sp, mode, is_vpu, _sha in staged_items:
-                dest = os.path.join(tsf_dir, dest_rel)
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                try:
-                    os.chmod(sp, mode)
-                except OSError:
-                    pass
-                os.replace(sp, dest)
-                try:
-                    storage_allocation.sync_directory(os.path.dirname(dest))
-                except OSError:
-                    pass
-                upd.append(dest_rel)
-                if dest_rel == "static/hls.light.min.js":
-                    try:
-                        host.hls_js_representations.cache_clear()
-                    except Exception:
-                        pass
-                elif dest_rel.startswith("static/"):
-                    host._refresh_web_asset_caches()
-                if dest_rel == "vpu/ko/vpu.ko":
-                    ko_updated = True
-                if is_vpu:
-                    vpu_updated = True
-            host._write_each(host._self_paths(), data)
-        except Exception as ex:
-            return False, "写入失败: %s" % ex
+        data = archive_files.get("sentry-viewer.py")
+        if not data or len(data) < 50000:
+            host.diag_incr("ota_fail")
+            return False, "离线安装包缺少有效的主程序 (sentry-viewer.py)"
+        if b"APP_VERSION" not in data or b"--ota-check" not in data or b"/api/events" not in data:
+            host.diag_incr("ota_fail")
+            return False, "文件校验失败: 不是有效的查看器程序"
+        if not ota_sha256_ok(data, viewer_sha):
+            host.diag_incr("ota_fail")
+            return False, "主程序 SHA-256 校验失败，已拒绝安装"
+        m = re.search(rb'APP_VERSION\s*=\s*"([^"]+)"', data)
+        if not m or m.group(1).decode("utf-8", "replace") != latest:
+            host.diag_incr("ota_fail")
+            return False, "版本校验失败 (文件 %s / 清单 %s)" % (m.group(1).decode("utf-8", "replace") if m else "?", latest)
 
-        if ko_updated and os.name == "posix" and os.path.isfile("/proc/modules"):
+        tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
+        stage_parent = tsf_dir if os.path.isdir(tsf_dir) else tempfile.gettempdir()
+        stage_dir = tempfile.mkdtemp(prefix=".ota-stage.", dir=stage_parent)
+
+        staged_items, skipped = [], 0
+        if os.path.isdir(tsf_dir):
             try:
-                with open("/proc/modules", encoding="ascii", errors="ignore") as f:
-                    mods = f.read()
-                if any(line.startswith("vpu ") for line in mods.splitlines()):
-                    subprocess.run(["rmmod", "vpu"], capture_output=True, timeout=5)
-            except (OSError, subprocess.SubprocessError):
-                pass
-        if host.vpu_codec is not None and (vpu_updated or "vpu-load.sh" in upd):
-            try:
-                host.vpu_codec.ensure_vpu_ready(force=True)
+                staged_items, skipped = ota_stage_components_from_archive(
+                    host, archive_files, tsf_dir, stage_dir, manifest=manifest,
+                )
             except Exception as ex:
-                print("ota vpu ensure_vpu_ready skip: %s" % ex)
-            if hasattr(host, "_apply_network_tuning"):
-                try:
-                    host._apply_network_tuning()
-                except Exception:
-                    pass
-        if any(n in upd for n in ("tesla-live-sync.py", "exfat_volume.py", "storage_allocation.py")):
-            try:
-                if os.path.isfile("/etc/init.d/tesla-live"):
-                    subprocess.Popen(["/etc/init.d/tesla-live", "restart"],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                elif shutil.which("systemctl"):
-                    subprocess.Popen(["systemctl", "restart", "tesla-live.service"],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except OSError:
-                pass
+                host.diag_incr("ota_fail")
+                return False, str(ex)
 
-        try:
-            with open(host.OTA_STATE, "w", encoding="utf-8") as f:
-                json.dump({"applied": latest, "prev": prev, "at": int(time.time()),
-                           "signed": bool(sig_verified), "sha256": bool(sha_map)}, f)
-        except OSError:
-            pass
-        msg = "已升级到 %s, 服务正在重启…" % latest
-        if upd:
-            vpu_n = sum(1 for x in upd if x.startswith("vpu/"))
-            shown = [x for x in upd if not x.startswith("vpu/")]
-            if vpu_n:
-                shown.append("vpu-runtime(%d项)" % vpu_n)
-            msg += " 配套组件已更新: " + ", ".join(shown)
-        if skipped:
-            msg += " (%d 项源不可用, 保持原文件)" % skipped
-        host.diag_log("INFO", "ota", "apply_done", target=latest, prev=prev, updated=len(upd), skipped=skipped)
-        threading.Timer(1.2, host._ota_restart).start()
-        return True, msg
+        return _ota_finalize_staged_install(
+            host, latest, data, staged_items, skipped, stage_dir, tsf_dir,
+            sig_verified, True, source_label="offline-run",
+        )
     finally:
         if stage_dir:
             shutil.rmtree(stage_dir, ignore_errors=True)

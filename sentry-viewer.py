@@ -255,7 +255,10 @@ _OTA_DEFAULT = ",".join([
     "https://raw.githubusercontent.com/%s/main" % OTA_REPO,                          # 海外线路
     "https://cdn.jsdelivr.net/gh/%s@main" % OTA_REPO,                                # 海外线路
 ])
+_OTA_MIRROR = os.environ.get("TSF_OTA_MIRROR", "").strip().rstrip("/")
 OTA_SOURCES = [s.strip().rstrip("/") for s in os.environ.get("TSF_OTA_SOURCES", _OTA_DEFAULT).split(",") if s.strip()]
+if _OTA_MIRROR and _OTA_MIRROR not in OTA_SOURCES:
+    OTA_SOURCES.insert(0, _OTA_MIRROR)
 OTA_BACKUP = os.environ.get("TSF_OTA_BACKUP", "/opt/tesla-sentry/sentry-viewer.bak.py")
 OTA_STATE = os.environ.get("TSF_OTA_STATE", "/opt/tesla-sentry/ota-state.json")
 OTA_SRC_PREF = os.path.join(os.path.dirname(OTA_STATE) or ".", "ota-src.json")  # 记住上次最快的源
@@ -792,8 +795,16 @@ def _ota_restore_bundle(tsf_dir):
     return _sidecar_mod("ota_updater").ota_restore_bundle(_SELF, tsf_dir)
 
 
+def _ota_fetch_run_bundle(latest, manifest):
+    return _sidecar_mod("ota_updater").ota_fetch_run_bundle(_SELF, latest, manifest)
+
+
 def ota_apply():
     return _sidecar_mod("ota_updater").ota_apply(_SELF)
+
+
+def ota_apply_upload(run_bytes, filename=""):
+    return _sidecar_mod("ota_updater").ota_apply_run_bytes(_SELF, run_bytes, filename=filename)
 
 
 def ota_rollback():
@@ -9019,6 +9030,21 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ota/apply":
             ok, msg = ota_apply()
             self._json({"ok": ok, "msg": msg})
+            return
+        if path == "/api/ota/upload":
+            fn, data, _fields = self._read_upload(max_bytes=16 * 1048576 + 65536)
+            if fn == "TOOBIG":
+                self._json({"ok": False, "msg": "上传安装包过大（上限 16 MB）"}, 413)
+                return
+            if not fn or not data:
+                self._json({"ok": False, "msg": "未收到有效的安装包文件"}, 400)
+                return
+            low = fn.lower()
+            if not (low.endswith(".run") or low.endswith(".tar.gz") or low.endswith(".tgz")):
+                self._json({"ok": False, "msg": "请选择官方发布的 .run 安装包文件"}, 400)
+                return
+            ok, msg = ota_apply_upload(data, filename=fn)
+            self._json({"ok": ok, "msg": msg}, 200 if ok else 400)
             return
         if path == "/api/ota/rollback":
             ok, msg = ota_rollback()

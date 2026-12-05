@@ -334,8 +334,9 @@ select.ninput { cursor:pointer; }
   border-top:1px solid var(--line); font-size:13px; color:var(--text); cursor:pointer; }
 .updauto span { flex:1; }
 .updauto input[type=checkbox] { width:18px; height:18px; margin:0; accent-color:var(--accent); cursor:pointer; }
-.updbtns { display:flex; gap:8px; margin:10px 0 8px; }
-.updbtns .mini { flex:1; }
+.updbtns { display:flex; gap:8px; margin:10px 0 8px; flex-wrap:wrap; }
+.updbtns .mini { flex:1 1 auto; white-space:nowrap; }
+.updbtns .mini[hidden] { display:none; }
 .updbtns .mini.logout { background:transparent; border:1px solid var(--accent); color:var(--accent-text); }
 .updbtns .mini.primary { background:var(--accent); color:#fff; }
 .updbtns .mini:disabled { opacity:.45; cursor:default; }

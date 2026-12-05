@@ -443,6 +443,7 @@ console.log('REUSED_LISTENER_OK');
              patch.object(self.viewer, "OTA_SIDECARS", (("storage_allocation.py", "storage_allocation.py", b"def load_policy", 1000),)), \
              patch.object(self.viewer, "_ota_vpu_platform_eligible", return_value=False), \
              patch.object(self.viewer, "_ota_verify_manifest_sig", return_value=True), \
+             patch.object(self.viewer, "_ota_fetch_run_bundle", return_value=None), \
              patch.object(self.viewer, "ota_latest", return_value=manifest), \
              patch.object(self.viewer, "_race_get", return_value=(new_viewer_bytes, "https://mirror.example")), \
              patch.object(self.viewer, "_ota_fetch_rel", side_effect=fake_fetch_bad), \
@@ -468,6 +469,7 @@ console.log('REUSED_LISTENER_OK');
              patch.object(self.viewer, "OTA_SIDECARS", (("storage_allocation.py", "storage_allocation.py", b"def load_policy", 1000),)), \
              patch.object(self.viewer, "_ota_vpu_platform_eligible", return_value=False), \
              patch.object(self.viewer, "_ota_verify_manifest_sig", return_value=True), \
+             patch.object(self.viewer, "_ota_fetch_run_bundle", return_value=None), \
              patch.object(self.viewer, "ota_latest", return_value=manifest), \
              patch.object(self.viewer, "_race_get", return_value=(new_viewer_bytes, "https://mirror.example")), \
              patch.object(self.viewer, "_ota_fetch_rel", side_effect=fake_fetch_good), \

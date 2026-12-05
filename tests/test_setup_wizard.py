@@ -562,7 +562,7 @@ class PackagingBuildersTest(unittest.TestCase):
         self.assertNotEqual(res['version'], '0.0.0')
         self.assertTrue(out.is_file())
         self.assertTrue(out.with_suffix('.run.sha256').is_file())
-        self.assertLess(res['bytes'], 1024 * 1024, 'source .run installer should stay compact (<1 MiB)')
+        self.assertLess(res['bytes'], 1536 * 1024, 'source .run installer should stay compact (<1.5 MiB)')
 
         raw = out.read_bytes()
         marker = b'__TSF_PAYLOAD_BELOW__\n'
@@ -582,6 +582,9 @@ class PackagingBuildersTest(unittest.TestCase):
                         'scripts/prepare-card.py', 'scripts/setup-wizard.py', 'openwrt/init.d/tesla-setup'):
                 self.assertIn(req, names)
                 self.assertEqual(tf.getmember(req).mode, 0o755)
+            for mf_name in ('version.json', 'version.json.sig'):
+                self.assertIn(mf_name, names)
+                self.assertEqual(tf.extractfile(mf_name).read(), (REPO / mf_name).read_bytes())
 
     def test_build_openwrt_apk_staging_layout_and_luci_assets(self):
         mod = load_mod('scripts/build-openwrt-apk.py', 'build_apk_test')

@@ -204,6 +204,252 @@ console.log('NODE_OTA_HISTORY_OK');
                 self.assertIsNotNone(reps)
                 self.assertEqual(reps["identity"][0], fake_js)
 
+    @staticmethod
+    def _make_fake_run(files_dict, corrupt_payload_sha=False, raw_members=None):
+        import hashlib, io, tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for name, data in (raw_members if raw_members is not None else files_dict.items()):
+                ti = tarfile.TarInfo(name=name)
+                ti.size = len(data)
+                ti.mode = 0o644
+                tf.addfile(ti, io.BytesIO(data))
+        payload = buf.getvalue()
+        psha = ("0" * 64) if corrupt_payload_sha else hashlib.sha256(payload).hexdigest()
+        header = (
+            "#!/bin/sh\n"
+            f'PAYLOAD_SHA256="{psha}"\n'
+            "echo NEVER_EXECUTED\n"
+            "__TSF_PAYLOAD_BELOW__\n"
+        ).encode("utf-8")
+        return header + payload
+
+    def test_run_archive_extract_security_and_url_priority(self):
+        ota_mod = self.viewer._sidecar_mod("ota_updater")
+
+        # 1. Reject missing marker, corrupted PAYLOAD_SHA256, and path traversal
+        with self.assertRaisesRegex(ValueError, "归档标记"):
+            ota_mod.ota_extract_run_archive(b"#!/bin/sh\necho hi\n" * 20)
+
+        bad_sha_run = self._make_fake_run({"a.txt": b"hello"}, corrupt_payload_sha=True)
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            ota_mod.ota_extract_run_archive(bad_sha_run)
+
+        evil_run = self._make_fake_run({}, raw_members=[("../evil.py", b"bad")])
+        with self.assertRaisesRegex(ValueError, "非法路径"):
+            ota_mod.ota_extract_run_archive(evil_run)
+
+        good_run = self._make_fake_run({"version.json": b'{"version":"26.7.0"}', "sentry-viewer.py": b"print(1)"})
+        extracted = ota_mod.ota_extract_run_archive(good_run)
+        self.assertEqual(extracted["version.json"], b'{"version":"26.7.0"}')
+        self.assertEqual(extracted["sentry-viewer.py"], b"print(1)")
+
+        # 2. Release .run URL priority: TSF_OTA_RUN_URLS -> signed manifest run_urls -> custom OTA_SOURCES -> GH mirrors
+        fake_host = types.SimpleNamespace(
+            OTA_REPO="fxzma/SentryPod",
+            OTA_SOURCES=[
+                "https://cos.example.cn/sentrypod",
+                "https://ghfast.top/https://raw.githubusercontent.com/fxzma/SentryPod/main",
+                "https://gcore.jsdelivr.net/gh/fxzma/SentryPod@main",
+            ],
+        )
+        with patch.dict(os.environ, {"TSF_OTA_RUN_URLS": "https://env-cdn.example.cn/releases"}):
+            urls = ota_mod.ota_release_run_urls(
+                fake_host, "26.7.0",
+                manifest={"run_urls": ["https://signed-oss.example.cn/sentrypod-{version}.run", "http://insecure.invalid/x.run"]},
+            )
+        self.assertEqual(urls[0], "https://env-cdn.example.cn/releases/sentrypod-26.7.0.run")
+        self.assertEqual(urls[1], "https://signed-oss.example.cn/sentrypod-26.7.0.run")
+        self.assertEqual(urls[2], "https://cos.example.cn/sentrypod/sentrypod-26.7.0.run")
+        self.assertNotIn("http://insecure.invalid/x.run", urls)
+        self.assertTrue(any(u.startswith("https://ghfast.top/https://github.com/fxzma/SentryPod/releases/download/v26.7.0/sentrypod-26.7.0.run") for u in urls))
+        self.assertTrue(any(u == "https://github.com/fxzma/SentryPod/releases/download/v26.7.0/sentrypod-26.7.0.run" for u in urls))
+
+    def test_online_ota_prefers_single_file_run_and_offline_http_upload(self):
+        import hashlib, tempfile, threading
+        from http.client import HTTPConnection
+
+        ota_mod = self.viewer._sidecar_mod("ota_updater")
+        td = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        tsf_dir = td / "tsf"
+        tsf_dir.mkdir()
+        live_viewer = tsf_dir / "sentry-viewer.py"
+        live_sidecar = tsf_dir / "storage_allocation.py"
+        old_viewer = b'APP_VERSION = "26.6.2"\n# old\n' + b"#" * 55000
+        old_sidecar = b"def load_policy(): return 'old'\n" + b"#" * 1200
+        live_viewer.write_bytes(old_viewer)
+        live_sidecar.write_bytes(old_sidecar)
+
+        def _make_signed_run(ver, tamper_sidecar=False, include_sig=True):
+            new_viewer = (
+                f'import sys, storage_allocation\nAPP_VERSION = "{ver}"\n'
+                f'if "--ota-check" in sys.argv:\n'
+                f'    assert storage_allocation.load_policy() == "{ver}"\n'
+                f'    print("ok", APP_VERSION)\n    sys.exit(0)\n'
+                f'# /api/events\n'
+            ).encode("utf-8") + b"#" * 55000
+            new_sidecar = f'def load_policy(): return "{ver}"\n'.encode("utf-8") + b"#" * 1200
+            manifest = {
+                "version": ver,
+                "date": "2026-12-05",
+                "signed": True,
+                "notes": ["整包升级测试"],
+                "files_sha256": {
+                    "sentry-viewer.py": hashlib.sha256(new_viewer).hexdigest(),
+                    "storage_allocation.py": hashlib.sha256(new_sidecar).hexdigest(),
+                },
+            }
+            raw_mf = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+            files = {
+                "version.json": raw_mf,
+                "sentry-viewer.py": new_viewer,
+                "storage_allocation.py": (b"def load_policy(): return 'tampered'\n" + b"#" * 1200) if tamper_sidecar else new_sidecar,
+            }
+            if include_sig:
+                files["version.json.sig"] = b"untrusted comment: sig\n" + b"A" * 80 + b"\n"
+            return self._make_fake_run(files), manifest, new_viewer, new_sidecar
+
+        bak_path = str(td / "sentry-viewer.bak.py")
+        bundle_path = str(td / ".ota-backup-bundle")
+        state_path = str(td / "ota-state.json")
+
+        # 1. Online ota_apply uses single-file .run bundle (0 per-file _race_get / _ota_fetch_rel calls!) & supports rollback
+        run_98, mf_98, v98, sc98 = _make_signed_run("99.9.8")
+        extracted_98 = ota_mod.ota_extract_run_archive(run_98)
+        timers = []
+        with patch.dict(os.environ, {"TSF_DIR": str(tsf_dir)}), \
+             patch.object(self.viewer, "OTA_BACKUP", bak_path), \
+             patch.object(self.viewer, "OTA_BACKUP_BUNDLE", bundle_path), \
+             patch.object(self.viewer, "OTA_STATE", state_path), \
+             patch.object(self.viewer, "OTA_SIDECARS", (("storage_allocation.py", "storage_allocation.py", b"def load_policy", 1000),)), \
+             patch.object(self.viewer, "_ota_vpu_platform_eligible", return_value=False), \
+             patch.object(self.viewer, "_ota_verify_manifest_sig", return_value=True), \
+             patch.object(self.viewer, "ota_latest", return_value=mf_98), \
+             patch.object(self.viewer, "_ota_fetch_run_bundle", return_value=(extracted_98, "https://cos.example.cn/sentrypod-99.9.8.run")), \
+             patch.object(self.viewer, "_race_get", side_effect=AssertionError("per-file _race_get must not run when .run succeeds")), \
+             patch.object(self.viewer, "_ota_fetch_rel", side_effect=AssertionError("per-file _ota_fetch_rel must not run when .run succeeds")), \
+             patch.object(self.viewer, "_self_paths", return_value=[str(live_viewer)]), \
+             patch.object(self.viewer, "__file__", str(live_viewer)), \
+             patch.object(self.viewer.threading, "Timer", side_effect=lambda d, fn: types.SimpleNamespace(start=lambda: timers.append(d))):
+            ok_on, msg_on = self.viewer.ota_apply()
+            self.assertTrue(ok_on, msg_on)
+            self.assertIn("整包升级", msg_on)
+            self.assertEqual(live_viewer.read_bytes(), v98)
+            self.assertEqual(live_sidecar.read_bytes(), sc98)
+            st_on = json.loads(Path(state_path).read_text(encoding="utf-8"))
+            self.assertEqual(st_on["source"], "online-run")
+            ok_rb, _ = self.viewer.ota_rollback()
+            self.assertTrue(ok_rb)
+            self.assertEqual(live_viewer.read_bytes(), old_viewer)
+            self.assertEqual(live_sidecar.read_bytes(), old_sidecar)
+
+        # 2. Offline HTTP POST /api/ota/upload enforces extension, embedded sig, Ed25519 verify, anti-downgrade, & SHA-256
+        prev_auth = self.viewer.AUTH_ON
+        self.viewer.AUTH_ON = False
+        srv = self.viewer.BoundedServer(("127.0.0.1", 0), self.viewer.Handler)
+        th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        th.start()
+        try:
+            def _post_upload(fname, payload_bytes):
+                boundary = "----tsfOtaBoundary7788"
+                body = (
+                    f"--{boundary}\r\n"
+                    f'Content-Disposition: form-data; name="file"; filename="{fname}"\r\n'
+                    f"Content-Type: application/octet-stream\r\n\r\n"
+                ).encode("utf-8") + payload_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+                conn = HTTPConnection("127.0.0.1", srv.server_port, timeout=15)
+                try:
+                    conn.request("POST", "/api/ota/upload", body=body, headers={
+                        "Content-Type": f"multipart/form-data; boundary={boundary}",
+                        "Content-Length": str(len(body)),
+                    })
+                    r = conn.getresponse()
+                    return r.status, json.loads(r.read().decode("utf-8"))
+                finally:
+                    conn.close()
+
+            orig_run = subprocess.run
+            def _fake_usign_ok(cmd, *a, **kw):
+                if cmd and str(cmd[0]).endswith("usign"):
+                    return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+                return orig_run(cmd, *a, **kw)
+
+            def _fake_usign_bad(cmd, *a, **kw):
+                if cmd and str(cmd[0]).endswith("usign"):
+                    return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"bad sig")
+                return orig_run(cmd, *a, **kw)
+
+            with patch.dict(os.environ, {"TSF_DIR": str(tsf_dir)}), \
+                 patch.object(self.viewer, "OTA_BACKUP", bak_path), \
+                 patch.object(self.viewer, "OTA_BACKUP_BUNDLE", bundle_path), \
+                 patch.object(self.viewer, "OTA_STATE", state_path), \
+                 patch.object(self.viewer, "OTA_SIDECARS", (("storage_allocation.py", "storage_allocation.py", b"def load_policy", 1000),)), \
+                 patch.object(self.viewer, "_ota_vpu_platform_eligible", return_value=False), \
+                 patch.object(self.viewer, "_self_paths", return_value=[str(live_viewer)]), \
+                 patch.object(self.viewer, "__file__", str(live_viewer)), \
+                 patch.object(self.viewer.threading, "Timer", side_effect=lambda d, fn: types.SimpleNamespace(start=lambda: timers.append(d))):
+                # (a) Wrong extension rejected
+                st, j = _post_upload("notes.txt", b"hello")
+                self.assertEqual(st, 400)
+                self.assertFalse(j["ok"])
+
+                # (b) Unsigned .run rejected
+                run_nosig, _, _, _ = _make_signed_run("99.9.9", include_sig=False)
+                st, j = _post_upload("sentrypod-99.9.9.run", run_nosig)
+                self.assertEqual(st, 400)
+                self.assertIn("签名清单", j["msg"])
+
+                # (c) Bad Ed25519 signature rejected
+                run_99, _, v99, sc99 = _make_signed_run("99.9.9")
+                with patch.object(ota_mod.shutil, "which", return_value="/bin/usign"), \
+                     patch.object(ota_mod.subprocess, "run", side_effect=_fake_usign_bad):
+                    st, j = _post_upload("sentrypod-99.9.9.run", run_99)
+                self.assertEqual(st, 400)
+                self.assertIn("数字签名校验失败", j["msg"])
+
+                # (d) Downgrade rejected
+                run_old, _, _, _ = _make_signed_run("1.0.0")
+                with patch.object(ota_mod.shutil, "which", return_value="/bin/usign"), \
+                     patch.object(ota_mod.subprocess, "run", side_effect=_fake_usign_ok):
+                    st, j = _post_upload("sentrypod-1.0.0.run", run_old)
+                self.assertEqual(st, 400)
+                self.assertIn("低于当前版本", j["msg"])
+
+                # (e) Tampered sidecar inside signed .run rejected BEFORE modifying live files
+                run_tamper, _, _, _ = _make_signed_run("99.9.9", tamper_sidecar=True)
+                with patch.object(ota_mod.shutil, "which", return_value="/bin/usign"), \
+                     patch.object(ota_mod.subprocess, "run", side_effect=_fake_usign_ok):
+                    st, j = _post_upload("sentrypod-99.9.9.run", run_tamper)
+                self.assertEqual(st, 400)
+                self.assertIn("SHA-256", j["msg"])
+                self.assertEqual(live_viewer.read_bytes(), old_viewer)
+                self.assertEqual(live_sidecar.read_bytes(), old_sidecar)
+
+                # (f) Valid signed .run upgrades atomically & supports rollback
+                with patch.object(ota_mod.shutil, "which", return_value="/bin/usign"), \
+                     patch.object(ota_mod.subprocess, "run", side_effect=_fake_usign_ok):
+                    st, j = _post_upload("sentrypod-99.9.9.run", run_99)
+                self.assertEqual(st, 200, j)
+                self.assertTrue(j["ok"])
+                self.assertIn("离线安装包升级到 99.9.9", j["msg"])
+                self.assertEqual(live_viewer.read_bytes(), v99)
+                self.assertEqual(live_sidecar.read_bytes(), sc99)
+                st_off = json.loads(Path(state_path).read_text(encoding="utf-8"))
+                self.assertEqual(st_off["source"], "offline-run")
+                self.assertTrue(st_off["signed"])
+        finally:
+            self.viewer.AUTH_ON = prev_auth
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=3)
+
+        # 3. Built Update tab UI contains offline .run upload controls
+        html = (REPO / "static/index.html").read_text(encoding="utf-8")
+        app_js = (REPO / "static/app.js").read_text(encoding="utf-8")
+        self.assertIn('id="upd-upload-btn"', html)
+        self.assertIn('id="upd-file"', html)
+        self.assertIn("function otaUploadRun(", app_js)
+
 
 if __name__ == "__main__":
     unittest.main()

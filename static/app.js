@@ -9286,6 +9286,90 @@ async function otaRollback() {
     if (j.ok) otaWaitBack();
   } catch (e) { msg.textContent = '回滚失败: ' + e; msg.title = msg.textContent; }
 }
+function otaSetBusy(busy) {
+  const chk = document.getElementById('upd-check');
+  const go = document.getElementById('upd-go');
+  const up = document.getElementById('upd-upload-btn');
+  const rb = document.getElementById('upd-rb');
+  if (chk) chk.disabled = !!busy;
+  if (up) up.disabled = !!busy;
+  if (rb) rb.disabled = !!busy;
+  if (go) go.disabled = !!busy || !(otaInfo && otaInfo.has_update);
+}
+function otaPickRun() {
+  const inp = document.getElementById('upd-file');
+  if (!inp) return;
+  inp.value = '';
+  inp.click();
+}
+async function otaUploadRun(inp) {
+  const file = inp && inp.files && inp.files[0];
+  if (inp) inp.value = '';
+  if (!file) return;
+  const msg = document.getElementById('upd-msg');
+  const low = String(file.name || '').toLowerCase();
+  if (!low.endsWith('.run') && !low.endsWith('.tar.gz') && !low.endsWith('.tgz')) {
+    const em = '请选择官方发布的 .run 安装包文件';
+    if (msg) { msg.textContent = em; msg.title = em; }
+    toast('⚠️ ' + em);
+    return;
+  }
+  if (file.size > 16 * 1024 * 1024) {
+    const em = '安装包超过 16 MB 上限，请确认是否选错文件';
+    if (msg) { msg.textContent = em; msg.title = em; }
+    toast('⚠️ ' + em);
+    return;
+  }
+  const szMb = (file.size / (1024 * 1024)).toFixed(2);
+  if (!await uiConfirm({
+    title: t('离线包升级'),
+    message: '使用离线安装包「' + file.name + '」(' + szMb + ' MB) 升级系统？\n设备会强制校验官方数字签名与全部文件完整性，校验通过后覆盖程序并重启服务（约 5 秒），录像、配置与登录信息均保留。',
+    okText: t('开始升级')
+  })) return;
+
+  otaSetBusy(true);
+  if (msg) { msg.textContent = '正在上传离线包… 0%'; msg.title = msg.textContent; }
+  try {
+    const j = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/ota/upload', true);
+      xhr.upload.onprogress = ev => {
+        if (ev && ev.lengthComputable && ev.total > 0 && msg) {
+          const pct = Math.min(100, Math.round(ev.loaded * 100 / ev.total));
+          msg.textContent = pct >= 100 ? '上传完成，正在验签并校验完整性…' : ('正在上传离线包… ' + pct + '%');
+          msg.title = msg.textContent;
+        }
+      };
+      xhr.onload = () => {
+        try {
+          resolve(JSON.parse(xhr.responseText || '{}'));
+        } catch (e) {
+          reject(new Error('HTTP ' + xhr.status));
+        }
+      };
+      xhr.onerror = () => reject(new Error('网络中断'));
+      xhr.ontimeout = () => reject(new Error('上传或校验超时'));
+      xhr.timeout = 180000;
+      const fd = new FormData();
+      fd.append('file', file, file.name);
+      xhr.send(fd);
+    });
+    const txt = (j && j.msg) || (j && j.ok ? '升级成功，服务正在重启…' : '离线升级失败');
+    if (msg) { msg.textContent = txt; msg.title = txt; }
+    if (!j || !j.ok) {
+      toast('❌ ' + txt);
+      otaSetBusy(false);
+      return;
+    }
+    toast('✅ ' + txt);
+    otaWaitBack();
+  } catch (e) {
+    const em = '离线升级失败: ' + (e && e.message ? e.message : e);
+    if (msg) { msg.textContent = em; msg.title = em; }
+    toast('❌ ' + em);
+    otaSetBusy(false);
+  }
+}
 /* 打开首页后静默检查一次 (结果缓存 10 分钟), 有新版本时齿轮上亮红点 */
 setTimeout(() => {
   fetch('/api/ota/check', { cache: 'no-store' }).then(r => r.json()).then(j => {

@@ -926,10 +926,12 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
     </label>
     <div class="hint updautohint" id="upd-autohint">—</div>
     <div class="updbtns">
-      <button class="mini" id="upd-check" onclick="otaCheck(true)">检查更新</button>
-      <button class="mini primary" id="upd-go" onclick="otaApply()" disabled>立即升级</button>
-      <button class="mini" id="upd-rb" onclick="otaRollback()" hidden>↩ 回滚到上一版本</button>
+      <button type="button" class="mini" id="upd-check" onclick="otaCheck(true)">检查更新</button>
+      <button type="button" class="mini primary" id="upd-go" onclick="otaApply()" disabled>立即升级</button>
+      <button type="button" class="mini" id="upd-upload-btn" onclick="otaPickRun()">离线包升级</button>
+      <button type="button" class="mini" id="upd-rb" onclick="otaRollback()" hidden>↩ 回滚</button>
     </div>
+    <input type="file" id="upd-file" accept=".run,.gz,.tgz" hidden onchange="otaUploadRun(this)">
     <div class="hint updmsg" id="upd-msg"></div>
     <div class="updnotes" id="upd-notes" aria-live="polite">
       <div class="updhist-hd">
@@ -940,7 +942,7 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
         <div class="updhist-empty">正在读取最近更新记录…</div>
       </div>
     </div>
-    <div class="hint">升级会从 GitHub 及多个镜像并发竞速拉取最新程序, 覆盖本机文件并自动重启服务 (约5秒); 配置、录像、登录信息不受影响。</div>
+    <div class="hint">在线升级会优先从多镜像竞速拉取单文件整包，也可直接上传官方 <code>.run</code> 安装包离线升级（强制校验数字签名与完整性，约 5 秒重启；配置、录像与登录信息不受影响）。</div>
   </div>
   <div id="tab-diag" style="display:none">
     <div class="diag-head">

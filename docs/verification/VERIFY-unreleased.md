@@ -79,3 +79,28 @@
   - `ffmpeg-system.py --ensure --no-download` 返回 `来源：system`；`probe_ffmpeg_capabilities('/usr/bin/ffmpeg')` 耗时 `6.0 ms`，实测检出 `7.0.2-static`、`hls_segment_options=true`、`hybrid_supported=true`；
   - 实机 FFmpeg `libx265` 启用 `open-gop=0` 编码 fMP4 HLS 一次通过（`init=3253 B`、`seg0=665 B`）；
   - 重启 `tesla-viewer` 后 `/api/ver`、`/static/app.css`、`/static/app.js` 均返回 `200 OK` 并核验新内容，实时 `get_codec_status` 与 `diag_logger.collect_system_snapshot` 均准确返回 FFmpeg 状态。
+
+---
+
+## 2026-12-05 · 复用 `.run` 整包实现一包三用（在线整包 OTA + 网页离线上传升级 + 国内源预留）
+
+### 关键改动
+- **`.run` 安装包内置官方签名清单**（`scripts/build-run-installer.py`）：
+  - `INCLUDE_FILES` 纳入原始字节的 `version.json` 与 `version.json.sig`（不做 CRLF 改写，确保内置 Ed25519 签名逐字节可验），整包体积仍保持 `0.99 MiB`（`1,042,336 B`）。
+- **纯 Python 安全解包、Ed25519 强制验签与在线/离线统一安装引擎**（`ota_updater.py`、`sentry-viewer.py`）：
+  - 新增 `ota_extract_run_archive()`：绝不执行 `.run` 外部 shell 头，仅定位 `__TSF_PAYLOAD_BELOW__` 后的 `tar.gz` 载荷，前置校验头部 `PAYLOAD_SHA256`，并强制限制文件数（`≤200`）、单文件（`≤8 MB`）、总解压体积（`≤16 MB`）、仅普通文件与防路径穿越；
+  - 新增 `ota_verify_manifest_sig_bytes()` 与 `ota_stage_components_from_archive()`，与在线逐文件流程共用 `_ota_collect_component_specs()` 和 `_ota_finalize_staged_install()`（`py_compile` → `--ota-check` → 备份 → 原子替换 → VPU/BBR/live 重载 → 回滚支持）；
+  - 在线 `ota_apply()` 优先通过 `ota_fetch_run_bundle()` 并发竞速拉取单文件 `sentrypod-<ver>.run`（优先级：`TSF_OTA_RUN_URLS` → 签名清单内 `run_urls` → 自定义非 GitHub 源 `TSF_OTA_MIRROR`/`TSF_OTA_SOURCES` → GitHub Releases 加速镜像 + 直连），把 40+ 次散文件下载压缩为 1 次；若整包尚未发布或镜像不可用，自动无缝回退逐文件拉取，并把 `jsdelivr` `@main` 自动锁定为不可变 `@v<ver>` 避免 CDN 脏缓存；
+  - 新增 `POST /api/ota/upload`（`ota_apply_run_bytes()`，16 MB 上限）：强制要求 `.run` 内含 `version.json` + `version.json.sig` 并通过原生 `usign` Ed25519 验签与全文件 SHA-256 校验，拒绝降级（`< APP_VERSION`）与篡改，允许同版本修复重装。
+- **网页端「离线包升级」UI**（`web/index.html`、`web/css/10-player-panels.css`、`web/js/80-ota-wraps-boot.js`）：
+  - 「设置 → 系统更新」操作栏新增「离线包升级」按钮与隐藏文件选择器（`.updbtns` 支持 `flex-wrap:wrap` 与 `.mini[hidden] { display:none; }`）；选择 `.run` 后弹出确认弹窗，通过 `XMLHttpRequest` 在定高 `#upd-msg` 槽实时展示上传百分比与验签提示（0px 布局跳动），成功后自动轮询重启并刷新。
+
+### 自动化测试与 F50 真机验证
+- 构建与静态检查：`py_compile` 与 `scripts/build-web.py --check --check-js` 通过（`index.html aa02e4e27c90`、`app.css 5998f7894585`、`app.js dd7b8192be22`）。
+- 单元测试：
+  - `tests/test_ota_history.py`（**10/10**）：新增 `.run` 解包安全守卫（缺标记 / 载荷 SHA 篡改 / `../` 穿越）、下载源优先级、在线整包优先（断言 0 次逐文件拉取）+ 回滚、以及 `POST /api/ota/upload` 全分支（非法后缀 / 无签名 / 伪造签名 / 降级拒绝 / 篡改侧车拒装 / 合法签名包原子升级）；
+  - `tests/test_setup_wizard.py`（`PackagingBuildersTest` 2/2 校验 `.run` 内含未修改 `version.json` + `version.json.sig`）、`tests/test_architecture_hardening.py` OTA 专项 + `tests/test_video_codec.py`（**31/31**）、以及全部 **14/14** 前端 JS `.cjs` 单测全绿。
+- F50 真机部署与原生 `usign` 实测（`10.10.1.240`）：
+  - 5 个部署文件 SHA-256 校验 `5/5` 一致，`--ota-check` 返回 `ok 26.6.2`；
+  - 用真实打包生成的 `0.99 MiB` `.run`（65 文件）在 F50 上调用原生 `/bin/usign` 实测：`NATIVE_USIGN_VERIFY_REAL_RUN=True`，单字节篡改 `version.json` 触发 `NATIVE_USIGN_TAMPER_REJECTED=True`；
+  - 重启 `tesla-viewer` 后 `/api/ver`、`/static/app.css`、`/static/app.js` 均返回 `200 OK` 并核验新上传入口与脚本。

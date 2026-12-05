@@ -12,6 +12,8 @@ import tarfile
 
 INCLUDE_FILES = (
     'LICENSE',
+    'version.json',
+    'version.json.sig',
     'bootstrap-f50.sh',
     'install.sh',
     'sentry-viewer.py',
