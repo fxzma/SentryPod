@@ -1,6 +1,6 @@
 # 未发布 — 工程改动与验证记录（第一波性能优化）
 
-> **当前状态**：本机全套单元测试 100% 通过，且已于 2026-12-05 09:24 完成 F50（`10.10.1.240`）原子部署、`--ota-check` 自检、服务重启与接口冒烟校验；等待车主按实测清单确认体感后归档或继续下一波优化。
+> **当前状态**：本机全套单元测试 100% 通过，已于 2026-12-05 完成 F50（`10.10.1.240`）原子部署与接口校验，并经**车主真机实测清单 1–7 全部通过**（含 iPhone iOS 18.7 Safari 4 路/6 路原位零黑框秒切与全分辨率复用）；当前以本地未发布断点保留，待后续继续迭代或显式发版。
 
 ---
 
@@ -121,6 +121,7 @@
     - 同片段同画质切换 `4/6路 ↔ 单路`（含单路切单路、首次冷切多路）全程**不调用 `grid.replaceChildren()`、不卸载任何复用 `.vcell` 与 `<video>`**；非展示视角以 `.vcell.is-parked`（绝对定位脱离网格流、`2px` 透明不可点击，渲染层保持绑定零重建）原位驻留并执行 `pause()` + `stopLoad()`（零流量、零解码开销），同时保留 `v._renderId` 动态校验、`layoutPlayer()`/`syncStageBuffering()` 过滤与切段/切画质/关闭全量释放 `allGridVideos()`；并继续保留 `syncOverview` 假卡自愈作为手动拖进度条的通用防线。
   - 新增 `test_overview_recovery.cjs` Test 23（验证 6路↔单路 零 `replaceChildren` / 零 `mountCell` / 零卸载、原生 MP4 与 HLS 均原位切换、切段释放全 6 路）；14/14 JS + 6/6 `test_orig_faststart.py` 全过；已部署 `static/app.css`（`33c382ff3cc3`）与 `static/app.js`（`e786cae65a60`）到 F50 并通过 `--ota-check` 与 HTTP 校验。
   - **iOS Safari 驻留格黑边闪缩修复（10:52）**：将 `.player .vcell.is-parked` 由 `width:2px; height:2px` 改为 `inset:0; width:100%; height:100%`（配合 `.vgrid { isolation:isolate; overflow:hidden }` 与可见格 `z-index:1`），消除 iOS `AVPlayerLayer` 从 `2×2` 放大回网格单元时短暂出现 1–2 秒四周黑框的问题；已重建并部署 `static/app.css`（`173,512 B`, `76e879689536`）至 F50 并核验 HTTP SHA256 一致。
+  - **车主真机验收（10:57）**：实测清单 1–7 全部通过（含 iPhone 6 路/4 路与单路来回原位秒切无黑框闪烁、缓冲条保留不重滚、暂停/拖动/导出立刻止流、倍速与跨段衔接、遥测详情选中复制与低负载）。
 - **启动前自检**：`python3 -B /opt/tesla-sentry/sentry-viewer.py --ota-check` → `ok 26.5.1`（exit 0）。
 - **服务重启**：`/etc/init.d/tesla-viewer restart` → 进程正常常驻（PID `20910`）。
 - **HTTP 接口轻冒烟（零拉流）**：
