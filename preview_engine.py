@@ -815,7 +815,7 @@ def get_variant(host, fp, qv, slot=True, wanted=None, jobs=None):
             inp = host.ffmpeg_input_for(fp)
         except OSError:
             return fp
-        w, h, kbps = host.RES_SCALE[qv]
+        w, h, kbps = host._preview_profile(fp, qv, codec=codec)
         tmp = out + ".%d_%d.tmp" % (os.getpid(), threading.get_ident())
         cmd, used_hw = host.vpu_codec.build_variant_cmd(
             inp, tmp, w, h, kbps, mode, codec, host.FFMPEG_BIN, host.FFPROBE_BIN, fps=24,
@@ -1187,30 +1187,61 @@ def clear_hw_preview_failed(host):
         host._HW_FAILED_CLIPS.clear()
 
 
-def shared_init_key(host, quality, codec, eff_mode):
+def resolve_preview_profile(host, fp, quality, codec=None):
+    """Resolve target (width, height, kbps) for a clip's preview quality & codec.
+
+    Uses fast (<0.2ms, cached) MP4 moov dimensions so HW4 (~1.544:1) clips keep their
+    native aspect ratio (16-aligned width + area-scaled bitrate) while HW3 (4:3) clips
+    keep exact legacy dimensions (480x352 / 640x480 / 960x720) with codec-aware bitrates.
+    """
+    if codec is None:
+        _, codec = host.video_codec_prefs()
+    src_w = src_h = 0
+    if fp is not None:
+        try:
+            si = host.vpu_codec.probe_mp4_stream_fast(fp, open_media_fn=host._open_media)
+            if si:
+                src_w = int(si.get("width") or 0)
+                src_h = int(si.get("height") or 0)
+        except Exception:
+            pass
+    return host.vpu_codec.preview_target_profile(
+        quality, codec=codec, src_w=src_w, src_h=src_h, base_scales=host.RES_SCALE,
+    )
+
+
+def shared_init_key(host, quality, codec, eff_mode, width=None, height=None, kbps=None):
     if eff_mode != "hw" or quality not in host.RES_SCALE:
         return None
-    w, h, kbps = host.RES_SCALE[quality]
     c = host.vpu_codec.normalize_video_codec(codec)
-    return ("hw", c, quality, w, h, kbps, host.RES_ENC_VER)
+    if width is None or height is None or kbps is None:
+        dw, dh, dkbps = host.vpu_codec.preview_target_profile(
+            quality, codec=c, src_w=0, src_h=0, base_scales=host.RES_SCALE,
+        )
+        w = int(dw if width is None else width)
+        h = int(dh if height is None else height)
+        k = int(dkbps if kbps is None else kbps)
+    else:
+        w, h, k = int(width), int(height), int(kbps)
+    return ("hw", c, quality, w, h, k, host.RES_ENC_VER)
 
 
-def shared_init_path(host, quality, codec, eff_mode):
-    k = host._shared_init_key(quality, codec, eff_mode)
+def shared_init_path(host, quality, codec, eff_mode, width=None, height=None, kbps=None):
+    k = host._shared_init_key(quality, codec, eff_mode, width=width, height=height, kbps=kbps)
     if not k:
         return ""
     return os.path.join(host.RES_DIR, "sentry-6-init-%s-%s-%s-%dx%d-%dk-v%s.mp4" % k)
 
 
-def get_shared_init(host, quality, codec, eff_mode):
-    k = host._shared_init_key(quality, codec, eff_mode)
+def get_shared_init(host, quality, codec, eff_mode, width=None, height=None, kbps=None):
+    k = host._shared_init_key(quality, codec, eff_mode, width=width, height=height, kbps=kbps)
     if not k:
         return None
     with host._SHARED_INIT_LOCK:
         hit = host._SHARED_INIT_MEM.get(k)
         if hit is not None:
             return hit
-    path = host._shared_init_path(quality, codec, eff_mode)
+    path = host._shared_init_path(quality, codec, eff_mode, width=width, height=height, kbps=kbps)
     if not path:
         return None
     try:
@@ -1229,14 +1260,14 @@ def get_shared_init(host, quality, codec, eff_mode):
     return raw
 
 
-def save_shared_init(host, quality, codec, eff_mode, data):
-    k = host._shared_init_key(quality, codec, eff_mode)
+def save_shared_init(host, quality, codec, eff_mode, data, width=None, height=None, kbps=None):
+    k = host._shared_init_key(quality, codec, eff_mode, width=width, height=height, kbps=kbps)
     if not k or not host.vpu_codec.is_valid_fmp4_init(data):
         return False
     with host._SHARED_INIT_LOCK:
         if host._SHARED_INIT_MEM.get(k) == data:
             return True
-    path = host._shared_init_path(quality, codec, eff_mode)
+    path = host._shared_init_path(quality, codec, eff_mode, width=width, height=height, kbps=kbps)
     if not path:
         return False
     pub_tmp = "%s.pub-%d-%d" % (path, os.getpid(), threading.get_ident())
@@ -1333,7 +1364,7 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
     if stream_meta is not None:
         stream_meta["end"] = index + count
     length = duration - index * seconds if index + count == end else count * seconds
-    width, height, bitrate = host.RES_SCALE[quality]
+    width, height, bitrate = host._preview_profile(fp, quality, codec=out_codec)
     prof = host.vpu_codec.normalize_power_profile(
         stream_meta.get("profile") if (stream_meta and stream_meta.get("profile")) else host.video_power_profile()
     )
@@ -1411,8 +1442,8 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
                     if not init_state["published"]:
                         shared_ok = False
                         if init_state["used_hw"]:
-                            if init_state["used_xcd"] or not host._get_shared_init(quality, out_codec, "hw"):
-                                shared_ok = host._save_shared_init(quality, out_codec, "hw", ib)
+                            if init_state["used_xcd"] or not host._get_shared_init(quality, out_codec, "hw", width=width, height=height, kbps=bitrate):
+                                shared_ok = host._save_shared_init(quality, out_codec, "hw", ib, width=width, height=height, kbps=bitrate)
                             else:
                                 shared_ok = True
                         if shared_ok:
@@ -1615,6 +1646,15 @@ def hw_preview_slots(host, mode, quality=None, priority=2):
                 avail_kb = host._mem_available_kb()
             if avail_kb >= 320000:
                 return 4
+        if quality == "720p" and tier >= 3:
+            avail_kb = host._mem_available_kb()
+            if avail_kb < 450000 and host._PREVIEW_LRU_BYTES[0] > 32 * 1024 * 1024:
+                host._preview_lru_trim(max_bytes=32 * 1024 * 1024)
+                avail_kb = host._mem_available_kb()
+            if avail_kb >= 450000:
+                return 4
+            if avail_kb >= 320000:
+                return 3
         if tier >= 2:
             return 2
     return 1
@@ -1660,7 +1700,8 @@ def preview_part(host, fp, quality, index, duration, transport, ahead, connected
 
     def cached(allow_unlink=True):
         if want_init and eff_mode_now == "hw":
-            shared = host._get_shared_init(quality, out_codec, "hw")
+            pw, ph, pkbps = host._preview_profile(fp, quality, codec=out_codec)
+            shared = host._get_shared_init(quality, out_codec, "hw", width=pw, height=ph, kbps=pkbps)
             if shared:
                 return shared
         if cache_only and not want_init:

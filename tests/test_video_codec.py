@@ -536,8 +536,8 @@ class VideoCodecApiTest(unittest.TestCase):
             now[0] += 5
             self.assertEqual(self.viewer.hw_thermal_tier(), 0, "unreadable sensor retains hard stop")
 
-        # Verify _hw_preview_slots policy: 4 slots for cool 360p/480p continuous streams (all priorities),
-        # 2 slots for 720p/warm/low-mem, 0 at >=85C, 1 for SW.
+        # Verify _hw_preview_slots policy: 4 slots for cool 360p/480p (>=320MB) and cool 720p (>=450MB),
+        # 3 slots for cool 720p (320-450MB), 2 slots for warm/low-mem, 0 at >=85C, 1 for SW.
         with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value={"hw_available": True}), \
              patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
              patch.object(self.viewer, "_mem_available_kb", return_value=600000):
@@ -546,12 +546,17 @@ class VideoCodecApiTest(unittest.TestCase):
             self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 2), 4)
             self.assertEqual(self.viewer._hw_preview_slots("hw", "480p", 0), 4)
             self.assertEqual(self.viewer._hw_preview_slots("hw", "480p", 1), 4)
-            self.assertEqual(self.viewer._hw_preview_slots("hw", "720p", 0), 2)
+            self.assertEqual(self.viewer._hw_preview_slots("hw", "720p", 0), 4)
             self.assertEqual(self.viewer._hw_preview_slots("sw", "360p", 0), 1)
+        with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value={"hw_available": True}), \
+             patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
+             patch.object(self.viewer, "_mem_available_kb", return_value=380000):
+            self.assertEqual(self.viewer._hw_preview_slots("hw", "720p", 0), 3)
         with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value={"hw_available": True}), \
              patch.object(self.viewer, "hw_thermal_tier", return_value=3), \
              patch.object(self.viewer, "_mem_available_kb", return_value=220000):
             self.assertEqual(self.viewer._hw_preview_slots("hw", "360p", 0), 2)
+            self.assertEqual(self.viewer._hw_preview_slots("hw", "720p", 0), 2)
         with patch.object(self.viewer.vpu_codec, "probe_vpu_status", return_value={"hw_available": True}), \
              patch.object(self.viewer, "hw_thermal_tier", return_value=2), \
              patch.object(self.viewer, "_mem_available_kb", return_value=600000):
@@ -658,7 +663,7 @@ class VideoCodecApiTest(unittest.TestCase):
         # 3. 16-aligned 360p dimensions & m4s HLS command builder (HW & SW, H.265 & H.264)
         self.assertEqual(self.viewer.RES_SCALE["360p"], (480, 352, 500))
         self.assertEqual(self.viewer.RES_SCALE["480p"], (640, 480, 1200))
-        self.assertEqual(self.viewer.RES_SCALE["720p"], (960, 720, 2000))
+        self.assertEqual(self.viewer.RES_SCALE["720p"], (960, 720, 2400))
         for q, (w, h, _kbps) in self.viewer.RES_SCALE.items():
             self.assertEqual(w % 16, 0, f"{q} width must be 16-aligned")
             self.assertEqual(h % 16, 0, f"{q} height must be 16-aligned")
@@ -1645,7 +1650,7 @@ class VideoCodecApiTest(unittest.TestCase):
                 self.assertFalse(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "480p", "hw", "m4s", True))
             with patch.object(self.viewer, "hybrid_burst_allowed", return_value=False):
                 self.assertFalse(self.viewer._can_hetero_hybrid_offload("/mnt/mmc/a.mp4", "480p", "hw", "m4s", False))
-        self.assertEqual(self.viewer.RES_ENC_VER, "5")
+        self.assertEqual(self.viewer.RES_ENC_VER, "6")
 
     def test_preview_ram_cache_tiering_lru_and_legacy_purge(self):
         # 1. tmpfs auto-detection resolves to /tmp/tsf-preview-cache only on POSIX persistent RES_DIR,

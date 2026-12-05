@@ -49,6 +49,29 @@ MIME_SW_H264_720 = 'video/mp4; codecs="avc1.42C01F"'
 MIME_SW_H264_SD = 'video/mp4; codecs="avc1.42C01E"'
 MIME_H265 = 'video/mp4; codecs="hvc1.1.6.L120.B0"'
 
+# Explicit BT.709 TV-range color metadata matching Tesla HW3/HW4 dashcam colorimetry.
+# Prevents Safari/Chrome/iOS from falling back to BT.601 on SD (<720p) streams,
+# eliminating washed-out contrast and color shift across 360p/480p/720p/export.
+BT709_COLOR_ARGS = (
+    "-color_primaries", "bt709",
+    "-color_trc", "bt709",
+    "-colorspace", "bt709",
+    "-color_range", "tv",
+)
+
+# Codec-aware preview bitrate baselines (kbps) for standard 4:3 frames.
+# H.264 requires ~16% higher bitrate than H.265 to preserve crisp detail under VPU CBR.
+PREVIEW_CODEC_KBPS = {
+    "360p": {"h265": 500, "h264": 580},
+    "480p": {"h265": 1200, "h264": 1400},
+    "720p": {"h265": 2400, "h264": 2800},
+}
+_DEFAULT_PREVIEW_SCALES = {
+    "360p": (480, 352, 500),
+    "480p": (640, 480, 1200),
+    "720p": (960, 720, 2400),
+}
+
 _LOAD_LOCK = threading.Lock()
 _LAST_LOAD_ATTEMPT = 0.0
 _PROBE_STATUS_CACHE = {}
@@ -98,6 +121,37 @@ def preview_mime(quality, codec="h264", hw=False):
     if hw:
         return MIME_HW_H264
     return MIME_SW_H264_720 if quality == "720p" else MIME_SW_H264_SD
+
+
+def preview_target_profile(quality, codec="h265", src_w=0, src_h=0, base_scales=None):
+    """Compute target (width, height, kbps) for preview transcoding.
+
+    - Preserves exact 4:3 dimensions (480x352 / 640x480 / 960x720) for HW3 or unknown sources.
+    - Adapts width (16-aligned, VPU-safe) & area-scaled bitrate for non-4:3 sources such as
+      HW4 (1448x938 / 2896x1876 -> 544x352 / 736x480 / 1104x720) with zero aspect distortion.
+    - Applies codec-aware bitrate scaling (H.264 gets ~16% headroom over H.265).
+    - Idempotent when passed its own output (w, h), so URL-keyed shared init.mp4 always matches.
+    """
+    scales = base_scales if base_scales else _DEFAULT_PREVIEW_SCALES
+    base_w, base_h, base_kbps = scales.get(quality) or _DEFAULT_PREVIEW_SCALES.get(quality) or (640, 480, 1200)
+    base_w, base_h, base_kbps = int(base_w), int(base_h), int(base_kbps)
+    c = normalize_video_codec(codec)
+    kbps = float(base_kbps)
+    codec_tbl = PREVIEW_CODEC_KBPS.get(quality)
+    if codec_tbl and c == "h264":
+        kbps = base_kbps * (float(codec_tbl["h264"]) / float(codec_tbl["h265"]))
+    w, h = base_w, base_h
+    sw, sh = int(src_w or 0), int(src_h or 0)
+    if sw >= 128 and sh >= 96:
+        ratio = float(sw) / float(sh)
+        if abs(ratio - (4.0 / 3.0)) > 0.05:
+            cand_w = int(round((float(h) * ratio) / 16.0)) * 16
+            w = max(128, min(1920, cand_w))
+            if w != base_w:
+                area_ratio = float(w * h) / float(max(1, base_w * base_h))
+                kbps = max(300.0, min(4500.0, kbps * area_ratio))
+                kbps = round(kbps / 20.0) * 20.0
+    return int(w), int(h), max(300, int(round(kbps)))
 
 
 def _char_dev_rdev(path):
@@ -973,10 +1027,11 @@ def sw_encode_args(codec, preset="superfast", crf=None, kbps=None, threads=None,
         args += ["-b:v", "%dk" % k, "-maxrate", "%dk" % (k * 3 // 2), "-bufsize", "%dk" % (k * 3)]
     elif crf is not None:
         args += ["-crf", str(int(crf))]
+    args += list(BT709_COLOR_ARGS)
     return args
 
 
-def hw_export_bitrate_kbps(width, height, fps, codec="h264", quality="720p"):
+def hw_export_bitrate_kbps(width, height, fps, codec="h264", quality="720p", max_kbps=None):
     """Choose a balanced VPU hardware CBR/VBR bitrate (kbps) for exported MP4s."""
     px = max(1, int(width) * int(height))
     fps = max(10, int(fps or 15))
@@ -994,7 +1049,10 @@ def hw_export_bitrate_kbps(width, height, fps, codec="h264", quality="720p"):
     kbps = base_30 * scale_px * scale_fps
     if normalize_video_codec(codec) == "h265":
         kbps *= 0.85
-    return max(450, min(5500, int(round(kbps / 50.0) * 50)))
+    out_kbps = max(450, min(5500, int(round(kbps / 50.0) * 50)))
+    if max_kbps is not None:
+        out_kbps = min(out_kbps, max(450, int(max_kbps)))
+    return out_kbps
 
 
 def _vpu_dec_cmd(src_codec, src_w, src_h, scale_wh, probe):
@@ -1183,7 +1241,7 @@ def build_variant_cmd(inp, tmp_out, width, height, kbps, mode, codec, ffmpeg_bin
             ]
             if c == "h265":
                 mux_parts += ["-tag:v", "hvc1"]
-            mux_parts += ["-movflags", "+faststart", "-f", "mp4", "-y", str(tmp_out)]
+            mux_parts += list(BT709_COLOR_ARGS) + ["-movflags", "+faststart", "-f", "mp4", "-y", str(tmp_out)]
             mux = " ".join(shlex.quote(x) for x in mux_parts)
             script = "unset LD_PRELOAD LD_LIBRARY_PATH; echo 300 > /proc/self/oom_score_adj 2>/dev/null; (%s | %s | %s | %s | %s)" % (
                 demux, dec, filt, enc, mux
@@ -1457,6 +1515,8 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
             ]
             if c == "h265" and transport != "ts":
                 mux_parts += ["-tag:v", "hvc1"]
+            if transport != "ts":
+                mux_parts += list(BT709_COLOR_ARGS)
             if transport == "m4s":
                 init_name = os.path.basename(str(init_path)) if init_path else "init.mp4"
                 out_m3u8 = str(playlist_path) if playlist_path else (str(tmp_pattern) + ".m3u8")
@@ -1668,7 +1728,7 @@ def build_push_video_cmd(fp, inp, tmp_out, ss, dur, target_w, target_h, kbps, as
             ]
             if c == "h265":
                 mux_parts += ["-tag:v", "hvc1"]
-            mux_parts += ["-movflags", "+faststart", "-f", "mp4", "-y", str(tmp_out)]
+            mux_parts += list(BT709_COLOR_ARGS) + ["-movflags", "+faststart", "-f", "mp4", "-y", str(tmp_out)]
             mux = " ".join(shlex.quote(x) for x in mux_parts)
             script = "unset LD_PRELOAD LD_LIBRARY_PATH; echo 300 > /proc/self/oom_score_adj 2>/dev/null; (%s | %s | %s | %s | %s)" % (
                 demux, dec, filt, enc, mux
@@ -1693,7 +1753,8 @@ def build_push_video_cmd(fp, inp, tmp_out, ss, dur, target_w, target_h, kbps, as
 
 
 def build_export_single_hw_cmd(fp, inp, out_path, ss, seg_dur, ow, oh, fps, ass_path, font_dir,
-                               codec, quality, ffmpeg_bin, ffprobe_bin, open_media_fn=None, probe=None):
+                               codec, quality, ffmpeg_bin, ffprobe_bin, open_media_fn=None, probe=None,
+                               max_kbps=None):
     """Build single-camera single-segment HW decode + optional watermark + HW encode command.
 
     Returns cmd list or None if HW cannot handle this input/size.
@@ -1710,7 +1771,7 @@ def build_export_single_hw_cmd(fp, inp, out_path, ss, seg_dur, ow, oh, fps, ass_
         local_in = _parse_local_mp4_input(inp)
         if local_in is not None:
             in_path, in_off, in_sz = local_in
-            kbps = hw_export_bitrate_kbps(ow, oh, fps, codec=codec, quality=quality)
+            kbps = hw_export_bitrate_kbps(ow, oh, fps, codec=codec, quality=quality, max_kbps=max_kbps)
             c = normalize_video_codec(codec)
             out_dir = os.path.dirname(str(out_path)) or "."
             out_name = os.path.basename(str(out_path))
@@ -1740,7 +1801,7 @@ def build_export_single_hw_cmd(fp, inp, out_path, ss, seg_dur, ow, oh, fps, ass_
 
     vf_parts = _hw_raw_filter_prefix(plan, always_reset_pts=False)
     if (dec_w, dec_h) != (ow, oh):
-        vf_parts.append("scale=%d:%d" % (ow, oh))
+        vf_parts.append("scale=%d:%d:flags=area" % (ow, oh))
     vf_parts.append("setsar=1")
     vf_parts.append("fps=%d" % int(fps))
     if ass_path:
@@ -1759,7 +1820,7 @@ def build_export_single_hw_cmd(fp, inp, out_path, ss, seg_dur, ow, oh, fps, ass_
     filt_parts += ["-filter_threads", "1", "-vf", ",".join(vf_parts), "-pix_fmt", "nv12", "-f", "rawvideo", "-"]
     filt = " ".join(shlex.quote(x) for x in filt_parts)
 
-    kbps = hw_export_bitrate_kbps(ow, oh, fps, codec=codec, quality=quality)
+    kbps = hw_export_bitrate_kbps(ow, oh, fps, codec=codec, quality=quality, max_kbps=max_kbps)
     c = normalize_video_codec(codec)
     enc = _vpu_enc_cmd(c, ow, oh, int(fps), kbps * 1000, max(15, int(fps)), pr)
     raw_fmt = "hevc" if c == "h265" else "h264"
@@ -1769,7 +1830,7 @@ def build_export_single_hw_cmd(fp, inp, out_path, ss, seg_dur, ow, oh, fps, ass_
     ]
     if c == "h265":
         mux_parts += ["-tag:v", "hvc1"]
-    mux_parts += ["-movflags", "+faststart", "-progress", "pipe:1", "-nostats", "-f", "mp4", "-y", str(out_path)]
+    mux_parts += list(BT709_COLOR_ARGS) + ["-movflags", "+faststart", "-progress", "pipe:1", "-nostats", "-f", "mp4", "-y", str(out_path)]
     mux = " ".join(shlex.quote(x) for x in mux_parts)
     script = "unset LD_PRELOAD LD_LIBRARY_PATH; echo 800 > /proc/self/oom_score_adj 2>/dev/null; (%s | %s | %s | %s | %s)" % (
         demux, dec, filt, enc, mux
@@ -1779,39 +1840,71 @@ def build_export_single_hw_cmd(fp, inp, out_path, ss, seg_dur, ow, oh, fps, ass_
 
 def build_export_multicam_hw_cmd(cam_items, tmpdir, out_path, cells, positions, ow, oh, fps,
                                  ass_path, font_dir, codec, quality, ffmpeg_bin, ffprobe_bin,
-                                 open_media_fn=None, probe=None):
-    """Build direct single-pass multi-camera (2-4 cam) VPU HW-scaled xstack + HW encode pipeline.
+                                 open_media_fn=None, probe=None, max_hw_dec=4, max_kbps=None):
+    """Build direct single-pass multi-camera (2-6 cam) VPU-accelerated xstack + HW encode pipeline.
 
     cam_items: list of (fp, inp, ss, seg_dur) for each camera (single-segment per camera).
-    Uses VPU hardware 1/2 downscale (e.g. 1280x960 -> 640x480) directly inside each decoder,
-    eliminating 75% of pipe traffic and intermediate disk re-encoding.
-    Returns cmd list or None if HW cannot handle any stream or size.
+    - For 2-4 cameras: 100% pure VPU HW decode (with hardware 1/2 downscale) + single-pass xstack + VPU HW encode.
+    - For 5-6 cameras: heterogeneous decode capped at `max_hw_dec` (default 4) VPU HW decoders
+      (prioritizing HEVC, highest-resolution, and front/back streams) + 1-2 A76 SW decoders fed
+      directly into the same single-pass xstack + VPU HW encode, avoiding single-VSP saturation
+      while eliminating double-compression and cutting export temperature by >10C.
+    Returns cmd list or None if HW cannot handle this configuration.
     """
     n = len(cam_items)
-    if n < 2 or n > 4:
+    if n < 2 or n > 6:
         return None
     pr = probe if probe is not None else probe_vpu_status(auto_load=True)
     if not pr["hw_available"] or not _can_hw_encode_size(ow, oh):
         return None
 
-    probed = []
+    hw_budget = max(0, min(n, int(max_hw_dec)))
+    strict_all_hw = (n <= hw_budget)
+
+    probed_meta = []
     for i, (fp, inp, ss, seg_dur) in enumerate(cam_items):
         si = probe_video_stream(inp, ffprobe_bin, fp=fp, open_media_fn=open_media_fn)
-        if not _can_hw_decode_stream(si):
-            return None
         ss_v = max(0.0, float(ss or 0.0))
         req_dur = float(seg_dur) if (seg_dur and float(seg_dur) > 0.05) else None
-        plan = _plan_hw_window_detail(
-            fp, ss_v, req_dur, fallback_fps=si["fps"], open_media_fn=open_media_fn, tail_pad=1.0
-        )
-        if plan is None:
-            return None
         cw, ch = cells[i]
-        scale_wh = can_hw_half_scale(si["width"], si["height"], cw, ch)
-        dec_w, dec_h = scale_wh if scale_wh else (si["width"], si["height"])
-        probed.append((si, plan, scale_wh, dec_w, dec_h, cw, ch, inp, req_dur))
+        can_hw = _can_hw_decode_stream(si)
+        if strict_all_hw and not can_hw:
+            return None
+        bname = (getattr(fp, "name", "") or os.path.basename(str(fp or inp))).lower()
+        is_hevc = 1 if (si and si.get("codec") == "hevc") else 0
+        px = (int(si.get("width") or 0) * int(si.get("height") or 0)) if si else 0
+        is_primary = 1 if ("-front." in bname or "-back." in bname) else 0
+        probed_meta.append({
+            "idx": i, "fp": fp, "inp": inp, "ss": ss_v, "req_dur": req_dur,
+            "cw": cw, "ch": ch, "si": si, "can_hw": can_hw,
+            "rank": (is_hevc, px, is_primary, -i),
+        })
 
-    # Build POSIX shell script that creates FIFOs, runs N parallel HW decoders, and pipes xstack -> HW enc -> mux
+    hw_plans = {}
+    if strict_all_hw:
+        for item in probed_meta:
+            plan = _plan_hw_window_detail(
+                item["fp"], item["ss"], item["req_dur"],
+                fallback_fps=item["si"]["fps"], open_media_fn=open_media_fn, tail_pad=1.0,
+            )
+            if plan is None:
+                return None
+            hw_plans[item["idx"]] = plan
+    else:
+        candidates = sorted((m for m in probed_meta if m["can_hw"]), key=lambda m: m["rank"], reverse=True)
+        for item in candidates:
+            if len(hw_plans) >= hw_budget:
+                break
+            plan = _plan_hw_window_detail(
+                item["fp"], item["ss"], item["req_dur"],
+                fallback_fps=item["si"]["fps"], open_media_fn=open_media_fn, tail_pad=1.0,
+            )
+            if plan is not None:
+                hw_plans[item["idx"]] = plan
+        if hw_budget > 0 and not hw_plans:
+            return None
+
+    # Build POSIX shell script: FIFOs for HW-decoded cameras + direct FFmpeg inputs for SW-decoded cameras
     lines = [
         "unset LD_PRELOAD LD_LIBRARY_PATH",
         "echo 800 > /proc/self/oom_score_adj 2>/dev/null",
@@ -1821,30 +1914,56 @@ def build_export_multicam_hw_cmd(cam_items, tmpdir, out_path, cells, positions, 
     ]
     ff_inputs = []
     fc_parts = []
-    for i, (si, plan, scale_wh, dec_w, dec_h, cw, ch, inp, req_dur) in enumerate(probed):
-        fifo = os.path.join(tmpdir, "hwc%d.fifo" % i)
-        lines.append("rm -f %s && mkfifo %s" % (shlex.quote(fifo), shlex.quote(fifo)))
-        seek_arg = plan["seek_arg"]
-        local_fps = plan["local_fps"]
-        demux_dur = plan["demux_dur"] if req_dur is not None else None
-        demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur)
-        dec = _vpu_dec_cmd(si["codec"], si["width"], si["height"], scale_wh, pr)
-        lines.append("(%s | %s > %s) &" % (demux, dec, shlex.quote(fifo)))
-        lines.append('PIDS="$PIDS $!"')
+    for item in probed_meta:
+        i = item["idx"]
+        inp = item["inp"]
+        ss_v = item["ss"]
+        req_dur = item["req_dur"]
+        cw, ch = item["cw"], item["ch"]
+        if i in hw_plans:
+            si = item["si"]
+            plan = hw_plans[i]
+            scale_wh = can_hw_half_scale(si["width"], si["height"], cw, ch)
+            dec_w, dec_h = scale_wh if scale_wh else (si["width"], si["height"])
+            fifo = os.path.join(tmpdir, "hwc%d.fifo" % i)
+            lines.append("rm -f %s && mkfifo %s" % (shlex.quote(fifo), shlex.quote(fifo)))
+            seek_arg = plan["seek_arg"]
+            local_fps = plan["local_fps"]
+            demux_dur = plan["demux_dur"] if req_dur is not None else None
+            demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur)
+            dec = _vpu_dec_cmd(si["codec"], si["width"], si["height"], scale_wh, pr)
+            lines.append("(%s | %s > %s) &" % (demux, dec, shlex.quote(fifo)))
+            lines.append('PIDS="$PIDS $!"')
 
-        ff_inputs += [
-            "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
-            "-r", "%.3f" % local_fps, "-i", fifo,
-        ]
+            ff_inputs += [
+                "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
+                "-r", "%.3f" % local_fps, "-i", fifo,
+            ]
 
-        chain = _hw_raw_filter_prefix(plan, always_reset_pts=(req_dur is not None))
-        if req_dur is not None:
-            chain.append("trim=duration=%.3f" % req_dur)
-        if (dec_w, dec_h) != (cw, ch):
-            chain.append("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d" % (cw, ch, cw, ch))
-        chain.append("setsar=1")
-        chain.append("fps=%d" % int(fps))
-        fc_parts.append("[%d:v]%s[v%d]" % (i, ",".join(chain), i))
+            chain = _hw_raw_filter_prefix(plan, always_reset_pts=(req_dur is not None))
+            if req_dur is not None:
+                chain.append("trim=duration=%.3f" % req_dur)
+            if (dec_w, dec_h) != (cw, ch):
+                chain.append("scale=%d:%d:force_original_aspect_ratio=increase:flags=area,crop=%d:%d" % (cw, ch, cw, ch))
+            chain.append("setsar=1")
+            chain.append("fps=%d" % int(fps))
+            fc_parts.append("[%d:v]%s[v%d]" % (i, ",".join(chain), i))
+        else:
+            # Heterogeneous A76 SW decode slot for 5-6 cam export (avoids single-VSP saturation)
+            ff_inputs += ["-threads", "2"]
+            if ss_v > 0.005:
+                ff_inputs += ["-ss", "%.3f" % ss_v]
+            if req_dur is not None:
+                ff_inputs += ["-t", "%.3f" % req_dur]
+            ff_inputs += ["-i", str(inp)]
+
+            chain = ["setpts=PTS-STARTPTS"]
+            if req_dur is not None:
+                chain.append("trim=duration=%.3f" % req_dur)
+            chain.append("scale=%d:%d:force_original_aspect_ratio=increase:flags=area,crop=%d:%d" % (cw, ch, cw, ch))
+            chain.append("setsar=1")
+            chain.append("fps=%d" % int(fps))
+            fc_parts.append("[%d:v]%s[v%d]" % (i, ",".join(chain), i))
 
     layout = "|".join("%d_%d" % (positions[i][0], positions[i][1]) for i in range(n))
     fc_parts.append("".join("[v%d]" % i for i in range(n)) + "xstack=inputs=%d:layout=%s:fill=black[vg]" % (n, layout))
@@ -1857,12 +1976,13 @@ def build_export_multicam_hw_cmd(cam_items, tmpdir, out_path, cells, positions, 
         fc_parts.append("%s%s[vout]" % (last, sub))
         last = "[vout]"
 
+    filt_threads = "2" if n >= 5 else "1"
     stack_cmd = " ".join(shlex.quote(x) for x in (
-        [ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1"]
+        [ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", filt_threads]
         + ff_inputs
         + ["-filter_complex", ";".join(fc_parts), "-map", last, "-an", "-pix_fmt", "nv12", "-f", "rawvideo", "-"]
     ))
-    kbps = hw_export_bitrate_kbps(ow, oh, fps, codec=codec, quality=quality)
+    kbps = hw_export_bitrate_kbps(ow, oh, fps, codec=codec, quality=quality, max_kbps=max_kbps)
     c = normalize_video_codec(codec)
     enc_cmd = _vpu_enc_cmd(c, ow, oh, int(fps), kbps * 1000, max(15, int(fps)), pr)
     raw_fmt = "hevc" if c == "h265" else "h264"
@@ -1872,7 +1992,7 @@ def build_export_multicam_hw_cmd(cam_items, tmpdir, out_path, cells, positions, 
     ]
     if c == "h265":
         mux_parts += ["-tag:v", "hvc1"]
-    mux_parts += ["-movflags", "+faststart", "-progress", "pipe:1", "-nostats", "-f", "mp4", "-y", str(out_path)]
+    mux_parts += list(BT709_COLOR_ARGS) + ["-movflags", "+faststart", "-progress", "pipe:1", "-nostats", "-f", "mp4", "-y", str(out_path)]
     mux_cmd = " ".join(shlex.quote(x) for x in mux_parts)
 
     lines.append("%s | %s | %s" % (stack_cmd, enc_cmd, mux_cmd))

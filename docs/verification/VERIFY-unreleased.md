@@ -1,6 +1,6 @@
-# 未发布 — 工程改动与验证记录（第一波 + 第二波性能优化）
+# 未发布 — 工程改动与验证记录（第一波 + 第二波 + 第三波性能优化）
 
-> **当前状态**：第一波（Wave 1）已于 2026-12-05 完成 F50 真机部署并经车主实测清单 1–7 全部通过；第二波（Wave 2，传输与 I/O 深度优化）已完成代码落地、本机全套单元测试（14/14 JS + 175/175 Python）与 F50（`10.10.1.240`）原子部署和真机 Linux 5.4 内核/接口实测，待车主日常真机复核或后续发版。
+> **当前状态**：第一波（Wave 1）、第二波（Wave 2）与第三波（Wave 3）均已于 2026-12-05 完成 F50 真机部署并经车主真机验收通过（全库 337/337 Python + 14/14 JS 自动化测试通过），待对外封版发布或继续后续迭代。
 
 ---
 
@@ -166,3 +166,49 @@
   - 真实内核 `os.sendfile` 零拷贝：对真机 FastStart MP4（`FastStart=True`）跨头部+`mdat` 发送 `524,288 B`，**14.74 ms 字节级完全一致**，`playback_bytes` 精确记账 `524,288`。
   - 真实内核 `os.posix_fadvise(POSIX_FADV_DONTNEED=4)`：调用通过。
   - `/api/timeline?gaps=only`（31 段真实行车行程 `2026-12-05_10-04-05`）：体积由 `49,023 B` 降至 `25,868 B`（**-47.2%**）且结果完全一致。
+- **车主真机验收（2026-12-05 11:45）**：第二波真机体验验收全部通过。
+
+---
+
+## 6. 第三波：画质、色彩对齐与 VPU 硬编进阶（2026-12-05 13:04）
+
+### 6.1 实机预演摸底结论（F50 T760 真机决策依据）
+- **缩放算法 A/B**：实测 Catmull-Rom 的负权重锐化旁瓣（`-4`）在 VPU CBR 下会引发轻微振铃并额外耗费码率，导致 SSIM/PSNR 反而略降 `0.14–0.26 dB`；改用**全非负 Exact Box Area ARM64 NEON 缩放**（为 `4→3` 比例即 HW3 `1280→960` / `640→480` 编写 1 寄存器 7 指令 `vqtbl1q_u8` 快速路径，覆盖 Y 与交错 UV），同时优于旧双线性：**360p `neon` `1.006s → 0.445s`（2.26× 提速），SSIM `0.8846 → 0.8868` / PSNR `+0.11 dB`；720p `neon` `1.272s → 0.970s`（-24%），SSIM `0.9053 → 0.9060` / PSNR `+0.05 dB`；HW4 720p (`1104×720`) 整段 `3.28s → 3.04s` (`79.9 fps`)**。
+- **720p 并行槽位（Test E）**：F50 真机连续验证 `2→3→4` 槽并发 `720p H.265`：**4 槽 4/4 成功、`3.58s`（总吞吐 `160.8 fps`）、`45.9→48.0°C`、`MemAvailable 852→841 MB`（仅增加 11 MB）、零 ION 报错**；据此安全策略定为 `tier >= 3` 下 `MemAvailable >= 450MB → 4 槽`、`320~450MB → 3 槽`、其余退回 `2/1` 槽。
+- **6 路合成导出路线（Test D，10s `640×720`）**：全 6 路 VPU 硬解（`D2`）因 6×36fps=216fps 打满单路 `/dev/sprd_vsp` 反而慢至 `12.72s`（放弃）；选定 **`D3` 异构单遍硬编（最多 4 路 VPU 硬解 + 1–2 路 A76 软解 + 1 路 VPU 硬编 @ 24fps）**，10s 实测 **`8.90s` / `52.4°C`**（较原 2-pass SW 15fps 的 `10.74s` / `63.7°C` 既提速又降温 **11.3°C** 且零二次压缩）；**仅作用于 5–6 路合成导出**，1–4 路导出与全部在线播放继续保持 100% 纯 VPU 硬件路径。
+
+### 6.2 工程改动清单
+1. **`vpu_transcode` 二进制升级（Exact Box Area NEON + ISO BMFF `colr` BT.709）**
+   - [vpu-runtime/bin/vpu_transcode](../../vpu-runtime/bin/vpu_transcode)（仅同步已剥离符号、含 `$ORIGIN:$ORIGIN/../lib` RUNPATH 的 ARM64 编译产出物 `88,088 B`，`sha256=84f090b84857`，源码严守私有目录未入库）：
+     - 在 `write_sample_entry()` 内为 HLS `init.mp4` 与完整 FastStart `.mp4` 统一写入 19 字节 `colr(nclx pri=1, trc=1, matrix=1, full_range=0)` BT.709 TV-range 色彩盒子。
+     - 升级 ARM64 NEON 缩放器为 Exact Box Area + `4→3` 单寄存器 `vqtbl1q_u8` 快速路径与 `2×` `vld2q_u8`/`vrhaddq_u8` 快速路径。
+2. **全链路 BT.709 色彩元数据 + HW4 原生画幅自适应 + 编解码分级码率 + 维度隔离共享 `init.mp4`**
+   - [vpu_codec.py](../../vpu_codec.py)：新增 `BT709_COLOR_ARGS`、`PREVIEW_CODEC_KBPS`（`360p: 500/580`, `480p: 1200/1400`, `720p: 2400/2800`）与幂等的 `preview_target_profile()`（HW3 保持 `480×352 / 640×480 / 960×720`，HW4 `1448×938 / 2896×1876` 16 对齐自适应为 `544×352 / 736×480 / 1104×720` 并按像素面积同比缩放码率）；为 `sw_encode_args()` 及 `build_variant_cmd` / `build_preview_parts_cmd`（非 TS） / `build_push_video_cmd` / `build_export_single_hw_cmd` / `build_export_multicam_hw_cmd` 补齐 `BT709_COLOR_ARGS` 与 `:flags=area`。
+   - [preview_engine.py](../../preview_engine.py)：新增 `resolve_preview_profile()`（复用 `<0.2ms` `probe_mp4_stream_fast`），接入 `get_variant()`、`encode_preview_parts()` 与 `preview_part()`；`shared_init_key/path/get/save` 支持按 `(width, height, kbps)` 维度隔离（向后兼容旧 3 参调用），防止 HW3 与 HW4 共享 `init.mp4` 串用。
+   - [sentry-viewer.py](../../sentry-viewer.py)：升级 `RES_SCALE["720p"]` 至 `2400 kbps`、`RES_ENC_VER = "6"`、`VID_Q` 至 `720p=2200 / 480p=1200 / 360p=550`；新增 `_preview_profile()` 包装；`/api/playback-preview/index.m3u8` 在共享 `init.mp4` URI 中附带 `s=<W>x<H>`，`/api/playback-preview/init.mp4` 按 `s=` 或 `file=` 精确查对应维度缓存。
+3. **720p 动态 4 槽并行调度**
+   - [preview_engine.py](../../preview_engine.py)：`hw_preview_slots()` 在 `quality == "720p"` 且 `tier >= 3` 时按内存水位动态开放 **4 槽**（`>=450MB`，不足时先轻收缩 RAM 预览 LRU 至 `32MB`）、**3 槽**（`320~450MB`）、**2 槽**（`<320MB`）。
+4. **24fps 导出升级 + 5–6 路单遍异构 VPU 硬编导出 + 飞书 30MB 安全封顶 + 8 像素对齐防回落**
+   - [vpu_codec.py](../../vpu_codec.py)：`hw_export_bitrate_kbps()` / `build_export_single_hw_cmd()` / `build_export_multicam_hw_cmd()` 新增 `max_kbps` 上限；`build_export_multicam_hw_cmd()` 放开至 `2–6` 路（`2–4` 路保持 100% 纯 VPU 硬解，`5–6` 路按 `(is_hevc, width*height, is_front_or_back, -idx)` 择优分配 4 路 VPU 硬解 FIFO、剩余 1–2 路以 `-threads 2` + `scale=...:flags=area` + `trim` 直入同一单遍 `xstack`（`-filter_threads 2`）+ 水印 + VPU 硬编）。
+   - [export_worker.py](../../export_worker.py)：默认导出帧率由 `15fps` 升至 **`24fps`**（`orig` 下限同步升至 `24fps`）；`2 <= n <= 6` 统一走单遍 VPU 硬编；输出尺寸（含 HW4 与 6 路 `480p/orig`）统一保证 `OW % 8 == 0 && OH % 8 == 0` 杜绝因 4px 未对齐意外回退慢速 2-pass SW；带 `push_info`（飞书推送）且已知时长时自动按 `27.0 * 8192 / total` 封顶码率（同时覆盖 HW 与 SW 回退路径），杜绝超 30MB 失败。
+
+### 6.3 本机自动化验证结果
+- **JavaScript 单元测试（14/14 PASS）**：全部通过。
+- **Python 单元测试（337/337 PASS，100% 全库通过）**：
+  - 新增 [test_wave3_quality_vpu.py](../../tests/test_wave3_quality_vpu.py) — **7/7 OK**（覆盖 `preview_target_profile` HW3/HW4/16:9/H.264/H.265/幂等性、`shared_init` HW3/HW4 HTTP 维度隔离、`BT709_COLOR_ARGS` 全构建器覆盖、720p 动态 4 槽与 LRU 收缩、`build_export_multicam_hw_cmd` 2–4 路纯硬解 vs 5–6 路异构优先级排序与 `max_kbps` 封顶、`export_worker` 24fps + 8 对齐 + 飞书限额、以及 `vpu_transcode` ELF/无源码泄漏校验）。
+  - 核心 9 模块（含 `test_video_codec.py` `$ORIGIN` RUNPATH & 剥离校验、`test_export_regressions.py`、`test_wave2_io_transport.py` 等）：**98/98 OK**。
+  - 扩展 23 模块（含 `test_partition_mounts.py`）：**239/239 OK**。
+
+### 6.4 F50 真机部署与端到端实测数据（2026-12-05 13:04）
+- **原子部署到 F50（`10.10.1.240`）并校验 SHA256**：
+  - `/opt/tesla-sentry/vpu_codec.py` (`87,100 B`, `c5ba81b15750`)
+  - `/opt/tesla-sentry/preview_engine.py` (`107,748 B`, `fac56ea5d5e3`)
+  - `/opt/tesla-sentry/export_worker.py` (`25,777 B`, `370381312c4a`)
+  - `/opt/tesla-sentry/sentry-viewer.py` (`413,608 B`, `9068ba414b50`)
+  - `/opt/tesla-sentry/vpu/bin/vpu_transcode` 与 `/opt/mu300/android/opt/vpu-runtime/vpu_transcode` (`88,088 B`, `84f090b84857`, `RUNPATH=[$ORIGIN:$ORIGIN/../lib]`)
+- **启动自检与服务健康**：`--ota-check` → `ok 26.5.1`；`/etc/init.d/tesla-viewer restart` → PID `29308` 正常常驻，`/api/ver` 返回 `{"v": "26.5.1"}`，后台预热已自动用新版 `v6` `vpu_transcode` 生成含 `colr(nclx)` 盒子的完整 MP4（`9,004,461 B`, `colr_nclx=True`）。
+- **真机硬件端到端实测（`MemAvailable=972.5 MB` → 720p 4 槽就绪）**：
+  - **720p H.265 HLS 实时分段（4 秒，2400 kbps）**：`rc=0`，耗时 **`1.04 s`**（~3.85× 实时），`init.mp4` (`740 B`, `colr_nclx=True`)，4 个 `.m4s` 完整有效（`283–298 KB`）。
+  - **6 路 24fps 带 ASS 水印异构合成导出（真实 6 路 10s 片段 `640×720` H.265）**：`EXPORT6_FIFOS=4`，`rc=0`，总耗时 **`8.64 s`**（快于实时 1.16×，较原 15fps 2-pass SW `10.74s` 提速 **24%** 且帧率升至 **24fps**），SoC 温度 **`41.2 → 44.7°C`**（较原 SW 63.7°C 低约 **19°C**），产物 `1,682.0 KB`、`240 frames (24/1)`、`hvc1`、`colr_box=True`。
+  - **1 路 720p 24fps H.264 带水印导出（5s）**：`rc=0`，耗时 **`2.14 s`**，`ffprobe` 实测 `color_primaries=bt709`、`color_transfer=bt709`、`color_space=bt709`、`color_range=tv`、`avg_frame_rate=24/1`、`nb_frames=120`。
+- **车主真机验收（2026-12-05 13:16）**：第三波真机验收通过，无异常。

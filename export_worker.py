@@ -165,31 +165,37 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
         sw, sh = host.probe_size(first_fp) or (1280, 960)
         sw, sh = max(2, int(sw)), max(2, int(sh))
         target = host.EXPORT_Q.get(q, 720)
-        fps = 15
+        fps = 24
         if q == "orig":
-            fps = max(15, min(30, int(round(host.probe_fps(first_fp)) or 15)))
+            fps = max(24, min(30, int(round(host.probe_fps(first_fp)) or 24)))
         cell = []
         pos = []
         if n == 1:
-            OH = target or sh
-            OH -= OH % 2
-            OW = max(2, int(round(sw * float(OH) / sh / 2.0)) * 2)
+            OH = max(96, int(round((target or sh) / 8.0)) * 8)
+            OW = max(128, int(round(sw * float(OH) / sh / 8.0)) * 8)
         else:
             cols, rows = 2, (n + 1) // 2
             base = target or min(960, sh)
-            CH = max(2, (base // rows) - (base // rows) % 2)
-            CW = max(2, int(round(sw * float(CH) / sh / 2.0)) * 2)
+            h_align = 4 if rows == 2 else 8
+            w_align = 4
+            CH = max(max(48, h_align), int(round((base / float(rows)) / h_align)) * h_align)
+            CW = max(64, int(round(sw * float(CH) / sh / w_align)) * w_align)
             px = CW * cols * CH * rows
             if px > 1400000:
                 k = math.sqrt(1400000.0 / px)
-                CH = max(2, int(round(CH * k / 2.0)) * 2)
-                CW = max(2, int(round(sw * float(CH) / sh / 2.0)) * 2)
+                CH = max(max(48, h_align), int(round((CH * k) / h_align)) * h_align)
+                CW = max(64, int(round(sw * float(CH) / sh / w_align)) * w_align)
             OW, OH = CW * cols, CH * rows
             cell = [(CW, CH)] * n
             pos = [((i % 2) * CW, (i // 2) * CH) for i in range(n)]
             if n == 3:
                 cell[2] = (CW * 2, CH)
                 pos[2] = (0, CH)
+
+        push_max_kbps = None
+        if push_info and total and float(total) > 0:
+            # Stay cleanly under Feishu's 30MB (29.5MiB) limit including MP4 overhead & CBR variance
+            push_max_kbps = max(450, int(27.0 * 8192.0 / float(total)))
 
         enc_cap = 86 if push_info else 99
         step1_cap = 62 if push_info else 70
@@ -268,14 +274,14 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
                 hw_cmd = host.vpu_codec.build_export_single_hw_cmd(
                     fp0, host.ffmpeg_input_for(fp0), out_path, ss0, dur0, OW, OH, fps,
                     ass, host._font_dir(), codec, q, host.FFMPEG_BIN, host.FFPROBE_BIN,
-                    open_media_fn=host._open_media,
+                    open_media_fn=host._open_media, max_kbps=push_max_kbps,
                 )
-            elif 2 <= n <= 4:
+            elif 2 <= n <= 6:
                 cam_items = [(segs[0][0], host.ffmpeg_input_for(segs[0][0]), segs[0][1], segs[0][2]) for segs in cam_segs]
                 hw_cmd = host.vpu_codec.build_export_multicam_hw_cmd(
                     cam_items, tmpdir, out_path, cell, pos, OW, OH, fps,
                     ass, host._font_dir(), codec, q, host.FFMPEG_BIN, host.FFPROBE_BIN,
-                    open_media_fn=host._open_media,
+                    open_media_fn=host._open_media, max_kbps=push_max_kbps,
                 )
             if hw_cmd:
                 c_tag = "H.265" if codec == "h265" else "H.264"
@@ -347,7 +353,10 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
                                                         host._font_dir().replace("'", ""))
                 fc.append("%s%s[vout]" % (last, sub))
                 last = "[vout]"
-            enc_final = host.vpu_codec.sw_encode_args(codec, preset="veryfast", crf=25, threads=2)
+            if push_max_kbps is not None and push_max_kbps < 4000:
+                enc_final = host.vpu_codec.sw_encode_args(codec, preset="veryfast", kbps=push_max_kbps, threads=2)
+            else:
+                enc_final = host.vpu_codec.sw_encode_args(codec, preset="veryfast", crf=25, threads=2)
             cmd += ["-filter_complex", ";".join(fc), "-map", last, "-an",
                     *enc_final, "-threads", "2", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out_path]
             base_pct = step1_cap if n > 1 else 5

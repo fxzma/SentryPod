@@ -3767,9 +3767,9 @@ def thumb_file(fp, ss_t=1.0, width=None, quality=7):
 # ---------- 在线清晰度: 按需转码 + eMMC 缓存 (设备端单任务串行, 防止重转码打崩内核) ----------
 # 源 1280x960 (4:3); 用固定目标码率: 公网 5G 上行只有 ~120KB/s, CRF 模式码率不可控会传不完
 # 8 核 T760 实测: -threads 8 + superfast 比 2 线程快一倍 (20s->10s/分钟片段), 内存峰值充足 (720p 后仍余 ~980MB)
-RES_SCALE = {"360p": (480, 352, 500), "480p": (640, 480, 1200), "720p": (960, 720, 2000)}  # 宽,高(16对齐),kbps
+RES_SCALE = {"360p": (480, 352, 500), "480p": (640, 480, 1200), "720p": (960, 720, 2400)}  # 宽,高(16对齐),kbps(H.265基准)
 # 编码参数版本号: 参与缓存 key。改码率/帧率/同步管道等参数时 +1, 旧缓存自动失效重新生成。
-RES_ENC_VER = "5"   # v5: VPU 硬件编码 RC 调优 + 360p/480p/720p 清晰度码率升级 + area 下采样
+RES_ENC_VER = "6"   # v6: Exact Area NEON 下采样 + BT.709 色彩对齐 + HW4 原生画幅自适应 + 720p/H.264 码率分级
 RES_DIR = os.environ.get("TSF_CACHE", "/opt/mu300") + "/res-cache"
 if not (_path_under(RES_DIR, CARD_MNT) or _path_under(RES_DIR, _card_fs_path(CARD_MNT))) or _storage_mount_ready():
     try:
@@ -5537,7 +5537,7 @@ def _feishu_upload(conf, jpg):
     return _sidecar_mod("notify_service").feishu_upload(_SELF, conf, jpg)
 
 
-VID_Q = {"720p": (720, 1500), "480p": (480, 800), "360p": (360, 500)}   # 输出高度, 目标码率 kbps
+VID_Q = {"720p": (720, 2200), "480p": (480, 1200), "360p": (360, 550)}   # 输出高度, 目标码率 kbps
 
 FONT_DIR = os.environ.get("TSF_FONTS") or "/opt/tesla-sentry/fonts"
 FONT_EXTS = (".ttf", ".otf", ".ttc")
@@ -5954,23 +5954,27 @@ def _clear_hw_preview_failed():
     return _sidecar_mod("preview_engine").clear_hw_preview_failed(_SELF)
 
 
-def _shared_init_key(quality, codec, eff_mode):
-    # Only HW VPU init.mp4 is globally immutable per (codec, quality). SW mode dynamically
+def _preview_profile(fp, quality, codec=None):
+    return _sidecar_mod("preview_engine").resolve_preview_profile(_SELF, fp, quality, codec=codec)
+
+
+def _shared_init_key(quality, codec, eff_mode, width=None, height=None, kbps=None):
+    # Only HW VPU init.mp4 is globally immutable per (codec, quality, w, h, kbps). SW mode dynamically
     # switches presets (superfast <-> ultrafast/ultrafast_zl) under thermal throttling, which
     # changes SPS/PPS headers, so SW must always use per-clip init.mp4 instead of global cache.
-    return _sidecar_mod("preview_engine").shared_init_key(_SELF, quality, codec, eff_mode)
+    return _sidecar_mod("preview_engine").shared_init_key(_SELF, quality, codec, eff_mode, width=width, height=height, kbps=kbps)
 
 
-def _shared_init_path(quality, codec, eff_mode):
-    return _sidecar_mod("preview_engine").shared_init_path(_SELF, quality, codec, eff_mode)
+def _shared_init_path(quality, codec, eff_mode, width=None, height=None, kbps=None):
+    return _sidecar_mod("preview_engine").shared_init_path(_SELF, quality, codec, eff_mode, width=width, height=height, kbps=kbps)
 
 
-def _get_shared_init(quality, codec, eff_mode):
-    return _sidecar_mod("preview_engine").get_shared_init(_SELF, quality, codec, eff_mode)
+def _get_shared_init(quality, codec, eff_mode, width=None, height=None, kbps=None):
+    return _sidecar_mod("preview_engine").get_shared_init(_SELF, quality, codec, eff_mode, width=width, height=height, kbps=kbps)
 
 
-def _save_shared_init(quality, codec, eff_mode, data):
-    return _sidecar_mod("preview_engine").save_shared_init(_SELF, quality, codec, eff_mode, data)
+def _save_shared_init(quality, codec, eff_mode, data, width=None, height=None, kbps=None):
+    return _sidecar_mod("preview_engine").save_shared_init(_SELF, quality, codec, eff_mode, data, width=width, height=height, kbps=kbps)
 
 
 def _min_m4s_frames(part, total_parts, duration, seconds=PREVIEW_PART_SECONDS):
@@ -6958,7 +6962,24 @@ class Handler(BaseHTTPRequestHandler):
                     cache="no-store", extra_headers={"X-TSF-Fallback": "sw"},
                 )
             if eff_mode == "hw":
-                shared = _get_shared_init(quality, eff_codec, "hw")
+                s_raw = query.get("s", [""])[0].strip()
+                shared = None
+                if s_raw:
+                    sm = re.fullmatch(r"([0-9]{3,4})x([0-9]{3,4})", s_raw)
+                    if sm:
+                        cw_q, ch_q = int(sm.group(1)), int(sm.group(2))
+                        if 128 <= cw_q <= 4096 and 96 <= ch_q <= 2160 and (cw_q % 8) == 0 and (ch_q % 8) == 0:
+                            sw_q, sh_q, skbps = vpu_codec.preview_target_profile(
+                                quality, eff_codec, cw_q, ch_q, base_scales=RES_SCALE,
+                            )
+                            shared = _get_shared_init(quality, eff_codec, "hw", width=sw_q, height=sh_q, kbps=skbps)
+                elif not query.get("file", [""])[0]:
+                    shared = _get_shared_init(quality, eff_codec, "hw")
+                else:
+                    fp_fast = resolve_media_url(query.get("file", [""])[0])
+                    if fp_fast:
+                        sw_q, sh_q, skbps = _preview_profile(fp_fast, quality, eff_codec)
+                        shared = _get_shared_init(quality, eff_codec, "hw", width=sw_q, height=sh_q, kbps=skbps)
                 if shared:
                     return self._send(
                         200, shared, "video/mp4", watch=watch,
@@ -7003,9 +7024,11 @@ class Handler(BaseHTTPRequestHandler):
                 if gen > 0:
                     fields["g"] = str(gen)
             params = urllib.parse.urlencode(fields)
-            if playlist_mode == "hw" and _get_shared_init(quality, eff_codec, "hw"):
+            pw, ph, pkbps = _preview_profile(fp, quality, eff_codec)
+            if playlist_mode == "hw" and _get_shared_init(quality, eff_codec, "hw", width=pw, height=ph, kbps=pkbps):
                 init_uri = "init.mp4?" + urllib.parse.urlencode({
                     "q": quality, "codec": eff_codec, "m": "hw", "v": "6-" + RES_ENC_VER,
+                    "s": "%dx%d" % (pw, ph),
                 })
             else:
                 init_uri = "init.mp4?%s&at=%d" % (params, at_part)
