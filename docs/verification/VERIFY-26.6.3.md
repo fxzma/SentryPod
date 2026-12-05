@@ -1,6 +1,6 @@
-# 未发布迭代工程改动与真机验收记录
+# 26.6.3 工程改动与真机验收记录
 
-本记录汇总 `26.6.2` 之后的日常内部迭代改动与 F50 真机验收结果，待对外封版时归档至对应正式版本文档。
+本记录归档 `26.6.3`（2026-12-05）对应的工程级改动清单、单元测试与 F50 真机实测验收结果。
 
 ---
 
@@ -124,3 +124,61 @@
 - 工作流 YAML 校验：`.github/workflows/release-packages.yml`（`jobs=['build-run', 'publish-release']`）与 `.github/workflows/verify.yml`（`jobs=['regression']`）均解析通过；
 - 全仓引用复查：除历史 `CHANGELOG.md`、历史 `VERIFY-26.*.md`、`.gitignore` 与无关的 `luci-proto-wireguard` 外，零残余 `.apk` / `build-openwrt-apk` / `openwrt/luci` 引用；
 - 单元测试与打包冒烟：`scripts/build-web.py --check --check-js` 全绿；`test_setup_wizard`、`test_ota_history`、`test_deploy_layer1`、`test_video_codec`（**55/55**）与 `test_architecture_hardening -k test_3_`（**1/1**）全通过；`openwrt/init.d/tesla-setup` LF 校验通过；`scripts/build-run-installer.py --allow-dirty` 成功构建 `1,042,325 B`（65 文件）`.run` 与 `.sha256`。
+---
+
+## 2026-12-05 · 移除播放画面右上角重复 G 值按钮（`#sxh-gtog`）
+
+### 关键改动
+- `web/index.html`：移除 `.sxh-top-r` 内与底栏 `#sxh-gbox` 重复的 `#sxh-gtog` 按钮及 `#sxh-all-sep` 分隔线，仅保留单摄模式下的 `#sxh-all-btn`（返回多路全览）入口。
+- `web/css/10-player-panels.css`、`web/css/30-fullscreen-hud.css`：清理废弃 `.sxh-gtog` / `.sxh-gdot` / `.sxh-glbl` / `.sxh-gval` 样式规则。
+- `web/js/40-telemetry-live.js`、`web/js/20-player-engines.js`、`web/js/50-export-controls.js`：移除对 `#sxh-gtog` / `#sxh-glbl` / `#sxh-gval` / `#sxh-gdot` / `#sxh-all-sep` 的 DOM 读写，保留点击右下角 `#sxh-gbox` 展开与 `#ghud-min` 收起三轴悬浮仪表的完整交互。
+- `tests/test_gforce_hud.cjs`、`tests/test_telemetry_state.cjs`：补充防回归断言确保 `#sxh-gtog` / `#sxh-all-sep` / `.sxh-gtog` 不再出现，并继续覆盖底栏紧凑波形与悬浮三轴仪表的展开/单位切换/角落切换/收起生命周期。
+
+### 构建、测试与 F50 真机验收
+- 静态构建与校验：`scripts/build-web.py` 与 `--check --check-js` 通过（`index.html 4e94377eec17`、`app.css 6b850d35a03b`、`app.js 2a12ebef619b`），`web/` 与 `static/` 残余引用复查归零；
+- 单元测试：全部 **14/14** `tests/*.cjs` 与 `tests/test_ota_history.py`（**10/10**）全绿；
+- F50 真机部署（`10.10.1.240`）：原子同步 `static/{index.html,app.css,app.js}` 并核对 SHA-256 3/3 一致，重启 `tesla-viewer` 后校验 `/api/ver`（`26.6.3`）、`/static/app.css` 与 `/static/app.js` 均返回 `200 OK` 且内容一致（纯无拉流静态接口验收）。
+
+---
+
+## 2026-12-05 · 优化手机竖屏顶部系统状态栏对齐与定宽间距
+
+### 核对说明
+- 本轮同时复核旧版 FFmpeg（`< 5.0`）6 路 `hetero_hybrid` 兜底与诊断补强：`vpu_codec.py` / `preview_engine.py`（`probe_ffmpeg_capabilities` 缓存、`can_hetero_hybrid_offload` / `should_use_hybrid_pulse` 兜底、`libx265 open-gop=0`）、`scripts/ffmpeg-system.py`（`has_hls_segment_options` + `ensure` 联网升级）、`diag_logger.py`（快照及 `00-SUMMARY.md` 附带 FFmpeg 版本与能力）、`web/js/20-player-engines.js`（`hls_err` `diagMark`）均已于 `4676288` 落地并运行于 F50，本轮回归 `test_video_codec` / `test_ffmpeg_system` / `test_diag_logger` / `test_ota_history` 共 **57/57** 全部通过。
+
+### 关键改动
+- `web/css/30-fullscreen-hud.css`：
+  - `@media (max-width:600px)`：`.app-header #gear` 增加 `margin-inline-end:-8px`（保留完整 `36×54px` 触控区的同时将 19px 设置图标右缘对齐 `12px` 右侧视觉参考线）；`.player .pscroll` 左右内边距统一为 `12px`，与 `.app-header` 和 `.library-page` 保持同轴对齐；
+  - `@media (max-width:600px)`：`.system-status` 由 `justify-content:flex-start` 改为 `justify-content:space-between`，消除右侧大段留白；
+  - 收紧手机端定宽数字槽：`.system-readings`（`--number-width:3.05ch; --fraction-width:1.3ch; --compact-digits:2; margin-inline-start:-.4ch`，`#sys-mem: 1.85ch`）与 `.play-traffic`（`--number-width:3.85ch; --fraction-width:2.25ch; --compact-digits:1.85; strong column-gap:3px; margin-inline-start:-.3ch`），并增加 `.system-status strong.is-empty > :first-child { text-align:center; margin-inline-start:0; }`（不改变 `grid-template-columns` 固定列宽，兼顾空值 `—` 视觉居中与 `0px` 防抖）；
+  - `@media (max-width:380px)`：两行态 `.system-status` 改为 `align-items:stretch`，`.system-readings` 与 `.play-traffic` 各占 `width:100%; justify-content:space-between`（全屏态显式恢复 `width:auto; justify-content:center`）。
+- `tests/test_header_stability.cjs`：新增手机竖屏对齐、定宽变量、空值居中与 `≤380px` 双行满宽防回归断言。
+
+### 构建、像素实测与 F50 真机部署验收
+- 构建与单测：`scripts/build-web.py --check --check-js` 通过（`static/app.css 090d8beaddce`）；全部 **14/14** `tests/*.cjs` 与 **57/57** Python 回归全绿；
+- 手机视口像素级实测（无拉流本地预览，Chromium 实渲染）：
+  - `390×844`：Logo 左 `12.0px` / `.system-status` `12.0–378.29px` / `.storcard` `12.0–378.29px` / `#gear svg` 右 `377.79px`（对齐差 `≤0.5px`）；高值态（`82.4°C / 100.0% / 96% / ↓ 12.34 MB/s / 累计 1.28 GB`）与低/空值态（`52.3°C / 1.5% / 48% / ↓ — MB/s / 累计 0.00 GB`）均单行零重叠，且 `#sys-memory`（`130.06px`）、`.play-traffic`（`246.64–378.29px`）、`#play-bytes`（`337.46px`）偏移严格 **`0.0px`**；
+  - `375×812`（`≤380px` 双行态）：两行均满宽 `12.0–363.43px`，与 Logo（左 `12.0px`）、`#gear svg`（右 `362.93px`）、`.storcard`（`12.0–363.43px`）精确对齐；
+- F50 真机部署（`10.10.1.240`）：原子同步 `static/app.css` 并校验 SHA-256（`090d8beaddce`）100% 一致，重启 `tesla-viewer` 后 `/api/ver`（`26.6.3`）与 `/static/app.css`（`200 OK`，`172,492 B`）核验通过。
+
+---
+
+## 2026-12-05 · 修复干净/新版 MU300 固件 Android chroot 缺少 `LD_LIBRARY_PATH` 导致 VPU 硬解报 `libc.so not found`
+
+### 根因
+- 干净/新版 MU300-Linux 固件的 `/opt/mu300/android/linkerconfig/ld.config.txt` 为空文件，Android 13 Bionic 运行库（`libc.so` / `libm.so` / `libdl.so` / `libdl_android.so`）仅位于 `/apex/com.android.runtime/lib64/bionic/`，`/system/lib64/` 下默认无副本（MU300 官方脚本 `/opt/mu300/bin/android-run` 通过传 `LD_LIBRARY_PATH=/apex/com.android.runtime/lib64/bionic:/system/lib64:/vendor/lib64` 解决）。
+- `vpu_codec.py` 在执行 `unset LD_PRELOAD LD_LIBRARY_PATH;` 清理 OpenWrt 宿主机 `LD_PRELOAD` 后，直接调用 `chroot` 而未向 `chroot` 单命令注入 Android `LD_LIBRARY_PATH`，导致干净 MU300 设备上 `vpu_transcode` / `vpu_*` 启动即报 `CANNOT LINK EXECUTABLE: library "libc.so" not found` 并回落 CPU 软解。
+
+### 关键改动
+- `vpu_codec.py`：
+  - 新增 `ANDROID_CHROOT_LIB_DIRS`、`ANDROID_BIONIC_LIBC_CANDIDATES` 与 `_vpu_chroot_ld_library_path(probe)`，生成 `<chroot_dir>:/apex/com.android.runtime/lib64/bionic:/system/lib64:/vendor/lib64:/apex/com.android.vndk.v33/lib64`；
+  - `_vpu_dec_cmd()`、`_vpu_enc_cmd()` 与 `_build_vpu_transcode_cmd()` 全部采用单命令级 `LD_LIBRARY_PATH=<path> chroot ...` / `LD_LIBRARY_PATH=<path> exec chroot ...` 注入（绝不 `export`，不污染同管道宿主机 OpenWrt `ffmpeg`，且零侵入不改动用户系统分区）；
+  - `probe_vpu_status()` 增加 `bionic_ok` 校验（兼容 `/apex/com.android.runtime/lib64/bionic/libc.so`、`/system/lib64/libc.so` 与 `/system/lib64/bootstrap/libc.so`）。
+- `tests/test_video_codec.py`：新增 `test_vpu_chroot_commands_inject_android_bionic_ld_library_path_without_leaking_to_host`，覆盖全部 3 处 `chroot` 构造、非 `export` 隔离及干净 APEX-only 目录的 `probe_vpu_status()` 判定。
+
+### 自动化测试与 F50 真机实测
+- 单元测试：`py_compile vpu_codec.py` 与 `test_video_codec` / `test_wave3_quality_vpu` / `test_feishu_push_opt` 共 **41/41** 全部通过；
+- F50 真机实测（`10.10.1.240`）：
+  - BusyBox `ash` 实测 `LD_LIBRARY_PATH=... exec chroot` 与管道内 `LD_LIBRARY_PATH=... chroot` 均正确传参且 `host_ld=EMPTY` / `after_ld=EMPTY` 无泄漏；
+  - 原子同步 `vpu_codec.py`（SHA-256 `31f06f56afbd` 一致），`--ota-check` 返回 `ok 26.6.3`，`probe_vpu_status()` 返回 `True`；
+  - 实片 `2026-11-25_07-21-36-front.mp4` 端到端实测：`vpu_transcode` 单进程 HLS `rc=0`（`0.82s`，`init=872 B`，`seg0=65,578 B`）；混合多段管道（宿主机 `ffmpeg` 解码 → `chroot vpu_h265_enc` → 宿主机 `ffmpeg` 封装）`rc=0`（`0.56s`，`init=872 B`，`seg0=66,325 B`）；重启 `tesla-viewer` 后 `/api/ver` 返回 `{"v": "26.6.3"}`。
