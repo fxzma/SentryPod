@@ -12,9 +12,10 @@
 - 在不切换 6.x/7.x 主线内核（从而完整保留 VPU 硬件加速与原厂稳定性）的前提下，针对 `5.4.254-gb50db5b6224c`（Clang 12.0.0 + ThinLTO + ShadowCallStack + CFI Cross-DSO + MODVERSIONS）编译并内置 stripped 的 `tcp_bbr.ko` 与 `sch_fq.ko`，开机与 OTA 自动按内核版本安全加载。
 
 ### 关键工程改动
-- **编译产物入仓（仅二进制 `.ko`，已 `llvm-strip --strip-debug` 裁剪 DWARF，严禁包含任何源码）**：
-  - `vpu-runtime/ko/sch_fq.ko`（`30,872 B`，ELF ARM64，vermagic=`5.4.254-gb50db5b6224c SMP preempt mod_unload modversions aarch64`，含 `__cfi_check`）
-  - `vpu-runtime/ko/tcp_bbr.ko`（`20,720 B`，ELF ARM64，vermagic 同上，含 `__cfi_check`）
+- **编译产物入仓（仅二进制，彻底剥离非运行符号与节区，严禁包含任何源码）**：
+  - 全部 5 个 `.ko` 内核模块统一执行 `llvm-objcopy --strip-unneeded --remove-section=.comment --remove-section=.llvm_addrsig --remove-section=.note.gnu.build-id`（其中 `sch_fq.ko` / `tcp_bbr.ko` 编译时附加 `-fmacro-prefix-map` 剥离源码路径）：
+    - `vpu-runtime/ko/sch_fq.ko`（`27,992 B`）、`vpu-runtime/ko/tcp_bbr.ko`（`18,400 B`）、`vpu-runtime/ko/vpu.ko`（`80,136 B`）、`vpu-runtime/ko/sprd-ion.ko`（`29,520 B`）、`vpu-runtime/ko/sprd-vpu-pw-domain.ko`（`19,496 B`）。
+  - 全部 5 个用户态二进制统一执行 `llvm-objcopy --strip-all --remove-section=.comment --remove-section=.note.gnu.build-id`，无 `.symtab`/`.debug_*`/`.comment`/`.note.gnu.build-id` 残留，并在 F50 实机全部冷重载与 VPU 编解码 / BBR+FQ 回归通过。
 - **启动与运行期安全加载**：
   - `scripts/vpu-load.sh`：新增非阻塞 Step 6，在通过 `EXPECTED_KVER` 严格校验后按需加载 `sch_fq.ko` 与 `tcp_bbr.ko`，并设置 `default_qdisc=fq`、`tcp_congestion_control=bbr`（支持 `VPU_ENABLE_BBR=0` 关闭，失败绝不影响 VPU 就绪状态；保持脚本路径解耦无 `TSF_`/`sentrypod` 依赖）。
   - `vpu_codec.py`：新增 `ensure_bbr_modules()`（严格校验 `platform.release() == EXPECTED_KERNEL`，绝不在 6.x/7.x 等非匹配内核上执行 `insmod`）；`ensure_vpu_ready(force=True)` 允许在匹配内核上幂等重跑 `vpu-load.sh`，确保 OTA 升级后无需重启即可生效。

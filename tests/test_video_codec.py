@@ -184,21 +184,26 @@ class VpuCodecUnitTest(unittest.TestCase):
         self.assertGreaterEqual(len(files), 12)
         for p in files:
             self.assertNotIn(p.suffix.lower(), forbidden_ext, f"Source file leaked into public repo: {p}")
-            self.assertNotEqual(p.name.lower(), "makefile")
-        # Kernel modules must have DWARF debug info stripped before committing to public repo
+            self.assertNotIn(p.name.lower(), ("makefile", "kbuild"))
+        # Kernel modules must have DWARF, unneeded symbols, and non-runtime sections stripped before committing
         for ko_name in ("sprd-ion.ko", "sprd-vpu-pw-domain.ko", "vpu.ko", "sch_fq.ko", "tcp_bbr.ko"):
             ko_raw = (vpu_dir / "ko" / ko_name).read_bytes()
             self.assertEqual(ko_raw[:4], b"\x7fELF", f"Not an ELF module: {ko_name}")
-            for dbg in (b".debug_info", b".debug_line", b".debug_str"):
-                self.assertNotIn(dbg, ko_raw, f"Unstripped DWARF section {dbg!r} in {ko_name}")
-        # All 4 compiled CLI binaries must be path-decoupled and stripped (no .symtab / DWARF)
+            for junk in (
+                b".debug_info", b".debug_line", b".debug_str",
+                b".comment", b".llvm_addrsig", b".note.gnu.build-id",
+                b"Ubuntu clang", b"/src/ext-bbr",
+            ):
+                self.assertNotIn(junk, ko_raw, f"Non-runtime section/string {junk!r} leaked in {ko_name}")
+        # All compiled CLI binaries must be path-decoupled and stripped (no .symtab / DWARF / .comment / build-id)
         for bname in vpu_codec.VPU_BINARIES:
             raw = (vpu_dir / "bin" / bname).read_bytes()
             self.assertEqual(raw[:4], b"\x7fELF", f"Not an ELF binary: {bname}")
-            self.assertNotIn(b"sentrypod", raw, f"Hardcoded sentrypod path in {bname}")
-            self.assertNotIn(b"vpu-poc", raw, f"Hardcoded vpu-poc path in {bname}")
-            self.assertNotIn(b".symtab", raw, f"Unstripped .symtab in {bname}")
-            self.assertNotIn(b".debug_info", raw, f"Unstripped .debug_info in {bname}")
+            for junk in (
+                b"sentrypod", b"vpu-poc", b"private-src",
+                b".symtab", b".debug_info", b".comment", b".note.gnu.build-id", b"Ubuntu clang",
+            ):
+                self.assertNotIn(junk, raw, f"Non-runtime symbol/section/string {junk!r} in {bname}")
             self.assertIn(b"$ORIGIN", raw, f"Missing $ORIGIN RUNPATH in {bname}")
 
     def test_vpu_loader_decoupled_and_dev_sync_checks_major_minor(self):
