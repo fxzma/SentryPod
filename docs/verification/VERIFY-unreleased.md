@@ -120,6 +120,7 @@
   - 根治方案（[20-themes-storage.css](../../web/css/20-themes-storage.css)、[10-library.js](../../web/js/10-library.js)、[20-player-engines.js](../../web/js/20-player-engines.js)、[30-player-ui.js](../../web/js/30-player-ui.js)、[40-telemetry-live.js](../../web/js/40-telemetry-live.js)、[50-export-controls.js](../../web/js/50-export-controls.js)）：
     - 同片段同画质切换 `4/6路 ↔ 单路`（含单路切单路、首次冷切多路）全程**不调用 `grid.replaceChildren()`、不卸载任何复用 `.vcell` 与 `<video>`**；非展示视角以 `.vcell.is-parked`（绝对定位脱离网格流、`2px` 透明不可点击，渲染层保持绑定零重建）原位驻留并执行 `pause()` + `stopLoad()`（零流量、零解码开销），同时保留 `v._renderId` 动态校验、`layoutPlayer()`/`syncStageBuffering()` 过滤与切段/切画质/关闭全量释放 `allGridVideos()`；并继续保留 `syncOverview` 假卡自愈作为手动拖进度条的通用防线。
   - 新增 `test_overview_recovery.cjs` Test 23（验证 6路↔单路 零 `replaceChildren` / 零 `mountCell` / 零卸载、原生 MP4 与 HLS 均原位切换、切段释放全 6 路）；14/14 JS + 6/6 `test_orig_faststart.py` 全过；已部署 `static/app.css`（`33c382ff3cc3`）与 `static/app.js`（`e786cae65a60`）到 F50 并通过 `--ota-check` 与 HTTP 校验。
+  - **iOS Safari 驻留格黑边闪缩修复（10:52）**：将 `.player .vcell.is-parked` 由 `width:2px; height:2px` 改为 `inset:0; width:100%; height:100%`（配合 `.vgrid { isolation:isolate; overflow:hidden }` 与可见格 `z-index:1`），消除 iOS `AVPlayerLayer` 从 `2×2` 放大回网格单元时短暂出现 1–2 秒四周黑框的问题；已重建并部署 `static/app.css`（`173,512 B`, `76e879689536`）至 F50 并核验 HTTP SHA256 一致。
 - **启动前自检**：`python3 -B /opt/tesla-sentry/sentry-viewer.py --ota-check` → `ok 26.5.1`（exit 0）。
 - **服务重启**：`/etc/init.d/tesla-viewer restart` → 进程正常常驻（PID `20910`）。
 - **HTTP 接口轻冒烟（零拉流）**：
