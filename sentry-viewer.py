@@ -5632,8 +5632,10 @@ def manual_push(conf, src, cat, name, quality="480p"):
     return _sidecar_mod("notify_service").manual_push(_SELF, conf, src, cat, name, quality=quality)
 
 
-def _feishu_upload_file(conf, path, dur=30):
-    return _sidecar_mod("notify_service").feishu_upload_file(_SELF, conf, path, dur=dur)
+def _feishu_upload_file(conf, path, dur=30, on_progress=None, cancel_ev=None):
+    return _sidecar_mod("notify_service").feishu_upload_file(
+        _SELF, conf, path, dur=dur, on_progress=on_progress, cancel_ev=cancel_ev,
+    )
 
 
 def _feishu_send_media(conf, file_key, image_key=""):

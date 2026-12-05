@@ -1,5 +1,6 @@
 """Read-only zero-copy exFAT media index, MP4 remuxing, SEI telemetry, and PNG utilities."""
 import array
+import calendar
 import datetime
 import hashlib
 import json
@@ -17,6 +18,10 @@ import exfat_volume
 
 CATS = ("SentryClips", "SavedClips", "RecentClips")
 TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-")
+_CAM_SUFFIX = {
+    0: "front", 3: "left_pillar", 4: "right_pillar",
+    5: "left_repeater", 6: "right_repeater", 7: "back",
+}
 O_BINARY = getattr(os, "O_BINARY", 0)
 _READY_CACHE_MAX = 4096
 _META_CACHE_MAX = 512
@@ -36,8 +41,13 @@ def fadvise_dontneed(fd, offset=0, length=0):
         pass
 
 
-def dos_time(raw):
-    """exFAT 32-bit DOS timestamp -> local epoch seconds."""
+def dos_time(raw, utc_off=0):
+    """exFAT 32-bit DOS timestamp (+ optional LastModifiedUtcOffset byte) -> epoch seconds.
+
+    Per the exFAT specification, byte 23 (LastModifiedUtcOffset) has bit 7 = OffsetValid
+    and bits 0..6 = signed 7-bit 15-minute offset from UTC. Tesla writes UTC timestamps
+    with utc_off=0x80 (valid, UTC+0); when bit 7 is clear, treat as local time.
+    """
     if not raw:
         return 0
     sec = (raw & 0x1F) * 2
@@ -47,6 +57,11 @@ def dos_time(raw):
     month = (raw >> 21) & 0x0F
     year = ((raw >> 25) & 0x7F) + 1980
     try:
+        if utc_off and (int(utc_off) & 0x80):
+            off15 = int(utc_off) & 0x7F
+            if off15 >= 64:
+                off15 -= 128
+            return int(calendar.timegm((year, month, day, hour, minute, sec, 0, 0, 0))) - off15 * 900
         return int(time.mktime((year, month, day, hour, minute, sec, 0, 0, -1)))
     except Exception:
         return 0
@@ -439,7 +454,7 @@ class _ExFatScanner:
             raw = data[i:set_end]
             ok = _set_checksum(raw) == struct.unpack_from("<H", raw, 2)[0]
             attrs = struct.unpack_from("<H", raw, 4)[0]
-            mtime = dos_time(struct.unpack_from("<I", raw, 12)[0])
+            mtime = dos_time(struct.unpack_from("<I", raw, 12)[0], raw[23])
             name = ""
             first = size_ = vdl = 0
             no_chain = False
@@ -736,16 +751,16 @@ class ImageIndex:
                 "thumb_entry": v.get("thumb_entry"),
             } for k, v in cmap.items()}
 
-    def get_event_files(self, cat, event):
-        info = self.list_category(cat, event=event).get(event)
+    def get_event_files(self, cat, event, force=False):
+        info = self.list_category(cat, event=event, force=force).get(event)
         return dict(info["videos"]) if info else {}
 
-    def get_event_meta(self, cat, event):
-        info = self.list_category(cat, event=event).get(event)
+    def get_event_meta(self, cat, event, force=False):
+        info = self.list_category(cat, event=event, force=force).get(event)
         return dict(info["meta"]) if info else {}
 
-    def get_event_meta_entry(self, cat, event):
-        info = self.list_category(cat, event=event).get(event)
+    def get_event_meta_entry(self, cat, event, force=False):
+        info = self.list_category(cat, event=event, force=force).get(event)
         return info.get("meta_entry") if info else None
 
     def get_event_thumb(self, cat, event, max_bytes=2 * 1024 * 1024):
@@ -845,6 +860,7 @@ class ImageIndex:
                     newest_mtime = ev_mtime or 0
                     video_count = 0
                     has_thumb = False
+                    mp4_mtimes = {}
                     for fname, f_dir, first, size, vdl, mtime, nfc, valid in scanner.list_dir(ev_cl, ev_sz, ev_nfc):
                         if f_dir or not valid or size <= 0:
                             continue
@@ -873,13 +889,42 @@ class ImageIndex:
                             has_thumb = True
                         elif low.endswith(".mp4") and vdl >= size:
                             video_count += 1
+                            mp4_mtimes[fname] = mtime
                     if meta:
+                        trigger_ready = False
+                        trigger_mtime = 0
+                        if mp4_mtimes:
+                            cam_raw = str(meta.get("camera", "")).strip()
+                            cam_key = _CAM_SUFFIX.get(int(cam_raw)) if cam_raw.isdigit() else None
+                            ts_dt = None
+                            try:
+                                ts_dt = datetime.datetime.strptime(str(meta.get("timestamp"))[:19], "%Y-%m-%dT%H:%M:%S")
+                            except Exception:
+                                ts_dt = None
+                            if ts_dt is not None and cam_key:
+                                for mf in sorted(mp4_mtimes):
+                                    try:
+                                        ms = datetime.datetime.strptime(mf[:19], "%Y-%m-%d_%H-%M-%S")
+                                    except ValueError:
+                                        continue
+                                    off_s = (ts_dt - ms).total_seconds()
+                                    if 0 <= off_s <= 70 and mf.rsplit("-", 1)[-1][:-4].lower() == cam_key:
+                                        trigger_ready = True
+                                        trigger_mtime = mp4_mtimes[mf]
+                                        break
+                            else:
+                                fronts = [mf for mf in sorted(mp4_mtimes) if mf.lower().endswith("-front.mp4")]
+                                pick_mf = fronts[0] if fronts else sorted(mp4_mtimes)[0]
+                                trigger_ready = True
+                                trigger_mtime = mp4_mtimes[pick_mf]
                         cmap[ev_name] = {
                             "meta": dict(meta),
                             "mtime": meta_mtime or newest_mtime,
                             "newest_mtime": newest_mtime,
                             "video_count": video_count,
                             "has_thumb": has_thumb,
+                            "trigger_ready": trigger_ready,
+                            "trigger_mtime": trigger_mtime,
                         }
             if new_meta_cache or dir_cache:
                 with self._lock:

@@ -267,21 +267,28 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
             return rc, err_txt
 
         hw_done = False
-        if mode == "hw" and all(len(segs) == 1 for segs in cam_segs):
+        if mode == "hw":
             hw_cmd = None
-            if n == 1:
-                fp0, ss0, dur0 = cam_segs[0][0]
-                hw_cmd = host.vpu_codec.build_export_single_hw_cmd(
-                    fp0, host.ffmpeg_input_for(fp0), out_path, ss0, dur0, OW, OH, fps,
-                    ass, host._font_dir(), codec, q, host.FFMPEG_BIN, host.FFPROBE_BIN,
-                    open_media_fn=host._open_media, max_kbps=push_max_kbps,
-                )
-            elif 2 <= n <= 6:
-                cam_items = [(segs[0][0], host.ffmpeg_input_for(segs[0][0]), segs[0][1], segs[0][2]) for segs in cam_segs]
-                hw_cmd = host.vpu_codec.build_export_multicam_hw_cmd(
-                    cam_items, tmpdir, out_path, cell, pos, OW, OH, fps,
-                    ass, host._font_dir(), codec, q, host.FFMPEG_BIN, host.FFPROBE_BIN,
-                    open_media_fn=host._open_media, max_kbps=push_max_kbps,
+            if all(len(segs) == 1 for segs in cam_segs):
+                if n == 1:
+                    fp0, ss0, dur0 = cam_segs[0][0]
+                    hw_cmd = host.vpu_codec.build_export_single_hw_cmd(
+                        fp0, host.ffmpeg_input_for(fp0), out_path, ss0, dur0, OW, OH, fps,
+                        ass, host._font_dir(), codec, q, host.FFMPEG_BIN, host.FFPROBE_BIN,
+                        open_media_fn=host._open_media, max_kbps=push_max_kbps,
+                    )
+                elif 2 <= n <= 6:
+                    cam_items = [(segs[0][0], host.ffmpeg_input_for(segs[0][0]), segs[0][1], segs[0][2]) for segs in cam_segs]
+                    hw_cmd = host.vpu_codec.build_export_multicam_hw_cmd(
+                        cam_items, tmpdir, out_path, cell, pos, OW, OH, fps,
+                        ass, host._font_dir(), codec, q, host.FFMPEG_BIN, host.FFPROBE_BIN,
+                        open_media_fn=host._open_media, max_kbps=push_max_kbps,
+                    )
+            elif 1 <= n <= 6:
+                hw_cmd = host.vpu_codec.build_export_multiseg_hw_enc_cmd(
+                    cam_segs, out_path, cell, pos, OW, OH, fps,
+                    ass, host._font_dir(), codec, q, host.FFMPEG_BIN,
+                    host.ffmpeg_input_for, max_kbps=push_max_kbps,
                 )
             if hw_cmd:
                 c_tag = "H.265" if codec == "h265" else "H.264"
@@ -377,9 +384,9 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
         out_size = os.path.getsize(out_path)
         done_msg = ""
         if push_info:
-            setpct(90, "合成完成，正在推送到飞书私聊…")
             conf = host.notify_conf()
             mb = out_size / 1048576.0
+            setpct(86, "合成完成 (%.1f MB)，正在上传飞书…" % mb)
             if not host._dm_ready(conf):
                 fail("飞书私聊未就绪：请在「设置 → 推送」配好 App ID/Secret 与接收人")
                 return
@@ -391,8 +398,34 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
                         job["size"] = out_size
                 fail("合成视频 %.1fMB 超过飞书 30MB 上限，请缩短时间段或降低清晰度（可点下方直接下载本地）" % mb)
                 return
+
+            def _on_upload_progress(sent_b, total_b, bps):
+                if is_cancelled():
+                    return
+                tot = max(1, int(total_b or out_size or 1))
+                frac = max(0.0, min(1.0, float(sent_b) / float(tot)))
+                pct = 86 + int(round(frac * 12.0))
+                spd = ""
+                if bps >= 1048576.0:
+                    spd = " (%.1f MB/s)" % (bps / 1048576.0)
+                elif bps >= 1024.0:
+                    spd = " (%.0f KB/s)" % (bps / 1024.0)
+                setpct(min(98, pct), "正在上传飞书 %.1f/%.1f MB%s…" % (
+                    sent_b / 1048576.0, max(0.1, tot / 1048576.0), spd
+                ))
+
             try:
-                fk = host._feishu_upload_file(conf, out_path, max(1, int(round(total or 30))))
+                dur_i = max(1, int(round(total or 30)))
+                try:
+                    fk = host._feishu_upload_file(
+                        conf, out_path, dur_i,
+                        on_progress=_on_upload_progress, cancel_ev=cancel_ev,
+                    )
+                except TypeError:
+                    fk = host._feishu_upload_file(conf, out_path, dur_i)
+                if is_cancelled():
+                    return
+                setpct(99, "上传完成，正在发送飞书消息…")
                 host._feishu_send_media(conf, fk)
                 try:
                     host._feishu_send_dm(conf, host._feishu_card(
@@ -403,6 +436,8 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
                     pass
                 done_msg = "已推送 %.0f 秒视频 (%.1fMB) 到飞书私聊" % (max(1, round(total or 0)), mb)
             except Exception as ex:
+                if is_cancelled():
+                    return
                 with host.STITCH_LOCK:
                     job = host.STITCH_JOBS.get(job_id)
                     if job:

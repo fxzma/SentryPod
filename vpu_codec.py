@@ -1673,7 +1673,7 @@ def build_push_video_cmd(fp, inp, tmp_out, ss, dur, target_w, target_h, kbps, as
             local_in = _parse_local_mp4_input(inp)
             if local_in is not None:
                 in_path, in_off, in_sz = local_in
-                out_fps = max(15, min(30, int(round(si["fps"]))))
+                out_fps = max(15, min(24, int(round(si["fps"]))))
                 out_dir = os.path.dirname(str(tmp_out)) or "."
                 out_name = os.path.basename(str(tmp_out))
                 cmd = _build_vpu_transcode_cmd(
@@ -1697,7 +1697,7 @@ def build_push_video_cmd(fp, inp, tmp_out, ss, dur, target_w, target_h, kbps, as
             local_fps = plan["local_fps"]
             demux_dur = plan["demux_dur"] if plan["demux_dur"] is not None else (float(dur) + 1.0)
             src_w, src_h, src_fps = si["width"], si["height"], si["fps"]
-            out_fps = max(15, min(30, int(round(src_fps))))
+            out_fps = max(15, min(24, int(round(src_fps))))
             scale_wh = can_hw_half_scale(src_w, src_h, ow, oh)
             dec_w, dec_h = scale_wh if scale_wh else (src_w, src_h)
             demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur)
@@ -1705,7 +1705,7 @@ def build_push_video_cmd(fp, inp, tmp_out, ss, dur, target_w, target_h, kbps, as
 
             vf_parts = _hw_raw_filter_prefix(plan, always_reset_pts=False)
             if (dec_w, dec_h) != (ow, oh):
-                vf_parts.append("scale=%d:%d" % (ow, oh))
+                vf_parts.append("scale=%d:%d:flags=area" % (ow, oh))
             vf_parts.append("fps=%d" % out_fps)
             if ass_path:
                 vf_parts.append("subtitles='%s':fontsdir='%s'" % (
@@ -1716,7 +1716,7 @@ def build_push_video_cmd(fp, inp, tmp_out, ss, dur, target_w, target_h, kbps, as
                 ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
                 "-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % (dec_w, dec_h),
                 "-r", "%.3f" % local_fps,
-                "-i", "-", "-t", "%.3f" % float(dur), "-filter_threads", "1",
+                "-i", "-", "-t", "%.3f" % float(dur), "-filter_threads", "2" if ass_path else "1",
                 "-vf", ",".join(vf_parts), "-pix_fmt", "nv12", "-f", "rawvideo", "-",
             ]
             filt = " ".join(shlex.quote(x) for x in filt_parts)
@@ -1735,7 +1735,7 @@ def build_push_video_cmd(fp, inp, tmp_out, ss, dur, target_w, target_h, kbps, as
             )
             return ["sh", "-c", script], True
 
-    vf = "scale=-2:%d" % oh
+    vf = "scale=-2:%d:flags=area,fps=24" % oh
     if ass_path:
         vf += ",subtitles='%s':fontsdir='%s'" % (
             ass_path.replace(":", "\\:").replace("'", ""),
@@ -2001,3 +2001,93 @@ def build_export_multicam_hw_cmd(cam_items, tmpdir, out_path, cells, positions, 
     lines.append("wait 2>/dev/null || true")
     lines.append("exit $RC")
     return ["sh", "-c", "\n".join(lines)]
+
+
+def build_export_multiseg_hw_enc_cmd(cam_segs, out_path, cells, positions, ow, oh, fps,
+                                     ass_path, font_dir, codec, quality, ffmpeg_bin,
+                                     ffmpeg_input_fn, probe=None, max_kbps=None):
+    """Build single-pass multi-segment (cross-minute, 1-6 cam) concat/xstack + VPU HW encode pipeline.
+
+    Eliminates the slow 2-pass CPU libx265/libx264 intermediate-file fallback whenever a trim range
+    spans two or more 1-minute Tesla clips (e.g. default 30s around-trigger export / Feishu push).
+    Returns cmd list or None if VPU HW encode is unavailable for this output size.
+    """
+    n = len(cam_segs) if cam_segs else 0
+    if n < 1 or n > 6 or not all(segs for segs in cam_segs):
+        return None
+    pr = probe if probe is not None else probe_vpu_status(auto_load=True)
+    if not pr["hw_available"] or not _can_hw_encode_size(ow, oh):
+        return None
+    if n >= 2 and (len(cells) < n or len(positions) < n):
+        return None
+
+    fps_i = max(10, int(fps or 24))
+    ff_inputs = []
+    fc_parts = []
+    in_idx = 0
+    for i, segs in enumerate(cam_segs):
+        if n == 1:
+            vf_scale = "scale=%d:%d:flags=area,setsar=1" % (ow, oh)
+        else:
+            cw, ch = cells[i]
+            vf_scale = (
+                "scale=%d:%d:force_original_aspect_ratio=increase:flags=area,"
+                "crop=%d:%d,setsar=1" % (cw, ch, cw, ch)
+            )
+        seg_pads = []
+        for j, (fp, ss, seg_dur) in enumerate(segs):
+            ff_inputs += ["-threads", "2"]
+            if ss > 0.02:
+                ff_inputs += ["-ss", "%.3f" % ss]
+            if seg_dur > 0.05:
+                ff_inputs += ["-t", "%.3f" % seg_dur]
+            ff_inputs += ["-i", str(ffmpeg_input_fn(fp))]
+            chain = [vf_scale, "fps=%d:start_time=0" % fps_i]
+            if seg_dur > 0.05:
+                chain.append("trim=start=0:duration=%.3f" % seg_dur)
+            chain.append("setpts=PTS-STARTPTS")
+            pad = "[v%d]" % i if len(segs) == 1 else "[c%ds%d]" % (i, j)
+            fc_parts.append("[%d:v]%s%s" % (in_idx, ",".join(chain), pad))
+            seg_pads.append(pad)
+            in_idx += 1
+        if len(segs) > 1:
+            fc_parts.append("".join(seg_pads) + "concat=n=%d:v=1:a=0[v%d]" % (len(segs), i))
+
+    if n == 1:
+        last = "[v0]"
+    else:
+        layout = "|".join("%d_%d" % (positions[i][0], positions[i][1]) for i in range(n))
+        fc_parts.append("".join("[v%d]" % i for i in range(n)) +
+                        "xstack=inputs=%d:layout=%s:fill=black[vg]" % (n, layout))
+        last = "[vg]"
+    if ass_path:
+        sub = "subtitles='%s':fontsdir='%s'" % (
+            ass_path.replace(":", "\\:").replace("'", ""),
+            (font_dir or "").replace("'", ""),
+        )
+        fc_parts.append("%s%s[vout]" % (last, sub))
+        last = "[vout]"
+
+    filt_threads = "2" if (n >= 2 or ass_path) else "1"
+    dec_cmd = " ".join(shlex.quote(x) for x in (
+        [ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", filt_threads]
+        + ff_inputs
+        + ["-filter_complex", ";".join(fc_parts), "-map", last, "-an", "-r", str(fps_i), "-pix_fmt", "nv12", "-f", "rawvideo", "-"]
+    ))
+    kbps = hw_export_bitrate_kbps(ow, oh, fps_i, codec=codec, quality=quality, max_kbps=max_kbps)
+    c = normalize_video_codec(codec)
+    enc_cmd = _vpu_enc_cmd(c, ow, oh, fps_i, kbps * 1000, max(15, fps_i), pr)
+    raw_fmt = "hevc" if c == "h265" else "h264"
+    mux_parts = [
+        ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-r", str(fps_i), "-f", raw_fmt, "-i", "-", "-map", "0:v:0", "-c:v", "copy",
+    ]
+    if c == "h265":
+        mux_parts += ["-tag:v", "hvc1"]
+    mux_parts += list(BT709_COLOR_ARGS) + ["-movflags", "+faststart", "-progress", "pipe:1", "-nostats", "-f", "mp4", "-y", str(out_path)]
+    mux_cmd = " ".join(shlex.quote(x) for x in mux_parts)
+
+    script = "unset LD_PRELOAD LD_LIBRARY_PATH; echo 800 > /proc/self/oom_score_adj 2>/dev/null; (%s | %s | %s)" % (
+        dec_cmd, enc_cmd, mux_cmd
+    )
+    return ["sh", "-c", script]

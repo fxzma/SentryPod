@@ -1,4 +1,5 @@
 """Multi-channel sentry/event notification service (Feishu, PushPlus, Bark) and push video pipeline."""
+from collections import deque
 import datetime
 import hashlib
 import hmac
@@ -17,6 +18,15 @@ import image_media
 import storage_allocation
 
 _TLS_CTX = None
+_FEISHU_UPLOAD_CHUNK = 65536
+_FEISHU_VID_LOCK = threading.Lock()
+_FEISHU_VID_COND = threading.Condition(_FEISHU_VID_LOCK)
+_FEISHU_VID_Q = deque()
+_FEISHU_VID_INFLIGHT = set()
+_FEISHU_VID_ACTIVE = 0
+_FEISHU_VID_THREAD = None
+_FEISHU_VID_MAX_Q = 16
+_FEISHU_VID_RETRY_WAIT = 3.0
 
 
 def notify_conf(host):
@@ -129,9 +139,19 @@ def pick_clip(host, cat, name, allow_image=False):
     img_map = None
     if not files and allow_image and name and cat in image_media.CATS:
         img_map = host.IMAGE_INDEX.get_event_files(cat, name) or {}
+        if not img_map:
+            try:
+                img_map = host.IMAGE_INDEX.get_event_files(cat, name, force=True) or {}
+            except TypeError:
+                pass
         files = sorted(img_map.keys())
         if not meta:
             meta = host.IMAGE_INDEX.get_event_meta(cat, name) or {}
+            if not meta:
+                try:
+                    meta = host.IMAGE_INDEX.get_event_meta(cat, name, force=True) or {}
+                except TypeError:
+                    pass
     if not files:
         return None, 0.0, meta
     cam_key = host.CAM_SUFFIX.get(int(meta.get("camera")) if str(meta.get("camera", "")).strip().isdigit() else -1)
@@ -335,7 +355,11 @@ def make_push_video(host, fp, off, quality="480p", dur=30):
     except Exception:
         pass
     sw, sh = host.probe_size(fp) or (1280, 960)
-    ow = max(2, int(round(sw * float(h) / max(1, sh) / 2.0)) * 2)
+    # 8-pixel aligned dimensions so HW4 (1448x938 -> 744x480 / 552x360) stays on VPU HW encode
+    oh = max(96, int(round(h / 8.0)) * 8)
+    ow = max(128, int(round(sw * float(oh) / max(1, sh) / 8.0)) * 8)
+    max_kbps = max(450, int(27.0 * 8192.0 / max(1, dur)))
+    target_kbps = min(int(kbps), max_kbps)
     ass = ""
     try:
         if dur >= 10:
@@ -353,13 +377,13 @@ def make_push_video(host, fp, off, quality="480p", dur=30):
                         meta = json.load(f) or {}
             except Exception:
                 meta = {}
-            ass = host._wm_ass(fp, ss, dur, meta, size=(ow, h)) or ""
+            ass = host._wm_ass(fp, ss, dur, meta, size=(ow, oh)) or ""
     except Exception:
         ass = ""
     mode, codec = host.video_codec_prefs()
     ident = fp.cache_id if host._is_img(fp) else fp
-    key = hashlib.md5(("%s|%d|%.2f|%s|%d|%s|%s|%s" % (
-        ident, int(off), ss, quality, dur, "wm3" if ass else "-", mode, codec
+    key = hashlib.md5(("%s|%d|%.2f|%s|%dx%d|%d|%d|%s|%s|%s|v2" % (
+        ident, int(off), ss, quality, ow, oh, target_kbps, dur, "wm3" if ass else "-", mode, codec
     )).encode()).hexdigest()[:16]
     out = os.path.join(host.RES_DIR, "push-%s.mp4" % key)
     if os.path.isfile(out) and os.path.getsize(out) > 0:
@@ -370,7 +394,7 @@ def make_push_video(host, fp, off, quality="480p", dur=30):
     tmp = "%s.%d.%d.tmp" % (out, os.getpid(), threading.get_ident())
     ff_in = host.ffmpeg_input_for(fp)
     cmd, used_hw = host.vpu_codec.build_push_video_cmd(
-        fp, ff_in, tmp, ss, dur, ow, h, kbps, ass, host._font_dir(),
+        fp, ff_in, tmp, ss, dur, ow, oh, target_kbps, ass, host._font_dir(),
         mode, codec, host.FFMPEG_BIN, host.FFPROBE_BIN, open_media_fn=host._open_media,
     )
     env = dict(os.environ)
@@ -378,6 +402,9 @@ def make_push_video(host, fp, off, quality="480p", dur=30):
         fc = host._wm_fontconf()
         if fc:
             env["FONTCONFIG_FILE"] = fc
+    ut = getattr(host, "USER_TRANS", None)
+    if isinstance(ut, list) and ut:
+        ut[0] += 1
     try:
         with host.Q_SEM:
             r = host.vpu_codec.run_cmd_tree(cmd, timeout=300, env=env)
@@ -387,7 +414,7 @@ def make_push_video(host, fp, off, quality="480p", dur=30):
                 except OSError:
                     pass
                 sw_cmd, _ = host.vpu_codec.build_push_video_cmd(
-                    fp, ff_in, tmp, ss, dur, ow, h, kbps, ass, host._font_dir(),
+                    fp, ff_in, tmp, ss, dur, ow, oh, target_kbps, ass, host._font_dir(),
                     "sw", codec, host.FFMPEG_BIN, host.FFPROBE_BIN, open_media_fn=host._open_media,
                 )
                 r = host.vpu_codec.run_cmd_tree(sw_cmd, timeout=300, env=env)
@@ -397,6 +424,9 @@ def make_push_video(host, fp, off, quality="480p", dur=30):
         except OSError:
             pass
         raise RuntimeError("转码超时 (>5 分钟)")
+    finally:
+        if isinstance(ut, list) and ut:
+            ut[0] = max(0, ut[0] - 1)
     if r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
         try:
             os.unlink(tmp)
@@ -419,7 +449,15 @@ def transcode_push_upload(host, src, quality="480p"):
     except OSError:
         raise RuntimeError("上传的片段不存在")
     mode, codec = host.video_codec_prefs()
-    key = hashlib.md5(("%d|%d|%s|%s|%s" % (st.st_size, int(st.st_mtime), quality, mode, codec)).encode()).hexdigest()[:16]
+    sw_w, sw_h = host.probe_size(src) or (1280, 960)
+    oh = max(96, int(round(h / 8.0)) * 8)
+    ow = max(128, int(round(sw_w * float(oh) / max(1, sw_h) / 8.0)) * 8)
+    src_dur = host.probe_duration(src) or 0.0
+    if src_dur > 1.0:
+        kbps = min(int(kbps), max(450, int(27.0 * 8192.0 / float(src_dur))))
+    key = hashlib.md5(("%d|%d|%s|%dx%d|%d|%s|%s|v2" % (
+        st.st_size, int(st.st_mtime), quality, ow, oh, kbps, mode, codec
+    )).encode()).hexdigest()[:16]
     out = os.path.join(host.RES_DIR, "push-manual-%s.mp4" % key)
     if os.path.isfile(out) and os.path.getsize(out) > 0:
         return out, host.probe_duration(out) or 0.0
@@ -427,18 +465,19 @@ def transcode_push_upload(host, src, quality="480p"):
         raise RuntimeError("设备上没有 ffmpeg")
     os.makedirs(host.RES_DIR, exist_ok=True)
     tmp = "%s.%d.%d.tmp" % (out, os.getpid(), threading.get_ident())
-    sw_w, sw_h = host.probe_size(src) or (1280, 960)
-    ow = max(2, int(round(sw_w * float(h) / max(1, sw_h) / 2.0)) * 2)
     cmd, used_hw = host.vpu_codec.build_variant_cmd(
-        src, tmp, ow, h, kbps, mode, codec, host.FFMPEG_BIN, host.FFPROBE_BIN, fps=24,
+        src, tmp, ow, oh, kbps, mode, codec, host.FFMPEG_BIN, host.FFPROBE_BIN, fps=24,
     )
     if not used_hw:
         enc_args = host.vpu_codec.sw_encode_args(codec, preset="superfast", kbps=kbps)
         cmd = ["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
                host.FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
-               "-i", src, "-vf", "scale=-2:%d" % h,
+               "-i", src, "-vf", "scale=%d:%d:flags=area,fps=24" % (ow, oh),
                *enc_args,
                "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", "-y", tmp]
+    ut = getattr(host, "USER_TRANS", None)
+    if isinstance(ut, list) and ut:
+        ut[0] += 1
     try:
         with host.Q_SEM:
             r = host.vpu_codec.run_cmd_tree(cmd, timeout=900)
@@ -450,7 +489,7 @@ def transcode_push_upload(host, src, quality="480p"):
                 enc_args = host.vpu_codec.sw_encode_args(codec, preset="superfast", kbps=kbps)
                 sw_cmd = ["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
                           host.FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
-                          "-i", src, "-vf", "scale=-2:%d" % h,
+                          "-i", src, "-vf", "scale=%d:%d:flags=area,fps=24" % (ow, oh),
                           *enc_args,
                           "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", "-y", tmp]
                 r = host.vpu_codec.run_cmd_tree(sw_cmd, timeout=900)
@@ -460,6 +499,9 @@ def transcode_push_upload(host, src, quality="480p"):
         except OSError:
             pass
         raise RuntimeError("转码超时 (>15 分钟)")
+    finally:
+        if isinstance(ut, list) and ut:
+            ut[0] = max(0, ut[0] - 1)
     if r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
         try:
             os.unlink(tmp)
@@ -491,24 +533,100 @@ def manual_push(host, conf, src, cat, name, quality="480p"):
     return True, "已推送 %.0f 秒视频 (%.1fMB) 到飞书私聊" % (dur, mb)
 
 
-def feishu_upload_file(host, conf, path, dur=30):
-    """上传视频文件到飞书, 返回 file_key"""
-    with open(path, "rb") as f:
-        data = f.read()
+def feishu_upload_file(host, conf, path, dur=30, on_progress=None, cancel_ev=None):
+    """流式分块上传视频文件到飞书 (64KB 缓冲, 峰值内存 <128KB, 实时进度与取消支持), 返回 file_key。"""
+    file_size = os.path.getsize(path)
     bd = "----tsf%s" % hashlib.md5(("%s%.6f" % (path, time.time())).encode()).hexdigest()
 
     def fld(k, v):
-        return ("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (bd, k, v)).encode()
+        return ("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (bd, k, v)).encode("utf-8")
 
-    body = (fld("file_type", "mp4") + fld("file_name", os.path.basename(path))
-            + fld("duration", str(int(max(1, dur) * 1000)))
-            + ("--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.mp4\"\r\n"
-               "Content-Type: video/mp4\r\n\r\n" % bd).encode()
-            + data + ("\r\n--%s--\r\n" % bd).encode())
-    raw = host._http_post(host.FEISHU_API + "/im/v1/files", body, {
-        "Authorization": "Bearer " + host._feishu_token(conf),
-        "Content-Type": "multipart/form-data; boundary=" + bd,
-    }, timeout=180)
+    prefix = (
+        fld("file_type", "mp4")
+        + fld("file_name", os.path.basename(path))
+        + fld("duration", str(int(max(1, dur) * 1000)))
+        + ("--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.mp4\"\r\n"
+           "Content-Type: video/mp4\r\n\r\n" % bd).encode("utf-8")
+    )
+    suffix = ("\r\n--%s--\r\n" % bd).encode("utf-8")
+    total_len = len(prefix) + file_size + len(suffix)
+
+    url = host.FEISHU_API + "/im/v1/files"
+    u = urllib.parse.urlsplit(url)
+    req_path = (u.path or "/") + (("?" + u.query) if u.query else "")
+    raw = b"{}"
+    last = None
+    for attempt in range(2):
+        if cancel_ev is not None and cancel_ev.is_set():
+            raise RuntimeError("已取消上传")
+        conn = None
+        try:
+            tok = host._feishu_token(conf)
+            if u.scheme == "https":
+                conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=30, context=host._tls12())
+            elif u.scheme == "http":
+                conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30)
+            else:
+                raise RuntimeError("不支持的地址: %s" % url[:40])
+            conn.putrequest("POST", req_path)
+            conn.putheader("Authorization", "Bearer " + tok)
+            conn.putheader("Content-Type", "multipart/form-data; boundary=" + bd)
+            conn.putheader("Content-Length", str(total_len))
+            conn.endheaders()
+
+            t_start = time.monotonic()
+            last_cb = 0.0
+            sent = 0
+            if on_progress is not None:
+                try:
+                    on_progress(0, file_size, 0.0)
+                except Exception:
+                    pass
+            conn.send(prefix)
+            with open(path, "rb") as f:
+                while True:
+                    if cancel_ev is not None and cancel_ev.is_set():
+                        raise RuntimeError("已取消上传")
+                    chunk = f.read(_FEISHU_UPLOAD_CHUNK)
+                    if not chunk:
+                        break
+                    conn.send(chunk)
+                    sent += len(chunk)
+                    if on_progress is not None:
+                        now_m = time.monotonic()
+                        if sent >= file_size or (now_m - last_cb) >= 0.25:
+                            last_cb = now_m
+                            dt = max(0.01, now_m - t_start)
+                            try:
+                                on_progress(sent, file_size, sent / dt)
+                            except Exception:
+                                pass
+            if cancel_ev is not None and cancel_ev.is_set():
+                raise RuntimeError("已取消上传")
+            conn.send(suffix)
+            if getattr(conn, "sock", None) is not None:
+                try:
+                    conn.sock.settimeout(60)
+                except OSError:
+                    pass
+            r = conn.getresponse()
+            raw = r.read() or b"{}"
+            last = None
+            break
+        except (ssl.SSLError, ConnectionError, OSError, http.client.HTTPException) as ex:
+            if cancel_ev is not None and cancel_ev.is_set():
+                raise RuntimeError("已取消上传")
+            last = ex
+            if attempt < 1:
+                time.sleep(0.5)
+        finally:
+            try:
+                if conn:
+                    conn.close()
+            except Exception:
+                pass
+    if last is not None:
+        raise last
     j = json.loads(raw.decode("utf-8", "replace"))
     key = ((j or {}).get("data") or {}).get("file_key")
     if j.get("code") != 0 or not key:
@@ -840,8 +958,122 @@ def bark_send(host, conf, cat, name, test=False, meta_override=None, cam_count=N
     return True, "已推送到 Bark (iOS)"
 
 
+def _run_feishu_video_job(job):
+    t0 = time.monotonic()
+    conf = job["conf"]
+    cat = job["cat"]
+    name = job["name"]
+    img_key = job["img_key"]
+    fp = job["fp"]
+    off = job["off"]
+    diag_log = job["diag_log"]
+    try:
+        if fp is None:
+            img_idx = job["img_idx"]
+            for _ in range(2):
+                time.sleep(_FEISHU_VID_RETRY_WAIT)
+                if img_idx is not None and hasattr(img_idx, "refresh"):
+                    try:
+                        img_idx.refresh(force=True)
+                    except Exception:
+                        pass
+                fp, off, _m = job["pick_fn"](cat, name, allow_image=True)
+                if fp is not None:
+                    break
+        if fp is None:
+            raise RuntimeError("没有可用的视频片段")
+        dur = int(conf.get("vdur") or 30)
+        vid = job["make_fn"](fp, off, conf.get("quality") or "480p", dur)
+        mb = os.path.getsize(vid) / 1048576.0
+        if mb > 29.5:
+            raise RuntimeError("转码后 %.1fMB 超过飞书 30MB 上限" % mb)
+        fk = job["upload_fn"](conf, vid, dur)
+        job["send_media_fn"](conf, fk, img_key or "")
+        if callable(diag_log):
+            diag_log("INFO", "notify", "feishu_video_done",
+                     "后台已推送 %d 秒视频 (%.1fMB)" % (dur, mb),
+                     cat=cat, ev=name, mb=round(mb, 2), ms=int((time.monotonic() - t0) * 1000))
+    except Exception as ex:
+        if callable(diag_log):
+            diag_log("WARN", "notify", "feishu_video_fail", str(ex)[:160],
+                     cat=cat, ev=name, ms=int((time.monotonic() - t0) * 1000))
+
+
+def _feishu_video_worker():
+    global _FEISHU_VID_ACTIVE
+    while True:
+        with _FEISHU_VID_COND:
+            while not _FEISHU_VID_Q:
+                _FEISHU_VID_COND.wait()
+            job = _FEISHU_VID_Q.popleft()
+            _FEISHU_VID_ACTIVE += 1
+        try:
+            _run_feishu_video_job(job)
+        finally:
+            with _FEISHU_VID_COND:
+                _FEISHU_VID_INFLIGHT.discard(job["key"])
+                _FEISHU_VID_ACTIVE = max(0, _FEISHU_VID_ACTIVE - 1)
+                if not _FEISHU_VID_Q and _FEISHU_VID_ACTIVE == 0:
+                    _FEISHU_VID_COND.notify_all()
+
+
+def enqueue_feishu_video(host, conf, cat, name, img_key="", fp=None, off=0.0):
+    """将飞书视频转码与上传投递至去重后台队列, 避免阻塞告警卡片与后续事件推送。"""
+    global _FEISHU_VID_THREAD
+    key = "%s/%s" % (cat, name)
+    job = {
+        "key": key,
+        "conf": dict(conf or {}),
+        "cat": cat,
+        "name": name,
+        "img_key": img_key or "",
+        "fp": fp,
+        "off": float(off or 0.0),
+        "pick_fn": host._pick_clip,
+        "make_fn": host._make_push_video,
+        "upload_fn": host._feishu_upload_file,
+        "send_media_fn": host._feishu_send_media,
+        "img_idx": getattr(host, "IMAGE_INDEX", None),
+        "diag_log": getattr(host, "diag_log", None),
+    }
+    with _FEISHU_VID_COND:
+        if key in _FEISHU_VID_INFLIGHT:
+            return False
+        while len(_FEISHU_VID_Q) >= _FEISHU_VID_MAX_Q:
+            dropped = _FEISHU_VID_Q.popleft()
+            _FEISHU_VID_INFLIGHT.discard(dropped["key"])
+        _FEISHU_VID_INFLIGHT.add(key)
+        _FEISHU_VID_Q.append(job)
+        if _FEISHU_VID_THREAD is None or not _FEISHU_VID_THREAD.is_alive():
+            _FEISHU_VID_THREAD = threading.Thread(
+                target=_feishu_video_worker, name="feishu-video", daemon=True,
+            )
+            _FEISHU_VID_THREAD.start()
+        _FEISHU_VID_COND.notify()
+    return True
+
+
+def feishu_video_pending():
+    with _FEISHU_VID_LOCK:
+        return len(_FEISHU_VID_Q) + _FEISHU_VID_ACTIVE
+
+
+def drain_feishu_video_queue(timeout=5.0):
+    """等待后台飞书视频队列空闲 (供测试与优雅退出使用)。"""
+    deadline = time.monotonic() + max(0.0, float(timeout or 0.0))
+    with _FEISHU_VID_COND:
+        while _FEISHU_VID_Q or _FEISHU_VID_ACTIVE > 0:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return False
+            _FEISHU_VID_COND.wait(timeout=rem)
+        return True
+
+
 def feishu_push_one(host, conf, cat, name, test=False):
-    """执行单通道飞书推送; 返回 (成功?, 提示)"""
+    """执行单通道飞书推送; 返回 (成功?, 提示)。
+    视频模式下优先秒发带封面的告警卡片, 自动告警将视频转码与上传异步放入后台队列;
+    手动测试 (test=True) 保持同步发送视频以直接反馈真实结果。"""
     dm = host._dm_ready(conf)
     hook = str(conf.get("webhook") or "").strip()
     use_dm = dm and (conf.get("mode") != "group" or not hook)
@@ -860,24 +1092,30 @@ def feishu_push_one(host, conf, cat, name, test=False):
             warn = " (封面未附上: %s)" % str(ex)[:80]
     else:
         warn = " (未配 app_id/app_secret, 只发文字卡片)"
+    card = host._feishu_card(conf, cat, name, img_key=img_key, test=test)
     if use_dm and (conf.get("media") or "thumb") == "video":
         try:
-            fp, off, _meta = host._pick_clip(cat, name, allow_image=True)
+            host._feishu_send_dm(conf, card)
+        except Exception as ex:
+            return False, "飞书推送失败: %s" % str(ex)[:140]
+        fp, off, _meta = host._pick_clip(cat, name, allow_image=True)
+        if not test:
+            enqueue_feishu_video(host, conf, cat, name, img_key=img_key or "", fp=fp, off=off)
+            return True, "已推送告警卡片到飞书私聊，视频后台发送中" + warn
+        try:
             if not fp:
                 raise RuntimeError("没有可用的视频片段")
             dur = int(conf.get("vdur") or 30)
             vid = host._make_push_video(fp, off, conf.get("quality") or "480p", dur)
+            mb = os.path.getsize(vid) / 1048576.0
+            if mb > 29.5:
+                raise RuntimeError("转码后 %.1fMB 超过飞书 30MB 上限" % mb)
             fk = host._feishu_upload_file(conf, vid, dur)
             host._feishu_send_media(conf, fk, img_key or "")
-            try:
-                host._feishu_send_dm(conf, host._feishu_card(conf, cat, name, img_key=None, test=test))
-            except Exception:
-                pass
-            mb = os.path.getsize(vid) / 1048576.0
             return True, "已推送 %d 秒视频 (%.1fMB) 到飞书私聊" % (dur, mb) + warn
         except Exception as ex:
-            warn = " (视频没发成, 已回落封面卡片: %s)" % str(ex)[:90]
-    card = host._feishu_card(conf, cat, name, img_key=img_key, test=test)
+            warn = " (视频没发成, 已回落封面卡片: %s)" % str(ex)[:90] + warn
+            return True, "已推送到你的飞书私聊" + warn
     try:
         if use_dm:
             host._feishu_send_dm(conf, card)
@@ -1010,8 +1248,11 @@ def notify_scan(host):
                     seen[key] = int(now)
                     continue
                 if do_fs:
-                    newest = ev_info.get("newest_mtime") or ev_info.get("mtime") or 0
-                    if newest and now - newest < delay:
+                    if ev_info.get("trigger_ready") and ev_info.get("trigger_mtime"):
+                        check_mtime = ev_info.get("trigger_mtime")
+                    else:
+                        check_mtime = ev_info.get("newest_mtime") or ev_info.get("mtime") or 0
+                    if check_mtime and now - check_mtime < delay:
                         continue
                 ok, msg = host.notify_push(
                     cat, name,
@@ -1058,7 +1299,7 @@ def notify_scan(host):
                 if ts_val and now - ts_val > 24 * 3600:
                     seen[key] = int(now)
                     continue
-                if first or now - newest > 6 * 3600:
+                if first or ((ts_val and now - ts_val > 6 * 3600) or (not ts_val and now - newest > 6 * 3600)):
                     seen[key] = int(now)
                     continue
                 ok, msg = host.notify_push(cat, name)
@@ -1116,4 +1357,5 @@ def notify_status(host):
         "vdur": int(conf.get("vdur") or 30),
         "last": st.get("last") or {},
         "sent_total": len(st.get("seen") or {}),
+        "feishu_video_pending": feishu_video_pending(),
     }
