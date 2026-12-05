@@ -1,10 +1,32 @@
 /* ---------- 行车遥测面板 (SEI, 视频上方) ---------- */
 let telT0 = null, TEL_META = {}, TEL_KEY = '', telRequestId = 0;
-function renderTelDetails(frame, telemetry) {
+function hudClockDate(offsetSec, frame) {
+  const off = Number.isFinite(offsetSec) ? Math.max(0, offsetSec)
+    : (frame && Number.isFinite(frame[0]) ? Math.max(0, frame[0])
+      : (typeof playbackOffset === 'function' ? Math.max(0, Number(playbackOffset()) || 0) : 0));
+  const clip = typeof currentClip === 'function' ? currentClip() : null;
+  if (clip && Number.isFinite(clip.sourceStart) && clip.sourceStart > 0) {
+    return new Date((clip.sourceStart + off) * 1000);
+  }
+  if (telT0) {
+    return new Date(telT0.getTime() + off * 1000);
+  }
+  return null;
+}
+function syncHudClock(wallSec) {
+  const tsEl = typeof document !== 'undefined' ? document.getElementById('sxh-time') : null;
+  if (!tsEl || !Number.isFinite(wallSec) || wallSec <= 0) return;
+  const text = fmtTelDate(new Date(wallSec * 1000));
+  if (tsEl.textContent !== text) tsEl.textContent = text;
+}
+function renderTelDetails(frame, telemetry, offsetSec) {
   const md = TEL_META || {};
-  const timestamp = frame && telT0 ? fmtTelDate(new Date(telT0.getTime() + frame[0] * 1000))
-    : md.timestamp ? String(md.timestamp).replace('T', ' ').replace(/Z$/, '')
-    : (telT0 ? fmtTelDate(telT0) : '—');
+  const clockDt = typeof hudClockDate === 'function'
+    ? hudClockDate(offsetSec, frame)
+    : (frame && telT0 ? new Date(telT0.getTime() + frame[0] * 1000) : telT0);
+  const timestamp = clockDt ? fmtTelDate(clockDt)
+    : md.timestamp ? String(md.timestamp).replace('T', ' ').replace(/Z$/, '').replace(/-/g, '/')
+    : '—';
   const location = [md.city, md.street].filter(Boolean).join(' · ') || '—';
   const coordinates = md.est_lat != null && md.est_lon != null ? md.est_lat + ', ' + md.est_lon : '—';
   const apNames = {1:'FSD', 2:'AP', 3:'TACC'};
@@ -55,22 +77,29 @@ function fmtHudGps(lat, lon) {
   if (!Number.isFinite(la) || !Number.isFinite(lo) || (Math.abs(la) < 1e-4 && Math.abs(lo) < 1e-4)) return '';
   return Math.abs(la).toFixed(4) + (la >= 0 ? '°N ' : '°S ') + Math.abs(lo).toFixed(4) + (lo >= 0 ? '°E' : '°W');
 }
-function renderHudMeta(frame) {
+function renderHudMeta(frame, offsetSec) {
   const q = id => document.getElementById(id);
   const md = TEL_META || {};
   const tsEl = q('sxh-time');
   if (tsEl) {
-    const ts = frame && telT0 ? fmtTelDate(new Date(telT0.getTime() + frame[0] * 1000))
+    const clockDt = typeof hudClockDate === 'function'
+      ? hudClockDate(offsetSec, frame)
+      : (frame && telT0 ? new Date(telT0.getTime() + frame[0] * 1000) : telT0);
+    const ts = clockDt ? fmtTelDate(clockDt)
       : md.timestamp ? String(md.timestamp).replace('T', ' ').replace(/Z$/, '').replace(/-/g, '/')
-      : (telT0 ? fmtTelDate(telT0) : '----/--/-- --:--:--');
-    tsEl.textContent = ts;
+      : '----/--/-- --:--:--';
+    if (tsEl.textContent !== ts) tsEl.textContent = ts;
   }
   const locEl = q('sxh-loc');
-  if (locEl) locEl.textContent = [md.city, md.street].filter(Boolean).join(' · ');
+  if (locEl) {
+    const loc = [md.city, md.street].filter(Boolean).join(' · ');
+    if (locEl.textContent !== loc) locEl.textContent = loc;
+  }
   const gpsEl = q('sxh-gps');
   if (gpsEl) {
     const liveGps = frame ? fmtHudGps(frame[8], frame[9]) : '';
-    gpsEl.textContent = liveGps || (md.est_lat != null && md.est_lon != null ? fmtHudGps(md.est_lat, md.est_lon) : '');
+    const gps = liveGps || (md.est_lat != null && md.est_lon != null ? fmtHudGps(md.est_lat, md.est_lon) : '');
+    if (gpsEl.textContent !== gps) gpsEl.textContent = gps;
   }
 }
 function resetHud() {
@@ -126,6 +155,7 @@ function scheduleTelemetry(url, meta) {
   if (key === TEL_KEY) return;
   const p = document.getElementById('tpanel');
   if (p) p.classList.toggle('show', libraryCat !== 'SentryClips');
+  TEL_META = meta || {};
   if (typeof resetHud === 'function') resetHud();
   const minDelay = libraryCat === 'SentryClips' ? 900 : 300;
   const maxWait = libraryCat === 'SentryClips' ? 3000 : 2000;
@@ -202,11 +232,15 @@ function fmtTelDate(dt) {
   return dt.getFullYear() + '/' + z(dt.getMonth()+1) + '/' + z(dt.getDate()) + ' ' +
     z(dt.getHours()) + ':' + z(dt.getMinutes()) + ':' + z(dt.getSeconds());
 }
-function renderHud(f) {
+function renderHud(f, offsetSec) {
   // f: 0=t 1=挡位 2=车速km/h 3=油门% 4=方向盘角度 5=刹车 6=转向灯 7=AP 8=lat 9=lon 10=heading 11=Ax 12=Ay 13=Az
   const detailsOpen = byId('tp-details').classList.contains('open') &&
     (typeof inspectorTab === 'undefined' || inspectorTab === 'tel');
-  if (renderHud._lastF === f && renderHud._lastTel === TEL && renderHud._lastDetailsOpen === detailsOpen) return;
+  if (renderHud._lastF === f && renderHud._lastTel === TEL && renderHud._lastDetailsOpen === detailsOpen) {
+    if (typeof renderHudMeta === 'function') renderHudMeta(f, offsetSec);
+    if (detailsOpen) renderTelDetails(f, TEL, offsetSec);
+    return;
+  }
   renderHud._lastF = f;
   renderHud._lastTel = TEL;
   renderHud._lastDetailsOpen = detailsOpen;
@@ -270,8 +304,8 @@ function renderHud(f) {
     const aInt = Math.round(ang);
     angEl.textContent = (aInt > 0 ? '+' : '') + aInt + '°';
   }
-  if (typeof renderHudMeta === 'function') renderHudMeta(f);
-  if (detailsOpen) renderTelDetails(f, TEL);
+  if (typeof renderHudMeta === 'function') renderHudMeta(f, offsetSec);
+  if (detailsOpen) renderTelDetails(f, TEL, offsetSec);
 }
 function toggleTelRows() {
   const details = byId('tp-details');
@@ -427,14 +461,22 @@ function wmApWheel(ctx, xRight, yMid, s, on) {
   return cx - R - Math.round(8 * s);
 }
 function updateHud(t) {
-  if (!TEL || !TEL.frames || !TEL.frames.length) return;
+  if (!TEL || !TEL.frames || !TEL.frames.length) {
+    if (typeof renderHudMeta === 'function') renderHudMeta(null, t);
+    if (typeof byId === 'function' && byId('tp-details')?.classList?.contains?.('open') &&
+        (typeof inspectorTab === 'undefined' || inspectorTab === 'tel') &&
+        typeof renderTelDetails === 'function') {
+      renderTelDetails(null, null, t);
+    }
+    return;
+  }
   const fr = TEL.frames;
   let lo = 0, hi = fr.length - 1, ans = fr[0];
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     if (fr[mid][0] <= t) { ans = fr[mid]; lo = mid + 1; } else { hi = mid - 1; }
   }
-  renderHud(ans);
+  renderHud(ans, t);
   if (typeof syncGforceHud === 'function') syncGforceHud(t);
 }
 

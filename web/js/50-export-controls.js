@@ -699,9 +699,11 @@ function updateControls() {
   if (!editingSeek) {
     byId('seek').value = wall - curClips[0].start;
     byId('track-bands').style.setProperty('--played', byId('seek').value / byId('seek').max * 100 + '%');
-    const label = wallLabel(currentClip().sourceStart + clipOffset);
+    const wallSec = currentClip().sourceStart + clipOffset;
+    const label = wallLabel(wallSec);
     byId('ptime').textContent = label;
     byId('seek').setAttribute('aria-valuetext', label);
+    if (typeof syncHudClock === 'function') syncHudClock(wallSec);
   }
   updateBufferedTimeline();
   if (liveMode) {
@@ -1069,7 +1071,7 @@ function closePlayback() {
   teardownVideos.forEach(v => { v._parked = false; v.onended = v.onerror = null; releaseVideo(v); });
   if (typeof clearParkedVideos === 'function') clearParkedVideos();
   dropPrefetch();
-  cur = null; curClips = []; triggerTime = null; triggerSource = null; TEL = null;
+  cur = null; curClips = []; triggerTime = null; triggerSource = null; TEL = null; TEL_META = {};
   playerRecording = null;
   updateRecordingActions();
   seekPointerStart = null; byId('seek').removeAttribute('title');
@@ -1153,9 +1155,11 @@ function previewSeekValue(raw) {
   seekDragValue = val;
   seekEl.value = String(val);
   byId('track-bands').style.setProperty('--played', (max > 0 ? val / max * 100 : 0) + '%');
-  const time = wallLabel(recordingTime(curClips[0].start + val));
+  const wallSec = recordingTime(curClips[0].start + val);
+  const time = wallLabel(wallSec);
   byId('ptime').textContent = time;
   seekEl.setAttribute('aria-valuetext', time);
+  if (typeof syncHudClock === 'function') syncHudClock(wallSec);
   return val;
 }
 function finishSeek() {

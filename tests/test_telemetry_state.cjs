@@ -77,7 +77,7 @@ function player(category = 'SavedClips') {
   });
   vm.runInContext([
     'function currentClip() { return curClips[curClipIx]; }',
-    fn('fmtTelDate'), fn('fmtHudGps'), fn('renderHudMeta'), fn('renderTelDetails'), fn('resetHud'), fn('loadTelemetry'), fn('renderHud'),
+    fn('fmtTelDate'), fn('fmtHudGps'), fn('hudClockDate'), fn('syncHudClock'), fn('renderHudMeta'), fn('renderTelDetails'), fn('resetHud'), fn('loadTelemetry'), fn('renderHud'),
     fn('playbackOffset'), fn('updateHud'), fn('telFrameAt'), fn('closeTelDetails'), fn('closePlayback')
   ].join('\n'), ctx);
   return {ctx, nodes, requests};
@@ -213,6 +213,44 @@ async function flush() {
   lru.ctx.loadTelemetry('/media/front-2026-11-23_10-00-00.mp4', {});
   assert.equal(lru.requests.length, 2, 'returning to cached clip hits telemetry LRU cache');
   assert.equal(lru.nodes.get('tp-spd').textContent, '42');
+
+  // Regression: HUD top-left clock (#sxh-time) must ALWAYS match timeline sourceStart + offset
+  // even when md.timestamp differs (e.g. event trigger 17:30:48 vs clip at 17:31:14),
+  // even when SEI telemetry is absent/pending, and even when SEI frames are sparse.
+  const clk = player();
+  const baseStart = new Date(2026, 11, 5, 17, 30, 50).getTime() / 1000;
+  clk.ctx.curClips = [{
+    key: '2026-12-05_17-30-50',
+    sourceStart: baseStart,
+    start: baseStart,
+    vids: [{cam: 'front', url: '/media/2026-12-05_17-30-50-front.mp4', revision: '1:1'}],
+    event: {name: '2026-12-05_17-30-48'},
+    length: 60,
+  }];
+  clk.ctx.curClipIx = 0;
+  clk.ctx.cur = {name: '2026-12-05_17-30-48'};
+  clk.ctx.clipOffset = 24;
+  clk.nodes.get('tp-details').classList.add('open');
+  clk.ctx.loadTelemetry('/media/2026-12-05_17-30-50-front.mp4', {timestamp: '2026-12-05T17:30:48'});
+  assert.equal(clk.nodes.get('sxh-time').textContent, '2026/12/05 17:31:14', 'HUD clock must use clip wall time, not static event.json trigger timestamp');
+  // Without SEI telemetry (e.g. empty response or HW3/parked clip), playback tick must still advance #sxh-time & inspector time
+  respond(clk.requests[0], {ok: true, frames: []}); await flush();
+  clk.ctx.clipOffset = 25;
+  clk.ctx.updateHud(25);
+  assert.equal(clk.nodes.get('sxh-time').textContent, '2026/12/05 17:31:15', 'HUD clock must advance during playback even without SEI frames');
+  assert.equal(clk.nodes.get('tp-rows').children[0].children[1].textContent, '2026/12/05 17:31:15', 'inspector time row must advance without SEI frames');
+  // Sparse SEI telemetry (only 1 frame at t=0): playback advancing past t=0 must still advance #sxh-time
+  clk.ctx.TEL = {ok: true, frames: [[0, 'P', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]], brake_ratio: 0, count: 1, fps: 1};
+  clk.ctx.updateHud(26);
+  assert.equal(clk.nodes.get('sxh-time').textContent, '2026/12/05 17:31:16');
+  clk.ctx.updateHud(29);
+  assert.equal(clk.nodes.get('sxh-time').textContent, '2026/12/05 17:31:19', 'HUD clock must not freeze when SEI frame reference is unchanged');
+  // Scrubber preview syncHudClock
+  clk.ctx.syncHudClock(baseStart + 41);
+  assert.equal(clk.nodes.get('sxh-time').textContent, '2026/12/05 17:31:31', 'syncHudClock updates HUD clock during scrubber drag');
+  // Closing playback clears stale TEL_META and resets #sxh-time
+  clk.ctx.closePlayback();
+  assert.equal(clk.nodes.get('sxh-time').textContent, '----/--/-- --:--:--', 'closePlayback resets HUD clock without falling back to stale event timestamp');
 
   console.log('PASS: telemetry reuse, stale-response guards, revisions, Sentry watermark data, and SpaceX S2 zero-shift HUD');
 })().catch(error => { console.error(error); process.exitCode = 1; });
