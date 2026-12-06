@@ -104,13 +104,13 @@ def wm_font(host):
         if os.path.isfile(cache["path"]):
             return cache["path"]
     fp = ""
-    for cand in host._font_cands(host.FONT_DIR, 1):
+    for cand in font_cands(host, host.FONT_DIR, 1):
         if host._font_has_cjk(cand):
             fp = cand
             break
     if not fp:
         for d in host.FONT_ALTS:
-            for cand in host._font_cands(d, 3):
+            for cand in font_cands(host, d, 3):
                 if host._font_has_cjk(cand):
                     fp = cand
                     break

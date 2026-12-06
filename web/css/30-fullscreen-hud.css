@@ -221,9 +221,10 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .clock-nav .list-toggle { width:26px; height:26px; min-height:26px; }
   .clock-nav .pback { height:26px; min-height:26px; padding:0 4px; font-size:12px; }
   .clock-right .src-badge { display:none; }
-  .player .pscroll { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(260px,1fr); padding:6px 10px; gap:6px 12px; }
+  .player .pscroll { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(260px,1fr); padding:6px 10px; gap:6px 12px; align-content:start; }
   .player .vwrap { grid-column:1; grid-row:1 / span 4; align-self:center; }
-  .player .transport { grid-column:2; grid-row:1; }
+  .player .transport { grid-column:2; grid-row:1; margin:0; padding:0; }
+  .clockline output { font-size:15px; }
   .playtools { grid-template-columns:1fr auto; gap:6px; }
   .playtools .shuttle { grid-column:1 / -1; gap:3px; }
   .playtools .qsel { grid-column:1; grid-row:2; }

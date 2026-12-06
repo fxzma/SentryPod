@@ -379,10 +379,6 @@ def _vtuple(v):
     return _sidecar_mod("ota_updater").vtuple(v)
 
 
-def _api_manifest(timeout=5):
-    return _sidecar_mod("ota_updater").api_manifest(_SELF, timeout=timeout)
-
-
 def ota_latest(force=False):
     return _sidecar_mod("ota_updater").ota_latest(_SELF, force=force)
 
@@ -397,14 +393,6 @@ def ota_check(force=False):
 
 def _self_paths():
     return _sidecar_mod("ota_updater").self_paths(_SELF)
-
-
-def _write_each(paths, data):
-    return _sidecar_mod("ota_updater").write_each(paths, data)
-
-
-def _ota_usign_pubkey():
-    return _sidecar_mod("ota_updater").ota_usign_pubkey(_SELF)
 
 
 def _ota_verify_manifest_sig(manifest, base):
@@ -769,14 +757,6 @@ def _ota_restart():
 
 def _ota_stage_components(base, tsf_dir, stage_dir, manifest=None):
     return _sidecar_mod("ota_updater").ota_stage_components(_SELF, base, tsf_dir, stage_dir, manifest=manifest)
-
-
-def _ota_backup_bundle(tsf_dir, staged_items):
-    return _sidecar_mod("ota_updater").ota_backup_bundle(_SELF, tsf_dir, staged_items)
-
-
-def _ota_restore_bundle(tsf_dir):
-    return _sidecar_mod("ota_updater").ota_restore_bundle(_SELF, tsf_dir)
 
 
 def _ota_fetch_run_bundle(latest, manifest):
@@ -4096,14 +4076,6 @@ def _preview_lru_trim(pdir=None, max_bytes=None):
     return _sidecar_mod("preview_engine").preview_lru_trim(_SELF, pdir=pdir, max_bytes=max_bytes)
 
 
-def _preview_lru_evict_fraction(frac=0.5):
-    return _sidecar_mod("preview_engine").preview_lru_evict_fraction(_SELF, frac=frac)
-
-
-def _preview_lru_seed(pdir):
-    return _sidecar_mod("preview_engine").preview_lru_seed(_SELF, pdir)
-
-
 def _ensure_preview_cache_dir():
     return _sidecar_mod("preview_engine").ensure_preview_cache_dir(_SELF)
 
@@ -4114,10 +4086,6 @@ def _preview_lru_record(path, size, pdir=None):
 
 def _preview_lru_touch(path, size=0, pdir=None):
     return _sidecar_mod("preview_engine").preview_lru_touch(_SELF, path, size=size, pdir=pdir)
-
-
-def _preview_lru_remove(path, pdir=None):
-    return _sidecar_mod("preview_engine").preview_lru_remove(_SELF, path, pdir=pdir)
 
 
 def _purge_legacy_disk_preview_parts(target_dir=None, throttle=True, initial_delay=0.0):
@@ -5686,28 +5654,12 @@ def notify_save(patch):
     return _sidecar_mod("notify_service").notify_save(_SELF, patch)
 
 
-def _nstate_load():
-    return _sidecar_mod("notify_service").nstate_load(_SELF)
-
-
 def _nstate_save(st):
     return _sidecar_mod("notify_service").nstate_save(_SELF, st)
 
 
-def _reason_info(reason):
-    return _sidecar_mod("notify_service").reason_info(_SELF, reason)
-
-
-def _ev_files(d):
-    return _sidecar_mod("notify_service").ev_files(d)
-
-
 def _pick_clip(cat, name, allow_image=False):
     return _sidecar_mod("notify_service").pick_clip(_SELF, cat, name, allow_image=allow_image)
-
-
-def _event_thumb_png(cat, name, max_bytes=2 * 1024 * 1024):
-    return _sidecar_mod("notify_service").event_thumb_png(_SELF, cat, name, max_bytes=max_bytes)
 
 
 def _trigger_frame(cat, name, hd=False):
@@ -5724,14 +5676,6 @@ def _event_trigger_image(cat, name):
 
 def _post_json(url, payload, timeout=12, headers=None):
     return _sidecar_mod("notify_service").post_json(_SELF, url, payload, timeout=timeout, headers=headers)
-
-
-def _tls12():
-    return _sidecar_mod("notify_service").tls12()
-
-
-def _http_post(url, body, headers=None, timeout=12):
-    return _sidecar_mod("notify_service").http_post(_SELF, url, body, headers=headers, timeout=timeout)
 
 
 def _feishu_token(conf):
@@ -5763,10 +5707,6 @@ FONT_SRC = (
 FONT_MIN = 2 * 1024 * 1024          # 有效的中文字体至少几 MB, 小于这个说明下到的是错误页
 _FONT_CACHE = {"at": 0.0, "path": ""}
 FONT_LOCK = threading.Lock()
-
-
-def _font_cands(dirp, depth=1):
-    return _sidecar_mod("watermark_ass").font_cands(_SELF, dirp, depth=depth)
 
 
 def _font_has_cjk(fp, chars=(0x4E2D, 0x8F66, 0x5239)):
@@ -5809,10 +5749,6 @@ def _make_push_video(fp, off, quality="480p", dur=30):
     return _sidecar_mod("notify_service").make_push_video(_SELF, fp, off, quality=quality, dur=dur)
 
 
-def _transcode_push_upload(src, quality="480p"):
-    return _sidecar_mod("notify_service").transcode_push_upload(_SELF, src, quality=quality)
-
-
 def manual_push(conf, src, cat, name, quality="480p"):
     return _sidecar_mod("notify_service").manual_push(_SELF, conf, src, cat, name, quality=quality)
 
@@ -5832,30 +5768,12 @@ _NOTIFY_THUMB_WAIT_RETRIES = 2
 _NOTIFY_THUMB_WAIT_INTERVAL = 0.8
 
 
-def _notify_thumb_secret(conf=None):
-    return _sidecar_mod("notify_service").notify_thumb_secret(_SELF, conf=conf)
-
-
 def _notify_thumb_sig(cat, name, exp, conf=None):
     return _sidecar_mod("notify_service").notify_thumb_sig(_SELF, cat, name, exp, conf=conf)
 
 
 def _notify_thumb_sig_ok(cat, name, exp_raw, sig, conf=None):
     return _sidecar_mod("notify_service").notify_thumb_sig_ok(_SELF, cat, name, exp_raw, sig, conf=conf)
-
-
-def _notify_icon_url(conf):
-    return _sidecar_mod("notify_service").notify_icon_url(_SELF, conf)
-
-
-def _notify_thumb_url(conf, cat, name, has_thumb=None):
-    return _sidecar_mod("notify_service").notify_thumb_url(_SELF, conf, cat, name, has_thumb=has_thumb)
-
-
-def _notify_event_info(conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
-    return _sidecar_mod("notify_service").notify_event_info(
-        _SELF, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb,
-    )
 
 
 def _feishu_card(conf, cat, name, img_key=None, test=False, meta_override=None, cam_count=None):
@@ -5878,12 +5796,6 @@ def _pushplus_payload(conf, cat, name, test=False, meta_override=None, cam_count
     )
 
 
-def _pushplus_send(conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
-    return _sidecar_mod("notify_service").pushplus_send(
-        _SELF, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb,
-    )
-
-
 def _bark_targets(raw):
     return _sidecar_mod("notify_service").bark_targets(_SELF, raw)
 
@@ -5898,18 +5810,8 @@ def _bark_payload(conf, cat, name, test=False, meta_override=None, cam_count=Non
     )
 
 
-def _bark_send(conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
-    return _sidecar_mod("notify_service").bark_send(
-        _SELF, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb,
-    )
-
-
 def _feishu_push_one(conf, cat, name, test=False):
     return _sidecar_mod("notify_service").feishu_push_one(_SELF, conf, cat, name, test=test)
-
-
-def _dm_target(conf):
-    return _sidecar_mod("notify_service").dm_target(conf)
 
 
 def _dm_ready(conf):
@@ -5997,10 +5899,6 @@ def preview_memory_available():
     return _sidecar_mod("preview_engine").preview_memory_available(_SELF)
 
 
-def preview_event(key):
-    return _sidecar_mod("preview_engine").preview_event(_SELF, key)
-
-
 class SentryPreviewJobs:
     """Only the demand worker owns these stopped encoders. Q_SEM still limits running encoders."""
     def __init__(self):
@@ -6049,14 +5947,6 @@ _live_worker_started = False
 
 def live_keys():
     return _sidecar_mod("preview_engine").live_keys(_SELF)
-
-
-def preheat_allowed():
-    return _sidecar_mod("preview_engine").preheat_allowed(_SELF)
-
-
-def live_worker():
-    return _sidecar_mod("preview_engine").live_worker(_SELF)
 
 
 def playback_archive_name(url):
@@ -6129,10 +6019,6 @@ class PreviewHwFallbackError(ValueError):
     """Raised when an m=hw fMP4 HLS stream cannot be encoded in HW and must reload as m=sw."""
 
 
-def _mark_hw_preview_failed(fp, quality, codec):
-    return _sidecar_mod("preview_engine").mark_hw_preview_failed(_SELF, fp, quality, codec)
-
-
 def _is_hw_preview_failed(fp, quality, codec):
     return _sidecar_mod("preview_engine").is_hw_preview_failed(_SELF, fp, quality, codec)
 
@@ -6143,13 +6029,6 @@ def _clear_hw_preview_failed():
 
 def _preview_profile(fp, quality, codec=None):
     return _sidecar_mod("preview_engine").resolve_preview_profile(_SELF, fp, quality, codec=codec)
-
-
-def _shared_init_key(quality, codec, eff_mode, width=None, height=None, kbps=None):
-    # Only HW VPU init.mp4 is globally immutable per (codec, quality, w, h, kbps). SW mode dynamically
-    # switches presets (superfast <-> ultrafast/ultrafast_zl) under thermal throttling, which
-    # changes SPS/PPS headers, so SW must always use per-clip init.mp4 instead of global cache.
-    return _sidecar_mod("preview_engine").shared_init_key(_SELF, quality, codec, eff_mode, width=width, height=height, kbps=kbps)
 
 
 def _shared_init_path(quality, codec, eff_mode, width=None, height=None, kbps=None):
@@ -6260,14 +6139,6 @@ PREWARM_CATS = ("SentryClips", "SavedClips")
 PREWARM_Q = "480p"
 
 
-def _prewarm_targets(cat, name):
-    return _sidecar_mod("preview_engine").prewarm_targets(_SELF, cat, name)
-
-
-def _prewarm_pick():
-    return _sidecar_mod("preview_engine").prewarm_pick(_SELF)
-
-
 # 预热白名单: 只有哨兵 + 手动保存。行车记录 (RecentClips) 每分钟新增一段、很快滚动删除,
 # 预转出来的缓存几乎立刻作废, 只会让设备一直满载转码、SoC 长期高温, 所以不预热。
 # 用户真的点开行车记录/实时预览时, /media 仍会按需后台转码 (不挡首帧)。
@@ -6330,10 +6201,6 @@ def mem_available_mb():
     return -1
 
 
-def _queue_stitch_job(job_id, job, worker, args, busy_message):
-    return _sidecar_mod("export_worker").queue_stitch_job(_SELF, job_id, job, worker, args, busy_message)
-
-
 # ---------- 服务端"带水印导出": 给 iOS / 微信 一份标准 H.264 mp4 ----------
 # 为什么不用浏览器合成: iOS Safari 的 MediaRecorder 只认 video/webm (微信发不出去),
 # iOS 26 起录 mp4 还会被截断(实测只留前几秒)。所以苹果设备改由设备端 ffmpeg 出片。
@@ -6353,10 +6220,6 @@ def _prune_export_jobs():
 
 def cancel_export(job_id):
     return _sidecar_mod("export_worker").cancel_export(_SELF, job_id)
-
-
-def _ffrun(cmd, timeout=900, job_id=None, cancel_ev=None):
-    return _sidecar_mod("export_worker").ffrun(_SELF, cmd, timeout=timeout, job_id=job_id, cancel_ev=cancel_ev)
 
 
 def _export_worker(job_id, paths, out_path, total, wm, q="720p", meta=None, push_info=None):

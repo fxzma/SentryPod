@@ -79,18 +79,18 @@ class OtaHistoryTest(unittest.TestCase):
 
     def test_legacy_manifest_without_history_falls_back_to_local_history(self):
         legacy = {
-            "version": "26.1.1",
-            "date": "2026-12-01",
+            "version": "26.6.4",
+            "date": "2026-12-05",
             "notes": ["细节调整"],
             "_base": "https://api.github.com",
         }
         with patch.object(self.viewer, "ota_latest", return_value=legacy), \
              patch.object(self.viewer, "load_settings", return_value={"auto_update": True}):
             res = self.viewer.ota_check(force=True)
-        self.assertEqual(res["latest"], "26.1.1")
+        self.assertEqual(res["latest"], "26.6.4")
         self.assertGreaterEqual(len(res["history"]), 4)
-        self.assertEqual(res["history"][0]["version"], "26.1.1")
-        self.assertIn("26.1.0", [h["version"] for h in res["history"]])
+        self.assertEqual(res["history"][0]["version"], "26.6.4")
+        self.assertIn("26.6.3", [h["version"] for h in res["history"]])
 
     def test_offline_error_returns_local_history_without_false_new_flags(self):
         with patch.object(self.viewer, "ota_latest", side_effect=RuntimeError("network down")), \

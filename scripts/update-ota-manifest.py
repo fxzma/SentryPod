@@ -38,7 +38,9 @@ def compute_files_sha256(repo: Path):
 def update_manifest(repo: Path, sign_key: Path = None, require_signed: bool = False):
     manifest_path = repo / "version.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["files_sha256"] = compute_files_sha256(repo)
+    sha_map = compute_files_sha256(repo)
+    manifest["files"] = list(sha_map.keys())
+    manifest["files_sha256"] = sha_map
     if sign_key or require_signed:
         manifest["signed"] = True
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")

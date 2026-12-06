@@ -276,7 +276,7 @@ def ensure_preview_cache_dir(host):
         except OSError:
             return host.RES_DIR
     if need_seed:
-        host._preview_lru_seed(norm_dir)
+        preview_lru_seed(host, norm_dir)
     return norm_dir if host._preview_using_ram(norm_dir) else pdir
 
 
@@ -593,11 +593,11 @@ def jobs_discard(host, jobs, key):
 
 
 def jobs_prune(host, jobs, keys):
-    events = {host.preview_event(key) for key in keys}
+    events = {preview_event(host, key) for key in keys}
     now = time.monotonic()
     for key, (proc, tmp, _, deadline) in list(jobs.stopped.items()):
         out = host._variant_path(*key)
-        if (host.preview_event(key) not in events or now >= deadline or proc.poll() is not None
+        if (preview_event(host, key) not in events or now >= deadline or proc.poll() is not None
                 or not out or not tmp.startswith(out + ".") or host._variant_ready(*key)):
             jobs.discard(key)
     while jobs.stopped and not host.preview_memory_available():
@@ -605,7 +605,7 @@ def jobs_prune(host, jobs, keys):
 
 
 def jobs_park(host, jobs, key, proc, tmp, mask, deadline):
-    if not any(host.preview_event(k) == host.preview_event(key) for k in host.live_keys()):
+    if not any(preview_event(host, k) == preview_event(host, key) for k in host.live_keys()):
         return False
     if not host.preview_memory_available():
         return False
@@ -950,7 +950,7 @@ def live_demand(host, body):
             return {}
         host._live_clients[client] = (rev, now + 24, keys, not body.get('closed'))
         if keys and not host._live_worker_started:
-            threading.Thread(target=host.live_worker, daemon=True).start()
+            threading.Thread(target=live_worker, args=(host,), daemon=True).start()
             host._live_worker_started = True
         host._live_changed.notify()
     raw_watch = body.get("watch")
@@ -1239,14 +1239,14 @@ def shared_init_key(host, quality, codec, eff_mode, width=None, height=None, kbp
 
 
 def shared_init_path(host, quality, codec, eff_mode, width=None, height=None, kbps=None):
-    k = host._shared_init_key(quality, codec, eff_mode, width=width, height=height, kbps=kbps)
+    k = shared_init_key(host, quality, codec, eff_mode, width=width, height=height, kbps=kbps)
     if not k:
         return ""
     return os.path.join(host.RES_DIR, "sentry-6-init-%s-%s-%s-%dx%d-%dk-v%s.mp4" % k)
 
 
 def get_shared_init(host, quality, codec, eff_mode, width=None, height=None, kbps=None):
-    k = host._shared_init_key(quality, codec, eff_mode, width=width, height=height, kbps=kbps)
+    k = shared_init_key(host, quality, codec, eff_mode, width=width, height=height, kbps=kbps)
     if not k:
         return None
     with host._SHARED_INIT_LOCK:
@@ -1273,7 +1273,7 @@ def get_shared_init(host, quality, codec, eff_mode, width=None, height=None, kbp
 
 
 def save_shared_init(host, quality, codec, eff_mode, data, width=None, height=None, kbps=None):
-    k = host._shared_init_key(quality, codec, eff_mode, width=width, height=height, kbps=kbps)
+    k = shared_init_key(host, quality, codec, eff_mode, width=width, height=height, kbps=kbps)
     if not k or not host.vpu_codec.is_valid_fmp4_init(data):
         return False
     with host._SHARED_INIT_LOCK:
@@ -1417,7 +1417,7 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
     if strict_hw and not used_hw:
         if stream_meta is not None:
             stream_meta["hw_fallback"] = True
-        host._mark_hw_preview_failed(fp, quality, out_codec)
+        mark_hw_preview_failed(host, fp, quality, out_codec)
         return
     published = set()
     init_state = {"timescale": 0, "published": False, "used_hw": used_hw, "used_xcd": used_xcd}
@@ -1477,7 +1477,7 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
                                             os.unlink(pub_tmp)
                                         except OSError:
                                             pass
-                                        if attempt == 0 and ex.errno == errno.ENOSPC and host._preview_lru_evict_fraction(0.5):
+                                        if attempt == 0 and ex.errno == errno.ENOSPC and preview_lru_evict_fraction(host, 0.5):
                                             continue
                                         break
                         init_state["published"] = True
@@ -1523,7 +1523,7 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
                                 moved = True
                                 break
                             except OSError as ex:
-                                if attempt == 0 and ex.errno == errno.ENOSPC and host._preview_lru_evict_fraction(0.5):
+                                if attempt == 0 and ex.errno == errno.ENOSPC and preview_lru_evict_fraction(host, 0.5):
                                     continue
                                 break
                         continue
@@ -1551,7 +1551,7 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
                                 os.unlink(pub_tmp)
                             except OSError:
                                 pass
-                            if attempt == 0 and ex.errno == errno.ENOSPC and host._preview_lru_evict_fraction(0.5):
+                            if attempt == 0 and ex.errno == errno.ENOSPC and preview_lru_evict_fraction(host, 0.5):
                                 continue
                             break
         else:
@@ -1603,7 +1603,7 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
             if transport == "m4s":
                 if stream_meta is not None:
                     stream_meta["hw_fallback"] = True
-                host._mark_hw_preview_failed(fp, quality, out_codec)
+                mark_hw_preview_failed(host, fp, quality, out_codec)
             elif not complete:
                 cleanup_temps()
                 init_state["timescale"] = 0
@@ -1738,7 +1738,7 @@ def preview_part(host, fp, quality, index, duration, transport, ahead, connected
                     os.unlink(target)
                 except OSError:
                     pass
-                host._preview_lru_remove(target, pdir=pdir)
+                preview_lru_remove(host, target, pdir=pdir)
             return None
         host._preview_lru_touch(target, len(raw), pdir=pdir)
         return raw
@@ -2222,7 +2222,7 @@ def spawn_variant(host, fp, qv, preheat=False):
             time.sleep(1.5)
             if host.Q_SEM.acquire(timeout=600):
                 try:
-                    host.get_variant(fp, qv, slot=False, wanted=host.preheat_allowed if preheat else lambda: True)
+                    host.get_variant(fp, qv, slot=False, wanted=(lambda: preheat_allowed(host)) if preheat else (lambda: True))
                 finally:
                     host.Q_SEM.release()
         finally:
@@ -2290,7 +2290,7 @@ def prewarm_pick(host):
                 continue
             if best is not None and mt <= best[0]:
                 continue
-            todo = [f for f in host._prewarm_targets(cat, name) if not host._variant_ready(f, host.PREWARM_Q)]
+            todo = [f for f in prewarm_targets(host, cat, name) if not host._variant_ready(f, host.PREWARM_Q)]
             if todo:
                 best = (mt, cat, name, todo)
     return best
@@ -2306,10 +2306,10 @@ def prewarm_loop(host):
             if not host.storage_card_ready():
                 time.sleep(20)
                 continue
-            if host.MEDIA_ACTIVE[0] > 0 or host.USER_TRANS[0] > 0 or not host.preheat_allowed():
+            if host.MEDIA_ACTIVE[0] > 0 or host.USER_TRANS[0] > 0 or not preheat_allowed(host):
                 time.sleep(15)
                 continue
-            job = host._prewarm_pick()
+            job = prewarm_pick(host)
             if not job:
                 time.sleep(12)
                 continue
@@ -2321,7 +2321,7 @@ def prewarm_loop(host):
                 if not host.Q_SEM.acquire(blocking=False):
                     break
                 try:
-                    host.get_variant(fp, host.PREWARM_Q, slot=False, wanted=host.preheat_allowed)
+                    host.get_variant(fp, host.PREWARM_Q, slot=False, wanted=lambda: preheat_allowed(host))
                     if host._variant_ready(fp, host.PREWARM_Q):
                         n += 1
                 finally:
@@ -2331,7 +2331,7 @@ def prewarm_loop(host):
                 host.PREWARM["done"] += n
                 host.PREWARM["last"] = "%s/%s · %d 路" % (cat, name, n)
                 host.PREWARM["skip"].pop(cat + "/" + name, None)
-            elif host.preheat_allowed():
+            elif preheat_allowed(host):
                 key = cat + "/" + name
                 host.PREWARM["skip"][key] = host.PREWARM["skip"].get(key, 0) + 1
                 time.sleep(30)

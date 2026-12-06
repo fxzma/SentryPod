@@ -830,16 +830,16 @@
 ## 历史版本（`2.8.42-replay.N`）
 
 ### [2.8.42-replay.40] - 2026-11-21
-- 统一录像首页、播放器与独立设置页为 OpenWrt 风格布局及移动端抽屉导航；修复暂停拖动落在已缓冲片段末端时的取片问题。（[验收记录](docs/verification/VERIFY-replay.40.md)）
+- 统一录像首页、播放器与独立设置页为 OpenWrt 风格布局及移动端抽屉导航；修复暂停拖动落在已缓冲片段末端时的取片问题。
 
 ### [2.8.42-replay.39] - 2026-11-21
-- 车机 U 盘容量调整改为明确确认后清空重建空盘（保留盒子归档区），并具备失败回退保护。（[验收记录](docs/verification/VERIFY-replay.39.md)）
+- 车机 U 盘容量调整改为明确确认后清空重建空盘（保留盒子归档区），并具备失败回退保护。
 
 ### [2.8.42-replay.38] - 2026-11-21
-- 新增容量分配条与实际用量显示，完善 USB 解绑与重复绑定兼容处理。（[验收记录](docs/verification/VERIFY-replay.38.md)）
+- 新增容量分配条与实际用量显示，完善 USB 解绑与重复绑定兼容处理。
 
 ### [2.8.42-replay.37] - 2026-11-21
-- 新增「设置 → 存储分配」及独立 U 盘镜像容量维护模块（`storage_allocation.py`、`storage_resize.py`）。（[验收记录](docs/verification/VERIFY-replay.37.md)）
+- 新增「设置 → 存储分配」及独立 U 盘镜像容量维护模块（`storage_allocation.py`、`storage_resize.py`）。
 
 ### [2.8.42-replay.36] - 2026-11-21
 - 新增全新 ARM64 F50/OpenWrt 安装器（`install.sh`、`scripts/install-f50.py`）及含独立 ARM64 运行时的离线完整包构建方案。

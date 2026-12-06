@@ -135,7 +135,7 @@ def pick_clip(host, cat, name, allow_image=False):
             meta = json.load(f) or {}
     except Exception:
         meta = {}
-    files = host._ev_files(d)
+    files = ev_files(d)
     img_map = None
     if not files and allow_image and name and cat in image_media.CATS:
         img_map = host.IMAGE_INDEX.get_event_files(cat, name) or {}
@@ -239,7 +239,7 @@ def event_trigger_image_with_quality(host, cat, name):
                 return data, ct, True
         except OSError:
             pass
-    data, ct = host._event_thumb_png(cat, name)
+    data, ct = event_thumb_png(host, cat, name)
     if data and ct:
         return data, ct, False
     return None, None, False
@@ -272,7 +272,7 @@ def http_post(host, url, body, headers=None, timeout=12):
         try:
             if u.scheme == "https":
                 conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout,
-                                                   context=host._tls12())
+                                                   context=tls12())
             elif u.scheme == "http":
                 conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
             else:
@@ -299,7 +299,7 @@ def post_json(host, url, payload, timeout=12, headers=None):
     h = {"Content-Type": "application/json; charset=utf-8"}
     if headers:
         h.update(headers)
-    return json.loads(host._http_post(url, body, h, timeout).decode("utf-8", "replace"))
+    return json.loads(http_post(host, url, body, h, timeout).decode("utf-8", "replace"))
 
 
 def feishu_token(host, conf):
@@ -324,7 +324,7 @@ def feishu_upload_bytes(host, conf, data, content_type="image/jpeg"):
            "--%s\r\nContent-Disposition: form-data; name=\"image\"; filename=\"cover.%s\"\r\n"
            "Content-Type: %s\r\n\r\n" % (bd, bd, ext, ct)).encode()
     body = pre + data + ("\r\n--%s--\r\n" % bd).encode()
-    raw = host._http_post(host.FEISHU_API + "/im/v1/images", body, {
+    raw = http_post(host, host.FEISHU_API + "/im/v1/images", body, {
         "Authorization": "Bearer " + host._feishu_token(conf),
         "Content-Type": "multipart/form-data; boundary=" + bd,
     }, timeout=30)
@@ -520,7 +520,7 @@ def manual_push(host, conf, src, cat, name, quality="480p"):
     """把一个现成的视频文件 (浏览器合成的多路画面) 推到飞书私聊; 返回 (成功?, 提示)。"""
     if not host._dm_ready(conf):
         return False, "飞书私聊未就绪: 需要在「推送」里配好 App ID/Secret + 接收人 (群机器人 webhook 发不了视频)"
-    vid, dur = host._transcode_push_upload(src, quality)
+    vid, dur = transcode_push_upload(host, src, quality)
     mb = os.path.getsize(vid) / 1048576.0
     if mb > 28:
         return False, "转码后仍有 %.0fMB, 超过飞书 30MB 上限; 请选更短片段或更低清晰度" % mb
@@ -563,7 +563,7 @@ def feishu_upload_file(host, conf, path, dur=30, on_progress=None, cancel_ev=Non
         try:
             tok = host._feishu_token(conf)
             if u.scheme == "https":
-                conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=30, context=host._tls12())
+                conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=30, context=tls12())
             elif u.scheme == "http":
                 conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30)
             else:
@@ -636,7 +636,7 @@ def feishu_upload_file(host, conf, path, dur=30, on_progress=None, cancel_ev=Non
 
 def feishu_send_media(host, conf, file_key, image_key=""):
     """给本人发一条视频消息 (media)"""
-    rid, rtype = host._dm_target(conf)
+    rid, rtype = dm_target(conf)
     content = {"file_key": file_key}
     if image_key:
         content["image_key"] = image_key
@@ -662,7 +662,7 @@ def notify_thumb_secret(host, conf=None):
 
 def notify_thumb_sig(host, cat, name, exp, conf=None):
     raw = "%s/%s/%d" % (cat, name, int(exp))
-    return hmac.new(host._notify_thumb_secret(conf).encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+    return hmac.new(notify_thumb_secret(host, conf).encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
 
 
 def notify_thumb_sig_ok(host, cat, name, exp_raw, sig, conf=None):
@@ -717,7 +717,7 @@ def notify_event_info(host, conf, cat, name, test=False, meta_override=None, cam
         except Exception:
             if cat in image_media.CATS:
                 meta = host.IMAGE_INDEX.get_event_meta(cat, name) or {}
-    cat_name, color, detail = host._reason_info(meta.get("reason"))
+    cat_name, color, detail = reason_info(host, meta.get("reason"))
     if cat == "SavedClips" and not str(meta.get("reason", "")).startswith("sentry_"):
         cat_name, color = "手动保存", "grey"
     elif cat == "DriveClips":
@@ -741,7 +741,7 @@ def notify_event_info(host, conf, cat, name, test=False, meta_override=None, cam
     ev_url = ""
     if base_url:
         ev_url = ("%s/?ev=%s/%s" % (base_url, urllib.parse.quote(cat), urllib.parse.quote(name))) if name else base_url
-    img_url = host._notify_thumb_url(conf, cat, name, has_thumb=has_thumb)
+    img_url = notify_thumb_url(host, conf, cat, name, has_thumb=has_thumb)
     return {
         "cat_name": cat_name, "color": color, "detail": detail, "cam": cam, "cam_id": cam_id,
         "when": when, "loc": loc, "title": title, "fields": fields,
@@ -751,7 +751,7 @@ def notify_event_info(host, conf, cat, name, test=False, meta_override=None, cam
 
 def feishu_card(host, conf, cat, name, img_key=None, test=False, meta_override=None, cam_count=None):
     """拼一张飞书卡片 (标题/时间/位置/原因/镜头/封面/查看按钮)"""
-    info = host._notify_event_info(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
+    info = notify_event_info(host, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count)
     els = []
     if img_key:
         els.append({"tag": "img", "img_key": img_key, "alt": {"tag": "plain_text", "content": "触发画面"}})
@@ -783,7 +783,7 @@ def feishu_active(host, conf):
 
 def pushplus_payload(host, conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
     """构造 PushPlus 微信公众号 HTML 告警卡片 (含清晰标题 + 信息表 + F50 回看链接)"""
-    info = host._notify_event_info(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
+    info = notify_event_info(host, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
     accent = {"red": "#dc2626", "orange": "#d97706", "blue": "#087fa1", "grey": "#475569"}.get(info["color"], "#087fa1")
     title = info["title"]
     if info["detail"] and info["detail"] not in title:
@@ -900,7 +900,7 @@ def bark_ready(host, conf):
 
 def bark_payload(host, conf, cat, name, test=False, meta_override=None, cam_count=None, has_thumb=None):
     """构造 Bark (iOS) POST JSON 推送载荷"""
-    info = host._notify_event_info(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
+    info = notify_event_info(host, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb)
     level = str(conf.get("bark_level") or "timeSensitive").strip()
     if level not in host.BARK_LEVELS:
         level = "timeSensitive"
@@ -926,7 +926,7 @@ def bark_payload(host, conf, cat, name, test=False, meta_override=None, cam_coun
         payload["url"] = info["ev_url"]
     if info["img_url"]:
         payload["image"] = info["img_url"]
-    icon_url = host._notify_icon_url(conf)
+    icon_url = notify_icon_url(host, conf)
     if icon_url:
         payload["icon"] = icon_url
     return payload
@@ -1146,13 +1146,13 @@ def dm_target(conf):
 
 
 def dm_ready(host, conf):
-    rid, _t = host._dm_target(conf)
+    rid, _t = dm_target(conf)
     return bool(rid and conf.get("app_id") and conf.get("app_secret"))
 
 
 def feishu_send_dm(host, conf, card):
     """用自建应用机器人给指定用户发卡片"""
-    rid, rtype = host._dm_target(conf)
+    rid, rtype = dm_target(conf)
     url = host.FEISHU_API + "/im/v1/messages?receive_id_type=" + urllib.parse.quote(rtype)
     payload = {"receive_id": rid, "msg_type": "interactive",
                "content": json.dumps(card, ensure_ascii=False)}
@@ -1176,9 +1176,9 @@ def notify_push(host, cat, name, test=False, channel=None, meta_override=None, c
 
     conf = host.notify_conf()
     if channel == "pushplus":
-        return _finish(host._pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
+        return _finish(pushplus_send(host, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
     if channel == "bark":
-        return _finish(host._bark_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
+        return _finish(bark_send(host, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
     if channel == "feishu":
         return _finish(host._feishu_push_one(conf, cat, name, test=test))
     do_pp = host._pushplus_ready(conf)
@@ -1188,9 +1188,9 @@ def notify_push(host, cat, name, test=False, channel=None, meta_override=None, c
         return _finish((False, "未配置可用推送通道: 请先开启并配置微信 (PushPlus)、Bark 或飞书"))
     results = []
     if do_pp:
-        results.append(host._pushplus_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
+        results.append(pushplus_send(host, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
     if do_bark:
-        results.append(host._bark_send(conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
+        results.append(bark_send(host, conf, cat, name, test=test, meta_override=meta_override, cam_count=cam_count, has_thumb=has_thumb))
     if do_fs:
         results.append(host._feishu_push_one(conf, cat, name, test=test))
     if len(results) == 1:
@@ -1218,7 +1218,7 @@ def notify_scan(host):
     do_fs = host._feishu_active(conf)
     if not conf.get("enabled") or not (do_pp or do_bark or do_fs):
         return 0
-    st = host._nstate_load()
+    st = nstate_load(host)
     before_state = json.dumps(st, sort_keys=True, ensure_ascii=False) if os.path.isfile(host.NOTIFY_STATE) else None
     seen = st.setdefault("seen", {})
     tries = st.setdefault("try", {})
@@ -1327,8 +1327,8 @@ def notify_scan(host):
 
 def notify_status(host):
     conf = host.notify_conf()
-    st = host._nstate_load()
-    rid, rtype = host._dm_target(conf)
+    st = nstate_load(host)
+    rid, rtype = dm_target(conf)
     return {
         "enabled": bool(conf.get("enabled")),
         "feishu_enabled": bool(conf.get("feishu_enabled")),

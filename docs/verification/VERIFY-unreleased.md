@@ -54,3 +54,23 @@
   - 原子部署更新后的 6 个后端 `.py` 模块与 4 个 `static/*` 产物，执行 `python3 -B /opt/tesla-sentry/sentry-viewer.py --ota-check` 返回 `ok 26.6.6`；
   - 重启 `/etc/init.d/tesla-viewer` 运行正常（`SERVICE_RUNNING=yes`），10 个文件落盘 SHA-256 与本机 100% 一致；
   - 实机核对 `static/app.css` 已含 `.policy-switch`/`.storage-policy`、`static/app.js` 已切换 `window.diagMark('park_lock'`、`static/index.html` 已移除废弃节点且保留 `#adb-toggle`；`/api/ver` 返回 `26.6.6`，首页 `/` 返回 HTTP 200，`logread` 无服务异常报错。
+
+---
+
+## 3. 代码结构瘦身（第三批第 3 项）
+
+### 改动清单
+- **`ota_updater.py` & `scripts/update-ota-manifest.py`**：
+  - 将 `LOCAL_OTA_HISTORY` 由 24 个历史版本（回溯至 `26.0.54`，215 行）精简为与 `version.json` 一致的最近 9 个版本（`26.6.6`–`26.5.0`，-129 行），同步更新 `tests/test_ota_history.py` 对应兜底用例。
+  - 在 `scripts/update-ota-manifest.py` 中自动随 `files_sha256` 同步刷新 `version.json` 的 `"files"` 列表，消除后续发版时的手工漂移（未改当前已签名的 `26.6.6` `version.json`）。
+- **移除 32 个无外部/单测依赖的自委托 `_sidecar_mod` 包装函数**：
+  - 将 `ota_updater.py`（8 处）、`preview_engine.py`（21 处）、`notify_service.py`（24 处）、`watermark_ass.py`（2 处）、`export_worker.py`（2 处）内部原经 `host.<wrapper>` 绕回主程序再转调本模块的 57 处调用改为直接本模块调用，并从 `sentry-viewer.py` 删除对应 32 个包装函数（-137 行）。
+- **收拢被新版外壳完全覆盖的冗余 CSS 规则**：
+  - 合并 `web/css/20-themes-storage.css` 与 `web/css/30-fullscreen-hud.css` 中被后置规则完全覆盖的旧 `#grid` / `.player` / `.watch-list` / `@media (orientation:landscape) and (max-height:550px)` 重复块，重建后 `static/app.css` 进一步由 `161,146 B` 降至 `159,743 B`。
+- **清理 `26.0.0` 之前旧命名验收归档**：
+  - 删除 `docs/verification/VERIFY-replay.{37,38,39,40}.md` 4 份旧命名归档，并同步移除 `CHANGELOG.md` 底部对应 4 处失效链接。
+
+### 验证结果
+- `python -B scripts/build-web.py --check-js` 全部 6 个前端静态产物校验通过；全部 **15 / 15** 个 Node `.cjs` 单测通过。
+- 全部受影响的 **11 个 Python 测试文件（128 / 128 用例）**通过（`test_ota_history`、`test_pushplus_notify`、`test_feishu_push_opt`、`test_export_regressions`、`test_watermark_speed`、`test_sentry_resume`、`test_video_codec`、`test_wave3_quality_vpu`、`test_http_keepalive`、`test_diag_logger`、`test_architecture_hardening`）。
+- F50 真机部署验证（`root@10.10.1.240`）：原子更新 6 个后端 `.py` 与 `static/app.css`，`--ota-check` 返回 `ok 26.6.6`，`/etc/init.d/tesla-viewer` 重启正常，7 个文件落盘 SHA-256 100% 匹配，`/api/ver` 返回 `26.6.6`、首页 `/` HTTP 200。

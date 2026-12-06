@@ -105,135 +105,6 @@ LOCAL_OTA_HISTORY = (
             "修复 6 路新车型「行车记录」仅显示 4 路的问题（完整保留 6 路并自动补全近期缺失 B 柱），并增强详细日志录制的重启自动续录能力",
         ],
     },
-    {
-        "version": "26.4.6",
-        "date": "2026-12-04",
-        "notes": [
-            "取消固定镜头切换栏，支持点击画面在单路与四/六宫格间直接切换（哨兵优先打开触发镜头，其余默认前视，角落保留轻量全览入口）",
-            "6 路车型手机竖屏六宫格自动对称成对排列，G 值悬浮仪表默认收起为角落小胶囊不遮挡画面",
-            "消除播放画面多余大黑边并修复手机横屏上下裁切，优化缓冲流光提示、多路渐进出画与 360P 切进度防抖",
-        ],
-    },
-    {
-        "version": "26.4.5",
-        "date": "2026-12-04",
-        "notes": [
-            "修复 Model S / X 与 HW4 等 6 路车型在 480P / 360P 全览回看时后两路画面长时间等待或加载超时的问题，现可快速同步出画并流畅拖动续播",
-        ],
-    },
-    {
-        "version": "26.4.4",
-        "date": "2026-12-04",
-        "notes": [
-            "显著提升 480P 与 720P 在线回看及导出清晰度，车牌号与路标细节更锐利，同时 360P 弱网画质更干净；起播速度、四路流畅度与发热表现保持不变，更新后自动刷新生效",
-            "移除录制详细日志后的跨页面浮动提示条，录制与诊断包下载统一保留在「设置 → 详细日志录制」页内，避免刷新后重复弹出打扰",
-        ],
-    },
-    {
-        "version": "26.4.3",
-        "date": "2026-12-04",
-        "notes": [
-            "新增「详细日志录制」与一键导出脱敏诊断包：按需开启记录、复现后关闭自动下载（附兼容手机/车机的手动下载按钮），满 30 分钟自动停止保留，平时零损耗且不含密码与录像画面",
-            "完善项目安装教程（含普通车主与 AI 助手指南）及问题排查说明，进一步控制设备日常日志占用空间",
-        ],
-    },
-    {
-        "version": "26.4.2",
-        "date": "2026-12-04",
-        "notes": [
-            "提升主界面再次打开、刷新列表与切换主题的加载速度，车机热点和远程弱网下呈现更轻快、更省流量",
-            "优化视频回看、导出、事件通知与在线升级的整体运行稳定性，旧版本设备可直接平滑在线升级",
-        ],
-    },
-    {
-        "version": "26.4.1",
-        "date": "2026-12-04",
-        "notes": [
-            "修复待机期间通知状态反复写入机身存储的问题，并恢复同步状态的实时显示",
-            "修复未锁定哨兵录像的飞书视频推送与手动分享异常，以及单摄与四路切换后的播放控制问题",
-            "修复存储卡格式化、慢速插卡自动补挂与旧版迁移异常，并增强异常断电自愈、锁定上限保护及在线升级校验回滚",
-        ],
-    },
-    {
-        "version": "26.4.0",
-        "date": "2026-12-04",
-        "notes": [
-            "全部分类录像（含最近 1 小时、哨兵、手动保存、行车记录）统一支持锁定保护与列表锁定标记，取消锁定后不自动删除",
-            "存储分配简化为「车机 U 盘」与「归档区」两部分，移除多余归档开关，支持一键占满归档区并展示已锁定占用",
-            "优化手机端存储分配页面布局与触控体验，修复底部操作栏超框/留白过高、切容量跳动及窄段标签截断问题",
-        ],
-    },
-    {
-        "version": "26.3.2",
-        "date": "2026-12-03",
-        "notes": [
-            "修复从 480P 等画质反复跳转后切回原画偶发长时间缓冲或卡住的问题，改善桌面端与 iPhone 原画衔接稳定性",
-            "首次安装及安装向导未自定义密码时，默认登录密码统一设为 admin（建议登录后修改）",
-        ],
-    },
-    {
-        "version": "26.3.1",
-        "date": "2026-12-03",
-        "notes": [
-            "设置页「视频编解码」细分为性能最强 / 均衡推荐 / 温度最低 / 纯软解四档，默认均衡模式兼顾流畅起播与更低发热",
-            "显著减少在线回看对 TF 存储卡的反复擦写并自动清理旧临时文件，延长卡寿命并释放可用空间",
-            "进一步加快点开录像、切换画质与跨段跳转的起播响应，回看更跟手",
-        ],
-    },
-    {
-        "version": "26.3.0",
-        "date": "2026-12-03",
-        "notes": [
-            "大幅提升在线回看、拖动进度条与切换响应速度，长时间观看机身发热显著降低",
-            "优化原画打开与切换视角体验，远程及局域网访问更跟手",
-            "修复 iPhone 原画加载慢、点跳进度条等待久及画面反复跳动的问题",
-        ],
-    },
-    {
-        "version": "26.2.1",
-        "date": "2026-12-02",
-        "notes": [
-            "增强外置 TF 卡异常重启后的自动补挂与虚拟 U 盘恢复能力，避免行车途中长时间缺录",
-            "修复行车保留配额设为 0 仍归档及软解多路起播轮转边界问题",
-        ],
-    },
-    {
-        "version": "26.2.0",
-        "date": "2026-12-02",
-        "notes": [
-            "全面升级在线回看与流式播放，单路/四路起播、拖动跳转与跨分钟衔接更流畅、不闪黑",
-            "修复四路硬解回看与导出画面不同步，解决傍晚/地库等场景下前后左右镜头错位",
-            "修复四画面 720P 跳转卡顿、原画等待慢及夜间录像偶发卡死问题",
-            "大幅提升主页刷新与录像列表加载速度，更新页支持查看最近多次版本记录",
-            "修复 iOS 添加到主屏幕图标显示异常",
-        ],
-    },
-    {
-        "version": "26.1.1",
-        "date": "2026-12-01",
-        "notes": ["细节调整"],
-    },
-    {
-        "version": "26.1.0",
-        "date": "2026-12-01",
-        "notes": [
-            "F50 硬件加速视频编解码（默认硬解 H.265），回看、四路全览与导出更流畅、发热更低",
-            "全新可视化滑块分配存储空间，支持 0.1 GB 精细调节并取消外置卡多余预留限制",
-            "车机 U 盘调整容量自动识别车机写入状态，空闲时自动切换不影响录像",
-            "支持 F50 256G 存储版机身存储、双存储分工，以及无卡访问和网页管理 TF 卡",
-            "在线升级同步维护硬件加速组件，并提升播放与导出稳定性",
-        ],
-    },
-    {
-        "version": "26.0.55",
-        "date": "2026-11-30",
-        "notes": ["优化开机 USB 启动流程，插车机一次出盘，减少反复断连重连"],
-    },
-    {
-        "version": "26.0.54",
-        "date": "2026-11-29",
-        "notes": ["优化哨兵回看起播流畅度与磁盘空间管理稳定性"],
-    },
 )
 
 
@@ -279,7 +150,7 @@ def ota_latest(host, force=False):
     fresh = []
 
     def api_worker():
-        j = host._api_manifest()
+        j = api_manifest(host)
         if j and str(j.get("version") or "").strip():
             fresh.append(j)
 
@@ -310,7 +181,7 @@ def ota_latest(host, force=False):
                 best = i
         base, raced = parsed[best]
     else:
-        j2 = host._api_manifest(timeout=6)
+        j2 = api_manifest(host, timeout=6)
         if j2 and str(j2.get("version") or "").strip():
             raced, base = j2, "https://api.github.com"
         else:
@@ -319,7 +190,7 @@ def ota_latest(host, force=False):
     if not fresh and apith.is_alive():
         apith.join(timeout=2.5 if stale else 1.2)
     if not fresh and stale:
-        j2 = host._api_manifest(timeout=3)
+        j2 = api_manifest(host, timeout=3)
         if j2 and str(j2.get("version") or "").strip():
             fresh.append(j2)
     if fresh:
@@ -590,7 +461,7 @@ def ota_verify_manifest_sig_bytes(host, raw_manifest, sig_data, require_sig=True
         if require_sig:
             raise RuntimeError("未获取到有效的更新清单签名 (version.json.sig)，已拒绝升级")
         return False
-    pubkey = host._ota_usign_pubkey()
+    pubkey = ota_usign_pubkey(host)
     if not pubkey or not pubkey.strip():
         if require_sig:
             raise RuntimeError("缺少 OTA 验签公钥，已拒绝升级")
@@ -1316,7 +1187,7 @@ def _ota_finalize_staged_install(host, latest, data, staged_items, skipped, stag
         os.makedirs(os.path.dirname(host.OTA_BACKUP) or ".", exist_ok=True)
         shutil.copy2(here, host.OTA_BACKUP)
         if os.path.isdir(tsf_dir) and staged_items:
-            host._ota_backup_bundle(tsf_dir, staged_items)
+            ota_backup_bundle(host, tsf_dir, staged_items)
     except Exception as ex:
         return False, "备份旧版本失败: %s" % ex
 
@@ -1349,7 +1220,7 @@ def _ota_finalize_staged_install(host, latest, data, staged_items, skipped, stag
                 ko_updated = True
             if is_vpu:
                 vpu_updated = True
-        host._write_each(host._self_paths(), data)
+        write_each(host._self_paths(), data)
     except Exception as ex:
         return False, "写入失败: %s" % ex
 
@@ -1610,9 +1481,9 @@ def ota_rollback(host):
         if len(data) < 50000:
             return False, "备份文件不完整, 已放弃回滚"
         tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
-        restored = host._ota_restore_bundle(tsf_dir) if os.path.isdir(tsf_dir) else []
+        restored = ota_restore_bundle(host, tsf_dir) if os.path.isdir(tsf_dir) else []
         try:
-            host._write_each(host._self_paths(), data)
+            write_each(host._self_paths(), data)
         except Exception as ex:
             return False, "写入失败: %s" % ex
         if any(n in restored for n in ("tesla-live-sync.py", "exfat_volume.py", "storage_allocation.py")):

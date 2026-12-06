@@ -339,7 +339,7 @@ def export_worker(host, job_id, paths, out_path, total, wm, q="720p", meta=None,
                     cmd_one = ([host.FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2"]
                                + in_args + ["-filter_complex", ";".join(fc_parts), "-map", out_pad, "-an",
                                             *enc_step1, "-threads", "2", "-y", sp])
-                    code, err = host._ffrun(cmd_one, timeout=600, job_id=job_id, cancel_ev=cancel_ev)
+                    code, err = ffrun(host, cmd_one, timeout=600, job_id=job_id, cancel_ev=cancel_ev)
                     if is_cancelled():
                         return
                     if code != 0 or not os.path.isfile(sp):
@@ -627,7 +627,7 @@ def start_export(host, cat, name, cams, wm=True, q="720p", files=None, segments=
     }
     push_info = {"cat": first_cat, "name": first_name} if push_feishu else None
     worker_paths = [segs[0][0] for segs in cam_segs] if not trimmed else cam_segs
-    return host._queue_stitch_job(job_id, job, host._export_worker,
+    return queue_stitch_job(host, job_id, job, host._export_worker,
                                   (worker_paths, out_path, total, bool(wm), q, meta, push_info), busy_message)
 
 
