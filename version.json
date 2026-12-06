@@ -1,20 +1,33 @@
 {
-  "version": "26.6.5",
+  "version": "26.6.6",
   "date": "2026-12-06",
   "files": [
     "sentry-viewer.py",
     "ota_updater.py",
+    "vpu_codec.py",
     "static/index.html",
     "static/app.css",
-    "static/app.js"
+    "static/app.js",
+    "static/i18n.json",
+    "vpu-runtime/bin/vpu_h264_dec",
+    "vpu-runtime/bin/vpu_h265_dec",
+    "vpu-runtime/bin/vpu_h264_enc",
+    "vpu-runtime/bin/vpu_h265_enc",
+    "vpu-runtime/bin/vpu_transcode"
   ],
   "notes": [
-    "优化首页状态与存储空间展示，直观呈现录制与归档状态并在「实时预览」联动状态点，右侧合并为可点击的双色容量条直达存储分配",
-    "适配特斯拉车机浏览器布局，收紧顶栏与播放区留白、保持筛选栏单行显示，首屏展示更多录像且播放画面更大",
-    "在主页顶部名称右下角显示小号版本号并自动静默检查更新，有新版本时以绿色向上小箭头提示；实时预览改为按当前时间前推 1 分钟起播，衔接更连贯",
-    "修复多路回看已缓冲仍长时间停留在「缓冲中」、车机与手机窄画幅行车遥测文字重叠，以及清晰度切换按钮在车机上显示方框占位的问题"
+    "优化特斯拉车机非 P 挡状态下的播放提示与进度控制，无法正常输出画面时自动暂停并提示「请挂入P档后观看」，挂入 P 挡后轻触即可继续观看",
+    "修复部分车型多路合成导出及飞书推送视频出现绿色花屏的问题，同时改善异常录像片段的兼容与容错处理，减少画面边缘绿边与偶发异常"
   ],
   "history": [
+    {
+      "version": "26.6.6",
+      "date": "2026-12-06",
+      "notes": [
+        "优化特斯拉车机非 P 挡状态下的播放提示与进度控制，无法正常输出画面时自动暂停并提示「请挂入P档后观看」，挂入 P 挡后轻触即可继续观看",
+        "修复部分车型多路合成导出及飞书推送视频出现绿色花屏的问题，同时改善异常录像片段的兼容与容错处理，减少画面边缘绿边与偶发异常"
+      ]
+    },
     {
       "version": "26.6.5",
       "date": "2026-12-06",
@@ -93,15 +106,15 @@
     }
   ],
   "files_sha256": {
-    "sentry-viewer.py": "378fe34cbd207ab54612af8e8155efde13f20d9fb121c1fe7ab6285bbb7ed77d",
+    "sentry-viewer.py": "a6338c904906c5c002b6774bb99b4be92d1cf72f20400ba63b00e3b20b97e919",
     "exfat_volume.py": "f899ed1edfeaccc3e0acf96c8e5995b83baa88cc5ef46b295094fbc782f2583c",
     "image_media.py": "9f2a06b1a58004108436a2556db8aa35aad177bb7cf4504ef1fc473e70bb8a23",
     "storage_allocation.py": "6014d10030e5062cbaa51e0722828b9df0c19fc0e7af538283c50f254d1faf56",
     "storage_resize.py": "446b7cdc33b6f8a0467a2f76c9a56443ca8cd510262924699f19b95acc3ac184",
-    "vpu_codec.py": "31f06f56afbd71c28236a1df008e5b866e4023a2ccc32b3bf4642d9b967f540d",
+    "vpu_codec.py": "b032760f0b9d73ae632ef20006b8e5b52448b675d47caedb2fe381e32d88dcb7",
     "watermark_ass.py": "210f4558a3d38f5948aaf88d409fd754c249d988d86e899f360f588fbd09fc4f",
     "notify_service.py": "19d26ae5212869d0353e41480dd9038de3e530853c982868f757d72b980b2799",
-    "ota_updater.py": "261f26b43214e6b94184768b498cb3379bde2d589e5e90a83fbb1ffc49597615",
+    "ota_updater.py": "c4b210839f0f2ae3e5f26efbb36a7f273da1d8b6df2a13b26fedc9cc95d618fe",
     "export_worker.py": "04ad4470ebebd746e419cab2c23fd0a2a606c2b15181d2c2c6a007f5aa04d0b3",
     "preview_engine.py": "2fa54590651b0ac46a2e7f97586e30d2c6a9c08ef135f41ca43974741dbe0725",
     "diag_logger.py": "350b9d9c84a1fc5c98bc7e5c2b101b78c3bc2917d33c6012acd73bb3dcb51c6b",
@@ -120,10 +133,10 @@
     "scripts/tsf-maintenance.sh": "e271460f6ed949f938e9c47240a16fe1f3651a2a694475fa3319f6fadfbaba08",
     "tesla-live-sync.py": "30c96223b002d318df4ce5cc39e850acd0b4c6bf875b074123dc9e028c8d917b",
     "static/hls.light.min.js": "482cccb3a224554f64d8c2cf0d335dba4a3819bdb726afbfddfe15de4c277d82",
-    "static/index.html": "3b9fcb569738825077c39a45b5ec557afc99188b94a16280283f819026138f32",
-    "static/app.css": "b1d5bcbfa8cecc96a893f193e6f98f96ef0668cb58a98798a00f4f3ab1f1b123",
-    "static/app.js": "0a53149023dc25905daebc66506a664304f27ebf497874318be2224d0ef55918",
-    "static/i18n.json": "2bfe897ed355a9ef3f63defaa938bf238cf2bcfcb1e8d10897fe8da6647141c3",
+    "static/index.html": "aa76e1e49aa79a1d040737db361f2ff41fc0c75fbac014186054f0846eca9765",
+    "static/app.css": "6b153c36b6452990d186b569d4e5e86e3ce0d30d84c8dc61954c99feba47c038",
+    "static/app.js": "9e68ea11f5c59e2dc15282a2ec0b1eae4d4e186676280be8f55d8e75a1983c9a",
+    "static/i18n.json": "cc11c5583aae9dab069eaf60e61563c243e80d3f4bc38f68c186f412eba899c1",
     "static/brand-logo.png": "ca94efc1bb4e05cc61bea61044d9791d7aceb08969d613c805cd8471ef0f240e",
     "static/apple-touch-icon.png": "4d1c517360a704b63f5cf08da7d95b3db10b90adf9a80647f3b4c090988a2546",
     "vpu-runtime/ko/sprd-ion.ko": "7da3188525a1a6ddbee21f629fbc09bf51a1cd13b343a5e98f4a94d9cdef69f1",
@@ -131,11 +144,11 @@
     "vpu-runtime/ko/vpu.ko": "1d476fbacffe18949ddb471f9e9e74970dbd0b5d440e9da8c8df7fe0f8d763dd",
     "vpu-runtime/ko/sch_fq.ko": "3b68f49bf5a4eb605c2b46384026adf4f042fc678ed1d27ed0cbeb2f8dc91db9",
     "vpu-runtime/ko/tcp_bbr.ko": "8f366ac71d29a0ff4e618382939fd34f11fa119fb119ecb40c7369b8c92732a3",
-    "vpu-runtime/bin/vpu_h264_dec": "623eea6568ca6364eca4a101c9c72130a0e1c68d062862db5e44dcad918041b7",
-    "vpu-runtime/bin/vpu_h265_dec": "e1460c9080e97ca466864b4974cd73e48253f1bce271ad4549f6956dd754f447",
-    "vpu-runtime/bin/vpu_h264_enc": "18423f3fee25fc3d88c5175d98ced568062fdda54bfc6c2f1168f2fb7ece3da5",
-    "vpu-runtime/bin/vpu_h265_enc": "32504f396f1c1b28c16693012729883d5cfd5bd1cb5141ab9a79cfcee0b9336a",
-    "vpu-runtime/bin/vpu_transcode": "caeaf6a9f3854e412427405ce18f9a861bdc6f0118124232a500a17860e3d755",
+    "vpu-runtime/bin/vpu_h264_dec": "5d8c8147084af8320b2df2e811df1e8f470d397cb00c97cb7b043410f776618e",
+    "vpu-runtime/bin/vpu_h265_dec": "5676e9c66c4271e9949ad2bef2bf0a72eb54d03f9b7442ae0e963418a9a5058e",
+    "vpu-runtime/bin/vpu_h264_enc": "b6e1633eadd0418797e623f3b73a5972d38e3444e27bc0458eaf8003dab51f09",
+    "vpu-runtime/bin/vpu_h265_enc": "980130a3c9aa8f3a3d7be6047a46b92ee82c2a40ef0aac074dfd86db66f51991",
+    "vpu-runtime/bin/vpu_transcode": "c0bd12076fb04dd92db77b775ce1937c873d40484f404df5dad47ffdece2dcc0",
     "vpu-runtime/lib/libmemion.so": "b0a1d1932c05f7dbff5f558e5ecf7d22f1faaa1010acacbe9d290b6dd1d9703b",
     "vpu-runtime/lib/libomx_avcdec_hw_sprd.so": "77f36e1979ed6bb5651da57ffad6ec61fe2e4eda7dad584f827d17802ec4b0e2",
     "vpu-runtime/lib/libomx_avcenc_hw_sprd.so": "0e126903f558ed2e56d10263e3b845eb75c394ae6878442da9a2f776bc66d542",
