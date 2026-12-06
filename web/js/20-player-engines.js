@@ -472,7 +472,10 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
       const m3u8Params = new URLSearchParams(params);
       if (typeof watchId !== 'undefined' && watchId) m3u8Params.set('watch', watchId);
       if (typeof seekGen === 'number' && seekGen > 0) m3u8Params.set('g', String(seekGen));
-      if (forcedMode) m3u8Params.set('m', forcedMode);
+      if (forcedMode) {
+        m3u8Params.set('m', forcedMode);
+        if (forcedMode === 'sw') m3u8Params.set('codec', 'h264');
+      }
       m3u8Params.set('hdr', '1');
       m3u8Params.set('at', String(resumeAt));
       const m3u8Url = '/api/playback-preview/index.m3u8?' + m3u8Params;

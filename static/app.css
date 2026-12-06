@@ -193,7 +193,7 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .pdl { background:none; border:none; color:var(--text); font-size:19px; cursor:pointer; padding:6px 8px; }
 .pscroll { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:2px 14px 14px; display:flex; flex-direction:column; gap:12px; }
 .pscroll > * { flex:0 0 auto; }
-.vwrap { position:relative; container-type:inline-size; container-name:vstage; border-radius:14px; overflow:hidden; max-width:980px; width:100%; margin:0 auto; background:var(--stage); }
+.vwrap { position:relative; border-radius:14px; overflow:hidden; max-width:980px; width:100%; margin:0 auto; background:var(--stage); }
 /* SpaceX S2 极简纯白双沿柔雾遥测 HUD (无硬框/固定宽度零串位/高对比防黑白干扰) */
 .tpanel.sxh {
   --s-ink:#ffffff;
@@ -328,30 +328,26 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .sxh-bump-lbl { display:inline-flex; flex-direction:column; align-items:flex-end; gap:1px; line-height:1; flex:none; }
 .sxh-bump-lbl i { font-style:normal; font-size:8.5px; font-weight:600; letter-spacing:.04em; color:var(--s-dim); }
 .sxh-bump-lbl b { display:inline-block; width:28px; text-align:right; font-size:10px; font-weight:600; color:var(--s-sec); }
-/* 按视频画面实际宽度（container query）分级收敛底部 HUD，杜绝车机/平板/窄窗下 MAN 与 LAT/LON 重叠 */
-@container vstage (max-width:689px) {
-  .sxh-bot { padding:14px 10px 5px; gap:6px; }
-  .sxh-left { gap:6px; }
-  .sxh-mid { gap:5px; }
-  .sxh-gnums { display:none; }
-  .sxh-gbox { gap:5px; }
-  .sxh-bump-wrap { padding-left:6px; gap:4px; }
-  .sxh-bump-cv { width:68px; height:20px; }
-}
-@container vstage (max-width:500px) {
-  .sxh-bot { padding:12px 8px 4px; gap:4px; }
-  .sxh-left { gap:5px; }
-  .sxh-mid { gap:4px; }
-  .sxh-arc { width:40px; height:31px; }
-  .sxh-gear { width:18px; height:18px; font-size:10px; }
-  .sxh-sig { width:12px; height:12px; }
-  .sxh-aptag { width:35px; height:18px; font-size:9.5px; }
-  .sxh-ruler { display:none; }
-  .sxh-gsvg { width:22px; height:22px; }
-  .sxh-bump-wrap { padding-left:5px; gap:3px; }
-  .sxh-bump-cv { width:56px; height:18px; }
-  .sxh-bump-lbl i { display:none; }
-}
+/* 按视频画面实际宽度（由 layoutPlayer 同步 stage-sm / stage-xs）分级收敛底部 HUD，杜绝车机/平板/窄窗下 MAN 与 LAT/LON 重叠且不引入 CSS containment 干扰硬件视频层 */
+.vwrap.stage-sm .sxh-bot { padding:14px 10px 5px; gap:6px; }
+.vwrap.stage-sm .sxh-left { gap:6px; }
+.vwrap.stage-sm .sxh-mid { gap:5px; }
+.vwrap.stage-sm .sxh-gnums { display:none; }
+.vwrap.stage-sm .sxh-gbox { gap:5px; }
+.vwrap.stage-sm .sxh-bump-wrap { padding-left:6px; gap:4px; }
+.vwrap.stage-sm .sxh-bump-cv { width:68px; height:20px; }
+.vwrap.stage-xs .sxh-bot { padding:12px 8px 4px; gap:4px; }
+.vwrap.stage-xs .sxh-left { gap:5px; }
+.vwrap.stage-xs .sxh-mid { gap:4px; }
+.vwrap.stage-xs .sxh-arc { width:40px; height:31px; }
+.vwrap.stage-xs .sxh-gear { width:18px; height:18px; font-size:10px; }
+.vwrap.stage-xs .sxh-sig { width:12px; height:12px; }
+.vwrap.stage-xs .sxh-aptag { width:35px; height:18px; font-size:9.5px; }
+.vwrap.stage-xs .sxh-ruler { display:none; }
+.vwrap.stage-xs .sxh-gsvg { width:22px; height:22px; }
+.vwrap.stage-xs .sxh-bump-wrap { padding-left:5px; gap:3px; }
+.vwrap.stage-xs .sxh-bump-cv { width:56px; height:18px; }
+.vwrap.stage-xs .sxh-bump-lbl i { display:none; }
 .tp-fold { display:inline-flex; align-items:center; justify-content:center; gap:5px; height:36px; min-height:36px; padding:0 10px; background:var(--panel); border:1px solid var(--line); border-radius:6px; color:var(--text); font-size:12.5px; font-weight:500; cursor:pointer; white-space:nowrap; flex:none; transition:background-color .15s,border-color .15s,color .15s; }
 .tp-fold:hover { border-color:var(--muted2); }
 .tp-fold .ic { width:15px; height:15px; color:var(--muted); flex:none; }

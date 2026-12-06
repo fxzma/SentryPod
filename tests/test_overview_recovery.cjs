@@ -671,6 +671,7 @@ function makeVideoStub(cam, opts = {}) {
   assert.equal(created[1].attached, video);
   assert.equal(created[1].cfg.startPosition, 24.25);
   assert.ok(created[1].loadedUrl.includes('m=sw'), 'fallback playlist requests m=sw');
+  assert.ok(created[1].loadedUrl.includes('codec=h264'), 'SW fallback forces fast h264 instead of CPU libx265');
   assert.ok(created[1].loadedUrl.includes('at=24.25'), 'fallback playlist resumes at current position');
   assert.equal(video.dataset.startBuffer, '1', 'fallback re-arms startBuffer for sync interlock');
   // A second 409 on the SW instance must NOT loop infinitely.
@@ -1804,4 +1805,84 @@ function makeVideoStub(cam, opts = {}) {
   assert.ok(marks.some(m => m.tag === 'hls_err' && m.lvl === 'WARN' && m.detail.includes('hw_fallback_sw') && m.detail.includes('left_repeater')));
   assert.ok(marks.some(m => m.tag === 'hls_err' && m.lvl === 'ERROR' && m.detail.includes('bufferStalledError')));
   acDiag.abort();
+}
+
+// 27. MSE/HLS readyState=2 startup waiting guard prevents infinite syncOverview -> play -> onwaiting -> holdOverview livelock
+//     (real Tesla Chrome 148 trace: 10s buffered ahead at t=20.2 while back cam stayed rs=2, sb=1, paused).
+{
+  let holds = 0, now = 5000, pauses = 0, nudgedTo = null;
+  const mkEl = tag => ({
+    tagName: tag.toUpperCase(), className: '', dataset: {}, textContent: '', hidden: false, children: [],
+    classList: {add() {}, remove() {}, contains: () => false},
+    append(...a) { this.children.push(...a); },
+    prepend(...a) { this.children.unshift(...a); },
+    querySelector(sel) { return sel === '.cload' ? this.children.find(c => c.className === 'cload') : null; },
+    addEventListener() {}, removeEventListener() {},
+  });
+  let mountedV = null;
+  const ctx = vm.createContext({
+    document: {createElement: mkEl, hidden: false},
+    AbortController,
+    clipRequest: new AbortController(),
+    camSel: 'all', curQ: '720p', watchId: 'w_mse', renderId: 1, wantedPlay: true, baseRate: 1,
+    overviewPosition: 20.2,
+    PREVIEW_HD_RECOVERY_SECONDS: 0.55,
+    camLabel: c => c, setCam() {},
+    performance: {now: () => now},
+    setTimeout: () => 1, clearTimeout() {},
+    updateBufferedTimeline() {}, layoutPlayer() {}, syncStageBuffering() {},
+    revealOverviewCurtain() {}, maybeRevealOverview() {}, resetPlaybackClock() {},
+    holdOverview() { holds++; ctx.overviewPosition = 20.2; },
+    bufferedPosition: (_v, t) => t,
+    hlsBufferedLead: v => (v.buffered && v.buffered.length ? Math.max(0, v.buffered.end(0) - v.currentTime) : 0),
+    hasPreviewLead: v => (v.buffered && v.buffered.length ? v.buffered.end(0) - v.currentTime >= 0.55 : false),
+    previewReadyToPlay: v => v.readyState >= 2 && !v.seeking && !v.dataset.positioning && ctx.hasPreviewLead(v),
+    setVideoTime(v, t) { nudgedTo = t; v.currentTime = t; },
+    makeVideo() {
+      const v = mkEl('video');
+      v.readyState = 2; v.currentTime = 20.2; v.duration = 60; v.paused = true; v.ended = false; v.error = null;
+      v.seeking = false; v.isConnected = true; v._hls = {};
+      v.dataset = {cam: 'back', mse: '1', startBuffer: '1'};
+      v.buffered = {length: 1, start: () => 20.0, end: () => 30.0};
+      v.getAttribute = () => '';
+      v.play = () => { v.paused = false; return Promise.resolve(); };
+      v.pause = () => { v.paused = true; pauses++; };
+      mountedV = v;
+      return v;
+    },
+    console,
+  });
+  vm.runInContext([fn('clearPlayWatch'), fn('tryPlay'), fn('syncOverview'), fn('mountCell')].join('\n'), ctx);
+  const cell = ctx.mountCell('back', {url: '/media/ev/b.mp4', duration: 60}, null, 20.2, 1, false, ctx.makeVideo());
+  mountedV.parentElement = cell;
+  delete mountedV.dataset.positioning;
+  mountedV.dataset.mse = '1';
+  mountedV.dataset.startBuffer = '1';
+  const status = cell.children.find(c => c.className === 'cload');
+  status.hidden = true;
+  // syncOverview releases playback -> tryPlay arms _mseWakeUntil and calls play()
+  assert.equal(ctx.syncOverview([mountedV]), true);
+  assert.equal(mountedV.paused, false);
+  assert.ok(mountedV._mseWakeUntil > now, 'tryPlay arms _mseWakeUntil for rs=2 MSE video with buffer ahead');
+  holds = 0; pauses = 0;
+  // Chromium immediately fires spec waiting at rs=2 despite 9.8s buffered -> MUST NOT hold or re-pause!
+  mountedV.onwaiting();
+  assert.equal(holds, 0, 'transient startup waiting with 9.8s buffered must not trigger holdOverview');
+  assert.equal(pauses, 0, 'transient startup waiting must not re-pause video');
+  assert.equal(mountedV.dataset.startBuffer, undefined, 'must not re-arm startBuffer during wake grace');
+  // Real buffer underrun even during grace -> MUST hold and pause!
+  mountedV.buffered = {length: 1, start: () => 20.0, end: () => 20.3};
+  mountedV.onwaiting();
+  assert.equal(holds, 1, 'real buffer underrun (<0.55s) must holdOverview');
+  assert.equal(pauses, 1, 'real buffer underrun must pause MSE video');
+  assert.equal(mountedV.dataset.startBuffer, '1');
+  // After wake window expires and buffer is abundant again, syncOverview nudges currentTime +0.015s to unstick rs=2
+  mountedV.buffered = {length: 1, start: () => 20.0, end: () => 30.0};
+  now = mountedV._mseWakeUntil + 50;
+  ctx.syncOverview([mountedV]);
+  assert.ok(nudgedTo !== null && Math.abs(nudgedTo - 20.215) < 1e-4, 'expired wake window nudges stuck rs=2 MSE video +0.015s');
+  // Playing event resets wake and nudge state cleanly
+  mountedV.onplaying();
+  assert.equal(mountedV._mseWakeUntil, 0);
+  assert.equal(mountedV._mseNudgeAt, 0);
 }

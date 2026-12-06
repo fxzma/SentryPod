@@ -137,6 +137,54 @@
     window.fetch = wrappedFetch;
   }
 
+  function _samplePlayerVideos() {
+    try {
+      const pl = document.getElementById('player');
+      if (!pl || !pl.classList.contains('open')) return null;
+      const grid = document.getElementById('vgrid');
+      const vids = grid ? [...grid.querySelectorAll('video')].filter(v => !v._parked) : [];
+      const fmtBuf = v => {
+        try {
+          const out = [];
+          for (let i = 0; i < (v.buffered ? v.buffered.length : 0); i++) {
+            out.push(v.buffered.start(i).toFixed(1) + '-' + v.buffered.end(i).toFixed(1));
+          }
+          return out.join(',') || '-';
+        } catch (e) { return '?'; }
+      };
+      const items = vids.map(v => {
+        const q = typeof v.getVideoPlaybackQuality === 'function' ? v.getVideoPlaybackQuality() : null;
+        return {
+          cam: v.dataset.cam || '',
+          q: v.dataset.quality || '',
+          rs: v.readyState,
+          ns: v.networkState,
+          t: Number((v.currentTime || 0).toFixed(2)),
+          dur: Number.isFinite(v.duration) ? Number(v.duration.toFixed(1)) : -1,
+          p: v.paused ? 1 : 0,
+          sk: v.seeking ? 1 : 0,
+          vw: v.videoWidth || 0,
+          vh: v.videoHeight || 0,
+          vf: q ? (q.totalVideoFrames + '/' + q.droppedVideoFrames) : '-',
+          buf: fmtBuf(v),
+          sb: v.dataset.startBuffer ? 1 : 0,
+          pos: v.dataset.positioning ? 1 : 0,
+          fr: v.dataset.frameReady ? 1 : 0,
+          mse: v.dataset.mse ? 1 : 0,
+          err: v.error ? v.error.code : 0
+        };
+      });
+      return {
+        q: typeof curQ !== 'undefined' ? curQ : '',
+        camSel: typeof camSel !== 'undefined' ? camSel : '',
+        wp: typeof wantedPlay !== 'undefined' ? (wantedPlay ? 1 : 0) : -1,
+        ov: typeof overviewPosition !== 'undefined' && overviewPosition !== null ? Number(overviewPosition.toFixed(2)) : null,
+        curtain: !!(grid && grid.classList.contains('curtain')),
+        vids: items
+      };
+    } catch (e) { return null; }
+  }
+
   function _collectClientPayload() {
     const nav = navigator || {};
     const conn = nav.connection || nav.mozConnection || nav.webkitConnection;
@@ -159,6 +207,7 @@
         view_mode: (typeof viewMode !== 'undefined' ? viewMode : ''),
         page_url_path: location.pathname || '/'
       },
+      player_snapshot: _samplePlayerVideos(),
       events: clientEvents.slice(-MAX_CLIENT_EVENTS),
       dropped_events: droppedEvents
     };
@@ -280,11 +329,23 @@
       diagTickTimer = null;
     }
     if (diagState.recording) {
+      let tickN = 0;
       diagTickTimer = setInterval(() => {
         if (!diagState.recording) {
           clearInterval(diagTickTimer);
           diagTickTimer = null;
           return;
+        }
+        tickN += 1;
+        if (tickN % 2 === 1) {
+          const snap = _samplePlayerVideos();
+          if (snap && snap.vids.length) {
+            const summary = snap.vids.map(v =>
+              v.cam[0] + ':rs=' + v.rs + ',ns=' + v.ns + ',t=' + v.t + ',p=' + v.p + ',sk=' + v.sk +
+              ',sb=' + v.sb + ',fr=' + v.fr + ',wh=' + v.vw + 'x' + v.vh + ',vf=' + v.vf + ',b=' + v.buf + (v.err ? ',e=' + v.err : '')
+            ).join(' | ');
+            diagPushClient('DEBUG', 'vstate', 'q=' + snap.q + ' cam=' + snap.camSel + ' wp=' + snap.wp + ' ov=' + snap.ov + ' curt=' + (snap.curtain ? 1 : 0) + ' ' + summary);
+          }
         }
         const el = _currentElapsed();
         _renderDiagUI();

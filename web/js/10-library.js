@@ -1016,6 +1016,11 @@ function layoutPlayer() {
   grid.style.gridAutoRows = rowHeight + 'px';
   const idealWidth = Math.round(cols * (rowHeight / ratio) + colGaps);
   const finalWidth = Math.min(width, idealWidth);
+  const stageWidth = immersive ? width : finalWidth;
+  if (wrap && wrap.classList && typeof wrap.classList.toggle === 'function') {
+    wrap.classList.toggle('stage-sm', stageWidth <= 689);
+    wrap.classList.toggle('stage-xs', stageWidth <= 500);
+  }
   if (immersive) {
     if (wrap) wrap.style.width = '';
     grid.style.width = finalWidth + 'px';

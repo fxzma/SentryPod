@@ -122,6 +122,14 @@ function syncOverview(videos) {
         if (typeof setVideoTime === 'function') setVideoTime(v, nudge);
         else v.currentTime = nudge;
       }
+    } else if (v.dataset.mse && v.readyState === 2 && !v.seeking && !v.dataset.positioning &&
+        v._mseWakeUntil && now >= v._mseWakeUntil && (!v._mseNudgeAt || now - v._mseNudgeAt >= 1500) &&
+        typeof hasPreviewLead === 'function' && hasPreviewLead(v)) {
+      v._mseNudgeAt = now;
+      const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+      const nudge = dur ? Math.min(Math.max(0, dur - 0.02), v.currentTime + 0.015) : v.currentTime + 0.015;
+      if (typeof setVideoTime === 'function') setVideoTime(v, nudge);
+      else v.currentTime = nudge;
     }
     tryPlay(v, true);
   });
@@ -272,6 +280,11 @@ function tryPlay(v, synchronized = false) {
       handleBlocked(false);
     }, delay);
   };
+  if (v.dataset.mse && v.readyState < 3 && !v.seeking && !v.dataset.positioning &&
+      typeof hasPreviewLead === 'function' && hasPreviewLead(v)) {
+    const nowWake = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!v._mseWakeUntil || nowWake >= v._mseWakeUntil) v._mseWakeUntil = nowWake + 1200;
+  }
   let play;
   try {
     play = v.play();
@@ -504,6 +517,8 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   v.onplaying = () => {
     if (v._renderId !== renderId || v._parked) return;
     clearBufDelay();
+    v._mseWakeUntil = 0;
+    v._mseNudgeAt = 0;
     if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
     delete v.dataset.wxRetried;
     if (typeof markCellFrameState === 'function') markCellFrameState(v, true, cell);
@@ -514,13 +529,20 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   v.onwaiting = () => {
     // A queued waiting event can arrive after decoding recovered or the clip changed.
     if (v._renderId !== renderId || v._parked || !wantedPlay || v.readyState >= 3) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (!v.dataset.mse && v._nativeFresh) {
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const lead = typeof nativeBufferedLead === 'function' ? nativeBufferedLead(v) : 0;
       const atEndBuf = typeof nativeBufferedToEnd === 'function' && nativeBufferedToEnd(v);
       if ((!v._nativeFreshUntil || now < v._nativeFreshUntil) && (atEndBuf || lead >= 0.25)) {
         return;
       }
+    }
+    // Chromium fires a spec waiting event when play() starts an MSE/HLS video at readyState=2
+    // even with seconds already buffered ahead; pausing immediately creates a syncOverview livelock.
+    if (v.dataset.mse && !v.seeking && !v.dataset.positioning && v._mseWakeUntil && now < v._mseWakeUntil) {
+      const lead = typeof hlsBufferedLead === 'function' ? hlsBufferedLead(v) : 0;
+      const hasBuf = lead >= 0.8 || (typeof hasPreviewLead === 'function' && hasPreviewLead(v));
+      if (hasBuf) return;
     }
     clearBufDelay();
     v._nativeFresh = false;
@@ -529,6 +551,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     if (v.dataset.startBuffer || (v.dataset.mse && v.seeking)) return;
     status.textContent = '缓冲中…'; status.hidden = false;
     if (v.dataset.mse) {
+      if (typeof clearPlayWatch === 'function') clearPlayWatch(v, true);
       v.dataset.startBuffer = '1';
       v.pause();
     }

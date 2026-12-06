@@ -1307,6 +1307,11 @@ function layoutPlayer() {
   grid.style.gridAutoRows = rowHeight + 'px';
   const idealWidth = Math.round(cols * (rowHeight / ratio) + colGaps);
   const finalWidth = Math.min(width, idealWidth);
+  const stageWidth = immersive ? width : finalWidth;
+  if (wrap && wrap.classList && typeof wrap.classList.toggle === 'function') {
+    wrap.classList.toggle('stage-sm', stageWidth <= 689);
+    wrap.classList.toggle('stage-xs', stageWidth <= 500);
+  }
   if (immersive) {
     if (wrap) wrap.style.width = '';
     grid.style.width = finalWidth + 'px';
@@ -2034,7 +2039,10 @@ function previewStream(video, file, seconds, quality, signal, failed, codec, mim
       const m3u8Params = new URLSearchParams(params);
       if (typeof watchId !== 'undefined' && watchId) m3u8Params.set('watch', watchId);
       if (typeof seekGen === 'number' && seekGen > 0) m3u8Params.set('g', String(seekGen));
-      if (forcedMode) m3u8Params.set('m', forcedMode);
+      if (forcedMode) {
+        m3u8Params.set('m', forcedMode);
+        if (forcedMode === 'sw') m3u8Params.set('codec', 'h264');
+      }
       m3u8Params.set('hdr', '1');
       m3u8Params.set('at', String(resumeAt));
       const m3u8Url = '/api/playback-preview/index.m3u8?' + m3u8Params;
@@ -3284,6 +3292,14 @@ function syncOverview(videos) {
         if (typeof setVideoTime === 'function') setVideoTime(v, nudge);
         else v.currentTime = nudge;
       }
+    } else if (v.dataset.mse && v.readyState === 2 && !v.seeking && !v.dataset.positioning &&
+        v._mseWakeUntil && now >= v._mseWakeUntil && (!v._mseNudgeAt || now - v._mseNudgeAt >= 1500) &&
+        typeof hasPreviewLead === 'function' && hasPreviewLead(v)) {
+      v._mseNudgeAt = now;
+      const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+      const nudge = dur ? Math.min(Math.max(0, dur - 0.02), v.currentTime + 0.015) : v.currentTime + 0.015;
+      if (typeof setVideoTime === 'function') setVideoTime(v, nudge);
+      else v.currentTime = nudge;
     }
     tryPlay(v, true);
   });
@@ -3434,6 +3450,11 @@ function tryPlay(v, synchronized = false) {
       handleBlocked(false);
     }, delay);
   };
+  if (v.dataset.mse && v.readyState < 3 && !v.seeking && !v.dataset.positioning &&
+      typeof hasPreviewLead === 'function' && hasPreviewLead(v)) {
+    const nowWake = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!v._mseWakeUntil || nowWake >= v._mseWakeUntil) v._mseWakeUntil = nowWake + 1200;
+  }
   let play;
   try {
     play = v.play();
@@ -3666,6 +3687,8 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   v.onplaying = () => {
     if (v._renderId !== renderId || v._parked) return;
     clearBufDelay();
+    v._mseWakeUntil = 0;
+    v._mseNudgeAt = 0;
     if (typeof clearPlayWatch === 'function') clearPlayWatch(v);
     delete v.dataset.wxRetried;
     if (typeof markCellFrameState === 'function') markCellFrameState(v, true, cell);
@@ -3676,13 +3699,20 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
   v.onwaiting = () => {
     // A queued waiting event can arrive after decoding recovered or the clip changed.
     if (v._renderId !== renderId || v._parked || !wantedPlay || v.readyState >= 3) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (!v.dataset.mse && v._nativeFresh) {
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const lead = typeof nativeBufferedLead === 'function' ? nativeBufferedLead(v) : 0;
       const atEndBuf = typeof nativeBufferedToEnd === 'function' && nativeBufferedToEnd(v);
       if ((!v._nativeFreshUntil || now < v._nativeFreshUntil) && (atEndBuf || lead >= 0.25)) {
         return;
       }
+    }
+    // Chromium fires a spec waiting event when play() starts an MSE/HLS video at readyState=2
+    // even with seconds already buffered ahead; pausing immediately creates a syncOverview livelock.
+    if (v.dataset.mse && !v.seeking && !v.dataset.positioning && v._mseWakeUntil && now < v._mseWakeUntil) {
+      const lead = typeof hlsBufferedLead === 'function' ? hlsBufferedLead(v) : 0;
+      const hasBuf = lead >= 0.8 || (typeof hasPreviewLead === 'function' && hasPreviewLead(v));
+      if (hasBuf) return;
     }
     clearBufDelay();
     v._nativeFresh = false;
@@ -3691,6 +3721,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     if (v.dataset.startBuffer || (v.dataset.mse && v.seeking)) return;
     status.textContent = '缓冲中…'; status.hidden = false;
     if (v.dataset.mse) {
+      if (typeof clearPlayWatch === 'function') clearPlayWatch(v, true);
       v.dataset.startBuffer = '1';
       v.pause();
     }
@@ -9133,6 +9164,54 @@ async function adbToggle(on) {
     window.fetch = wrappedFetch;
   }
 
+  function _samplePlayerVideos() {
+    try {
+      const pl = document.getElementById('player');
+      if (!pl || !pl.classList.contains('open')) return null;
+      const grid = document.getElementById('vgrid');
+      const vids = grid ? [...grid.querySelectorAll('video')].filter(v => !v._parked) : [];
+      const fmtBuf = v => {
+        try {
+          const out = [];
+          for (let i = 0; i < (v.buffered ? v.buffered.length : 0); i++) {
+            out.push(v.buffered.start(i).toFixed(1) + '-' + v.buffered.end(i).toFixed(1));
+          }
+          return out.join(',') || '-';
+        } catch (e) { return '?'; }
+      };
+      const items = vids.map(v => {
+        const q = typeof v.getVideoPlaybackQuality === 'function' ? v.getVideoPlaybackQuality() : null;
+        return {
+          cam: v.dataset.cam || '',
+          q: v.dataset.quality || '',
+          rs: v.readyState,
+          ns: v.networkState,
+          t: Number((v.currentTime || 0).toFixed(2)),
+          dur: Number.isFinite(v.duration) ? Number(v.duration.toFixed(1)) : -1,
+          p: v.paused ? 1 : 0,
+          sk: v.seeking ? 1 : 0,
+          vw: v.videoWidth || 0,
+          vh: v.videoHeight || 0,
+          vf: q ? (q.totalVideoFrames + '/' + q.droppedVideoFrames) : '-',
+          buf: fmtBuf(v),
+          sb: v.dataset.startBuffer ? 1 : 0,
+          pos: v.dataset.positioning ? 1 : 0,
+          fr: v.dataset.frameReady ? 1 : 0,
+          mse: v.dataset.mse ? 1 : 0,
+          err: v.error ? v.error.code : 0
+        };
+      });
+      return {
+        q: typeof curQ !== 'undefined' ? curQ : '',
+        camSel: typeof camSel !== 'undefined' ? camSel : '',
+        wp: typeof wantedPlay !== 'undefined' ? (wantedPlay ? 1 : 0) : -1,
+        ov: typeof overviewPosition !== 'undefined' && overviewPosition !== null ? Number(overviewPosition.toFixed(2)) : null,
+        curtain: !!(grid && grid.classList.contains('curtain')),
+        vids: items
+      };
+    } catch (e) { return null; }
+  }
+
   function _collectClientPayload() {
     const nav = navigator || {};
     const conn = nav.connection || nav.mozConnection || nav.webkitConnection;
@@ -9155,6 +9234,7 @@ async function adbToggle(on) {
         view_mode: (typeof viewMode !== 'undefined' ? viewMode : ''),
         page_url_path: location.pathname || '/'
       },
+      player_snapshot: _samplePlayerVideos(),
       events: clientEvents.slice(-MAX_CLIENT_EVENTS),
       dropped_events: droppedEvents
     };
@@ -9276,11 +9356,23 @@ async function adbToggle(on) {
       diagTickTimer = null;
     }
     if (diagState.recording) {
+      let tickN = 0;
       diagTickTimer = setInterval(() => {
         if (!diagState.recording) {
           clearInterval(diagTickTimer);
           diagTickTimer = null;
           return;
+        }
+        tickN += 1;
+        if (tickN % 2 === 1) {
+          const snap = _samplePlayerVideos();
+          if (snap && snap.vids.length) {
+            const summary = snap.vids.map(v =>
+              v.cam[0] + ':rs=' + v.rs + ',ns=' + v.ns + ',t=' + v.t + ',p=' + v.p + ',sk=' + v.sk +
+              ',sb=' + v.sb + ',fr=' + v.fr + ',wh=' + v.vw + 'x' + v.vh + ',vf=' + v.vf + ',b=' + v.buf + (v.err ? ',e=' + v.err : '')
+            ).join(' | ');
+            diagPushClient('DEBUG', 'vstate', 'q=' + snap.q + ' cam=' + snap.camSel + ' wp=' + snap.wp + ' ov=' + snap.ov + ' curt=' + (snap.curtain ? 1 : 0) + ' ' + summary);
+          }
         }
         const el = _currentElapsed();
         _renderDiagUI();

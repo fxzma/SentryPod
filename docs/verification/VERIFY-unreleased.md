@@ -72,3 +72,29 @@
 - **静态构建与自动化单测**：`python -B scripts/build-web.py --check --check-js` 通过；`14/14` 个 `tests/*.cjs` 全部通过；`tests/test_ota_history.py` `10/10` 通过。
 - **三端实渲染视觉核验（本地 Chrome + Playwright，零 F50 流量）**：对车机 `820×600`（DPR 1.5）、手机 `390×844`（DPR 2.0）、电脑 `1440×900`（DPR 1.0）共 6 屏首页与播放器截图逐一核验，确认 HUD 零重叠、`720p` 矢量箭头清晰、`v26.6.4 ↑` 绿色更新箭头清晰、手机端 `实时预览` 完整不截断、车机首屏可见 3 条完整录像 + 第 4 条露头。
 - **F50 真机（`10.10.1.240`）部署验收（零拉流）**：原子部署 `static/{index.html,app.css,app.js}` 至 `/opt/tesla-sentry/static/`（3/3 SHA-256 与本地一致：`3b9fcb569738` / `45eadc9b1194` / `680cc983d400`），重启 `/etc/init.d/tesla-viewer` 后 `--ota-check` 返回 `ok 26.6.4`，`homepage_representations('sentry')` SSR 校验全部新标记与带版本号资源链接就绪，直连 `http://10.10.1.240:8080/api/ver` 返回 `200 {"v": "26.6.4"}`，实测 HTTP 拉取 `/static/app.css?v=45eadc9b1194` 与 `/static/app.js?v=680cc983d400` 内容哈希 100% 一致。
+
+---
+
+## 4. 修复车机四路 MSE/HLS `readyState=2` 死锁、去 `.vwrap` 容器 containment 及软解回退提速
+
+### 真机诊断定位（2022 款 Model 3/Y · Linux x86_64 Chrome 148）
+- 通过真机 F50 详细诊断包（`sentrypod-diag-20261206-094201.tar.gz` 与 `sentrypod-diag-20261206-104016.tar.gz`）+ 实时 `vstate` 采样定位出 3 个具体问题：
+  1. **四路同步起播死锁（最核心）**：在 `10:38:23–10:38:47`（停顿 25 秒）、`10:39:23`、`10:39:37–10:39:39` 与 `10:39:53–10:39:57` 四次出现完全一致状态——某路（常见为 `back` 或 `left/right`）停留在 `rs=2, p=1, sb=1`，尽管其缓冲区间已有 **3–10 秒**（如 `t=20.2, b=20.0-30.0`）。根因：`syncOverview()` 见 `mseReady(v)` 为真后调用 `tryPlay(v, true)` → Chromium 在 `readyState=2` 调 `play()` 时按规范立刻派发瞬态 `waiting` 事件 → `v.onwaiting` 此前仅为原生视频（`!v.dataset.mse`）加了宽限保护，MSE 路径直接触发 `holdOverview()` + `v.dataset.startBuffer='1'` + `v.pause()`，导致 Chromium 永远拿不到解码推进时机而死循环在「缓冲中…」。
+  2. **异常片段软解回退误用 CPU `libx265`**：`10:38:03` 某片段触发 `vpu_transcode` `DecDecode error: ret=-7` 返回 `409 hw_fallback_sw` 后，`attachHls('sw')` 沿用了 `codec=h265`，使 F50 4 路并发 CPU 软编 `libx265` 达 **10–18.6 秒/片**。
+  3. **移除 `.vwrap` 上的 `container-type: inline-size`**：改为在 `layoutPlayer()` 中直接按计算宽度切换 `.stage-sm`（`<=689px`）/ `.stage-xs`（`<=500px`），保持三端 HUD 防重叠效果完全一致，避免 CSS layout containment 干扰车机 Chromium 硬件视频合成层；并发现 `10:36:25–10:36:41` 车机切屏/后台节流期间出现 100% 掉帧（`vf=588/577`），恢复前台后 4 路 `720p` 与 `原画` 掉帧降至 `0–4%`（`vf=51/0`, `58/1`）。
+
+### 代码改动
+1. **[web/css/10-player-panels.css](../../web/css/10-player-panels.css)** & **[web/js/10-library.js](../../web/js/10-library.js)**：
+   - 移除 `.vwrap` 的 `container-type: inline-size; container-name: vstage;`；在 `layoutPlayer()` 内按 `stageWidth` 切换 `.stage-sm` / `.stage-xs` 类，原 `@container vstage` 样式迁移为 `.vwrap.stage-sm` / `.vwrap.stage-xs`。
+2. **[web/js/30-player-ui.js](../../web/js/30-player-ui.js)**：
+   - `tryPlay()` 为 `v.dataset.mse && v.readyState < 3 && hasPreviewLead(v)` 设 1200ms 唤醒宽限 `v._mseWakeUntil`；`v.onwaiting` 在宽限期内且前向缓冲充足时忽略瞬态 `waiting`，真正缺缓冲或超时后再 `holdOverview()` + `clearPlayWatch(v, true)` + `v.pause()`；超时仍卡 `rs=2` 时由 `syncOverview()` 轻推 `+0.015s` 解锁 Chromium MSE 解码器；`v.onplaying` 清零状态。
+3. **[web/js/20-player-engines.js](../../web/js/20-player-engines.js)**：
+   - `attachHls('sw', resumePos)` 回退软件转码时强制切 `codec=h264`（快编 `libx264`），避免 ARM 软编 `libx265` 卡顿。
+4. **[web/js/75-diag-recorder.js](../../web/js/75-diag-recorder.js)**：
+   - 仅在用户主动开启详细日志录制时，每 2 秒采样一次当前播放器各路 `<video>` 的 `readyState` / `networkState` / `currentTime` / `buffered` / `videoWidth×videoHeight` / `totalVideoFrames/droppedVideoFrames` / `startBuffer` 并记入诊断包 `06-client-browser.json`（不录制时零开销）。
+5. **[tests/test_overview_recovery.cjs](../../tests/test_overview_recovery.cjs)** & **[static/{app.css,app.js}](../../static/)**：
+   - 新增第 27 组回归单测复现 `t=20.2, rs=2, b=20.0-30.0` 死锁与 `+0.015s` 解锁，并补充 `409 hw_fallback_sw` 强制 `codec=h264` 断言。
+
+### 测试与真机验收
+- **静态构建与全量自动化单测**：`python -B scripts/build-web.py --check --check-js` 通过；`14/14` 个 `tests/*.cjs` 全部通过；`tests/test_ota_history.py` `10/10` 通过。
+- **F50 真机（`10.10.1.240`）部署验收（零拉流）**：原子部署 `static/app.css`（`b1d5bcbfa8ce`）与 `static/app.js`（`0a53149023dc`），重启 `tesla-viewer` 后 `--ota-check` 返回 `ok 26.6.4`，直连 HTTP 校验 `/static/app.css` 与 `/static/app.js` 均为 `200 OK` 且 SHA-256 100% 一致。
