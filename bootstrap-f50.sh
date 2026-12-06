@@ -124,7 +124,6 @@ fi
 # 1. 系统依赖包（apk / opkg）
 ensure_packages() {
     [ "$SKIP_PKGS" = "1" ] && { say "跳过系统软件包安装（--skip-pkgs）"; return 0; }
-    [ -d "$TSF_SOURCE/runtime" ] && { say "检测到离线 runtime/，跳过基础 Python 包安装"; return 0; }
 
     local pkgs="python3 python3-lzma python3-openssl python3-urllib blkid flock ca-bundle"
     if [ -n "$FORMAT_CARD" ] || [ "$MODE" = "wizard" ] || [ "$MODE" = "cli" ]; then
@@ -234,8 +233,8 @@ ensure_data_mount() {
         return 0
     fi
     if [ -n "$FORMAT_CARD" ]; then
-        local py="$TSF_SOURCE/runtime/bin/python3"
-        [ -x "$py" ] || py=$(command -v python3 || die "缺少 python3，无法执行 TF 卡初始化")
+        local py
+        py=$(command -v python3 || die "缺少 python3，无法执行 TF 卡初始化")
         say "按显式确认参数初始化外置 TF 卡：$FORMAT_CARD"
         "$py" -B "$TSF_SOURCE/scripts/prepare-card.py" \
             --format "$FORMAT_CARD" --confirm "$CONFIRM_WIPE" \
@@ -273,16 +272,14 @@ ensure_data_mount() {
 
 # 3. 确保 FFmpeg / FFprobe 达标
 ensure_ffmpeg() {
-    local py="$TSF_SOURCE/runtime/bin/python3"
-    [ -x "$py" ] || py=$(command -v python3 || true)
+    local py
+    py=$(command -v python3 || true)
     [ -n "$py" ] || {
         [ "$MODE" = "check" ] && { say "待安装 python3 后检查 FFmpeg"; return 0; }
         die "缺少 python3，无法校验/安装 FFmpeg"
     }
     if [ "$MODE" = "check" ]; then
-        if [ -f "$TSF_SOURCE/media/manifest.json" ]; then
-            "$py" -B "$TSF_SOURCE/scripts/ffmpeg-system.py" --bundle-check
-        elif "$py" -B "$TSF_SOURCE/scripts/ffmpeg-system.py" >/dev/null 2>&1; then
+        if "$py" -B "$TSF_SOURCE/scripts/ffmpeg-system.py" >/dev/null 2>&1; then
             say "系统 /usr/bin/ffmpeg 与 /usr/bin/ffprobe 已达标"
         else
             say "系统尚未安装达标 FFmpeg；执行 --apply 时将自动下载并校验 ARM64 静态构建"
@@ -304,18 +301,12 @@ ensure_font() {
     local target="$font_dir/NotoSansSC.ttf"
     [ -s "$target" ] && { say "中文字体已就绪：$target"; return 0; }
     mkdir -p "$font_dir"
-    if [ -s "$TSF_SOURCE/runtime/fonts/NotoSansSC.ttf" ]; then
-        cp -f "$TSF_SOURCE/runtime/fonts/NotoSansSC.ttf" "$target"
-        chmod 644 "$target"
-        say "已从离线包复制中文字体"
-        return 0
-    fi
     if [ "$NO_DOWNLOAD" = "1" ]; then
         say "未启用联网下载，跳过中文字体安装（可在网页导出面板中按需下载）"
         return 0
     fi
-    local py="$TSF_SOURCE/runtime/bin/python3"
-    [ -x "$py" ] || py=$(command -v python3 || echo /usr/bin/python3)
+    local py
+    py=$(command -v python3 || echo /usr/bin/python3)
     say "下载导出水印中文字体（如网络慢失败不影响主程序运行）..."
     if "$py" - "$FONT_URL" "$target" <<'PY'
 import os, sys, urllib.request
@@ -350,8 +341,7 @@ PY
 
 if [ "$MODE" = "wizard" ] || [ "$MODE" = "cli" ]; then
     ensure_packages
-    py="$TSF_SOURCE/runtime/bin/python3"
-    [ -x "$py" ] || py=$(command -v python3 || die "缺少 python3，无法启动安装向导")
+    py=$(command -v python3 || die "缺少 python3，无法启动安装向导")
     set -- "$py" -B "$TSF_SOURCE/scripts/setup-wizard.py" --source "$TSF_SOURCE" --data-mount "$DATA_MOUNT" --target-port "$PORT"
     if [ "$MODE" = "cli" ]; then
         set -- "$@" --cli
@@ -376,8 +366,8 @@ prompt_existing_if_needed() {
     [ "$MODE" = "apply" ] || return 0
     [ -z "$EXISTING_POLICY" ] || return 0
     [ -t 0 ] || return 0
-    local py="$TSF_SOURCE/runtime/bin/python3"
-    [ -x "$py" ] || py=$(command -v python3 || true)
+    local py
+    py=$(command -v python3 || true)
     [ -n "$py" ] || return 0
     local info status
     info=$("$py" -B "$TSF_SOURCE/scripts/install-f50.py" --inspect-existing --data-mount "$DATA_MOUNT" 2>/dev/null || true)
@@ -425,7 +415,6 @@ if [ "$MODE" = "apply" ]; then
     set -- "$@" --apply --data-mount "$DATA_MOUNT" --size-gb "$SIZE_GB" --archive-gb "$ARCHIVE_GB" --drive-gb "$DRIVE_GB" --port "$PORT"
     [ -n "$EXISTING_POLICY" ] && set -- "$@" --existing "$EXISTING_POLICY"
     [ "$CONFIRM_CLEAN" = "1" ] && set -- "$@" --confirm-clean
-    [ ! -f "$TSF_SOURCE/media/manifest.json" ] && set -- "$@" --allow-system-ffmpeg
     [ "$DO_START" = "1" ] && set -- "$@" --start
 elif [ "$MODE" = "upgrade" ]; then
     set -- "$@" --upgrade --port "$PORT"
@@ -433,10 +422,9 @@ elif [ "$MODE" = "upgrade" ]; then
     [ "$DO_START" = "1" ] && set -- "$@" --start
 else
     set -- "$@" --check --data-mount "$DATA_MOUNT" --size-gb "$SIZE_GB" --archive-gb "$ARCHIVE_GB" --drive-gb "$DRIVE_GB" --port "$PORT"
-    [ ! -f "$TSF_SOURCE/media/manifest.json" ] && set -- "$@" --allow-system-ffmpeg
 fi
 
-if [ "$MODE" = "check" ] && ! command -v python3 >/dev/null 2>&1 && [ ! -d "$TSF_SOURCE/runtime" ]; then
+if [ "$MODE" = "check" ] && ! command -v python3 >/dev/null 2>&1; then
     say "检查提示：当前设备尚未安装 python3，执行 --apply 时会自动通过 apk/opkg 安装并运行完整预检"
     exit 0
 fi

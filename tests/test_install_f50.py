@@ -159,8 +159,8 @@ class InstallTest(unittest.TestCase):
     def test_media_install_failure_prevents_application_publication(self):
         self.prepare_device()
         def reject_media(command, **kwargs):
-            if '--install' in command:
-                raise self.module.InstallError('视频运行包校验失败：ffprobe')
+            if any(str(part).endswith('ffmpeg-system.py') for part in command):
+                raise self.module.InstallError('缺少可执行文件：/usr/bin/ffprobe')
             return self.fake_run(command, **kwargs)
         with patch.object(self.module, 'run', side_effect=reject_media):
             with self.assertRaisesRegex(self.module.InstallError, 'ffprobe'):
@@ -172,7 +172,7 @@ class InstallTest(unittest.TestCase):
     def test_fresh_install_and_repeat_preserve_credentials_settings_and_video(self):
         self.prepare_device()
         self.assertTrue(self.installer.install())
-        media = next(i for i, c in enumerate(self.commands) if '--install' in c)
+        media = next(i for i, c in enumerate(self.commands) if any(str(p).endswith('ffmpeg-system.py') for p in c))
         image = next(i for i, c in enumerate(self.commands) if any(str(p).endswith('mkexfat.py') for p in c))
         self.assertLess(media, image)
         app = self.installer.path(self.module.APP)
@@ -224,59 +224,6 @@ class InstallTest(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 self.installer.install()
         self.assertEqual(self.installer.path(self.module.CONF).read_text(), 'foreign config')
-
-    def prepare_runtime(self):
-        runtime = self.root / 'package/runtime'
-        runtime.mkdir(parents=True)
-        files = {}
-        for name in ('bin/python3', 'bin/losetup', 'bin/blkid',
-                     'bin/flock', 'bin/mount', 'bin/umount', 'bin/readlink', 'bin/setsid',
-                     'fonts/NotoSansSC.ttf', 'certs/cacert.pem', 'lib/ld-musl-aarch64.so.1'):
-            target = runtime / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            data = ('fixture:' + name).encode()
-            target.write_bytes(data)
-            files[name] = dict(size=len(data), sha256=hashlib.sha256(data).hexdigest(), mode=0o755)
-        (runtime / 'manifest.json').write_text(json.dumps(dict(platform='aarch64-linux-musl', files=files)), encoding='utf-8')
-        self.installer.runtime = runtime
-        return runtime
-
-    def test_corrupted_runtime_is_rejected_before_install(self):
-        self.prepare_device()
-        runtime = self.prepare_runtime()
-        (runtime / 'bin/python3').write_bytes(b'truncated')
-        with self.assertRaisesRegex(self.module.InstallError, '校验失败'):
-            self.installer.install()
-        self.assertFalse(self.installer.path(self.module.APP).exists())
-
-    def test_runtime_paths_cannot_escape_package(self):
-        runtime = self.prepare_runtime()
-        manifest = json.loads((runtime / 'manifest.json').read_text())
-        manifest['files']['../outside'] = {}
-        (runtime / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
-        with self.assertRaisesRegex(self.module.InstallError, '非法路径'):
-            self.installer.runtime_files()
-
-    def test_offline_install_moves_runtime_and_uses_final_paths(self):
-        self.prepare_device()
-        self.installer.preflight()
-        runtime = self.prepare_runtime()
-        self.installer.device['losetup'] = str(runtime / 'bin/losetup')
-        # Native ARM64 execution is covered separately; this test verifies publication.
-        with patch.object(self.installer, 'preflight', return_value=True), \
-                patch.object(self.installer, 'python', return_value=self.module.sys.executable):
-            self.assertTrue(self.installer.install())
-        conf = self.installer.path(self.module.CONF).read_text()
-        self.assertNotIn(str(runtime), conf)
-        self.assertIn('TSF_PYTHON=/opt/tesla-sentry/runtime/bin/python3', conf)
-        self.assertIn('TSF_FFMPEG=/usr/bin/ffmpeg', conf)
-        self.assertIn('TSF_FFPROBE=/usr/bin/ffprobe', conf)
-        self.assertFalse((self.installer.path(self.module.APP) / 'runtime/bin/ffmpeg').exists())
-        self.assertIn('PATH=/opt/tesla-sentry/runtime/bin:', conf)
-        self.assertTrue(self.installer.existing_install())
-        (self.installer.path(self.module.APP) / 'runtime/bin/python3').write_bytes(b'broken')
-        with self.assertRaisesRegex(self.module.InstallError, '已有安装'):
-            self.installer.existing_install()
 
     def _plant_legacy_mainline(self):
         app = self.installer.path(self.module.APP)

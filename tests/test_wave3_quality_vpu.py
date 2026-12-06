@@ -202,13 +202,6 @@ class Wave3QualityAndVpuTest(unittest.TestCase):
             self.assertTrue(used_hw)
             self.assertIn("-color_primaries bt709", m4s_cmd[-1])
 
-            mp4_cmd, used_hw = vpu_codec.build_preview_parts_cmd(
-                "/tmp/a.mp4", "/tmp/a.mp4", "/tmp/p-%d.mp4", 0, 4, 4.0, 1, 640, 480, 1200, "mp4",
-                "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", probe=fake_probe_legacy,
-            )
-            self.assertTrue(used_hw)
-            self.assertIn("-color_primaries bt709", mp4_cmd[-1])
-
             push_cmd, used_hw = vpu_codec.build_push_video_cmd(
                 "/tmp/a.mp4", "/tmp/a.mp4", "/tmp/push.mp4", 0.0, 15.0, 640, 480, 1200, "/tmp/wm.ass", "/tmp/fonts",
                 "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", probe=fake_probe_legacy,

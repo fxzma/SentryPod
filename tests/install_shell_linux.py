@@ -92,14 +92,14 @@ esac
                          ['gadget-on', '/opt/tesla-sentry/tesla-live-sync.py',
                           '/opt/tesla-sentry/sentry-viewer.py'])
 
-    def test_offline_services_use_bundled_python(self):
+    def test_services_honor_custom_tsf_python(self):
         conf = self.root / 'etc/tesla-sentry.conf'
         with conf.open('a', encoding='utf-8') as stream:
-            stream.write('TSF_PYTHON=/opt/tesla-sentry/runtime/bin/python3\n')
+            stream.write('TSF_PYTHON=/usr/local/bin/python3\n')
         result = self.shell('. /etc/init.d/tsf-mount; start')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / 'tmp/interpreters').read_text().splitlines(),
-                         ['/opt/tesla-sentry/runtime/bin/python3'] * 2)
+                         ['/usr/local/bin/python3'] * 2)
 
     def test_wrong_card_blocks_storage_services_but_allows_viewer_standby(self):
         self.put('proc/mounts', '/dev/other /mnt/mmc ext4 rw 0 0\n')

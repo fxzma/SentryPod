@@ -18,7 +18,6 @@ import urllib.request
 FFMPEG = '/usr/bin/ffmpeg'
 FFPROBE = '/usr/bin/ffprobe'
 REQUIRED_FILTERS = ('scale', 'pad', 'fps', 'xstack', 'setsar', 'subtitles')
-BUNDLE = Path(__file__).resolve().parents[1] / 'media'
 
 DEFAULT_REPO = 'fxzma/SentryPod'
 DEFAULT_ASSET_TAG = 'ffmpeg-arm64-7.0.2'
@@ -60,33 +59,6 @@ def run(command, timeout=60):
         detail = (result.stderr.strip() or result.stdout.strip())[-1500:]
         raise MediaError('%s 失败（退出码 %d）：%s' % (command[0], result.returncode, detail))
     return result.stdout
-
-
-def bundle_files():
-    if not (BUNDLE / 'manifest.json').is_file():
-        raise MediaError('缺少视频运行包，请使用完整安装包')
-    manifest = json.loads((BUNDLE / 'manifest.json').read_text(encoding='utf-8'))
-    if manifest.get('platform') != 'aarch64-linux' or set(manifest['files']) != {'ffmpeg', 'ffprobe'}:
-        raise MediaError('视频运行包不完整或平台不匹配')
-    files = {}
-    for name, info in manifest['files'].items():
-        path = BUNDLE / name
-        if not path.is_file() or path.is_symlink():
-            raise MediaError('视频运行包缺少文件：' + name)
-        data = path.read_bytes()
-        if len(data) != info['size'] or hashlib.sha256(data).hexdigest() != info['sha256']:
-            raise MediaError('视频运行包校验失败：' + name)
-        # ELF64, little endian, EM_AARCH64. ARM64 and aarch64 name the same ISA.
-        if data[:6] != b'\x7fELF\x02\x01' or data[18:20] != b'\xb7\x00':
-            raise MediaError('视频工具不是 AArch64 ELF：' + name)
-        files[name] = path
-    return files
-
-
-def check_bundle():
-    files = bundle_files()
-    check(str(files['ffmpeg']), str(files['ffprobe']))
-    return files
 
 
 def _assert_target_platform():
@@ -155,12 +127,6 @@ def _check_arm64_elf(path, label):
     data = path.read_bytes()[:20]
     if len(data) < 20 or data[:6] != b'\x7fELF\x02\x01' or data[18:20] != b'\xb7\x00':
         raise MediaError('视频工具不是 AArch64 ELF：' + label)
-
-
-def install():
-    _assert_target_platform()
-    files = check_bundle()
-    _atomic_install_pair(files, verify_fn=verify_installed)
 
 
 def _sha256_file(path):
@@ -393,10 +359,7 @@ def has_hls_segment_options(ffmpeg=None):
 
 
 def ensure(download_url='', expected_sha256='', allow_download=True, force_upgrade=False, progress_cb=None):
-    """Ensure compliant /usr/bin/ffmpeg & /usr/bin/ffprobe exist (bundle -> system -> multi-mirror download)."""
-    if (BUNDLE / 'manifest.json').is_file() and not force_upgrade:
-        install()
-        return 'bundle'
+    """Ensure compliant /usr/bin/ffmpeg & /usr/bin/ffprobe exist (system -> multi-mirror download)."""
     candidates = download_candidates(download_url=download_url, expected_sha256=expected_sha256)
     if force_upgrade:
         if not allow_download:
@@ -464,31 +427,19 @@ def check(ffmpeg=None, ffprobe=None):
         run([ffmpeg, '-nostdin', '-v', 'error', '-i', video, '-f', 'null', '-'])
 
 
-def verify_installed():
-    files = bundle_files()
-    for name, target in (('ffmpeg', FFMPEG), ('ffprobe', FFPROBE)):
-        if hashlib.sha256(Path(target).read_bytes()).digest() != hashlib.sha256(files[name].read_bytes()).digest():
-            raise MediaError('已安装的视频工具校验失败：' + target)
-    check()
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--install', action='store_true', help='安装随包视频工具到 /usr/bin 并检查')
-    mode.add_argument('--ensure', action='store_true', help='确保系统具备达标 FFmpeg（优先随包 -> 复用达标系统版 -> 多源下载静态包）')
+    mode.add_argument('--check', action='store_true', help='检查系统 /usr/bin/ffmpeg 与 /usr/bin/ffprobe 编解码与滤镜能力（默认）')
+    mode.add_argument('--ensure', action='store_true', help='确保系统具备达标 FFmpeg（优先复用达标系统版 -> 多源下载静态包）')
     mode.add_argument('--upgrade-static', action='store_true', help='通过多源加速强制下载校验并安装 ARM64 静态 FFmpeg 7.0.2')
     mode.add_argument('--archive', default='', help='从本地 .tar.xz / .tar.gz 离线包校验并原子安装 FFmpeg/FFprobe')
-    mode.add_argument('--bundle-check', action='store_true', help='检查随包视频工具，不安装')
-    mode.add_argument('--verify-installed', action='store_true', help='核对安装文件与随包版本')
     parser.add_argument('--url', default='', help='指定自定义 ARM64 静态 FFmpeg 下载地址（支持逗号分隔多源或 file:// 本地路径）')
     parser.add_argument('--sha256', default='', help='指定下载包或离线包的期望 SHA-256 校验值')
-    parser.add_argument('--no-download', action='store_true', help='与 --ensure 搭配使用，仅检查随包或系统版，不联网下载')
+    parser.add_argument('--no-download', action='store_true', help='与 --ensure 搭配使用，仅检查系统版，不联网下载')
     args = parser.parse_args(argv)
     try:
-        if args.install:
-            install()
-        elif args.archive:
+        if args.archive:
             install_from_local_archive(args.archive, expected_sha256=args.sha256, require_hls_opts=True)
             print('离线 FFmpeg/FFprobe 安装成功。')
             return 0
@@ -500,10 +451,6 @@ def main(argv=None):
             source = ensure(download_url=args.url, expected_sha256=args.sha256, allow_download=not args.no_download)
             print('系统 FFmpeg/FFprobe 已就绪（来源：%s）。' % source)
             return 0
-        elif args.bundle_check:
-            check_bundle()
-        elif args.verify_installed:
-            verify_installed()
         else:
             check()
     except (MediaError, OSError, ValueError, KeyError, TypeError) as exc:

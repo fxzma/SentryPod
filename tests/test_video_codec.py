@@ -108,10 +108,12 @@ class VpuCodecUnitTest(unittest.TestCase):
         self.assertIn("-tag:v hvc1", script)
 
         # 1a. HW segmented preview uses low-latency probe/flush flags and explicit yuv_fmt=2 + gop=24
-        hw_prev, used_hw_prev = vpu_codec.build_preview_parts_cmd(
-            "/clip.mp4", "/clip.mp4", "/tmp/p_%d.tmp", 0, 4, 4.0, 1, 640, 480, 500, "mp4",
-            "hw", "h264", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", src_info=si_264, probe=fake_probe_ok,
-        )
+        with patch.object(vpu_codec, "ffmpeg_supports_hls_segment_options", return_value=True):
+            hw_prev, used_hw_prev = vpu_codec.build_preview_parts_cmd(
+                "/clip.mp4", "/clip.mp4", "/tmp/p_%d.m4s", 0, 4, 4.0, 1, 640, 480, 500, "m4s",
+                "hw", "h264", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", src_info=si_264, probe=fake_probe_ok,
+                init_path="/tmp/init.mp4", playlist_path="/tmp/p.m3u8",
+            )
         self.assertTrue(used_hw_prev)
         self.assertIn("vpu_h264_enc 640 480 24 500000 2 24", hw_prev[-1])
         self.assertIn("-probesize 262144", hw_prev[-1])
@@ -122,8 +124,9 @@ class VpuCodecUnitTest(unittest.TestCase):
 
         # 1b. SW H.265 segmented preview disables B-frames & open-GOP so every GOP starts with strict IDR
         sw_prev, _ = vpu_codec.build_preview_parts_cmd(
-            "/clip.mp4", "/clip.mp4", "/tmp/p_%d.mp4", 0, 4, 4.0, 1, 640, 480, 500, "mp4",
+            "/clip.mp4", "/clip.mp4", "/tmp/p_%d.m4s", 0, 4, 4.0, 1, 640, 480, 500, "m4s",
             "sw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", probe=fake_probe_no,
+            init_path="/tmp/init.mp4", playlist_path="/tmp/p.m3u8",
         )
         self.assertTrue(any("bframes=0" in str(a) and "open-gop=0" in str(a) for a in sw_prev))
 
@@ -405,17 +408,20 @@ class VideoCodecApiTest(unittest.TestCase):
         self.assertIn("avc1.4D4029", d_nohevc["mime"])
 
     def test_valid_preview_part_rejects_header_only_fmp4(self):
-        empty_fmp4 = b"\x00\x00\x00\x18ftypiso5\x00\x00\x02\x00iso5iso6mp41\x00\x00\x00\x20moov" + b"\x00" * 24
-        valid_fmp4 = empty_fmp4 + b"\x00\x00\x00\x18moof" + b"\x00" * 16 + b"\x00\x00\x00\x10mdat" + b"\x00" * 8
-        self.assertFalse(self.viewer._valid_preview_bytes(b"", "mp4"))
-        self.assertFalse(self.viewer._valid_preview_bytes(empty_fmp4, "mp4"))
-        self.assertTrue(self.viewer._valid_preview_bytes(valid_fmp4, "mp4"))
-        bad_path = self.root / "bad.mp4"
-        good_path = self.root / "good.mp4"
+        tfdt = _box(b"tfdt", b"\x00\x00\x00\x00" + struct.pack(">I", 0))
+        trun = _box(b"trun", b"\x00\x00\x00\x00" + struct.pack(">I", 24))
+        empty_fmp4 = _box(b"ftyp", b"iso5\x00\x00\x02\x00iso5iso6") + _box(b"moov", b"\x00" * 16)
+        valid_m4s = _box(b"moof", _box(b"traf", tfdt + trun)) + _box(b"mdat", b"\x00" * 16)
+        self.assertFalse(self.viewer._valid_preview_bytes(b"", "m4s"))
+        self.assertFalse(self.viewer._valid_preview_bytes(empty_fmp4, "m4s"))
+        self.assertFalse(self.viewer._valid_preview_bytes(valid_m4s, "mp4"))
+        self.assertTrue(self.viewer._valid_preview_bytes(valid_m4s, "m4s"))
+        bad_path = self.root / "bad.m4s"
+        good_path = self.root / "good.m4s"
         bad_path.write_bytes(empty_fmp4)
-        good_path.write_bytes(valid_fmp4)
-        self.assertFalse(self.viewer._valid_preview_part(str(bad_path), "mp4"))
-        self.assertTrue(self.viewer._valid_preview_part(str(good_path), "mp4"))
+        good_path.write_bytes(valid_m4s)
+        self.assertFalse(self.viewer._valid_preview_part(str(bad_path), "m4s"))
+        self.assertTrue(self.viewer._valid_preview_part(str(good_path), "m4s"))
 
     def test_ota_vpu_runtime_manifest_sync_idempotency_and_elf_validation(self):
         # 1. OTA_VPU_FILES must cover every single compiled artifact under vpu-runtime/
@@ -510,12 +516,13 @@ class VideoCodecApiTest(unittest.TestCase):
             "binaries": {"h264_dec": True, "h265_dec": True, "h264_enc": True, "h265_enc": True},
             "libs_ok": True,
         }
-        cmd, used_hw = vpu_codec.build_preview_parts_cmd(
-            str(vfr_mp4), str(vfr_mp4), "/tmp/p_%d.tmp", 1, 4, 4.0, 1, 480, 360, 320, "mp4",
-            "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
-            src_info={"codec": "h264", "width": 1280, "height": 960, "fps": 30.0},
-            probe=fake_probe,
-        )
+        with patch.object(vpu_codec, "ffmpeg_supports_hls_segment_options", return_value=True):
+            cmd, used_hw = vpu_codec.build_preview_parts_cmd(
+                str(vfr_mp4), str(vfr_mp4), "/tmp/p_%d.m4s", 1, 4, 4.0, 1, 480, 360, 320, "m4s",
+                "hw", "h265", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
+                src_info={"codec": "h264", "width": 1280, "height": 960, "fps": 30.0},
+                probe=fake_probe, init_path="/tmp/init.mp4", playlist_path="/tmp/p.m3u8",
+            )
         self.assertTrue(used_hw)
         self.assertIn("-r 24.000", cmd[-1])
         self.assertNotIn("-r 30.000", cmd[-1])
@@ -597,6 +604,12 @@ class VideoCodecApiTest(unittest.TestCase):
         cur_active = [0]
         lock = threading.Lock()
 
+        ok_m4s = _box(
+            b"moof",
+            _box(b"traf", _box(b"tfdt", b"\x00\x00\x00\x00" + struct.pack(">I", 0))
+                 + _box(b"trun", b"\x00\x00\x00\x00" + struct.pack(">I", 24))),
+        ) + _box(b"mdat", b"ok-part")
+
         def par_encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
             with lock:
                 cur_active[0] += 1
@@ -604,7 +617,7 @@ class VideoCodecApiTest(unittest.TestCase):
             try:
                 all_in.wait()
                 tmp_p = Path(f"{prefix}{index}.{transport}.tmp")
-                tmp_p.write_bytes(b"ok-part")
+                tmp_p.write_bytes(ok_m4s)
                 os.replace(tmp_p, f"{prefix}{index}.{transport}")
                 with self.viewer._part_ready_changed:
                     self.viewer._part_ready_changed.notify_all()
@@ -617,9 +630,9 @@ class VideoCodecApiTest(unittest.TestCase):
              patch.object(self.viewer, "_hw_preview_slots", return_value=4), \
              patch.object(self.viewer, "_encode_preview_parts", side_effect=par_encode), \
              ThreadPoolExecutor(max_workers=4) as pool:
-            futs = [pool.submit(self.viewer.preview_part, str(cp), "360p", 0, 10, "mp4", False, lambda: True) for cp in cams]
+            futs = [pool.submit(self.viewer.preview_part, str(cp), "360p", 0, 10, "m4s", False, lambda: True) for cp in cams]
             for f in futs:
-                self.assertEqual(f.result(timeout=5), b"ok-part")
+                self.assertEqual(f.result(timeout=5), ok_m4s)
         self.assertEqual(concurrent_peak[0], 4, "all four cameras must run concurrently in 4-slot HW seek burst")
         # Wait briefly for daemon stream cleanup and verify Q_SEM is free
         self.assertTrue(self.viewer.Q_SEM.acquire(timeout=2), "Q_SEM must be released after parallel HW streams exit")
@@ -1527,7 +1540,7 @@ class VideoCodecApiTest(unittest.TestCase):
              patch.object(vpu_codec.subprocess, "run", side_effect=AssertionError("must not invoke subprocess.run on non-F50 SW fallback")):
             self.assertFalse(vpu_codec.ensure_vpu_ready(force=True, android_root=str(self.root / "no-android")))
             _, used1 = vpu_codec.build_variant_cmd(str(dummy), str(self.root / "o.mp4"), 480, 360, 320, "hw", "h264", "/usr/bin/ffmpeg", "/usr/bin/ffprobe", fp=str(dummy))
-            _, used2 = vpu_codec.build_preview_parts_cmd(str(dummy), str(dummy), str(self.root / "p_%d.mp4"), 0, 2, 2.0, 1, 480, 360, 320, "mp4", "hw", "h264", "/usr/bin/ffmpeg", "/usr/bin/ffprobe")
+            _, used2 = vpu_codec.build_preview_parts_cmd(str(dummy), str(dummy), str(self.root / "p_%d.m4s"), 0, 2, 2.0, 1, 480, 360, 320, "m4s", "hw", "h264", "/usr/bin/ffmpeg", "/usr/bin/ffprobe")
             _, used3 = vpu_codec.build_push_video_cmd(str(dummy), str(dummy), str(self.root / "push.mp4"), 0.0, 5.0, 640, 480, 500, "", "", "hw", "h264", "/usr/bin/ffmpeg", "/usr/bin/ffprobe")
             self.assertFalse(used1)
             self.assertFalse(used2)

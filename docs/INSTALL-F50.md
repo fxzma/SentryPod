@@ -97,36 +97,12 @@ sh bootstrap-f50.sh --upgrade --start
 | `--size-gb <N>` / `--archive-gb <N>` / `--drive-gb <N>` | 自定义 U 盘容量、归档总额与行车记录配额（单位 GiB） |
 | `--port <N>` / `--data-mount <path>` | 自定义 Web 监听端口（默认 `8080`）与数据盘挂载点（默认 `/mnt/mmc`） |
 | `--ffmpeg-url <url> --ffmpeg-sha256 <hash>` | 指定自定义 ARM64 静态 FFmpeg 下载地址与 SHA-256 |
-| `--env <file> [--force-config]` | 应用外置设备配置文件（见第 4 节） |
+| `--env <file> [--force-config]` | 应用外置设备配置文件（见第 3 节） |
 | `--skip-pkgs` / `--skip-font` / `--no-download` | 跳过包管理、字体安装或禁止联网下载 |
 
 ---
 
-## 3. 方式二：离线完整包部署
-
-对于无外网或希望完全固定依赖版本的环境，可使用 `scripts/build-offline-package.py` 构建的离线完整包 `sentrypod-offline-<版本>.tar.gz`。
-
-离线完整包内含当前版本源码、`runtime/`（Python 3.13 独立运行时、标准库、BusyBox、`blkid`、`flock`、中文字体与公共 CA 根证书）以及 `media/`（经验证的 ARM64 静态 FFmpeg / FFprobe 7.x），安装全程不联网、不调用 `apk`/`opkg`/`pip`。
-
-将数据包上传至已挂载的数据盘后，在设备 SSH 终端执行：
-
-```sh
-cd /mnt/mmc
-sha256sum -c sentrypod-offline-<版本>.tar.gz.sha256
-tar -xzf sentrypod-offline-<版本>.tar.gz
-cd sentrypod
-
-sh install.sh --check
-sh install.sh --apply --start
-```
-
-- 请务必在数据盘使用 `tar` 解包以保留文件执行权限，避免解压到容量有限的 `/tmp` 或根分区。
-- 独立运行时复制到 `/opt/tesla-sentry/runtime`，不覆盖系统 Python；FFmpeg 与 FFprobe 安装到 `/usr/bin/ffmpeg` 与 `/usr/bin/ffprobe`，校验失败时自动回滚原文件。
-- `bootstrap-f50.sh` 检测到随包 `media/` 或 `runtime/` 时也会自动优先走离线校验路径。
-
----
-
-## 4. 方式三：可选外置自动化配置
+## 3. 方式二：可选外置自动化配置
 
 仓库提供不含任何敏感信息的配置模板 [scripts/device.env.example](../scripts/device.env.example) 与自动化脚本 [scripts/setup-remote-access.sh](../scripts/setup-remote-access.sh)，可用于按需自动配置：
 
@@ -150,7 +126,7 @@ sh scripts/setup-remote-access.sh --env /root/device.env --apply
 
 ---
 
-## 5. 标准目录结构、数据盘准备与存储容量规划
+## 4. 标准目录结构、数据盘准备与存储容量规划
 
 ### 统一标准目录（全设备一致）
 
@@ -180,7 +156,7 @@ mount -t ext4 -o noatime "$(blkid -U '<数据分区UUID>')" /mnt/mmc
 
 ### 容量配额规划
 
-外置 TF 卡采用「**车机虚拟 U 盘** + **盒子归档区**」两区直分模型（后台内置 **512 MiB** 防写爆保护，右侧剩余空间自动作为预留余量；256G 存储版机身内置存储额外固定保留 **8 GiB** 系统空间，预览分片缓存运行于内存盘 `/tmp/tsf-preview-cache`，不额外占用卡内独立缓存配额）。`/opt` 分区在源码安装模式下需至少 128 MiB 可用空间，离线完整包模式下约需 280 MiB。
+外置 TF 卡采用「**车机虚拟 U 盘** + **盒子归档区**」两区直分模型（后台内置 **512 MiB** 防写爆保护，右侧剩余空间自动作为预留余量；256G 存储版机身内置存储额外固定保留 **8 GiB** 系统空间，预览分片缓存运行于内存盘 `/tmp/tsf-preview-cache`，不额外占用卡内独立缓存配额）。`/opt` 分区需至少 128 MiB 可用空间。
 
 安装时可按存储卡容量指定初始配额（例如 16 GiB U 盘 + 12 GiB 归档区）：
 
@@ -206,7 +182,7 @@ sh bootstrap-f50.sh --apply --start --size-gb 16 --archive-gb 12 --drive-gb 12
 
 ---
 
-## 6. 安装产物与服务清单
+## 5. 安装产物与服务清单
 
 安装完成后，设备上的目录与文件分布如下：
 
@@ -230,9 +206,9 @@ sh bootstrap-f50.sh --apply --start --size-gb 16 --archive-gb 12 --drive-gb 12
 
 ---
 
-## 7. 验证与故障排查
+## 6. 验证与故障排查
 
-### 7.1 一键导出脱敏诊断包（「详细日志录制」与离线抓包）
+### 6.1 一键导出脱敏诊断包（「详细日志录制」与离线抓包）
 
 - **网页端（推荐）**：打开 `http://<F50-IP>:8080` → **设置 → 详细日志录制**，开启开关（零重启热切换 `DEBUG`，支持填写一句话故障备注，满 30 分钟自动停止并保留包）→ 复现问题 → 关闭开关后自动触发下载 `sentrypod-diag-YYYYMMDD-HHMMSS.tar.gz`，并在界面常驻绿色原生手动下载按钮（兼容 iOS Safari 与车载浏览器）；平时无需开开关，也可点击右上角「下载当前诊断包」直接导出系统快照与异常黑匣子。
 - **SSH 离线兜底**（网页打不开时）：
@@ -251,7 +227,7 @@ python3 -B /opt/tesla-sentry/sentry-viewer.py --ota-check
 logread -e tsf-mount
 ```
 
-离线完整包环境下，请将上述 `python3` 替换为 `/opt/tesla-sentry/runtime/bin/python3`。首次部署完成后建议重启一次设备，确认冷启动自动挂载数据盘、车机 U 盘枚举、实时同步与 Web 回放均可自动恢复。
+首次部署完成后建议重启一次设备，确认冷启动自动挂载数据盘、车机 U 盘枚举、实时同步与 Web 回放均可自动恢复。
 
 ### 常见报错与处理
 
@@ -259,7 +235,7 @@ logread -e tsf-mount
 | --- | --- |
 | 提示目标已有安装并拒绝 `--apply` | 目标设备已有旧安装或上次安装中断；原地升级请改用 `--upgrade`，或核对 `/opt/tesla-sentry` 与 `/tmp/tsf-install.lock` 后排查 |
 | `ext4` / UUID 校验失败 | 数据盘未挂载、非 ext4 或处于只读状态；服务不会回退到系统根分区写录像，请先排查 TF 卡挂载状态 |
-| `libx264` / 解码器 / 滤镜检查失败 | 系统 FFmpeg 缺少 H.264 编解码或字幕滤镜；请运行 `python3 -B scripts/ffmpeg-system.py --ensure` 或使用离线完整包重新安装 |
+| `libx264` / 解码器 / 滤镜检查失败 | 系统 FFmpeg 缺少 H.264 编解码或字幕滤镜；请运行 `python3 -B scripts/ffmpeg-system.py --ensure`（或通过网页「设置 → 系统更新」上传离线 FFmpeg 静态压缩包） |
 | Gadget / mass storage 校验失败 | 固件未准备 USB Gadget / UDC 环境，或已有其他占用的 U 盘导出；请检查 `/sys/kernel/config/usb_gadget/` 与 `/sys/class/udc/` |
 | 启动异常或车机未识别 U 盘 | 检查 `logread` 与 `/mnt/mmc/tesla-sentry/logs/tesla-gadget.log`，修复后执行 `/etc/init.d/tsf-mount start` |
 

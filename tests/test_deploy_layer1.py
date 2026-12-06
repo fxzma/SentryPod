@@ -52,7 +52,6 @@ class DeployLayer1Test(unittest.TestCase):
         self.assertIn('kill -0', usb_start)
 
     def test_ffmpeg_ensure_reuses_compliant_system_binary_without_bundle(self):
-        self.enterContext(patch.object(self.ffmpeg_mod, 'BUNDLE', self.root / 'no-media'))
         with patch.object(self.ffmpeg_mod, 'check') as check, \
                 patch.object(self.ffmpeg_mod, 'has_hls_segment_options', return_value=True), \
                 patch.object(self.ffmpeg_mod, 'install_from_archive') as dl:
@@ -82,7 +81,6 @@ class DeployLayer1Test(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *a): self.close()
 
-        self.enterContext(patch.object(self.ffmpeg_mod, 'BUNDLE', self.root / 'no-media'))
         self.enterContext(patch.object(self.ffmpeg_mod, 'FFMPEG', str(targets / 'ffmpeg')))
         self.enterContext(patch.object(self.ffmpeg_mod, 'FFPROBE', str(targets / 'ffprobe')))
         self.enterContext(patch.object(self.ffmpeg_mod.platform, 'system', return_value='Linux'))

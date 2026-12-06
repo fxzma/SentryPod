@@ -5,11 +5,20 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import struct
 import tempfile
 import threading
 import types
 import unittest
 from unittest.mock import Mock, patch
+
+
+def _fake_m4s(payload=b"preview", frames=24):
+    def box(kind, body):
+        return struct.pack(">I4s", 8 + len(body), kind) + body
+    tfdt = box(b"tfdt", b"\x00\x00\x00\x00" + struct.pack(">I", 0))
+    trun = box(b"trun", b"\x00\x00\x00\x00" + struct.pack(">I", frames))
+    return box(b"moof", box(b"traf", tfdt + trun)) + box(b"mdat", payload)
 
 
 def _write_part_atomic(path, payload):
@@ -176,18 +185,18 @@ class PreviewQueueTest(unittest.TestCase):
                         self.assertTrue(viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 1, timeout=3))
                     self.assertFalse(connected(), 'cancelled encode must stay cancelled after preemptor leaves')
                     return
-                _write_part_atomic(f'{prefix}{index}.{transport}', b'preview')
+                _write_part_atomic(f'{prefix}{index}.{transport}', _fake_m4s(b'preview'))
 
             with (patch.object(viewer, 'preview_cores', return_value=2),
                   patch.object(viewer, '_encode_preview_parts', side_effect=encode),
                   ThreadPoolExecutor(max_workers=2) as pool):
                 background = pool.submit(viewer.preview_part, str(source), '360p', 0, 5,
-                                         'mp4', True, lambda: True)
+                                         'm4s', True, lambda: True)
                 self.assertTrue(started.wait(3))
                 target = pool.submit(viewer.preview_part, str(source), '360p', 2, 5,
-                                     'mp4', False, target_connected.is_set)
+                                     'm4s', False, target_connected.is_set)
                 self.assertIsNone(target.result(timeout=4))
-                self.assertEqual(background.result(timeout=4), b'preview')
+                self.assertEqual(background.result(timeout=4), _fake_m4s(b'preview'))
                 self.assertEqual(attempts, [0, 0])
 
     def test_background_batch_yields_to_a_playback_request_then_resumes(self):
@@ -216,18 +225,18 @@ class PreviewQueueTest(unittest.TestCase):
                     self.assertTrue(queued)
                     self.assertFalse(connected())
                     return
-                _write_part_atomic(f"{prefix}{index}.{transport}", f"part-{index}".encode())
+                _write_part_atomic(f"{prefix}{index}.{transport}", _fake_m4s(f"part-{index}".encode()))
 
             with (patch.object(viewer, "preview_cores", return_value=2),
                   patch.object(viewer, "_encode_preview_parts", side_effect=encode),
                   ThreadPoolExecutor(max_workers=2) as pool):
                 background = pool.submit(viewer.preview_part, str(source), "360p", 0, 2,
-                                         "mp4", True, lambda: True, cache_only=cache_only, prime=prime)
+                                         "m4s", True, lambda: True, cache_only=cache_only, prime=prime)
                 self.assertTrue(background_started.wait(timeout=3))
                 playback = pool.submit(viewer.preview_part, str(source), "360p", 1, 2,
-                                       "mp4", False, lambda: True)
-                self.assertEqual(playback.result(timeout=3), b"part-1")
-                self.assertEqual(background.result(timeout=3), 2 if cache_only else b"part-0")
+                                       "m4s", False, lambda: True)
+                self.assertEqual(playback.result(timeout=3), _fake_m4s(b"part-1"))
+                self.assertEqual(background.result(timeout=3), 2 if cache_only else _fake_m4s(b"part-0"))
             self.assertEqual(attempts, [0, 1, 0])
 
     def test_streaming_part_returns_before_batch_finishes_and_yields_to_other_camera(self):
@@ -243,7 +252,7 @@ class PreviewQueueTest(unittest.TestCase):
 
             def encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
                 if fp == str(front) and index == 0:
-                    _write_part_atomic(f"{prefix}0.{transport}", b"front-0")
+                    _write_part_atomic(f"{prefix}0.{transport}", _fake_m4s(b"front-0"))
                     with viewer._part_ready_changed:
                         viewer._part_ready_changed.notify_all()
                     part0_written.set()
@@ -257,21 +266,21 @@ class PreviewQueueTest(unittest.TestCase):
                     return
                 if fp == str(back) and index == 0:
                     back_started.set()
-                    _write_part_atomic(f"{prefix}0.{transport}", b"back-0")
+                    _write_part_atomic(f"{prefix}0.{transport}", _fake_m4s(b"back-0"))
                     with viewer._part_ready_changed:
                         viewer._part_ready_changed.notify_all()
 
             with (patch.object(viewer, "preview_cores", return_value=3),
                   patch.object(viewer, "_encode_preview_parts", side_effect=encode),
                   ThreadPoolExecutor(max_workers=2) as pool):
-                first = pool.submit(viewer.preview_part, str(front), "480p", 0, 10, "mp4", False, lambda: True)
+                first = pool.submit(viewer.preview_part, str(front), "480p", 0, 10, "m4s", False, lambda: True)
                 self.assertTrue(part0_written.wait(timeout=3))
                 # First HTTP caller returns immediately while the background stream is still alive.
-                self.assertEqual(first.result(timeout=2), b"front-0")
+                self.assertEqual(first.result(timeout=2), _fake_m4s(b"front-0"))
                 self.assertFalse(stream_yielded.is_set(), "idle background stream should keep encoding")
-                second = pool.submit(viewer.preview_part, str(back), "480p", 0, 10, "mp4", False, lambda: True)
+                second = pool.submit(viewer.preview_part, str(back), "480p", 0, 10, "m4s", False, lambda: True)
                 self.assertTrue(stream_yielded.wait(timeout=3), "background stream must yield to another camera")
-                self.assertEqual(second.result(timeout=3), b"back-0")
+                self.assertEqual(second.result(timeout=3), _fake_m4s(b"back-0"))
                 self.assertTrue(back_started.is_set())
 
     def test_streaming_read_ahead_finishes_batch_before_yielding_to_same_priority_peer(self):
@@ -287,31 +296,31 @@ class PreviewQueueTest(unittest.TestCase):
 
             def encode(fp, quality, prefix, index, duration, transport, ahead, connected, warm, startup_boost):
                 if fp == str(front) and index == 0:
-                    _write_part_atomic(f"{prefix}0.{transport}", b"front-0")
+                    _write_part_atomic(f"{prefix}0.{transport}", _fake_m4s(b"front-0"))
                     with viewer._part_ready_changed:
                         viewer._part_ready_changed.notify_all()
                     part0_written.set()
                     self.assertTrue(peer_queued.wait(timeout=3))
                     # Same-priority peer read-ahead must NOT kill our streaming batch after part 0.
                     self.assertTrue(connected(), "same-priority read-ahead prematurely killed streaming batch")
-                    _write_part_atomic(f"{prefix}1.{transport}", b"front-1")
+                    _write_part_atomic(f"{prefix}1.{transport}", _fake_m4s(b"front-1"))
                     batch_finished_uninterrupted.set()
                     return
                 if fp == str(back) and index == 0:
-                    _write_part_atomic(f"{prefix}0.{transport}", b"back-0")
+                    _write_part_atomic(f"{prefix}0.{transport}", _fake_m4s(b"back-0"))
 
             with (patch.object(viewer, "preview_cores", return_value=3),
                   patch.object(viewer, "_encode_preview_parts", side_effect=encode),
                   ThreadPoolExecutor(max_workers=2) as pool):
-                first = pool.submit(viewer.preview_part, str(front), "480p", 0, 10, "mp4", True, lambda: True)
+                first = pool.submit(viewer.preview_part, str(front), "480p", 0, 10, "m4s", True, lambda: True)
                 self.assertTrue(part0_written.wait(timeout=3))
-                self.assertEqual(first.result(timeout=2), b"front-0")
-                second = pool.submit(viewer.preview_part, str(back), "480p", 0, 10, "mp4", True, lambda: True)
+                self.assertEqual(first.result(timeout=2), _fake_m4s(b"front-0"))
+                second = pool.submit(viewer.preview_part, str(back), "480p", 0, 10, "m4s", True, lambda: True)
                 with viewer._part_queue_changed:
                     self.assertTrue(viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 1, timeout=3))
                 peer_queued.set()
                 self.assertTrue(batch_finished_uninterrupted.wait(timeout=3))
-                self.assertEqual(second.result(timeout=3), b"back-0")
+                self.assertEqual(second.result(timeout=3), _fake_m4s(b"back-0"))
 
     def test_lowest_remaining_buffer_camera_runs_first_within_same_priority(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -331,24 +340,24 @@ class PreviewQueueTest(unittest.TestCase):
                 if cam == "front":
                     front_started.set()
                     gate.wait(timeout=3)
-                _write_part_atomic(f"{prefix}{index}.{transport}", cam.encode())
+                _write_part_atomic(f"{prefix}{index}.{transport}", _fake_m4s(cam.encode()))
 
             with (patch.object(viewer, "preview_cores", return_value=3),
                   patch.object(viewer, "_encode_preview_parts", side_effect=encode),
                   ThreadPoolExecutor(max_workers=3) as pool):
-                f1 = pool.submit(viewer.preview_part, cams["front"], "720p", 0, 10, "mp4", True, lambda: True, lead_ds=50)
+                f1 = pool.submit(viewer.preview_part, cams["front"], "720p", 0, 10, "m4s", True, lambda: True, lead_ds=50)
                 self.assertTrue(front_started.wait(timeout=3))
                 # Queue back (healthy 6.0s lead) before left_repeater (urgent 0.8s lead).
-                f2 = pool.submit(viewer.preview_part, cams["back"], "720p", 0, 10, "mp4", True, lambda: True, lead_ds=60)
+                f2 = pool.submit(viewer.preview_part, cams["back"], "720p", 0, 10, "m4s", True, lambda: True, lead_ds=60)
                 with viewer._part_queue_changed:
                     self.assertTrue(viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 2, timeout=3))
-                f3 = pool.submit(viewer.preview_part, cams["left_repeater"], "720p", 0, 10, "mp4", True, lambda: True, lead_ds=8)
+                f3 = pool.submit(viewer.preview_part, cams["left_repeater"], "720p", 0, 10, "m4s", True, lambda: True, lead_ds=8)
                 with viewer._part_queue_changed:
                     self.assertTrue(viewer._part_queue_changed.wait_for(lambda: len(viewer._part_waiters) == 3, timeout=3))
                 gate.set()
-                self.assertEqual(f1.result(timeout=3), b"front")
-                self.assertEqual(f3.result(timeout=3), b"left_repeater")
-                self.assertEqual(f2.result(timeout=3), b"back")
+                self.assertEqual(f1.result(timeout=3), _fake_m4s(b"front"))
+                self.assertEqual(f3.result(timeout=3), _fake_m4s(b"left_repeater"))
+                self.assertEqual(f2.result(timeout=3), _fake_m4s(b"back"))
             self.assertEqual(order, ["front", "left_repeater", "back"])
 
     def test_big_core_rotation_excludes_little_cores_under_normal_and_thermal_modes(self):

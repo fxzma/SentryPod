@@ -74,3 +74,35 @@
 - `python -B scripts/build-web.py --check-js` 全部 6 个前端静态产物校验通过；全部 **15 / 15** 个 Node `.cjs` 单测通过。
 - 全部受影响的 **11 个 Python 测试文件（128 / 128 用例）**通过（`test_ota_history`、`test_pushplus_notify`、`test_feishu_push_opt`、`test_export_regressions`、`test_watermark_speed`、`test_sentry_resume`、`test_video_codec`、`test_wave3_quality_vpu`、`test_http_keepalive`、`test_diag_logger`、`test_architecture_hardening`）。
 - F50 真机部署验证（`root@10.10.1.240`）：原子更新 6 个后端 `.py` 与 `static/app.css`，`--ota-check` 返回 `ok 26.6.6`，`/etc/init.d/tesla-viewer` 重启正常，7 个文件落盘 SHA-256 100% 匹配，`/api/ver` 返回 `26.6.6`、首页 `/` HTTP 200。
+
+---
+
+## 4. 下线老离线 `.tar.gz` 打包体系与清除手写 MSE `part.mp4` 兜底引擎（第三批第 1、2 项）
+
+### 4.1 下线老离线 `.tar.gz` 运行时打包体系
+- **删除脚本（2 个）**：`scripts/build-offline-package.py`、`scripts/check-runtime.py`。
+- **精简安装与依赖校验链路**：
+  - `scripts/build-run-installer.py`：移除 `scripts/check-runtime.py` 打包条目（`.run` 打包清单缩至 61 个文件，`1,021,063 B`）。
+  - `install.sh`、`bootstrap-f50.sh`、`scripts/install-f50.py`、`scripts/setup-wizard.py`：移除随包 `runtime/`（独立 Python 3.13 musl 运行时）与 `media/manifest.json` 离线包分支；保留 `install.sh`、`bootstrap-f50.sh`、`.run` 单文件安装器及 `--allow-system-ffmpeg` 参数兼容。
+  - `scripts/ffmpeg-system.py`：移除老离线随包 `media/manifest.json` 的 `bundle_files()` / `check_bundle()` / `install()` / `verify_installed()` 及 `--install` / `--bundle-check` / `--verify-installed` 分支，新增 `--check` 参数与文档对齐，完整保留 `--ensure`、`--upgrade-static` 与网页离线 `.tar.xz`/`.tar.gz` 上传安装（`--archive`）。
+  - `docs/INSTALL-F50.md`、`README.md`：移除旧离线 `.tar.gz` 完整包章节与引用。
+  - 同步更新单测：`tests/test_ffmpeg_system.py`（改以本地归档路径覆盖原子替换回滚与非 ARM64 ELF 拒绝）、`tests/test_install_f50.py`、`tests/test_deploy_layer1.py`、`tests/install_shell_linux.py`。
+
+### 4.2 清除前端 292 行手写 MSE `part.mp4` 兜底引擎与后端对应路由
+- **前端（`web/js/20-player-engines.js`、`web/js/30-player-ui.js`）**：
+  - 删除 `previewStream()` 中 292 行手写 MSE `part.mp4` 拉流循环，仅保留 `hls.js`（fMP4 HLS）与原生 HLS（`index.m3u8`）两条主路径；并在 `previewStream()` 的 `hls.js` 分支补齐与 `origHlsStream()` 一致的 iOS 17.1+ `ManagedMediaSource` `disableRemotePlayback = true` 保护；`usesPreviewParts()` 同步收口为 `hlsPreview || usesHlsJs(curQ)`。
+  - 重新编译前端静态产物：`static/app.js` 由 `461,801 B` 降至 `447,754 B`（`-14.0 KB`）。
+- **后端（`sentry-viewer.py`、`preview_engine.py`、`vpu_codec.py`）**：
+  - `sentry-viewer.py`：从 `/api/playback-preview/*` 路由正则移除 `part.mp4`，`transport` 收口为唯一 `"m4s"`。
+  - `preview_engine.py`：移除 `valid_preview_bytes()` / `valid_preview_part()` 的 `transport == "mp4"` 分支，移除 `encode_preview_parts()` 中非 `m4s` 临时文件、`publish()` 旧循环及非 `m4s` 软解回退死分支。
+  - `vpu_codec.py`：移除 `build_preview_parts_cmd()` 中软/硬编两条路径的非 `m4s` `-f segment -segment_format mp4` 分支，完整保留 `vpu_transcode`、异构混合脉冲与 fMP4 HLS 封装。
+- **同步迁移单测**：`tests/test_preview_request_budget.cjs`、`tests/test_overview_recovery.cjs`、`tests/test_seek_drag.cjs`、`tests/test_sentry_resume.py`、`tests/test_video_codec.py`、`tests/test_wave3_quality_vpu.py`。
+
+### 4.3 验证结果
+- **全量本机 Python 单元测试**：全部 **32 个测试文件、349 / 349 用例全部通过**（0 失败）。
+- **前端构建与 Node 单元测试**：`python -B scripts/build-web.py --check --check-js` 全部 6 个静态产物校验通过；全部 **15 / 15** 个 `tests/*.cjs` 用例全部通过。
+- **Shell 语法与 `.run` 构建自检**：在 F50 实机 BusyBox `ash -n` 校验 `install.sh` 与 `bootstrap-f50.sh` 均返回 `0`；`scripts/build-run-installer.py --allow-dirty` 打包 61 个文件（`1,021,063 B`）通过后删除临时文件。
+- **F50 真机部署验收（`root@10.10.1.240`）**：
+  - 原子更新 `sentry-viewer.py`、`preview_engine.py`、`vpu_codec.py`、`ffmpeg-system.py` 与 `static/app.js` 共 5 个文件；
+  - `python3 -B /opt/tesla-sentry/sentry-viewer.py --ota-check` 返回 `ok 26.6.6`，`python3 -B /opt/tesla-sentry/ffmpeg-system.py --check` 返回「视频依赖检查通过。」；
+  - `/etc/init.d/tesla-viewer restart` 后 `SERVICE_RUNNING=yes`，5 个文件落盘 SHA-256 与本机 100% 匹配，部署后的 `sentry-viewer.py` 与 `static/app.js` 中 `part.mp4` 命中均为 `0`，`/api/ver` 返回 `200 {"v": "26.6.6"}`，首页 `/` 返回 HTTP `200`，`/opt/tesla-sentry` 占用 `25.6 MB`，`logread` 无服务报错。

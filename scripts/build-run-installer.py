@@ -41,7 +41,6 @@ INCLUDE_FILES = (
     'openwrt/init.d/tesla-gadget',
     'openwrt/init.d/tesla-live',
     'openwrt/init.d/tesla-viewer',
-    'scripts/check-runtime.py',
     'scripts/device.env.example',
     'scripts/ffmpeg-system.py',
     'scripts/install-f50.py',

@@ -205,100 +205,84 @@ function makeSeekHarness() {
   assert.deepEqual(h.seeks, [1080, 1090, 1060, 1035]);
 }
 
-// 3. iPhone single-cam native fullscreen (webkitEnterFullscreen) + ManagedMediaSource seeking test
+// 3. iPhone single-cam native fullscreen (webkitEnterFullscreen) + ManagedMediaSource + hls.js seeking test
 (async () => {
-  const requestedParts = [];
-  const videoListeners = {};
-  const ranges = [[0, 10]];
-  const buffered = {
-    get length() { return ranges.length; },
-    start: i => ranges[i][0],
-    end: i => ranges[i][1],
-  };
-  const bufferListeners = [];
-  const buffer = {
-    updating: false,
-    buffered,
-    timestampOffset: 0,
-    appendBuffer() {
-      ranges.push([this.timestampOffset, this.timestampOffset + 1]);
-      const cbs = bufferListeners.splice(0);
-      cbs.forEach(fn => fn());
-    },
-    addEventListener(type, fn) { if (type === 'updateend') bufferListeners.push(fn); },
-  };
-  let sourceOpenCb = null;
+  let hlsInst = null;
   class FakeManagedMediaSource {
-    constructor() { this.readyState = 'open'; this.streaming = true; this.duration = 0; }
-    addEventListener(type, fn) { if (type === 'sourceopen') sourceOpenCb = fn; }
-    addSourceBuffer() { return buffer; }
-    endOfStream() { this.readyState = 'ended'; }
+    static isTypeSupported() { return true; }
+  }
+  class FakeHls {
+    static isSupported() { return true; }
+    static get Events() { return { FRAG_BUFFERED: 'fragBuffered', ERROR: 'error' }; }
+    static get ErrorTypes() { return { NETWORK_ERROR: 'networkError', MEDIA_ERROR: 'mediaError' }; }
+    constructor(config) { this.config = config; hlsInst = this; }
+    on() {}
+    loadSource(u) { this.loadedUrl = u; }
+    attachMedia() {}
+    destroy() {}
   }
   const video = {
-    dataset: { seekTarget: '0' },
+    dataset: { seekTarget: '2' },
     currentTime: 2,
     seeking: false,
     disableRemotePlayback: false,
-    buffered,
     setAttribute() {},
-    addEventListener(type, fn) {
-      if (!videoListeners[type]) videoListeners[type] = [];
-      videoListeners[type].push(fn);
-    },
+    addEventListener() {},
   };
-  let now = 1000;
   const ctx = vm.createContext({
-    window: { ManagedMediaSource: FakeManagedMediaSource },
-    URL: { createObjectURL: () => 'blob:ios', revokeObjectURL: () => {} },
+    window: { MediaSource: undefined, ManagedMediaSource: FakeManagedMediaSource, Hls: FakeHls },
+    location: { origin: 'http://10.10.1.240:8080' },
+    URL,
     URLSearchParams,
     AbortController,
-    performance: { now: () => now },
-    setInterval: () => 1,
-    clearInterval: () => {},
-    setTimeout: () => 1,
-    clearTimeout: () => {},
     PREVIEW_START_SECONDS: 2,
     PREVIEW_HD_START_SECONDS: 4,
     PREVIEW_HD_READ_AHEAD_SECONDS: 12,
     watchId: 'w1',
-    previewMime: () => 'video/mp4; codecs="avc1.42E01E"',
-    supportsPreviewMse: () => true,
-    editingSeek: false,
     wantedPlay: false,
     baseRate: 1,
     camSel: 'front',
-    overviewPosition: null,
     clipOffset: 2,
-    bufferedPosition: (_v, t) => t,
-    hasPreviewLead: () => true,
+    hlsBufferedLead: () => 5,
     updateBufferedTimeline: () => {},
-    fetch: async url => {
-      const m = /part=(\d+)/.exec(url);
-      if (m) requestedParts.push(Number(m[1]));
-      return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(8) };
-    },
   });
-  vm.runInContext(extractFunction('previewStream'), ctx);
+  vm.runInContext([
+    extractFunction('previewMime'),
+    extractFunction('supportsPreviewMse'),
+    extractFunction('usesHlsJs'),
+    extractFunction('previewStream'),
+  ].join('\n'), ctx);
   const ctrl = new AbortController();
-  ctx.previewStream(video, { url: '/v/front.mp4', duration: 60 }, 1, '480p', ctrl.signal, () => {
+  const ret = ctx.previewStream(video, { url: '/v/front.mp4', duration: 60 }, 1, '480p', ctrl.signal, () => {
     throw new Error('previewStream failed unexpectedly');
   });
-  sourceOpenCb();
-  await new Promise(r => setImmediate(r));
-  assert.deepEqual(requestedParts, [], 'paused at buffered 2s needs no fetch');
+  assert.equal(ret, '__hls__');
+  assert.equal(video.disableRemotePlayback, true, 'ManagedMediaSource must set disableRemotePlayback=true');
 
   // Simulate iOS native fullscreen scrubber dragging from 2s to unbuffered 42.5s
-  // (video.dataset.seekTarget is still stale '0' and video.dataset.appSeek is undefined!)
+  // (30-player-ui.js seeking listener updates video.dataset.seekTarget to 42.5)
   video.seeking = true;
   video.currentTime = 42.5;
-  for (const fn of videoListeners.seeking || []) fn();
-  await new Promise(r => setImmediate(r));
-  assert.equal(video.dataset.seekTarget, '42.5', 'native seeking must sync seekTarget to video.currentTime');
-  assert.ok(requestedParts.includes(42), `native fullscreen seek must fetch part 42, got ${requestedParts}`);
-  assert.equal(video.currentTime, 42.5, 'updateend must NOT snap native fullscreen currentTime back to stale 0');
+  video.dataset.seekTarget = '42.5';
+  const hdrs42 = {};
+  let open42 = '';
+  hlsInst.config.xhrSetup(
+    { open(_m, u) { open42 = u; }, setRequestHeader(k, v) { hdrs42[k] = v; } },
+    '/api/playback-preview/part.m4s?file=%2Fv%2Ffront.mp4&q=480p&part=42&watch=w1',
+  );
+  assert.doesNotMatch(open42, /watch=/, 'canonical segment URL must strip volatile watch param');
+  assert.equal(hdrs42['X-TSF-Pri'], '0', 'native fullscreen seek target part 42 must get urgent priority 0');
+  assert.equal(hdrs42['X-TSF-Ahead'], '0');
+
+  const hdrs48 = {};
+  hlsInst.config.xhrSetup(
+    { open() {}, setRequestHeader(k, v) { hdrs48[k] = v; } },
+    '/api/playback-preview/part.m4s?file=%2Fv%2Ffront.mp4&q=480p&part=48',
+  );
+  assert.equal(hdrs48['X-TSF-Ahead'], '1', 'farther read-ahead part 48 stays ahead=1');
 
   ctrl.abort();
-  console.log('PASS: iPhone fullscreen touch scrubber, touchcancel commit, pointer capture, and native ManagedMediaSource seek sync');
+  console.log('PASS: iPhone fullscreen touch scrubber, touchcancel commit, pointer capture, and native ManagedMediaSource hls.js seek sync');
 })().catch(err => {
   console.error(err);
   process.exit(1);

@@ -695,7 +695,7 @@ function mountCell(cam, file, prepared, offset, generation, seekStartup = false,
     v._loadWatch = setTimeout(() => {
       v._loadWatch = null;
       if (v._renderId !== renderId || v._parked || signal.aborted || !wantedPlay || !v.isConnected || v.error || v.dataset.loadFailed) return;
-      // MSE 切片模式下由 previewStream() 主动 fetch 驱动缓冲, 转码首帧超过 2s 时不可误判为自动播放被拦截
+      // MSE/HLS 分片模式下由 hls.js 驱动拉流缓冲，转码首帧超过 2s 时不可误判为自动播放被拦截
       if (v.dataset.mse && v.dataset.startBuffer) return;
       if (v.readyState < 2 && v.paused && v.networkState !== 2 && !v.dataset.playPending) {
         if (camSel === 'all') {

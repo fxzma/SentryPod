@@ -1318,9 +1318,7 @@ def valid_preview_bytes(host, data, transport, min_frames=1, min_duration_ticks=
         return host.vpu_codec.is_valid_fmp4_init(data)
     if transport == "m4s":
         return host.vpu_codec.is_valid_fmp4_segment(data, min_frames=min_frames, min_duration_ticks=min_duration_ticks)
-    if transport == "mp4" and len(data) >= 8 and data[4:8] == b"ftyp" and b"moof" not in data[:16384]:
-        return False
-    return True
+    return False
 
 
 def valid_preview_part(host, path, transport, min_frames=1, min_duration_ticks=0):
@@ -1328,12 +1326,12 @@ def valid_preview_part(host, path, transport, min_frames=1, min_duration_ticks=0
         sz = os.path.getsize(path)
         if sz <= 0:
             return False
-        if transport in ("init", "m4s", "mp4"):
-            read_lim = (2 * 1024 * 1024) if transport == "m4s" else (65536 if transport == "init" else 16384)
+        if transport in ("init", "m4s"):
+            read_lim = (2 * 1024 * 1024) if transport == "m4s" else 65536
             with open(path, "rb") as f:
                 head = f.read(read_lim)
             return host._valid_preview_bytes(head, transport, min_frames=min_frames, min_duration_ticks=min_duration_ticks)
-        return True
+        return False
     except OSError:
         return False
 
@@ -1352,7 +1350,7 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
         eff_mode = mode
     else:
         eff_mode = "hw" if (pref_mode == "hw" and hw_avail) else "sw"
-    strict_hw = (eff_mode == "hw" and transport == "m4s")
+    strict_hw = (eff_mode == "hw")
     use_hw_batch = bool(hw_hint or (eff_mode == "hw" and hw_avail))
     hetero_hybrid = bool(stream_meta and stream_meta.get("hetero_hybrid"))
     remaining = max(1, end - index)
@@ -1368,8 +1366,8 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
     count = min(batch_size, remaining)
     for step in range(1, count):
         step_path = "%s%d.%s" % (prefix, index + step, transport)
-        step_min = min_m4s_frames(index + step, end, duration, seconds) if transport == "m4s" else 1
-        step_dur = min_m4s_dur_ticks(index + step, end, duration, seconds) if transport == "m4s" else 0
+        step_min = min_m4s_frames(index + step, end, duration, seconds)
+        step_dur = min_m4s_dur_ticks(index + step, end, duration, seconds)
         if host._valid_preview_part(step_path, transport, min_frames=step_min, min_duration_ticks=step_dur):
             count = step
             break
@@ -1396,16 +1394,10 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
     except OSError:
         return
     run_tag = "%d-%d" % (os.getpid(), threading.get_ident())
-    if transport == "m4s":
-        tmp = "%s%s-%%d.m4s" % (prefix, run_tag)
-        init_tmp = "%s%s-init.mp4" % (prefix, run_tag)
-        playlist_tmp = "%s%s.m3u8" % (prefix, run_tag)
-        init_final = prefix + "init.mp4"
-    else:
-        tmp = prefix + "%s-%%d.tmp" % run_tag
-        init_tmp = None
-        playlist_tmp = None
-        init_final = None
+    tmp = "%s%s-%%d.m4s" % (prefix, run_tag)
+    init_tmp = "%s%s-init.mp4" % (prefix, run_tag)
+    playlist_tmp = "%s%s.m3u8" % (prefix, run_tag)
+    init_final = prefix + "init.mp4"
 
     cmd, used_hw = host.vpu_codec.build_preview_parts_cmd(
         fp, inp, tmp, index, count, length, seconds, width, height, bitrate, transport,
@@ -1423,8 +1415,7 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
     init_state = {"timescale": 0, "published": False, "used_hw": used_hw, "used_xcd": used_xcd}
 
     def cleanup_temps():
-        extra = [init_tmp, playlist_tmp] if transport == "m4s" else []
-        for p in extra:
+        for p in (init_tmp, playlist_tmp):
             if not p:
                 continue
             for cand in (p, p + ".tmp"):
@@ -1442,136 +1433,117 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
 
     def publish(finished=False):
         moved = False
-        if transport == "m4s":
-            if init_state["timescale"] <= 0 and init_tmp and os.path.isfile(init_tmp):
-                try:
-                    with open(init_tmp, "rb") as f:
-                        ib = f.read()
-                except OSError:
-                    ib = b""
-                if host.vpu_codec.is_valid_fmp4_init(ib):
-                    init_state["timescale"] = host.vpu_codec.parse_fmp4_init_timescale(ib)
-                    if not init_state["published"]:
-                        shared_ok = False
-                        if init_state["used_hw"]:
-                            if init_state["used_xcd"] or not host._get_shared_init(quality, out_codec, "hw", width=width, height=height, kbps=bitrate):
-                                shared_ok = host._save_shared_init(quality, out_codec, "hw", ib, width=width, height=height, kbps=bitrate)
-                            else:
-                                shared_ok = True
-                        if shared_ok:
-                            moved = True
+        if init_state["timescale"] <= 0 and init_tmp and os.path.isfile(init_tmp):
+            try:
+                with open(init_tmp, "rb") as f:
+                    ib = f.read()
+            except OSError:
+                ib = b""
+            if host.vpu_codec.is_valid_fmp4_init(ib):
+                init_state["timescale"] = host.vpu_codec.parse_fmp4_init_timescale(ib)
+                if not init_state["published"]:
+                    shared_ok = False
+                    if init_state["used_hw"]:
+                        if init_state["used_xcd"] or not host._get_shared_init(quality, out_codec, "hw", width=width, height=height, kbps=bitrate):
+                            shared_ok = host._save_shared_init(quality, out_codec, "hw", ib, width=width, height=height, kbps=bitrate)
                         else:
-                            need_write = not host._valid_preview_part(init_final, "init")
-                            if need_write:
-                                pub_tmp = "%s.pub-%s" % (init_final, run_tag)
-                                for attempt in range(2):
+                            shared_ok = True
+                    if shared_ok:
+                        moved = True
+                    else:
+                        need_write = not host._valid_preview_part(init_final, "init")
+                        if need_write:
+                            pub_tmp = "%s.pub-%s" % (init_final, run_tag)
+                            for attempt in range(2):
+                                try:
+                                    with open(pub_tmp, "wb") as wf:
+                                        wf.write(ib)
+                                    os.replace(pub_tmp, init_final)
+                                    host._preview_lru_record(init_final, len(ib))
+                                    moved = True
+                                    break
+                                except OSError as ex:
                                     try:
-                                        with open(pub_tmp, "wb") as wf:
-                                            wf.write(ib)
-                                        os.replace(pub_tmp, init_final)
-                                        host._preview_lru_record(init_final, len(ib))
-                                        moved = True
-                                        break
-                                    except OSError as ex:
-                                        try:
-                                            os.unlink(pub_tmp)
-                                        except OSError:
-                                            pass
-                                        if attempt == 0 and ex.errno == errno.ENOSPC and preview_lru_evict_fraction(host, 0.5):
-                                            continue
-                                        break
-                        init_state["published"] = True
-            if init_state["timescale"] > 0:
-                ts = init_state["timescale"]
-                consec_missing = 0
-                for part in range(index, index + count):
-                    if part in published:
-                        continue
-                    part_tmp = tmp % part
-                    if not os.path.isfile(part_tmp):
-                        consec_missing += 1
-                        if not finished and consec_missing >= 2:
-                            break
-                        continue
-                    consec_missing = 0
-                    try:
-                        with open(part_tmp, "rb") as f:
-                            sb = f.read()
-                    except OSError:
-                        continue
-                    need_frames = min_m4s_frames(part, end, duration, seconds)
-                    need_dur = min_m4s_dur_ticks(part, end, duration, seconds) if ts == 90000 else 0
-                    if not host.vpu_codec.is_valid_fmp4_segment(sb, min_frames=need_frames, min_duration_ticks=need_dur):
-                        if not finished:
-                            continue
-                        try:
-                            os.unlink(part_tmp)
-                        except OSError:
-                            pass
-                        continue
-                    final_path = "%s%d.m4s" % (prefix, part)
-                    if init_state["used_xcd"]:
-                        # vpu_transcode already atomically renamed part_tmp inside pdir;
-                        # zero-copy os.replace skips writing a redundant tmpfs copy + unlink.
-                        for attempt in range(2):
-                            try:
-                                os.replace(part_tmp, final_path)
-                                host._preview_lru_record(final_path, len(sb))
-                                published.add(part)
-                                if stream_meta is not None:
-                                    stream_meta["published_count"] = len(published)
-                                moved = True
-                                break
-                            except OSError as ex:
-                                if attempt == 0 and ex.errno == errno.ENOSPC and preview_lru_evict_fraction(host, 0.5):
-                                    continue
-                                break
-                        continue
-                    rebased = host.vpu_codec.rebase_fmp4_segment(
-                        sb, ts, part * seconds, seq_num=part + 1
-                    )
-                    pub_tmp = "%s.pub-%s" % (final_path, run_tag)
-                    for attempt in range(2):
-                        try:
-                            with open(pub_tmp, "wb") as wf:
-                                wf.write(rebased)
-                            os.replace(pub_tmp, final_path)
-                            host._preview_lru_record(final_path, len(rebased))
-                            published.add(part)
-                            if stream_meta is not None:
-                                stream_meta["published_count"] = len(published)
-                            moved = True
-                            try:
-                                os.unlink(part_tmp)
-                            except OSError:
-                                pass
-                            break
-                        except OSError as ex:
-                            try:
-                                os.unlink(pub_tmp)
-                            except OSError:
-                                pass
-                            if attempt == 0 and ex.errno == errno.ENOSPC and preview_lru_evict_fraction(host, 0.5):
-                                continue
-                            break
-        else:
+                                        os.unlink(pub_tmp)
+                                    except OSError:
+                                        pass
+                                    if attempt == 0 and ex.errno == errno.ENOSPC and preview_lru_evict_fraction(host, 0.5):
+                                        continue
+                                    break
+                    init_state["published"] = True
+        if init_state["timescale"] > 0:
+            ts = init_state["timescale"]
+            consec_missing = 0
             for part in range(index, index + count):
                 if part in published:
                     continue
                 part_tmp = tmp % part
-                if ((finished or os.path.exists(tmp % (part + 1)))
-                        and os.path.isfile(part_tmp) and host._valid_preview_part(part_tmp, transport)):
+                if not os.path.isfile(part_tmp):
+                    consec_missing += 1
+                    if not finished and consec_missing >= 2:
+                        break
+                    continue
+                consec_missing = 0
+                try:
+                    with open(part_tmp, "rb") as f:
+                        sb = f.read()
+                except OSError:
+                    continue
+                need_frames = min_m4s_frames(part, end, duration, seconds)
+                need_dur = min_m4s_dur_ticks(part, end, duration, seconds) if ts == 90000 else 0
+                if not host.vpu_codec.is_valid_fmp4_segment(sb, min_frames=need_frames, min_duration_ticks=need_dur):
+                    if not finished:
+                        continue
                     try:
-                        final_path = "%s%d.%s" % (prefix, part, transport)
-                        part_sz = os.path.getsize(part_tmp)
-                        os.replace(part_tmp, final_path)
-                        host._preview_lru_record(final_path, part_sz)
+                        os.unlink(part_tmp)
+                    except OSError:
+                        pass
+                    continue
+                final_path = "%s%d.m4s" % (prefix, part)
+                if init_state["used_xcd"]:
+                    # vpu_transcode already atomically renamed part_tmp inside pdir;
+                    # zero-copy os.replace skips writing a redundant tmpfs copy + unlink.
+                    for attempt in range(2):
+                        try:
+                            os.replace(part_tmp, final_path)
+                            host._preview_lru_record(final_path, len(sb))
+                            published.add(part)
+                            if stream_meta is not None:
+                                stream_meta["published_count"] = len(published)
+                            moved = True
+                            break
+                        except OSError as ex:
+                            if attempt == 0 and ex.errno == errno.ENOSPC and preview_lru_evict_fraction(host, 0.5):
+                                continue
+                            break
+                    continue
+                rebased = host.vpu_codec.rebase_fmp4_segment(
+                    sb, ts, part * seconds, seq_num=part + 1
+                )
+                pub_tmp = "%s.pub-%s" % (final_path, run_tag)
+                for attempt in range(2):
+                    try:
+                        with open(pub_tmp, "wb") as wf:
+                            wf.write(rebased)
+                        os.replace(pub_tmp, final_path)
+                        host._preview_lru_record(final_path, len(rebased))
                         published.add(part)
                         if stream_meta is not None:
                             stream_meta["published_count"] = len(published)
                         moved = True
-                    except OSError:
-                        pass
+                        try:
+                            os.unlink(part_tmp)
+                        except OSError:
+                            pass
+                        break
+                    except OSError as ex:
+                        try:
+                            os.unlink(pub_tmp)
+                        except OSError:
+                            pass
+                        if attempt == 0 and ex.errno == errno.ENOSPC and preview_lru_evict_fraction(host, 0.5):
+                            continue
+                        break
         if moved:
             with host._part_ready_changed:
                 host._part_ready_changed.notify_all()
@@ -1600,24 +1572,9 @@ def encode_preview_parts(host, fp, quality, prefix, index, duration, transport, 
             host.diag_incr("preview_fallback_sw")
             host.diag_log("WARN", "preview", "hw_fallback_sw",
                           q=quality, codec=out_codec, idx=index, transport=transport, ms=enc_ms)
-            if transport == "m4s":
-                if stream_meta is not None:
-                    stream_meta["hw_fallback"] = True
-                mark_hw_preview_failed(host, fp, quality, out_codec)
-            elif not complete:
-                cleanup_temps()
-                init_state["timescale"] = 0
-                init_state["published"] = False
-                init_state["used_hw"] = False
-                sw_cmd, _ = host.vpu_codec.build_preview_parts_cmd(
-                    fp, inp, tmp, index, count, length, seconds, width, height, bitrate, transport,
-                    "sw", out_codec, host.FFMPEG_BIN, host.FFPROBE_BIN, threads=threads, use_ultrafast=use_ultrafast,
-                    quality=quality, open_media_fn=host._open_media,
-                    init_path=init_tmp, playlist_path=playlist_tmp,
-                )
-                complete = host.run_variant(sw_cmd, connected, preferred=preferred, hd_preview=fast_hd,
-                                            startup_boost=fast_hd and startup_boost, on_poll=publish, poll_interval=0.04)
-                publish(complete)
+            if stream_meta is not None:
+                stream_meta["hw_fallback"] = True
+            mark_hw_preview_failed(host, fp, quality, out_codec)
     finally:
         cleanup_temps()
 
@@ -1684,9 +1641,9 @@ def preview_part(host, fp, quality, index, duration, transport, ahead, connected
     if req_mode == "sw":
         eff_mode_now = "sw"
     elif req_mode == "hw":
-        if transport == "m4s" and not (pref_mode == "hw" and hw_avail):
+        if not (pref_mode == "hw" and hw_avail):
             raise host.PreviewHwFallbackError("hw preview unavailable")
-        eff_mode_now = "hw" if (pref_mode == "hw" and hw_avail) else "sw"
+        eff_mode_now = "hw"
     else:
         eff_mode_now = "hw" if (pref_mode == "hw" and hw_avail) else "sw"
     key = os.path.basename(host._variant_path(fp, quality, codec=out_codec, mode=eff_mode_now))

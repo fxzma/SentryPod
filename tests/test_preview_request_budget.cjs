@@ -1,43 +1,93 @@
-// Exercise the shipped request loop with a controlled clock and pending fetches.
+// Exercise readySource() request budget and previewStream() hls.js request policy / canonical header hints.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '..', 'static', 'app.js'), 'utf8');
-const begin = source.indexOf('function previewStream(');
-const code = source.slice(begin, source.indexOf('\n}', begin) + 2);
+function extractFn(name) {
+  const begin = source.indexOf(`function ${name}(`);
+  if (begin < 0) throw new Error(`missing function ${name}`);
+  return source.slice(begin, source.indexOf('\n}', begin) + 2);
+}
 
-async function player() {
-  let now = 0, tick, media, failures = 0;
-  const requests = [], deadlines = [];
-  const ranges = [];
-  const buffer = {updating:false, buffered:{get length() { return ranges.length; }, start:i=>ranges[i][0], end:i=>ranges[i][1]}};
-  const video = {dataset:{}, currentTime:10.4, seeking:false, addEventListener(){}, buffered:buffer.buffered};
-  const ctx = vm.createContext({AbortController, URLSearchParams, video, buffer,
-    URL:{createObjectURL:()=> 'blob:test', revokeObjectURL(){}},
-    MediaSource:class {
-      constructor() { media=this; this.readyState='open'; }
-      addEventListener(type, cb) { this.open=cb; }
-      addSourceBuffer() { return buffer; }
+function makeHlsPreview(overrides = {}) {
+  const instances = [];
+  let failures = 0;
+  class FakeHls {
+    static isSupported() { return true; }
+    static get Events() { return { FRAG_BUFFERED: 'fragBuffered', ERROR: 'error' }; }
+    static get ErrorTypes() { return { NETWORK_ERROR: 'networkError', MEDIA_ERROR: 'mediaError' }; }
+    constructor(config) {
+      this.config = config;
+      this.handlers = {};
+      this.loadedUrl = null;
+      this.attachedVideo = null;
+      this.destroyed = false;
+      this.startLoadCalls = 0;
+      this.recoverCalls = 0;
+      instances.push(this);
+    }
+    on(ev, cb) { this.handlers[ev] = cb; }
+    loadSource(u) { this.loadedUrl = u; }
+    attachMedia(v) { this.attachedVideo = v; }
+    startLoad() { this.startLoadCalls += 1; }
+    recoverMediaError() { this.recoverCalls += 1; }
+    destroy() { this.destroyed = true; }
+    emit(ev, data) { if (this.handlers[ev]) this.handlers[ev](ev, data); }
+  }
+  const video = {
+    dataset: { cam: 'front', seekTarget: '10.4' },
+    currentTime: 10.4,
+    seeking: false,
+    disableRemotePlayback: false,
+    buffered: { length: 1, start: () => 10, end: () => 18 },
+    setAttribute() {},
+    addEventListener() {},
+  };
+  const ctx = vm.createContext({
+    AbortController, URL, URLSearchParams,
+    location: { origin: 'http://10.10.1.240:8080' },
+    window: {
+      Hls: FakeHls,
+      MediaSource: { isTypeSupported: () => true },
+      ...(overrides.window || {}),
     },
-    performance:{now:()=>now},
-    setTimeout:(cb, ms)=>{ deadlines.push(ms); return deadlines.length; },clearTimeout(){},
-    setInterval:cb=>{tick=cb; return 1;},clearInterval(){},
-    fetch:(url,{signal,headers}={})=>new Promise((resolve,reject)=>{
-      const request={url,headers:headers||{},resolve,reject,aborted:false}; requests.push(request);
-      signal.addEventListener('abort',()=>{request.aborted=true; reject(Error('aborted'));});
-    }),
-    previewMime:()=>'',supportsPreviewMse:()=>true,hasPreviewLead:()=>false,
-    bufferedPosition:(_v,at)=>at,PREVIEW_START_SECONDS:1.5,PREVIEW_HD_START_SECONDS:2.5,
-    PREVIEW_HD_READ_AHEAD_SECONDS:12,editingSeek:false,wantedPlay:true,baseRate:1,
-    camSel:'front',overviewPosition:null,watchId:'a'.repeat(32),onFailure:()=>{failures++;},
+    video,
+    PREVIEW_START_SECONDS: 1.5,
+    PREVIEW_HD_START_SECONDS: 2.5,
+    PREVIEW_HD_READ_AHEAD_SECONDS: 12,
+    PREVIEW_READ_AHEAD_SECONDS: 35,
+    wantedPlay: true,
+    baseRate: 1,
+    camSel: 'front',
+    clipOffset: 10.4,
+    watchId: 'a'.repeat(32),
+    seekGen: 3,
+    hlsBufferedLead: () => 6.0,
+    updateBufferedTimeline() {},
+    onFailure: () => { failures++; },
+    ...overrides,
   });
-  vm.runInContext(code,ctx);
-  vm.runInContext("previewStream(video,{url:'clip',duration:60},1,'360p',new AbortController().signal,onFailure)",ctx);
-  ranges.push([10,11]);
-  delete video.dataset.startBuffer;
-  media.open();
-  const flush=async()=>{await Promise.resolve();await Promise.resolve();};
-  return {ctx,requests,deadlines,video,ranges,tick:()=>tick(),flush,clock:t=>{now=t;},failures:()=>failures};
+  vm.runInContext(
+    [extractFn('previewMime'), extractFn('supportsPreviewMse'), extractFn('usesHlsJs'), extractFn('previewStream')].join('\n'),
+    ctx,
+  );
+  const ctrl = new AbortController();
+  const ret = vm.runInContext(
+    "previewStream(video,{url:'/media/SentryClips/ev/front.mp4',duration:60},1,'360p',ctrl.signal,onFailure)",
+    Object.assign(ctx, { ctrl }),
+  );
+  return { ctx, ret, video, instances, ctrl, failures: () => failures };
+}
+
+function runXhrSetup(hls, reqUrl) {
+  const opened = [];
+  const headers = {};
+  const xhr = {
+    open(method, url, asyncFlag) { opened.push({ method, url, asyncFlag }); },
+    setRequestHeader(k, v) { headers[k] = v; },
+  };
+  hls.config.xhrSetup(xhr, reqUrl);
+  return { opened, headers };
 }
 
 async function sourceRequest(mode) {
@@ -69,100 +119,70 @@ async function sourceRequest(mode) {
   assert.match(sourceBusy.error.message,/source timeout/);
   assert.equal(sourceBusy.elapsed,30000,'source lookup retries also have one total deadline');
   assert.equal(sourceBusy.attempts,60);
-  const p=await player();
-  assert.equal(p.deadlines[0],30000);
-  p.clock(29000);
-  p.video.dataset.seekRevision='1';p.video.dataset.seekTarget='11.2';p.video.dataset.startBuffer='1';
-  p.video.currentTime=11.2;
-  p.tick();await p.flush();p.tick();
-  assert.equal(p.requests[0].aborted,true);
-  assert.doesNotMatch(p.requests[1].url,/(ahead|watch|prime|lead)=/,'canonical URL must omit volatile hints');
-  assert.equal(p.requests[1].headers['X-TSF-Ahead'],'0');
-  assert.equal(p.deadlines[1],30000,'explicit seek gets a fresh budget after replacing old read-ahead');
 
-  const retry=await player();
-  retry.clock(24000);retry.requests[0].resolve({status:503});await retry.flush();retry.tick();
-  assert.equal(retry.requests.length,1,'busy responses must back off before another request');
-  retry.clock(24500);retry.tick();
-  assert.equal(retry.deadlines[1],5500,'503 retries and backoff share one total wait budget');
+  // 1. hls.js previewStream attaches with bounded load policies & canonical m3u8 URL
+  const p = makeHlsPreview();
+  assert.equal(p.ret, '__hls__');
+  assert.equal(p.instances.length, 1);
+  const hls = p.instances[0];
+  assert.match(hls.loadedUrl, /^\/api\/playback-preview\/index\.m3u8\?/);
+  assert.match(hls.loadedUrl, /hdr=1/);
+  assert.match(hls.loadedUrl, /at=10\.4/);
+  assert.equal(hls.config.fragLoadPolicy.default.maxLoadTimeMs, 30000);
+  assert.equal(hls.config.manifestLoadPolicy.default.maxLoadTimeMs, 20000);
 
-  const reset=await player();
-  const networkError=()=>vm.runInContext("new TypeError('Failed to fetch')",reset.ctx);
-  reset.clock(200);reset.requests[0].reject(networkError());await reset.flush();reset.tick();
-  assert.equal(reset.failures(),0,'one transport failure must not stop the player');
-  assert.equal(reset.requests.length,1,'transport retries must back off');
-  reset.clock(700);reset.tick();
-  assert.equal(reset.requests[1].url,reset.requests[0].url,'retry the same part at the same position');
-  assert.equal(reset.deadlines[1],29300);
-  reset.clock(29000);reset.requests[1].reject(networkError());await reset.flush();
-  reset.clock(29500);reset.tick();
-  assert.equal(reset.deadlines[2],500,'successive resets cannot extend the original deadline');
-  reset.clock(30001);reset.requests[2].reject(networkError());await reset.flush();
-  assert.equal(reset.failures(),1,'persistent transport failure is bounded');
-  reset.clock(31000);reset.tick();assert.equal(reset.requests.length,3);
+  // 2. xhrSetup strips volatile query params so browser cache hits, and moves priority hints to headers
+  const urgent = runXhrSetup(
+    hls,
+    '/api/playback-preview/part.m4s?file=%2Fmedia%2FSentryClips%2Fev%2Ffront.mp4&q=360p&part=11&watch=stale&g=1&pri=2&ahead=1&lead=99',
+  );
+  assert.equal(urgent.opened.length, 1);
+  assert.doesNotMatch(urgent.opened[0].url, /(ahead|watch|pri|lead|&g=)/, 'canonical URL must omit volatile hints');
+  assert.equal(urgent.headers['X-TSF-Watch'], 'a'.repeat(32));
+  assert.equal(urgent.headers['X-TSF-Gen'], '3');
+  assert.equal(urgent.headers['X-TSF-Pri'], '0', 'current/immediate segment must carry urgent priority 0');
+  assert.equal(urgent.headers['X-TSF-Ahead'], '0');
 
-  const encoding=await player();
-  encoding.requests[0].resolve({status:422,ok:false});await encoding.flush();
-  assert.equal(encoding.failures(),1,'an encoding rejection must not be retried as a transport failure');
+  // 3. Read-ahead with healthy 6.0s lead gets priority 2; draining below 3.5s promotes to priority 1
+  const readAhead = runXhrSetup(
+    hls,
+    '/api/playback-preview/part.m4s?file=%2Fmedia%2FSentryClips%2Fev%2Ffront.mp4&q=360p&part=18',
+  );
+  assert.equal(readAhead.headers['X-TSF-Pri'], '2');
+  assert.equal(readAhead.headers['X-TSF-Ahead'], '1');
+  assert.equal(readAhead.headers['X-TSF-Lead'], '60');
 
-  const paused=await player();
-  paused.ctx.wantedPlay=false;paused.tick();await paused.flush();
-  paused.clock(35000);paused.ctx.wantedPlay=true;paused.tick();
-  assert.equal(paused.deadlines[1],30000,'cancelled read-ahead must not consume the later resume budget');
+  p.ctx.hlsBufferedLead = () => 2.4;
+  const lowWater = runXhrSetup(
+    hls,
+    '/api/playback-preview/part.m4s?file=%2Fmedia%2FSentryClips%2Fev%2Ffront.mp4&q=360p&part=18',
+  );
+  assert.equal(lowWater.headers['X-TSF-Pri'], '1', 'draining below 3.5s must promote read-ahead to priority 1');
+  assert.equal(lowWater.headers['X-TSF-Ahead'], '1');
+  assert.equal(lowWater.headers['X-TSF-Lead'], '24');
 
-  const group=await player();
-  group.ctx.camSel='all';group.ctx.overviewPosition=10.4;
-  group.tick();await group.flush();group.tick();
-  assert.equal(group.requests[0].aborted,true,'group recovery must promote its existing ordinary read-ahead');
-  assert.equal(group.requests[1].headers['X-TSF-Ahead'],'1','a paused camera without startBuffer still needs recovery priority');
-  assert.equal(group.requests[1].headers['X-TSF-Prime'],'1','a paused camera without startBuffer still needs recovery priority');
-  group.ranges[0][1]=15;group.ctx.hasPreviewLead=()=>true;
-  group.tick();await group.flush();group.tick();
-  assert.equal(group.requests[1].aborted,true,'a ready camera yields bandwidth and encoding to its lagging peers');
-  assert.equal(group.requests.length,2);
-  group.ctx.overviewPosition=null;group.tick();
-  assert.equal(group.requests.length,3,'ordinary read-ahead resumes after the group is ready');
+  // 4. 409 / X-TSF-Fallback: sw destroys HW Hls instance and reloads cleanly on m=sw&codec=h264
+  hls.emit('error', { fatal: false, response: { code: 409 }, networkDetails: { status: 409, getResponseHeader: k => k === 'X-TSF-Fallback' ? 'sw' : '' } });
+  assert.equal(hls.destroyed, true, 'HW failure must destroy stale HW Hls instance');
+  assert.equal(p.instances.length, 2, 'must spawn clean SW Hls instance on 409 fallback');
+  assert.match(p.instances[1].loadedUrl, /m=sw/);
+  assert.match(p.instances[1].loadedUrl, /codec=h264/);
+  assert.equal(p.failures(), 0);
 
-  // Regression: seekTarget 1 ULP below integer second (36.99999976) while part 36 ends at 36.999999
-  // must advance immediately to part 37 (ahead=0) instead of re-fetching part 36 forever.
-  const seam=await player();
-  seam.requests[0].aborted=false;
-  seam.ranges.length=0;seam.ranges.push([36,36.999999]);
-  seam.video.seeking=true;seam.video.currentTime=36.999999;
-  seam.video.dataset.seekTarget='36.99999976158142';seam.video.dataset.startBuffer='1';
-  seam.ctx.camSel='all';seam.ctx.overviewPosition=36.99999976158142;
-  seam.tick();await seam.flush();seam.tick();
-  assert.match(seam.requests[1].url,/part=37(&|$)/,
-    'truncated part-end boundary must request next required part instead of looping on part 36');
-  assert.equal(seam.requests[1].headers['X-TSF-Ahead'],'0');
+  // 5. Fatal network errors recover up to 2 times then fail boundedly
+  const swHls = p.instances[1];
+  swHls.emit('error', { fatal: true, type: 'networkError', details: 'fragLoadError' });
+  swHls.emit('error', { fatal: true, type: 'networkError', details: 'fragLoadError' });
+  assert.equal(swHls.startLoadCalls, 2);
+  assert.equal(p.failures(), 0);
+  swHls.emit('error', { fatal: true, type: 'networkError', details: 'fragLoadError' });
+  assert.equal(p.failures(), 1, 'persistent fatal error must be bounded');
+  assert.equal(swHls.destroyed, true);
 
-  // Regression: a sub-second gap between Range 0 ([1, 4.541667]) and Range 1 ([5, 6]) must advance
-  // straight to part 6 instead of re-fetching already-buffered part 5 in an infinite 70 req/s loop.
-  const gap=await player();
-  gap.ranges.length=0;gap.ranges.push([1,4.541667],[5,6]);
-  gap.video.currentTime=4.5;gap.video.dataset.seekTarget='4.5';
-  gap.tick();await gap.flush();gap.tick();
-  assert.match(gap.requests[1].url,/part=6(&|$)/,
-    'sub-second gap before an already-buffered next part must advance to part 6 instead of looping on part 5');
-  assert.equal(gap.requests[1].headers['X-TSF-Ahead'],'1');
+  // 6. Native HLS fallback (no hls.js / no MSE) returns direct index.m3u8 URL (never legacy part.mp4)
+  const nativeCtx = makeHlsPreview({ window: { Hls: undefined, MediaSource: undefined } });
+  assert.match(nativeCtx.ret, /^\/api\/playback-preview\/index\.m3u8\?.*at=10\.4/);
+  assert.doesNotMatch(source, /\/api\/playback-preview\/part\.mp4/, 'legacy part.mp4 route must be completely removed');
 
-  // Regression: in four-view playback, a pending ordinary read-ahead (priority 2) must promote
-  // immediately to prime=1 once remaining buffer drains below 3.5s, well before hitting 0s stall.
-  const lw=await player();
-  lw.ctx.camSel='all';
-  lw.ranges.length=0;lw.ranges.push([10,18]);
-  lw.video.currentTime=12.2;
-  lw.tick();await lw.flush();lw.tick();
-  const baseReq=lw.requests[lw.requests.length-1];
-  assert.match(baseReq.url,/part=18(&|$)/);
-  assert.equal(baseReq.headers['X-TSF-Ahead'],'1');
-  assert.equal(baseReq.headers['X-TSF-Prime'],undefined,'5.8s lead starts as ordinary priority-2 read-ahead');
-  lw.video.currentTime=15.0; // lead drops to 3.0s (< 3.5s low-water threshold)
-  lw.tick();await lw.flush();lw.tick();
-  assert.equal(baseReq.aborted,true,'draining below 3.5s must promote pending ordinary read-ahead');
-  assert.match(lw.requests[lw.requests.length-1].url,/part=18(&|$)/);
-  assert.equal(lw.requests[lw.requests.length-1].headers['X-TSF-Ahead'],'1');
-  assert.equal(lw.requests[lw.requests.length-1].headers['X-TSF-Prime'],'1',
-    'promoted low-water request must carry X-TSF-Prime: 1 before buffer runs dry');
-  console.log('PASS: request budgets, seek promotion, low-water promotion, gap loop guard and fair four-camera recovery');
+  console.log('PASS: readySource budget, hls.js canonical headers, priority promotion, 409 SW fallback, and native HLS fallback');
 })().catch(error=>{console.error(error);process.exitCode=1;});

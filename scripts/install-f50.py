@@ -47,7 +47,7 @@ def arguments(argv=None):
                         help='与 --existing clean 配合，显式确认清除旧程序、旧配置及数据盘 tesla-sentry 目录')
     parser.add_argument('--start', action='store_true', help='安装或升级成功后启动/重启服务')
     parser.add_argument('--allow-system-ffmpeg', action='store_true',
-                        help='无随包 media/ 时允许使用已通过能力校验的系统 /usr/bin/ffmpeg 与 /usr/bin/ffprobe')
+                        help='使用系统 /usr/bin/ffmpeg 与 /usr/bin/ffprobe（默认行为，保留参数以兼容旧命令）')
     parser.add_argument('--update-init', action='store_true',
                         help='与 --upgrade 一起使用，同步更新 /etc/init.d 服务脚本')
     parser.add_argument('--data-mount', default='/mnt/mmc')
@@ -346,38 +346,12 @@ class Installer:
         self.args = args
         self.root = Path(root)
         self.device = {}
-        self.runtime = self.source / 'runtime' if (self.source / 'runtime').is_dir() else None
 
     def python(self):
-        return str(self.runtime / 'bin/python3') if self.runtime else sys.executable
+        return sys.executable
 
     def tool(self, name):
-        if self.runtime and (self.runtime / 'bin' / name).is_file():
-            return str(self.runtime / 'bin' / name)
         return shutil.which(name)
-
-    def runtime_files(self):
-        if not self.runtime:
-            return {}
-        manifest = json.loads((self.runtime / 'manifest.json').read_text(encoding='utf-8'))
-        files = manifest['files']
-        required = {'bin/python3', 'bin/losetup', 'bin/blkid',
-                    'bin/flock', 'bin/mount', 'bin/umount', 'bin/readlink', 'bin/setsid',
-                    'fonts/NotoSansSC.ttf', 'certs/cacert.pem', 'lib/ld-musl-aarch64.so.1'}
-        if manifest.get('platform') != 'aarch64-linux-musl' or not required.issubset(files):
-            raise InstallError('离线运行环境不完整或平台不匹配')
-        for name, info in files.items():
-            relative = PurePosixPath(name)
-            if (relative.is_absolute() or '..' in relative.parts or '\\' in name or
-                    str(relative) != name):
-                raise InstallError('离线运行环境含非法路径')
-            path = self.runtime / name
-            if (not path.is_file() or path.is_symlink() or path.stat().st_size != info['size'] or
-                    not path.resolve().is_relative_to(self.runtime.resolve()) or
-                    info.get('mode') not in (0o644, 0o755) or
-                    hashlib.sha256(path.read_bytes()).hexdigest() != info['sha256']):
-                raise InstallError('离线运行环境校验失败：' + name)
-        return files
 
     def path(self, absolute):
         return self.root / absolute.lstrip('/')
@@ -544,9 +518,6 @@ class Installer:
                 saved = json.loads(marker.read_text(encoding='utf-8'))
                 matches = (saved['files'] == self.source_hashes() and
                            saved['options'] == self.options_record())
-                for name, info in self.runtime_files().items():
-                    installed = self.path(APP) / 'runtime' / name
-                    matches = matches and hashlib.sha256(installed.read_bytes()).hexdigest() == info['sha256']
                 for name, digest in saved['files'].items():
                     matches = matches and hashlib.sha256(self.path(name).read_bytes()).hexdigest() == digest
                 matches = matches and self.path(CONF).is_file()
@@ -557,10 +528,7 @@ class Installer:
             except (OSError, ValueError, KeyError):
                 matches = False
             if matches:
-                ffmpeg_args = ([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')]
-                               if (getattr(self.args, 'allow_system_ffmpeg', False) and not (self.source / 'media/manifest.json').is_file())
-                               else [self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--verify-installed'])
-                run(ffmpeg_args, timeout=120)
+                run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')], timeout=120)
                 return True
             info = detect_existing_install(self.root, self.args.data_mount)
             detail = ('（' + '；'.join(info['issues']) + '）') if info['issues'] else ''
@@ -591,11 +559,6 @@ class Installer:
             options['storage_mode'] = mode
             options['storage_roles'] = roles
             options['internal_data'] = self.internal_home
-        if self.runtime:
-            options['runtime'] = hashlib.sha256((self.runtime / 'manifest.json').read_bytes()).hexdigest()
-        media_manifest = self.source / 'media/manifest.json'
-        if media_manifest.is_file():
-            options['media'] = hashlib.sha256(media_manifest.read_bytes()).hexdigest()
         return options
 
     def configuration(self, overrides=None):
@@ -627,13 +590,6 @@ class Installer:
                         TSF_SYNC_FAIL_RETRY_MAX_SEC=1800)
         if overrides:
             settings.update({k: v for k, v in overrides.items() if v not in (None, '')})
-        if self.runtime:
-            runtime = APP + '/runtime'
-            settings.update(TSF_PYTHON=runtime + '/bin/python3', TSF_FONTS=runtime + '/fonts')
-            name = Path(settings['TSF_LOSETUP']).name
-            if str(settings['TSF_LOSETUP']) == str(self.runtime / 'bin' / name):
-                settings['TSF_LOSETUP'] = runtime + '/bin/' + name
-            settings['PATH'] = runtime + '/bin:/usr/sbin:/usr/bin:/sbin:/bin'
         return ''.join('%s=%s\n' % item for item in settings.items())
 
     def cron_text(self, original, strip_legacy=False):
@@ -893,11 +849,10 @@ class Installer:
             raise InstallError('请用 root 执行')
         if not self.path('/etc/rc.common').is_file() or not self.path('/etc/init.d/cron').is_file():
             raise InstallError('需要 OpenWrt procd 与 cron；本安装器不安装系统固件')
-        runtime_files = self.runtime_files()
         for name in ('blkid', 'flock', 'mount', 'umount', 'readlink', 'setsid'):
             if not self.tool(name):
                 raise InstallError('缺少工具：' + name)
-        run([self.python() if self.runtime else '/usr/bin/python3', '-c',
+        run(['/usr/bin/python3', '-c',
              'import sys,ssl,fcntl,http.server,zipfile,threading; assert sys.version_info >= (3,11)'])
         for dest, src in self.payload().items():
             if not src.is_file():
@@ -986,10 +941,7 @@ class Installer:
         self.device = dict(uuid=uuid, gadget='/' + gadget.relative_to(self.root).as_posix(),
                            gadget_config=configs[0], udc=udc, losetup=losetup, loop=loop)
 
-        if getattr(self.args, 'allow_system_ffmpeg', False) and not (self.source / 'media/manifest.json').is_file():
-            run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')], timeout=120)
-        else:
-            run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--install'], timeout=420)
+        run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')], timeout=120)
 
         lock = self.path('/tmp/tsf-install.lock')
         try:
@@ -1056,14 +1008,6 @@ class Installer:
                 if old_state_path and old_state_path != state_target and old_state_path.is_file() and not state_target.exists():
                     os.rename(old_state_path, state_target)
                     migrated_paths.append(f'{old_state} -> {canonical_state}')
-
-            if self.runtime:
-                for name, info in runtime_files.items():
-                    target = app_dir / 'runtime' / name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(self.runtime / name, target)
-                    os.chmod(target, info['mode'])
-                shutil.copyfile(self.runtime / 'manifest.json', app_dir / 'runtime/manifest.json')
 
             for dest, src in self.payload().items():
                 target = self.path(dest)
@@ -1188,16 +1132,13 @@ class Installer:
             raise InstallError('请用 root 执行')
         if not self.path('/etc/rc.common').is_file() or not self.path('/etc/init.d/cron').is_file():
             raise InstallError('需要 OpenWrt procd 与 cron；本安装器不安装系统固件')
-        runtime_files = self.runtime_files()
         if self.existing_install():
             return False
         for name in ('blkid', 'flock', 'mount', 'umount', 'readlink', 'setsid'):
             if not self.tool(name):
                 raise InstallError('缺少工具：' + name)
-        run([self.python() if self.runtime else '/usr/bin/python3', '-c',
+        run(['/usr/bin/python3', '-c',
              'import sys,ssl,fcntl,http.server,zipfile,threading; assert sys.version_info >= (3,11)'])
-        if self.runtime:
-            run([self.python(), '-B', str(self.source / 'scripts/check-runtime.py')], timeout=90)
         for dest, src in self.payload().items():
             if not src.is_file():
                 raise InstallError('安装包缺少：' + str(src))
@@ -1205,7 +1146,7 @@ class Installer:
                 compile(src.read_text(encoding='utf-8'), str(src), 'exec')
         mounts = [line.split() for line in self.path('/proc/mounts').read_text().splitlines() if len(line.split()) >= 4]
         req_pools = self.required_bytes_by_pool()
-        app_bytes = sum(info['size'] for info in runtime_files.values()) + 128 * 1024 * 1024
+        app_bytes = 128 * 1024 * 1024
         uuid = ''
         if self.uses_internal:
             pc = self._load_prepare_card()
@@ -1278,10 +1219,7 @@ class Installer:
         self.device = dict(uuid=uuid, gadget='/' + gadget.relative_to(self.root).as_posix(),
                            gadget_config=configs[0], udc=udc, losetup=losetup, loop=loop)
         if not install_media:
-            if getattr(self.args, 'allow_system_ffmpeg', False) and not (self.source / 'media/manifest.json').is_file():
-                run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')], timeout=120)
-            else:
-                run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--bundle-check'], timeout=120)
+            run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')], timeout=120)
         with socket.socket() as probe:
             try:
                 probe.bind(('0.0.0.0', self.args.port))
@@ -1316,10 +1254,7 @@ class Installer:
             # Recheck under the install lock before publishing any files.
             if self.existing_install():
                 return False
-            if getattr(self.args, 'allow_system_ffmpeg', False) and not (self.source / 'media/manifest.json').is_file():
-                run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')], timeout=120)
-            else:
-                run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--install'], timeout=420)
+            run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')], timeout=120)
             app_stage = Path(tempfile.mkdtemp(prefix='.tsf-app-', dir=self.path('/opt')))
             stages.append(app_stage)
             os.chmod(app_stage, 0o755)
@@ -1342,13 +1277,6 @@ class Installer:
                     int_stage = Path(tempfile.mkdtemp(prefix='.tsf-int-', dir=int_parent))
                     stages.append(int_stage)
                 os.chmod(int_stage, 0o755)
-            if self.runtime:
-                for name, info in self.runtime_files().items():
-                    target = app_stage / 'runtime' / name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(self.runtime / name, target)
-                    os.chmod(target, info['mode'])
-                shutil.copyfile(self.runtime / 'manifest.json', app_stage / 'runtime/manifest.json')
             for dest, src in self.payload().items():
                 if dest.startswith(APP + '/'):
                     rel = dest[len(APP) + 1:]
@@ -1462,17 +1390,14 @@ class Installer:
         app_dir = self.path(APP)
         if not app_dir.is_dir():
             raise InstallError('未发现已有安装 %s；全新安装请改用 --apply' % APP)
-        run([self.python() if self.runtime else '/usr/bin/python3', '-c',
+        run(['/usr/bin/python3', '-c',
              'import sys,ssl,fcntl,http.server,zipfile,threading; assert sys.version_info >= (3,11)'])
         for dest, src in self.payload().items():
             if not src.is_file():
                 raise InstallError('源码包缺少：' + str(src))
             if dest.endswith('.py'):
                 compile(src.read_text(encoding='utf-8'), str(src), 'exec')
-        if (self.source / 'media/manifest.json').is_file():
-            run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--install'], timeout=420)
-        else:
-            run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')], timeout=120)
+        run([self.python(), '-B', str(self.source / 'scripts/ffmpeg-system.py')], timeout=120)
         lock = self.path('/tmp/tsf-install.lock')
         try:
             lock.mkdir()

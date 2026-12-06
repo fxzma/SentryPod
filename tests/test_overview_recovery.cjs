@@ -322,89 +322,59 @@ function makeVideoStub(cam, opts = {}) {
   assert.notEqual(ctx.overviewPosition, null);
 }
 
-// 6. Test iOS ManagedMediaSource support (disableRemotePlayback, startstreaming, QuotaExceededError recovery)
-//    and desktop visibilitychange wake-up in previewStream().
+// 6. Test iOS ManagedMediaSource support (disableRemotePlayback before hls.js attach)
+//    and native HLS fallback when hls.js / MSE is unavailable.
 {
-  let now = 1000, tickFn, media, failures = 0;
-  const requests = [], removed = [], docListeners = new Map(), mediaListeners = new Map();
-  const ranges = [[0, 30]];
-  let failQuotaOnce = true;
-  const buffer = {
-    updating: false,
-    buffered: {get length() { return ranges.length; }, start: i => ranges[i][0], end: i => ranges[i][1]},
-    appendBuffer() {
-      if (failQuotaOnce) {
-        failQuotaOnce = false;
-        const err = new Error('quota');
-        err.name = 'QuotaExceededError';
-        throw err;
-      }
-      ranges[0][1] += 1;
-    },
-    remove(s, e) { removed.push([s, e]); ranges[0][0] = e; },
+  let attachedHls = null;
+  const attrs = {};
+  const video = {
+    dataset: { seekTarget: '26' },
+    currentTime: 26,
+    seeking: false,
+    disableRemotePlayback: false,
+    setAttribute(k, v) { attrs[k] = v; },
     addEventListener() {},
   };
-  const video = {dataset: {}, currentTime: 26, seeking: false, disableRemotePlayback: false,
-    addEventListener() {}, buffered: buffer.buffered};
   class FakeManagedMediaSource {
     static isTypeSupported() { return true; }
-    constructor() { media = this; this.readyState = 'open'; this.streaming = false; }
-    addEventListener(type, cb) { mediaListeners.set(type, cb); }
-    addSourceBuffer() { return buffer; }
+  }
+  class FakeHls {
+    static isSupported() { return true; }
+    static get Events() { return { FRAG_BUFFERED: 'fragBuffered', ERROR: 'error' }; }
+    static get ErrorTypes() { return { NETWORK_ERROR: 'networkError', MEDIA_ERROR: 'mediaError' }; }
+    constructor(cfg) { this.config = cfg; this.loaded = null; this.attachedBeforeDisable = null; attachedHls = this; }
+    on() {}
+    loadSource(u) { this.loaded = u; }
+    attachMedia(v) { this.attachedBeforeDisable = !v.disableRemotePlayback; }
+    destroy() {}
   }
   const ctx = vm.createContext({
-    AbortController, URLSearchParams, video, buffer,
-    window: {MediaSource: undefined, ManagedMediaSource: FakeManagedMediaSource},
-    document: {
-      hidden: false,
-      addEventListener(type, cb) { docListeners.set(type, cb); },
-    },
-    URL: {createObjectURL: () => 'blob:ios', revokeObjectURL() {}},
-    performance: {now: () => now},
-    setTimeout: () => 1, clearTimeout() {},
-    setInterval: cb => { tickFn = cb; return 1; }, clearInterval() {},
-    fetch: (url, {signal}) => new Promise((resolve, reject) => {
-      const req = {url, resolve, reject, aborted: false};
-      requests.push(req);
-      signal.addEventListener('abort', () => { req.aborted = true; reject(Error('aborted')); });
-    }),
+    AbortController, URLSearchParams, video,
+    window: { MediaSource: undefined, ManagedMediaSource: FakeManagedMediaSource, Hls: FakeHls },
     previewMime: () => 'video/mp4; codecs="avc1.42C01E"',
-    hasPreviewLead: () => true,
-    bufferedPosition: (_v, at) => at,
-    updateBufferedTimeline() {},
     PREVIEW_START_SECONDS: 1.5, PREVIEW_HD_START_SECONDS: 2, PREVIEW_HD_READ_AHEAD_SECONDS: 18,
-    editingSeek: false, wantedPlay: true, baseRate: 1, camSel: 'front',
-    overviewPosition: null, watchId: 'b'.repeat(32), onFailure: () => { failures++; },
+    wantedPlay: true, baseRate: 1, camSel: 'front',
+    watchId: 'b'.repeat(32), onFailure: () => { throw new Error('unexpected failure'); },
   });
-  vm.runInContext([fn('supportsPreviewMse'), fn('previewStream')].join('\n'), ctx);
+  vm.runInContext([fn('supportsPreviewMse'), fn('usesHlsJs'), fn('previewStream')].join('\n'), ctx);
   assert.equal(vm.runInContext("supportsPreviewMse('480p')", ctx), true,
     'iOS ManagedMediaSource must be detected as MSE-capable');
-  const url = vm.runInContext("previewStream(video,{url:'clip',duration:60},1,'480p',new AbortController().signal,onFailure)", ctx);
-  assert.equal(url, 'blob:ios');
+  assert.equal(vm.runInContext("usesHlsJs('480p')", ctx), true,
+    'iOS ManagedMediaSource + hls.js must route through hls.js fMP4 HLS');
+  const ret = vm.runInContext("previewStream(video,{url:'clip',duration:60},1,'480p',new AbortController().signal,onFailure)", ctx);
+  assert.equal(ret, '__hls__');
   assert.equal(video.disableRemotePlayback, true,
-    'ManagedMediaSource must set video.disableRemotePlayback=true before attaching blob URL');
-  delete video.dataset.startBuffer;
-  mediaListeners.get('sourceopen')();
-  // First fill prunes [0, 16] since at(26) - start(0) > 25.
-  assert.deepEqual(removed, [[0, 16]], 'ManagedMediaSource should proactively prune far-behind frames');
-  // Because media.streaming === false and bufferedLead (4s) >= 3.5s, ordinary read-ahead pauses until startstreaming.
-  tickFn();
-  assert.equal(requests.length, 0, 'ManagedMediaSource respects streaming=false once runway >= 3.5s');
-  // WebKit fires startstreaming -> immediately resumes fetching!
-  media.streaming = true;
-  mediaListeners.get('startstreaming')();
-  assert.equal(requests.length, 1, 'startstreaming must immediately resume read-ahead');
-  // Resolve with QuotaExceededError -> must evict & back off instead of failing camera.
-  requests[0].resolve({status: 200, ok: true, arrayBuffer: async () => new ArrayBuffer(16)});
-  setTimeout(() => {
-    assert.equal(failures, 0, 'QuotaExceededError must recover via eviction instead of terminal failure');
-    assert(removed.length >= 2, 'QuotaExceededError must trim played range behind playhead');
-    // Returning to foreground via visibilitychange clears retryAt backoff and fetches immediately!
-    ctx.document.hidden = false;
-    docListeners.get('visibilitychange')();
-    assert.equal(requests.length, 2, 'visibilitychange to visible must clear backoff and resume buffering');
-    console.log('PASS: overview failure isolation, single-cell retry, video reuse, tail advance, bg-tab sync, and iOS ManagedMediaSource');
-  }, 20);
+    'ManagedMediaSource must set video.disableRemotePlayback=true before attaching hls.js');
+  assert.equal(attrs.disableRemotePlayback, '');
+  assert.equal(attachedHls.attachedBeforeDisable, false,
+    'disableRemotePlayback must be enabled prior to hls.attachMedia(video)');
+  assert.match(attachedHls.loaded, /^\/api\/playback-preview\/index\.m3u8\?.*hdr=1&at=26$/);
+
+  // Without hls.js (legacy iOS native HLS), previewStream falls straight back to native index.m3u8
+  ctx.window.Hls = undefined;
+  const nativeUrl = vm.runInContext("previewStream(video,{url:'clip',duration:60},1,'480p',new AbortController().signal,onFailure)", ctx);
+  assert.match(nativeUrl, /^\/api\/playback-preview\/index\.m3u8\?.*at=26$/);
+  console.log('PASS: overview failure isolation, single-cell retry, video reuse, tail advance, bg-tab sync, and iOS ManagedMediaSource');
 }
 
 // 7. Test 4-view orig prepareNext prefetches all 4 cameras and showClip consumes them.

@@ -232,13 +232,11 @@ class WizardState:
             ffmpeg_ok = r.returncode == 0
         except (OSError, subprocess.SubprocessError):
             ffmpeg_ok = False
-        has_media = (self.source / 'media/manifest.json').is_file()
         checks.append({
             'id': 'ffmpeg',
             'label': 'FFmpeg / FFprobe 编解码',
-            'status': 'ok' if (ffmpeg_ok or has_media) else 'warn',
-            'detail': '系统 FFmpeg 已达标' if ffmpeg_ok else (
-                '离线包已内置 FFmpeg 静态构建' if has_media else '安装时将自动下载并校验 ARM64 静态 FFmpeg'),
+            'status': 'ok' if ffmpeg_ok else 'warn',
+            'detail': '系统 FFmpeg 已达标' if ffmpeg_ok else '安装时将自动下载并校验 ARM64 静态 FFmpeg',
         })
 
         can_proceed = all(c['status'] != 'error' for c in checks)
@@ -755,7 +753,7 @@ class WizardState:
                     }
                 return
 
-            py = str(self.source / 'runtime/bin/python3') if (self.source / 'runtime/bin/python3').is_file() else sys.executable
+            py = sys.executable
             if mode == 'upgrade':
                 self._set_step('ffmpeg', 'running', '检查编解码能力...')
                 ff_cmd = [py, '-B', str(self.source / 'scripts/ffmpeg-system.py'), '--ensure']
@@ -782,7 +780,7 @@ class WizardState:
 
             if mode == 'overwrite':
                 self._set_step('pkgs', 'running', '检查系统软件包...')
-                if not self.skip_pkgs and not (self.source / 'runtime').is_dir():
+                if not self.skip_pkgs:
                     pkgs = ['python3', 'python3-lzma', 'python3-openssl', 'python3-urllib', 'blkid', 'flock', 'ca-bundle']
                     if shutil.which('apk'):
                         missing = [p for p in pkgs if subprocess.run(['apk', 'info', '-e', p], capture_output=True).returncode != 0]
@@ -815,8 +813,6 @@ class WizardState:
                     '--data-mount', self.data_mount,
                     '--port', str(port),
                 ]
-                if not (self.source / 'media/manifest.json').is_file():
-                    ow_cmd.append('--allow-system-ffmpeg')
                 self._run_cmd_stream(ow_cmd, timeout=300)
                 self._set_step('apply', 'done', '覆盖与旧配置迁移完成')
                 self._set_step('health', 'done', '服务已重启并通过健康检查')
@@ -832,7 +828,7 @@ class WizardState:
 
             # Fresh apply
             self._set_step('pkgs', 'running', '检查系统软件包...')
-            if not self.skip_pkgs and not (self.source / 'runtime').is_dir():
+            if not self.skip_pkgs:
                 pkgs = ['python3', 'python3-lzma', 'python3-openssl', 'python3-urllib', 'blkid', 'flock', 'ca-bundle']
                 if shutil.which('apk'):
                     missing = [p for p in pkgs if subprocess.run(['apk', 'info', '-e', p], capture_output=True).returncode != 0]
@@ -882,8 +878,6 @@ class WizardState:
                 ]
             if clean_existing:
                 inst_cmd += ['--existing', 'clean', '--confirm-clean']
-            if not (self.source / 'media/manifest.json').is_file():
-                inst_cmd.append('--allow-system-ffmpeg')
             use_default_pw = bool(payload.get('auto_password', False)) or not str(payload.get('password', ''))
             custom_pw = '' if use_default_pw else str(payload.get('password', ''))
             if custom_pw:

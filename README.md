@@ -94,7 +94,7 @@
 - **插车核对**：将 F50 插入特斯拉手套箱 USB 口，约 17–25 秒车机右上角出现行车记录仪图标（带小红点）即表示虚拟 U 盘工作正常。
 
 <details>
-<summary><b>更多进阶方式（纯 SSH 终端向导 / 仓库源码部署 / 无网离线完整包 / 远程访问模板）</b></summary>
+<summary><b>更多进阶方式（纯 SSH 终端向导 / 仓库源码部署 / 远程访问模板）</b></summary>
 
 1. **纯 SSH 命令行交互向导（无浏览器环境）**
    ```sh
@@ -107,9 +107,7 @@
    sh bootstrap-f50.sh --wizard            # 启动浏览器图形向导
    sh bootstrap-f50.sh --upgrade --start   # 已有设备无损升级
    ```
-3. **无外网离线完整包**
-   可先在联网机器运行 [scripts/build-offline-package.py](scripts/build-offline-package.py) 打包，上传至 `/mnt/mmc` 解压后执行 `sh install.sh --apply --start`。
-4. **远程访问（WireGuard + DDNS 看门狗）与外置配置模板**
+3. **远程访问（WireGuard + DDNS 看门狗）与外置配置模板**
    参考 [scripts/device.env.example](scripts/device.env.example) 与 [docs/INSTALL-F50.md](docs/INSTALL-F50.md)。
 
 </details>

@@ -7104,8 +7104,8 @@ class Handler(BaseHTTPRequestHandler):
         index = query.get("part", [""])[0]
         if not re.fullmatch(r"[0-9]{1,4}", index) or int(index) >= total:
             return self._send(400, b"invalid part", "text/plain")
-        transport = "m4s" if path.endswith(".m4s") else "mp4"
-        if transport == "m4s" and explicit_mode == "hw" and not eff_hw:
+        transport = "m4s"
+        if explicit_mode == "hw" and not eff_hw:
             return self._send(
                 409, b"hw preview fallback to sw", "text/plain",
                 cache="no-store", extra_headers={"X-TSF-Source": src_tag, "X-TSF-Fallback": "sw"},
@@ -8078,7 +8078,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"gaps": gap_map})
                 return
             self._json(events, extra_headers={"X-TSF-Local-Now": time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())})
-        elif re.fullmatch(r"/api/playback-preview/(?:init\.mp4|part\.m4s|part\.mp4|index\.m3u8|warm-next)", path):
+        elif re.fullmatch(r"/api/playback-preview/(?:init\.mp4|part\.m4s|index\.m3u8|warm-next)", path):
             try:
                 self._playback_preview(path)
             except ConnectionError:
