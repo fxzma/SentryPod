@@ -24,3 +24,40 @@
 - `python -B scripts/build-web.py --check --check-js`：全部 6 个前端静态产物校验通过。
 - 前端全部 CJS 单测：`15 / 15` 全部通过（含新增 `test_drive_lock.cjs` 7/7）。
 - 真机部署验证（`root@10.10.1.240`）：原子更新 `/opt/tesla-sentry/static/{index.html,app.css,app.js,i18n.json}` 并重启 `/etc/init.d/tesla-viewer`，核对服务在线（`/api/ver = 26.6.5`）、`/static/app.css` 与 `/static/app.js` 在线响应 SHA-256 与本机构建产物 100% 一致，页面静态模板含 `parkmask` 与「请挂入P档后观看」。
+
+---
+
+## 2. 修复 HW4 非 16 对齐录像多路硬解合成及推送绿色花屏问题
+
+### 根因定位
+- 现象：6 路（HW4：`1448×938` 侧/后/B 柱 + `2896×1876` 前视）合成导出与飞书推送中，左侧 3 路（`left_pillar` / `right_pillar` / `back`）出现严重绿色斜纹花屏，降至 360p 或减至 4 路 720p 仍复现，原始单路录像正常。
+- 精准定位：
+  1. 在 `vpu_codec.py` 的 6 路混合解码调度（`max_hw_dec=4`）中，`left_pillar / front / right_pillar / back` 分配至 VPU 硬解，`left_repeater / right_repeater` 走软件解码（故右中/右下 2 路始终正常）；4 路时全部走硬解故同样复现；且 `1448 % 32 != 0` 禁用硬件 1/2 缩放，360p/480p/720p 均走原始尺寸 NV12 管道输出。
+  2. `vpu_h264_dec` 在解析 H.264 `SPS`（NALU type 7）时，每次收到 `SPS` 均将输出显示尺寸覆盖为未裁剪宏块对齐尺寸（`1448×938 -> 1456×944`、`2896×1876 -> 2896×1888`），但仅首次（`!info_logged`）调用 `H264DecGetInfo()` 恢复真实裁剪尺寸。由于车机录像与 `h264_mp4toannexb` 每约 1 秒（每个关键帧前）重复输出 `SPS+PPS`，第 2 个关键帧起输出帧尺寸永久偏移（`1456×944` 写入 `-s 1448x938` rawvideo FIFO，每帧多出 24,360 字节且每行偏移 8px），立刻导致 `1448×938` 硬解通道出现绿色/洋红斜纹花屏（实机复现绿像素占比从 `t=0.5s` 的 `17.2%` 飙升至 `t=1.5s` 的 `26.5%`、`t=2.5s` 的 `35.1%`）。
+  3. 同步排查出的协同加固项：
+     - `vpu_h264_dec` / `vpu_h265_dec` 未校验输出尺寸与下游管道请求尺寸的一致性，且非缩放路径未优先采用硬件返回的 `pOutFrameU - pOutFrameY` 实际 UV 偏移；
+     - `vpu_h264_dec` / `vpu_h265_dec` / `vpu_transcode` 的 ION 帧池默认零初始化（NV12 全 0 对应亮绿色），且缺少首关键帧前非 I 帧及 open-GOP 初始 `CRA` 后 `RASL_N/RASL_R` 帧过滤；
+     - `vpu_h264_enc` / `vpu_h265_enc` 在非 16/32 对齐宽度（如 6 路 480p `424×480`、`496×480`）行拷贝时未复制边缘填充像素；
+     - `vpu_codec.py` 的 `_can_hw_decode_stream()` 未拦截 10-bit / 非 4:2:0 / 超 4096 流，且 `build_export_multicam_hw_cmd()` 未传播后台硬解子进程异常以自动回退软解。
+
+### 改动清单
+- 重新编译并彻底剥离运行二进制产物 `vpu-runtime/bin/{vpu_h264_dec,vpu_h265_dec,vpu_h264_enc,vpu_h265_enc,vpu_transcode}`（`--strip-all` + 移除 `.comment`/`.llvm_addrsig`/`.note.gnu.build-id`/`.note.ABI-tag` 且不含任何调试符号或源码路径）：
+  - `vpu_h264_dec`：修复重复 `SPS` 覆写显示尺寸缺陷，每次收到 `SPS` 均刷新 `H264DecGetInfo()` 裁剪信息并校验输出尺寸契约；安全排空异步写入队列后才允许扩容帧池；优先使用硬件实际 UV 偏移；过滤首帧前非 I 切片；ION 帧池初始化为中性 NV12 黑色（`Y=0x10, UV=0x80`）；区分下游正常提前结束（`EPIPE/POLLHUP`）与真实解码错误/0 帧退出码。
+  - `vpu_h265_dec`：补齐重复 `SPS` 刷新与尺寸契约校验、实际 UV 偏移、首 IRAP 前及初始 `CRA`/`BLA_W_LP` 后 `RASL_N(8)`/`RASL_R(9)` 过滤、ION 帧池中性黑初始化及干净的错误退出码语义。
+  - `vpu_transcode`：补齐 ION 帧池中性黑初始化、首 IRAP 前与初始 `CRA` 后 `RASL` 过滤、重复 `SPS` 刷新及 0 帧编码报错退出。
+  - `vpu_h264_enc` / `vpu_h265_enc`：非对齐尺寸拷贝时对右侧与底部填充区域执行边缘像素复制，消除潜在绿边渗色。
+- `vpu_codec.py`：
+  - `_read_mp4_timing()` / `probe_mp4_stream_fast()` / `probe_video_stream()` 解析 `avcC`/`hvcC` 位深与色度采样（及 `ffprobe` 的 `pix_fmt`）；`_can_hw_decode_stream()` 校验 8-bit 4:2:0 且宽高 `<= 4096`。
+  - `build_export_multicam_hw_cmd()` 增加 `$DONE_F` / `$ERR_F` 状态检测，后台任一硬解子进程在合成完成前异常退出时返回非零退出码，触发 `export_worker` 自动平滑回退软解。
+- `tests/test_video_codec.py`：新增 `test_hw_decode_stream_guards_and_multicam_error_propagation` 单元测试。
+
+### 验证结果
+- 真机部署验证（`root@10.10.1.240`）：原子部署全部 5 个剥离后的运行二进制至 `/opt/tesla-sentry/vpu/bin/` 与 `/opt/mu300/android/opt/vpu-runtime/`、部署 `vpu_codec.py` 并重启 `/etc/init.d/tesla-viewer`，核对 SHA-256 100% 一致。
+- 真机多场景回归矩阵全部通过（均含每 36 帧重复 `SPS+PPS`）：
+  - HW4 6 路 H.264 480p（H.265 输出）：修复前 `t=0.5/1.5/2.5s` 绿像素 `17.2% -> 26.5% -> 35.1%`（左 3 路绿色斜纹花屏）→ 修复后 `17.2% / 17.4% / 17.3%`（肉眼核验 6 格画面完全清晰）；
+  - HW4 6 路 H.264 360p（`16.8% / 16.7% / 16.8%`）、4 路 H.264 720p（`16.9% / 16.6% / 16.5%`）、6 路 H.264 480p H.264 输出（`17.0% / 17.2% / 17.0%`）；
+  - HW4 6 路 HEVC 480p（`17.2% / 17.4% / 17.3%`）、open-GOP `CRA+RASL` 片段中段 `ss=1.2s` 合成（`17.3% / 17.2%`）；
+  - `vpu_transcode` 单路 HW4 `1448×938` H.264 与 open-GOP HEVC `ss=1.2s` 输出均 100% 正常；
+  - 真机实拍 6 路 SavedClip `2026-11-25_07-21-36` 480p H.265 合成（`418 KB`，绿像素 `0.0% / 0.01% / 0.0%`）；
+  - 负向容错测试：注入尺寸失配流后硬解立即报错退出并写入 `hw_err`，多路合成命令返回非零退出码 `234`，确保自动回退软解而不产出花屏视频。
+- 本机 Python 全量单元测试全部通过。

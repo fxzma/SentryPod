@@ -2629,6 +2629,67 @@ class VideoCodecApiTest(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_hw_decode_stream_guards_and_multicam_error_propagation(self):
+        # 1. Valid 8-bit 4:2:0 streams (HW3 & HW4 non-16-aligned 1448x938 / 2896x1876) pass
+        self.assertTrue(vpu_codec._can_hw_decode_stream({"codec": "h264", "width": 1448, "height": 938, "bit_depth": 8, "chroma_420": True}))
+        self.assertTrue(vpu_codec._can_hw_decode_stream({"codec": "hevc", "width": 2896, "height": 1876, "bit_depth": 8, "chroma_420": True}))
+        self.assertTrue(vpu_codec._can_hw_decode_stream({"codec": "h264", "width": 1920, "height": 1080, "pix_fmt": "yuv420p"}))
+        # 2. 10-bit, non-4:2:0, unsupported pix_fmt, or >4096 dimensions cleanly fall back to SW
+        self.assertFalse(vpu_codec._can_hw_decode_stream({"codec": "hevc", "width": 1448, "height": 938, "bit_depth": 10, "chroma_420": True}))
+        self.assertFalse(vpu_codec._can_hw_decode_stream({"codec": "h264", "width": 1448, "height": 938, "bit_depth": 8, "chroma_420": False}))
+        self.assertFalse(vpu_codec._can_hw_decode_stream({"codec": "hevc", "width": 1448, "height": 938, "pix_fmt": "yuv420p10le"}))
+        self.assertFalse(vpu_codec._can_hw_decode_stream({"codec": "h264", "width": 4160, "height": 2160}))
+
+        # 3. Pure-Python MP4 moov probe detects 10-bit avcC (High10=110) and hvcC (bitDepthLumaMinus8=2)
+        def _box(typ, payload):
+            return struct.pack(">I4s", 8 + len(payload), typ) + payload
+
+        def _make_mp4(name, fmt, cfg_box, w=1448, h=938):
+            vse = b"\x00" * 24 + struct.pack(">HH", w, h) + b"\x00" * 50 + cfg_box
+            mdhd = _box(b"mdhd", struct.pack(">4sIIIIHH", b"\x00\x00\x00\x00", 0, 0, 36000, 180000, 0, 0))
+            stsd = _box(b"stsd", b"\x00\x00\x00\x00\x00\x00\x00\x01" + _box(fmt, vse))
+            stts = _box(b"stts", struct.pack(">4sIII", b"\x00\x00\x00\x00", 1, 180, 1000))
+            stss = _box(b"stss", struct.pack(">4sII", b"\x00\x00\x00\x00", 1, 1))
+            p = self.root / name
+            p.write_bytes(
+                _box(b"ftyp", b"isom\x00\x00\x02\x00isom")
+                + _box(b"moov", _box(b"trak", _box(b"mdia", mdhd + _box(b"minf", _box(b"stbl", stsd + stts + stss)))))
+            )
+            return p
+
+        p_avc8 = _make_mp4("avc8.mp4", b"avc1", _box(b"avcC", b"\x01\x64\x00\x2a\xff"))
+        p_avc10 = _make_mp4("avc10.mp4", b"avc1", _box(b"avcC", b"\x01\x6e\x00\x2a\xff"))
+        p_avc422 = _make_mp4("avc422.mp4", b"avc1", _box(b"avcC", b"\x01\x7a\x00\x2a\xff"))
+        hvcc_8 = bytearray(23); hvcc_8[0] = 1; hvcc_8[1] = 1; hvcc_8[16] = 0xFD; hvcc_8[17] = 0xF8; hvcc_8[18] = 0xF8
+        hvcc_10 = bytearray(hvcc_8); hvcc_10[1] = 2; hvcc_10[17] = 0xFA; hvcc_10[18] = 0xFA
+        p_hevc8 = _make_mp4("hevc8.mp4", b"hvc1", _box(b"hvcC", bytes(hvcc_8)))
+        p_hevc10 = _make_mp4("hevc10.mp4", b"hvc1", _box(b"hvcC", bytes(hvcc_10)))
+
+        self.assertTrue(vpu_codec._can_hw_decode_stream(vpu_codec.probe_mp4_stream_fast(str(p_avc8))))
+        self.assertFalse(vpu_codec._can_hw_decode_stream(vpu_codec.probe_mp4_stream_fast(str(p_avc10))))
+        self.assertFalse(vpu_codec._can_hw_decode_stream(vpu_codec.probe_mp4_stream_fast(str(p_avc422))))
+        self.assertTrue(vpu_codec._can_hw_decode_stream(vpu_codec.probe_mp4_stream_fast(str(p_hevc8))))
+        self.assertFalse(vpu_codec._can_hw_decode_stream(vpu_codec.probe_mp4_stream_fast(str(p_hevc10))))
+
+        # 4. build_export_multicam_hw_cmd propagates background HW decoder failure via ERR_F/DONE_F
+        fake_probe = {
+            "hw_available": True, "chroot_bin": "/usr/sbin/chroot",
+            "android_root": "/opt/mu300/android", "chroot_dir": "/opt/vpu-runtime",
+            "binaries": {"h264_dec": True, "h265_dec": True, "h264_enc": True, "h265_enc": True, "transcode": True},
+        }
+        items = [(str(p_avc8), str(p_avc8), 0.0, 4.0)] * 4
+        cmd = vpu_codec.build_export_multicam_hw_cmd(
+            items, str(self.root), str(self.root / "out.mp4"),
+            [(320, 240)] * 4, [(0, 0), (320, 0), (0, 240), (320, 240)],
+            640, 480, 24, None, None, "h265", "480p", "/usr/bin/ffmpeg", "/usr/bin/ffprobe",
+            probe=fake_probe,
+        )
+        self.assertIsNotNone(cmd)
+        script = cmd[-1]
+        self.assertIn("DONE_F=", script)
+        self.assertIn("ERR_F=", script)
+        self.assertIn('if [ "$RC" -eq 0 ] && [ -s "$ERR_F" ]; then RC=1; fi', script)
+
 
 if __name__ == "__main__":
     unittest.main()

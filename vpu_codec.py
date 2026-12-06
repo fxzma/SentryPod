@@ -722,7 +722,12 @@ def probe_mp4_stream_fast(fp, open_media_fn=None):
         return None
     if fps < 1.0 or fps > 120.0:
         fps = 36.0
-    return {"codec": codec, "width": w, "height": h, "fps": fps}
+    info = {"codec": codec, "width": w, "height": h, "fps": fps}
+    if timing.get("bit_depth") is not None:
+        info["bit_depth"] = int(timing["bit_depth"])
+    if timing.get("chroma_420") is not None:
+        info["chroma_420"] = bool(timing["chroma_420"])
+    return info
 
 
 def probe_video_stream(inp, ffprobe_bin="/usr/bin/ffprobe", fp=None, open_media_fn=None):
@@ -749,7 +754,7 @@ def probe_video_stream(inp, ffprobe_bin="/usr/bin/ffprobe", fp=None, open_media_
     try:
         r = subprocess.run(
             [ffprobe_bin, "-v", "error", "-select_streams", "v:0",
-             "-show_entries", "stream=codec_name,width,height,r_frame_rate,avg_frame_rate",
+             "-show_entries", "stream=codec_name,width,height,r_frame_rate,avg_frame_rate,pix_fmt",
              "-of", "json", str(inp)],
             capture_output=True, text=True, timeout=8,
         )
@@ -766,7 +771,10 @@ def probe_video_stream(inp, ffprobe_bin="/usr/bin/ffprobe", fp=None, open_media_
         fps = _parse_fps(st0.get("avg_frame_rate")) or _parse_fps(st0.get("r_frame_rate")) or 36.0
         if fps < 1.0 or fps > 120.0:
             fps = 36.0
+        pix_fmt = str(st0.get("pix_fmt") or "").lower()
         info = {"codec": codec, "width": w, "height": h, "fps": fps}
+        if pix_fmt:
+            info["pix_fmt"] = pix_fmt
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     with _PROBE_CACHE_LOCK:
@@ -858,13 +866,17 @@ def _read_mp4_timing(fp, open_media_fn=None):
         stsd = find1(b"stsd", stbl[0], stbl[1])
         if not stsd:
             continue
-        has_avcc = moov.find(b"avcC", stsd[0], stsd[1]) >= 0
-        has_hvcc = moov.find(b"hvcC", stsd[0], stsd[1]) >= 0
+        avcc_pos = moov.find(b"avcC", stsd[0], stsd[1])
+        hvcc_pos = moov.find(b"hvcC", stsd[0], stsd[1])
+        has_avcc = avcc_pos >= 0
+        has_hvcc = hvcc_pos >= 0
         if not has_avcc and not has_hvcc:
             continue
         vid_codec = "hevc" if has_hvcc else "h264"
         vid_w = 0
         vid_h = 0
+        bit_depth = 8
+        chroma_420 = True
         if stsd[0] + 44 <= stsd[1]:
             entry_fmt = moov[stsd[0] + 12 : stsd[0] + 16]
             if entry_fmt in (b"hvc1", b"hev1"):
@@ -872,6 +884,19 @@ def _read_mp4_timing(fp, open_media_fn=None):
             elif entry_fmt in (b"avc1", b"avc3"):
                 vid_codec = "h264"
             vid_w, vid_h = struct.unpack_from(">HH", moov, stsd[0] + 40)
+        if vid_codec == "h264" and has_avcc and avcc_pos + 6 <= stsd[1] and moov[avcc_pos + 4] == 1:
+            avc_prof = moov[avcc_pos + 5]
+            if avc_prof == 110:
+                bit_depth = 10
+            elif avc_prof in (122, 244, 44):
+                chroma_420 = False
+        elif vid_codec == "hevc" and has_hvcc and hvcc_pos + 23 <= stsd[1] and moov[hvcc_pos + 4] == 1:
+            hevc_chroma = moov[hvcc_pos + 20] & 0x03
+            luma_bd = 8 + (moov[hvcc_pos + 21] & 0x07)
+            chroma_bd = 8 + (moov[hvcc_pos + 22] & 0x07)
+            bit_depth = max(luma_bd, chroma_bd)
+            if hevc_chroma != 1:
+                chroma_420 = False
         mdhd = find1(b"mdhd", mdia[0], mdia[1])
         stts = find1(b"stts", stbl[0], stbl[1])
         stss = find1(b"stss", stbl[0], stbl[1])
@@ -910,6 +935,7 @@ def _read_mp4_timing(fp, open_media_fn=None):
             return {
                 "kfs": kfs, "starts": starts, "duration": total_dur,
                 "codec": vid_codec, "width": vid_w, "height": vid_h, "fps": avg_fps,
+                "bit_depth": bit_depth, "chroma_420": chroma_420,
             }
         ss_cnt = struct.unpack_from(">I", moov, stss[0] + 4)[0]
         kfs = []
@@ -927,6 +953,7 @@ def _read_mp4_timing(fp, open_media_fn=None):
         return {
             "kfs": kfs, "starts": starts, "duration": total_dur,
             "codec": vid_codec, "width": vid_w, "height": vid_h, "fps": avg_fps,
+            "bit_depth": bit_depth, "chroma_420": chroma_420,
         }
     return None
 
@@ -1292,7 +1319,17 @@ def _can_hw_decode_stream(src_info):
     if src_info.get("codec") not in ("h264", "hevc"):
         return False
     w, h = int(src_info.get("width") or 0), int(src_info.get("height") or 0)
-    return w >= 128 and h >= 96 and (w % 2) == 0 and (h % 2) == 0
+    if not (128 <= w <= 4096 and 96 <= h <= 4096 and (w % 2) == 0 and (h % 2) == 0):
+        return False
+    bd = src_info.get("bit_depth")
+    if bd is not None and int(bd) != 8:
+        return False
+    if src_info.get("chroma_420") is False:
+        return False
+    pf = str(src_info.get("pix_fmt") or "").lower()
+    if pf and pf not in ("yuv420p", "yuvj420p", "nv12", "nv21"):
+        return False
+    return True
 
 
 def has_vpu_transcode(probe=None):
@@ -2099,10 +2136,15 @@ def build_export_multicam_hw_cmd(cam_items, tmpdir, out_path, cells, positions, 
             return None
 
     # Build POSIX shell script: FIFOs for HW-decoded cameras + direct FFmpeg inputs for SW-decoded cameras
+    done_flag = os.path.join(tmpdir, "hw_done")
+    err_flag = os.path.join(tmpdir, "hw_err")
     lines = [
         "unset LD_PRELOAD LD_LIBRARY_PATH",
         "echo 800 > /proc/self/oom_score_adj 2>/dev/null",
         "PIDS=''",
+        "DONE_F=%s" % shlex.quote(done_flag),
+        "ERR_F=%s" % shlex.quote(err_flag),
+        'rm -f "$DONE_F" "$ERR_F"',
         "cleanup() { for p in $PIDS; do kill $p 2>/dev/null || true; done; }",
         "trap cleanup EXIT INT TERM",
     ]
@@ -2126,7 +2168,7 @@ def build_export_multicam_hw_cmd(cam_items, tmpdir, out_path, cells, positions, 
             demux_dur = plan["demux_dur"] if req_dur is not None else None
             demux = _annexb_demux_cmd(ffmpeg_bin, inp, si["codec"], ss=seek_arg, dur=demux_dur)
             dec = _vpu_dec_cmd(si["codec"], si["width"], si["height"], scale_wh, pr)
-            lines.append("(%s | %s > %s) &" % (demux, dec, shlex.quote(fifo)))
+            lines.append("(%s | %s > %s || { [ -f \"$DONE_F\" ] || echo %d >> \"$ERR_F\"; }) &" % (demux, dec, shlex.quote(fifo), i))
             lines.append('PIDS="$PIDS $!"')
 
             ff_inputs += [
@@ -2192,8 +2234,10 @@ def build_export_multicam_hw_cmd(cam_items, tmpdir, out_path, cells, positions, 
 
     lines.append("%s | %s | %s" % (stack_cmd, enc_cmd, mux_cmd))
     lines.append("RC=$?")
+    lines.append(': > "$DONE_F"')
     lines.append("cleanup")
     lines.append("wait 2>/dev/null || true")
+    lines.append('if [ "$RC" -eq 0 ] && [ -s "$ERR_F" ]; then RC=1; fi')
     lines.append("exit $RC")
     return ["sh", "-c", "\n".join(lines)]
 
