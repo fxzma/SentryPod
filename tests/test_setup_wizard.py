@@ -78,6 +78,8 @@ class PrepareCardGuardrailsTest(unittest.TestCase):
 
         self.assertFalse(cards['mmcblk0']['safe_to_format'])
         self.assertEqual(cards['mmcblk0']['status'], 'protected')
+        self.assertEqual(cards['mmcblk0']['partitions'], [])
+        self.assertEqual(cards['mmcblk0']['partition_count'], 2)
         self.assertFalse(cards['mmcblk2']['safe_to_format'])
         self.assertIn('当前安装程序', cards['mmcblk2']['block_reason'])
         self.assertFalse(cards['mmcblk3']['safe_to_format'])
@@ -135,6 +137,34 @@ class PrepareCardGuardrailsTest(unittest.TestCase):
         self.assertEqual(ptype, 0x83)
         self.assertEqual(lba_start, 2048)
         self.assertEqual(lba_count, total_sectors - 2048)
+
+        # _write_mbr_python wipes stale superfloppy ext4 superblock at offset 1024
+        fake_disk = self.root / 'fake_mmcblk1.img'
+        raw = bytearray(8192)
+        raw[1024 + 56:1024 + 58] = b'\x53\xef'  # ext4 magic at 0x438
+        fake_disk.write_bytes(raw)
+        self.mod._write_mbr_python(str(fake_disk), total_sectors)
+        after = fake_disk.read_bytes()
+        self.assertEqual(after[510:512], b'\x55\xaa')
+        self.assertEqual(after[512:4096], bytes(3584))
+
+    def test_format_already_mounted_whole_disk_ext4_unmounts_before_repartition(self):
+        self._add_disk('mmcblk1', 64, dev_type='SD', removable=0, model='SD')
+        (self.root / 'proc/mounts').write_text('/dev/mmcblk1 /mnt/mmc ext4 rw,noatime 0 0\n', encoding='utf-8')
+        calls = []
+
+        def fake_blkid(cmd):
+            tag = cmd[cmd.index('-s') + 1]
+            return types.SimpleNamespace(returncode=0, stdout={'TYPE': 'ext4', 'UUID': 'new-u1', 'LABEL': 'TSF_DATA'}.get(tag, ''))
+
+        with patch.object(self.mod.shutil, 'disk_usage',
+                          return_value=types.SimpleNamespace(total=58 * GIB, used=0, free=57 * GIB)):
+            res = self.mod.format_card_ext4(
+                'mmcblk1', 'mmcblk1', data_mount='/mnt/mmc', root=self.root,
+                runner=lambda cmd, **kw: calls.append(cmd) or '', blkid_runner=fake_blkid,
+            )
+        self.assertEqual(res['device'], '/dev/mmcblk1p1')
+        self.assertTrue(any('umount' in ' '.join(c) and '/mnt/mmc' in ' '.join(c) for c in calls))
 
     def test_recommend_allocation_valid_across_card_sizes(self):
         for gib in (24, 58, 116, 232, 465):

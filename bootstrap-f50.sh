@@ -189,7 +189,8 @@ is_virtual_block() {
 }
 
 find_legacy_ext4_mount() {
-    local cand_mnts="" mp dev
+    local cand_mnts="" mp dev root_dev
+    root_dev=$(awk '$2 == "/" {print $1; exit}' /proc/mounts)
     if [ -f /etc/tesla-sentry.conf ]; then
         mp=$(awk -F= '/^TSF_CARD_MNT=/{print $2; exit}' /etc/tesla-sentry.conf | tr -d "\"'\r ")
         [ -n "$mp" ] && [ "$mp" != "$DATA_MOUNT" ] && cand_mnts="$cand_mnts $mp"
@@ -197,7 +198,7 @@ find_legacy_ext4_mount() {
     [ "$DATA_MOUNT" != "/mnt/mu300-disk" ] && cand_mnts="$cand_mnts /mnt/mu300-disk"
     for mp in $cand_mnts; do
         dev=$(awk -v m="$mp" '$2 == m && $3 == "ext4" && $4 ~ /(^|,)rw(,|$)/ {print $1; exit}' /proc/mounts)
-        if [ -n "$dev" ]; then
+        if [ -n "$dev" ] && [ "$dev" != "$root_dev" ]; then
             printf '%s %s\n' "$dev" "$mp"
             return 0
         fi

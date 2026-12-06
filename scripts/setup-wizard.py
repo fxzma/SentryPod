@@ -1020,6 +1020,8 @@ a:hover{text-decoration:underline}
 
 .disk-item{border:1px solid var(--line);border-radius:9px;padding:14px;margin-bottom:12px;background:var(--panel)}
 .disk-item.ready{border-color:var(--ok-line);background:var(--ok-bg)}
+.disk-item.warn{border-color:var(--amber-line);background:var(--amber-bg)}
+.disk-item.err{border-color:var(--danger-line);background:var(--danger-bg)}
 .disk-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .disk-name{font-weight:650;font-size:15px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
 .disk-meta{color:var(--muted);font-size:13px;margin-top:4px}
@@ -1030,8 +1032,8 @@ a:hover{text-decoration:underline}
 .mode-card:hover:not(:disabled){border-color:var(--line2);background:var(--panel2)}
 .mode-card.active{border-color:var(--accent);background:var(--selected);box-shadow:inset 0 0 0 1px var(--accent)}
 .mode-card:disabled{opacity:.52;cursor:not-allowed;background:var(--panel2)}
-.mode-card-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.mode-card-title{font-weight:650;font-size:13.5px}
+.mode-card-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.mode-card-title{font-weight:650;font-size:13.5px;white-space:nowrap}
 .mode-card-desc{font-size:12px;color:var(--muted);line-height:1.45}
 
 .role-box{border:1px solid var(--line);border-radius:9px;padding:12px 14px;margin-bottom:16px;background:var(--panel2)}
@@ -1191,7 +1193,7 @@ details.opt[open] summary::before{transform:rotate(90deg)}
         <div class="mode-card-desc">免插 TF 卡，直接使用 256G 存储版机身高速 eMMC（自动保留 8 GiB 系统空间不可分配）。</div>
       </button>
       <button class="mode-card" type="button" data-mode="hybrid" id="mode-btn-hybrid">
-        <div class="mode-card-head"><span class="mode-card-title">双存储按功能分工</span><span class="badge info" id="mode-tag-hybrid">存储版专享</span></div>
+        <div class="mode-card-head"><span class="mode-card-title">双存储分工</span><span class="badge info" id="mode-tag-hybrid">存储版专享</span></div>
         <div class="mode-card-desc">同时使用机身内部 + 外置 TF 卡，自由指定 U 盘、历史归档与转码缓存各自落点。</div>
       </button>
     </div>
@@ -1555,11 +1557,17 @@ async function refreshStoragePlan(){
     return;
   }
   if(eff.mode === 'card'){
-    const ok = Boolean(data.mounted.allocation?.compatible);
-    $('btn-to-3').disabled = !ok;
-    if(data.mounted.allocation && !ok) setCardMsg(data.mounted.allocation.reason, 'err');
-    if(ok){
-      S.allocation = data.mounted.allocation;
+    const alloc = data.mounted.allocation;
+    const ok = Boolean(alloc?.compatible);
+    const hasOld = Boolean(data.mounted.has_tesla_sentry) && !S.cleanExisting;
+    $('btn-to-3').disabled = !(ok && !hasOld);
+    if(alloc && !ok){
+      setCardMsg(alloc.reason + '。如需清空旧数据全新安装，请在下方卡片点击「清空并重新格式化为 ext4…」。', 'err');
+    } else if(hasOld){
+      setCardMsg('检测到卡内已有旧版 tesla-sentry 数据目录：如需全新安装，请点击下方「清空并重新格式化为 ext4…」；如需保留旧录像，可点击「保留录像直接安装」。', 'warn');
+    }
+    if(ok && !hasOld){
+      S.allocation = alloc;
       applyPreset('balanced');
     }
     return;
@@ -1567,8 +1575,11 @@ async function refreshStoragePlan(){
   try{
     const plan = await api('/api/setup/storage-plan', {storage_mode: 'hybrid', roles: eff.roles});
     S.allocation = plan.allocation;
-    $('btn-to-3').disabled = !plan.allocation?.compatible;
-    if(plan.allocation?.compatible){
+    const hasOld = Boolean(data.mounted.has_tesla_sentry) && !S.cleanExisting;
+    $('btn-to-3').disabled = !(plan.allocation?.compatible && !hasOld);
+    if(hasOld){
+      setCardMsg('检测到卡内已有旧版 tesla-sentry 数据目录：请先在下方选择「清空并重新格式化为 ext4…」后再继续全新安装。', 'warn');
+    } else if(plan.allocation?.compatible){
       applyPreset('balanced');
     }
   }catch(e){
@@ -1609,20 +1620,39 @@ async function loadCards(){
     $('mount-label').textContent = data.data_mount;
     const ext = data.external_cards || [];
     if(!ext.length){
-      $('card-list').innerHTML = `<div class="banner warn">未检测到可用的外置 TF 卡。请将 TF 卡插入 F50 卡槽后点击「重新扫描存储」。</div>`;
+      $('card-list').innerHTML = `<div class="banner warn">未检测到可用的外置 TF 卡。请将 TF 卡插入 F50 卡槽后点击「重新扫描存储」；如插卡时设备曾断电重启，请先在 SSH 重新运行安装包再次启动本向导。</div>`;
     } else {
+      const mAlloc = data.mounted?.allocation;
+      const mountedCompat = Boolean(mAlloc && mAlloc.compatible);
+      const mountedFreeGib = data.mounted ? Math.floor((data.mounted.free_bytes || 0) / 1073741824) : 0;
       $('card-list').innerHTML = ext.map(c => {
-        const badge = c.status === 'mounted_ready'
+        const isMounted = c.status === 'mounted_ready';
+        const hasOldData = Boolean(c.has_tesla_sentry) && !S.cleanExisting;
+        const lowSpace = isMounted && !mountedCompat;
+        const cardReady = isMounted && mountedCompat && !hasOldData;
+        const badge = cardReady
           ? '<span class="badge ok">已就绪</span>'
+          : lowSpace
+          ? `<span class="badge error">空间不足（剩 ${esc(mountedFreeGib)} GiB）</span>`
+          : (isMounted && hasOldData)
+          ? '<span class="badge warn">含旧版数据 · 待选择处理</span>'
           : c.status === 'mountable_ext4'
           ? '<span class="badge info">已有 ext4 分区</span>'
           : '<span class="badge warn">需格式化为 ext4</span>';
         const otherMnts = Array.isArray(c.other_mountpoints) ? c.other_mountpoints.filter(Boolean) : [];
-        const extra = (c.has_tesla_sentry ? ' · 检测到已有 SentryPod 数据' : '')
+        const extra = (isMounted ? ` · 当前剩余 ${esc(mountedFreeGib)} GiB` : '')
+          + (c.has_tesla_sentry ? ' · 检测到已有 SentryPod 数据' : '')
           + (otherMnts.length ? ' · 当前挂载于非标准路径 ' + esc(otherMnts.join('、')) : '');
         let actions = '';
-        if(c.status === 'mounted_ready'){
-          actions = `<div class="disk-actions"><span class="badge ok">已挂载至 ${esc(data.data_mount)}（${esc(c.mounted_device)}）</span></div>`;
+        if(isMounted){
+          const mntTag = `<span class="badge ${cardReady ? 'ok' : 'info'}">已挂载至 ${esc(data.data_mount)}（${esc(c.mounted_device)}）</span>`;
+          const wipeBtn = c.safe_to_format
+            ? `<button class="btn ${lowSpace ? 'danger' : (hasOldData ? 'primary' : '')} sm" type="button" data-open-wipe="${esc(c.name)}">${lowSpace || hasOldData ? '清空并重新格式化为 ext4…' : '重新格式化此卡…'}</button>`
+            : '';
+          const owBtn = (hasOldData && S.storageMode === 'card')
+            ? `<button class="btn ${lowSpace ? 'primary' : ''} sm" type="button" data-overwrite-card="1">保留卡内录像直接安装</button>`
+            : '';
+          actions = `<div class="disk-actions">${mntTag}${wipeBtn}${owBtn}</div>`;
         } else if(c.status === 'mountable_ext4'){
           const mountLabel = otherMnts.length
             ? `统一挂载 ${esc(c.ext4_device)} 到标准路径 ${esc(data.data_mount)}`
@@ -1636,15 +1666,17 @@ async function loadCards(){
             <button class="btn primary sm" type="button" data-open-wipe="${esc(c.name)}">初始化为 ext4 并挂载…</button>
           </div>`;
         }
+        const umountNote = isMounted ? `将自动先安全卸载 <code class="mono">${esc(data.data_mount)}</code>，再` : '即将';
         const wipePanel = c.safe_to_format ? `
           <div class="wipe-box hidden" id="wipe-${esc(c.name)}">
-            <p><strong>注意：</strong>即将对 <code>${esc(c.device)}</code>（${esc(c.size_gib)} GiB，当前 ${esc(c.primary_fstype)}）创建新的 MBR 单分区并格式化为 ext4，<strong>该卡上的全部现有文件将被清空</strong>。请输入设备名 <code>${esc(c.name)}</code> 确认：</p>
+            <p><strong>注意：</strong>${umountNote}对 <code class="mono">${esc(c.device)}</code>（${esc(c.size_gib)} GiB，当前 ${esc(c.primary_fstype)}）创建新的 MBR 单分区并格式化为 ext4，<strong>该卡上的全部现有文件将被清空</strong>。请输入设备名 <code class="mono">${esc(c.name)}</code> 确认：</p>
             <div class="wipe-row">
               <input class="text-input" style="max-width:200px" id="wipe-in-${esc(c.name)}" placeholder="输入 ${esc(c.name)}">
               <button class="btn danger sm" type="button" data-do-wipe="${esc(c.name)}">确认清空并格式化</button>
             </div>
           </div>` : '';
-        return `<div class="disk-item ${c.status==='mounted_ready'?'ready':''}">
+        const itemCls = cardReady ? 'ready' : (lowSpace ? 'err' : ((isMounted && hasOldData) ? 'warn' : ''));
+        return `<div class="disk-item ${itemCls}">
           <div class="disk-head">
             <div><span class="disk-name">${esc(c.device)}</span> ${c.model ? '<span class="ver-pill">' + esc(c.model) + '</span>' : ''}</div>
             ${badge}
@@ -1671,6 +1703,12 @@ async function loadCards(){
 }
 
 $('card-list').addEventListener('click', async ev => {
+  const owBtn = ev.target.closest('[data-overwrite-card]');
+  if(owBtn){
+    owBtn.disabled = true;
+    startInstall('overwrite');
+    return;
+  }
   const mBtn = ev.target.closest('[data-mount-dev]');
   if(mBtn){
     mBtn.disabled = true;
@@ -1678,7 +1716,11 @@ $('card-list').addEventListener('click', async ev => {
     try{
       await api('/api/setup/cards/mount', {device: mBtn.dataset.mountDev});
       await loadCards();
-      setCardMsg('ext4 分区挂载成功，可以继续下一步。', 'ok');
+      const allocOk = Boolean(S.cards?.mounted?.allocation?.compatible);
+      const hasOld = Boolean(S.cards?.mounted?.has_tesla_sentry) && !S.cleanExisting;
+      if(allocOk && !hasOld){
+        setCardMsg('ext4 分区挂载成功，可以继续下一步。', 'ok');
+      }
     }catch(e){
       setCardMsg(e.message, 'err');
       mBtn.disabled = false;
@@ -2313,7 +2355,18 @@ def main(argv=None):
     if args.cli:
         return run_cli_wizard(state)
 
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(state))
+    class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+
+    try:
+        server = ReusableThreadingHTTPServer((args.host, args.port), make_handler(state))
+    except OSError as exc:
+        print(
+            f'安装向导启动失败：端口 {args.port} 无法监听（{exc}）。'
+            f'如已有向导在运行请直接浏览器打开，或用 --wizard-port 指定其他端口。',
+            file=sys.stderr,
+        )
+        return 1
     actual_port = server.server_address[1]
     state.wizard_port = actual_port
     ips = ['127.0.0.1'] if args.host == '127.0.0.1' else detect_lan_ips()

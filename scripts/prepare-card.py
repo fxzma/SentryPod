@@ -286,7 +286,8 @@ def discover_cards(root=Path('/'), source_path=None, data_mount='/mnt/mmc', blki
             'ext4_device': mounted_dev or ext4_dev,
             'other_mountpoints': other_mountpoints,
             'has_tesla_sentry': has_tesla_sentry,
-            'partitions': part_entries,
+            'partition_count': len(part_entries),
+            'partitions': part_entries if status != 'protected' else [],
         })
 
     return cards
@@ -606,9 +607,13 @@ def build_single_mbr(total_sectors, start_sector=ALIGN_SECTORS):
 
 def _write_mbr_python(disk_dev, total_sectors):
     mbr = build_single_mbr(total_sectors)
-    fd = os.open(disk_dev, os.O_RDWR)
+    # Zero sectors 1..7 right after MBR (bytes 512..4096) to wipe any stale superfloppy
+    # ext4/FAT superblock (e.g. whole-disk ext4 superblock at byte offset 1024) before sector 2048.
+    header_wipe = mbr + bytes(4096 - len(mbr))
+    fd = os.open(disk_dev, os.O_RDWR | getattr(os, 'O_BINARY', 0))
     try:
-        os.pwrite(fd, mbr, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, header_wipe)
         os.fsync(fd)
         if fcntl is not None:
             try:

@@ -124,3 +124,23 @@
 - **全新 F50 实机验收（`192.168.77.1`，MU300 `v2026.11.02.1` / OpenWrt `25.12.6`）**：
   - 使用新打包 `.run` 启动 `8088` 安装向导，终端仅打印 `http://192.168.77.1:8088/`（不再输出蜂窝 `10.8.247.95` 与配对码，且不再生成 `/tmp/tsf-setup-token`）；
   - 实测免 Cookie 直连 `GET /`（`200`，无 `pin-input`）、`GET /api/setup/ping`（`unlocked: true`）、`GET /api/setup/env`（`200`，`can_proceed: true`）、`GET /api/setup/cards`（`200`）；跨站 `POST /api/setup/cards/format`（`Origin: https://evil.example`）返回 `403 拒绝跨站请求`。
+
+---
+
+## 6. 修复全新安装向导第 2 步旧卡死锁与实测发现的安装体验问题
+
+### 改动清单
+- **`scripts/setup-wizard.py`**：
+  - 修复已挂载旧 TF 卡空间不足（`< 16 GiB`）或含旧 `tesla-sentry/` 目录时的死锁：已挂载外置卡在卡片内始终保留「清空并重新格式化为 ext4…」（自动先安全卸载 `/mnt/mmc`，保留设备名二次确认）；检测到 `has_tesla_sentry` 时同步提供「保留卡内录像直接安装」（走覆盖迁移）并阻断盲目进入第 5 步触发路径冲突；
+  - 修正卡片状态徽章与底色：空间不足显示红框与 `空间不足（剩 X GiB）`，含旧版数据显示橙框与 `含旧版数据 · 待选择处理`，不再误显示绿色 `已就绪`；挂载成功后仅在空间达标且无冲突旧数据时才提示可继续下一步；
+  - 精简第 2 步第三张模式卡标题为「双存储分工」并设置 `white-space:nowrap` 与 `flex-wrap:wrap`，消除孤字折行；补充未插卡空态对「插卡断电重启需重跑安装器」的提示；为 `ThreadingHTTPServer` 启用 `allow_reuse_address` 并捕获端口占用输出友好中文提示。
+- **`scripts/prepare-card.py`**：
+  - `_write_mbr_python()` 写入 512B MBR 时同步清零紧随其后的扇区 1–7（偏移 `512..4096`），清除旧整盘 superfloppy ext4（偏移 `1024`）残留超级块；
+  - `discover_cards()` 对受保护系统磁盘（如 `mmcblk0`）不再序列化 75 个 Android 小分区明细（返回 `partitions: []` + `partition_count`），`/api/setup/cards` 响应由 `~22 KB` 降至 `1.8 KB`。
+- **`bootstrap-f50.sh` & `docs/AI-INSTALL.md`**：
+  - `find_legacy_ext4_mount()` 跳过与 `/` 根分区块设备相同的 `/mnt/mu300-disk`，消除全新 MU300 上 `/dev/loop0` 的误报旧盘警告；
+  - 更新 `docs/AI-INSTALL.md` 第 3 节探测命令以兼容无 `lsblk` 的 OpenWrt `25.12.6` 并过滤 `mmcblk0p*`。
+
+### 验证结果
+- `tests/test_setup_wizard.py` **14 / 14 通过**（新增整盘已挂载 ext4 自动卸载重分区、superfloppy 超级块擦除与受保护盘分区列表裁剪用例）；`tests/test_deploy_layer1.py` **6 / 6 通过**；F50 实机 BusyBox `ash -n bootstrap-f50.sh` 返回 `0`。
+- 全新 F50 实机（`192.168.77.1`）已部署更新后的 `.run` 并重启 `8088` 向导：`/api/setup/cards` 响应由 `~22 KB` 缩至 `1,827 B`，准确返回 `mounted.free_bytes` 与 `has_tesla_sentry: true`，待用户直接在浏览器页面实测格式化旧卡并走完第 3–5 步。

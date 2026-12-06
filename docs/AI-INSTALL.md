@@ -36,7 +36,14 @@
 uname -a
 cat /etc/openwrt_release 2>/dev/null || true
 ls -la /opt/tesla-sentry/installation.json /opt/tesla-sentry/sentry-viewer.py /etc/tesla-sentry.conf 2>/dev/null || true
-lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT 2>/dev/null || blkid
+lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT 2>/dev/null || {
+  for d in /sys/block/mmcblk* /sys/block/sd*; do
+    [ -e "$d" ] || continue
+    n=$(basename "$d"); sz=$(cat "$d/size" 2>/dev/null || echo 0)
+    echo "/dev/$n ~$((sz/2097152))GiB type=$(cat "$d/device/type" 2>/dev/null || echo DISK)"
+  done
+  blkid 2>/dev/null | grep -v '/dev/mmcblk0p' || true
+}
 df -h / /tmp /opt /mnt/mmc 2>/dev/null || df -h
 ls -la /sys/class/udc/ 2>/dev/null || true
 ```
