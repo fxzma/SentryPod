@@ -1,22 +1,30 @@
 {
-  "version": "26.6.4",
-  "date": "2026-12-05",
+  "version": "26.6.5",
+  "date": "2026-12-06",
   "files": [
     "sentry-viewer.py",
     "ota_updater.py",
-    "storage_allocation.py",
-    "scripts/ffmpeg-system.py",
-    "scripts/mkexfat.py",
-    "scripts/prepare-card.py",
     "static/index.html",
+    "static/app.css",
     "static/app.js"
   ],
   "notes": [
-    "在「设置 → 视频」新增网页端一键升级与上传离线包更新系统视频工具，更新完成后无需重启即可解锁「均衡」与「性能最强」模式",
-    "放开车机虚拟 U 盘 128 GB 容量上限，支持按实际可用空间最高分配至 2047 GB，快捷按钮按容量自适应且插车免格式化即用",
-    "改善全新安装与更新过程中系统视频工具的获取成功率，支持多路国内镜像自动切换与完整性校验"
+    "优化首页状态与存储空间展示，直观呈现录制与归档状态并在「实时预览」联动状态点，右侧合并为可点击的双色容量条直达存储分配",
+    "适配特斯拉车机浏览器布局，收紧顶栏与播放区留白、保持筛选栏单行显示，首屏展示更多录像且播放画面更大",
+    "在主页顶部名称右下角显示小号版本号并自动静默检查更新，有新版本时以绿色向上小箭头提示；实时预览改为按当前时间前推 1 分钟起播，衔接更连贯",
+    "修复多路回看已缓冲仍长时间停留在「缓冲中」、车机与手机窄画幅行车遥测文字重叠，以及清晰度切换按钮在车机上显示方框占位的问题"
   ],
   "history": [
+    {
+      "version": "26.6.5",
+      "date": "2026-12-06",
+      "notes": [
+        "优化首页状态与存储空间展示，直观呈现录制与归档状态并在「实时预览」联动状态点，右侧合并为可点击的双色容量条直达存储分配",
+        "适配特斯拉车机浏览器布局，收紧顶栏与播放区留白、保持筛选栏单行显示，首屏展示更多录像且播放画面更大",
+        "在主页顶部名称右下角显示小号版本号并自动静默检查更新，有新版本时以绿色向上小箭头提示；实时预览改为按当前时间前推 1 分钟起播，衔接更连贯",
+        "修复多路回看已缓冲仍长时间停留在「缓冲中」、车机与手机窄画幅行车遥测文字重叠，以及清晰度切换按钮在车机上显示方框占位的问题"
+      ]
+    },
     {
       "version": "26.6.4",
       "date": "2026-12-05",
@@ -82,19 +90,10 @@
         "移除播放页次级顶部操作栏，将列表/返回/来源/导出与更多详情自然整合进底部时间轴与控条，显著增大视频观看面积",
         "修复 6 路新车型「行车记录」仅显示 4 路的问题（完整保留 6 路并自动补全近期缺失 B 柱），并增强详细日志录制的重启自动续录能力"
       ]
-    },
-    {
-      "version": "26.4.6",
-      "date": "2026-12-04",
-      "notes": [
-        "取消固定镜头切换栏，支持点击画面在单路与四/六宫格间直接切换（哨兵优先打开触发镜头，其余默认前视，角落保留轻量全览入口）",
-        "6 路车型手机竖屏六宫格自动对称成对排列，G 值悬浮仪表默认收起为角落小胶囊不遮挡画面",
-        "消除播放画面多余大黑边并修复手机横屏上下裁切，优化缓冲流光提示、多路渐进出画与 360P 切进度防抖"
-      ]
     }
   ],
   "files_sha256": {
-    "sentry-viewer.py": "455471a7ef6e6b986b602c375c41a89abee691de5769972232fa83c3e958dd09",
+    "sentry-viewer.py": "378fe34cbd207ab54612af8e8155efde13f20d9fb121c1fe7ab6285bbb7ed77d",
     "exfat_volume.py": "f899ed1edfeaccc3e0acf96c8e5995b83baa88cc5ef46b295094fbc782f2583c",
     "image_media.py": "9f2a06b1a58004108436a2556db8aa35aad177bb7cf4504ef1fc473e70bb8a23",
     "storage_allocation.py": "6014d10030e5062cbaa51e0722828b9df0c19fc0e7af538283c50f254d1faf56",
@@ -102,7 +101,7 @@
     "vpu_codec.py": "31f06f56afbd71c28236a1df008e5b866e4023a2ccc32b3bf4642d9b967f540d",
     "watermark_ass.py": "210f4558a3d38f5948aaf88d409fd754c249d988d86e899f360f588fbd09fc4f",
     "notify_service.py": "19d26ae5212869d0353e41480dd9038de3e530853c982868f757d72b980b2799",
-    "ota_updater.py": "77d69c2272acf9028efa1e3bb534956718e2e069554103da8f94801db4929839",
+    "ota_updater.py": "261f26b43214e6b94184768b498cb3379bde2d589e5e90a83fbb1ffc49597615",
     "export_worker.py": "04ad4470ebebd746e419cab2c23fd0a2a606c2b15181d2c2c6a007f5aa04d0b3",
     "preview_engine.py": "2fa54590651b0ac46a2e7f97586e30d2c6a9c08ef135f41ca43974741dbe0725",
     "diag_logger.py": "350b9d9c84a1fc5c98bc7e5c2b101b78c3bc2917d33c6012acd73bb3dcb51c6b",
@@ -121,9 +120,9 @@
     "scripts/tsf-maintenance.sh": "e271460f6ed949f938e9c47240a16fe1f3651a2a694475fa3319f6fadfbaba08",
     "tesla-live-sync.py": "30c96223b002d318df4ce5cc39e850acd0b4c6bf875b074123dc9e028c8d917b",
     "static/hls.light.min.js": "482cccb3a224554f64d8c2cf0d335dba4a3819bdb726afbfddfe15de4c277d82",
-    "static/index.html": "01e36fc71189687889b4f52c79180816d6f909358bdebf7ec2facf1ba463def1",
-    "static/app.css": "090d8beaddce060b9977d93bba4929103e39a806fe979854b7eb18855c9603c7",
-    "static/app.js": "287fbc763f1ad8921090b0ba48c40c2683a6c934086ecd652da8c4e72077dcc9",
+    "static/index.html": "3b9fcb569738825077c39a45b5ec557afc99188b94a16280283f819026138f32",
+    "static/app.css": "b1d5bcbfa8cecc96a893f193e6f98f96ef0668cb58a98798a00f4f3ab1f1b123",
+    "static/app.js": "0a53149023dc25905daebc66506a664304f27ebf497874318be2224d0ef55918",
     "static/i18n.json": "2bfe897ed355a9ef3f63defaa938bf238cf2bcfcb1e8d10897fe8da6647141c3",
     "static/brand-logo.png": "ca94efc1bb4e05cc61bea61044d9791d7aceb08969d613c805cd8471ef0f240e",
     "static/apple-touch-icon.png": "4d1c517360a704b63f5cf08da7d95b3db10b90adf9a80647f3b4c090988a2546",
