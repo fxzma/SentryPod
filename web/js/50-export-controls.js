@@ -901,6 +901,7 @@ function tick() {
   }
   const lead = advancing.find(v => v === clockVideo) || advancing.find(v => v.readyState >= 3) || advancing[0];
   if (lead) {
+    if (typeof checkDriveVideoLock === 'function' && checkDriveVideoLock(advancing, now)) return;
     clockVideo = lead;
     clipOffset = Math.max(clipOffset, lead.currentTime);
     lead.playbackRate = baseRate;
@@ -948,6 +949,7 @@ function tick() {
 function playAll() {
   wantedPlay = true; lastTick = performance.now();
   byId('startmask').classList.remove('show');
+  if (typeof clearDriveVideoLock === 'function') clearDriveVideoLock();
   if (!curClips.length) { updateControls(); return; }
   if (atEnd) {
     if (liveMode) {
@@ -1010,6 +1012,7 @@ function playAll() {
 function pauseAll(keepFollow = false) {
   if (curClips.length) clipOffset = playbackOffset();
   wantedPlay = false;
+  if (typeof resetVideoRenderGuard === 'function') resetVideoRenderGuard();
   dropPrefetch();
   if (typeof pauseHlsLoads === 'function') pauseHlsLoads();
   updateDemand();
@@ -1096,6 +1099,7 @@ function closePlayback() {
   if (byId('clipbar')) { byId('clipbar').replaceChildren(); byId('clipbar').classList.remove('show'); }
   if (byId('ic-fold')) byId('ic-fold').textContent = t('文件信息');
   byId('startmask').classList.remove('show');
+  if (typeof clearDriveVideoLock === 'function') clearDriveVideoLock();
   if (byId('vwrap')?.classList) byId('vwrap').classList.remove('is-buffering');
   if (byId('vload-pill')) byId('vload-pill').hidden = true;
   byId('ppbtn').disabled = true;
@@ -1137,6 +1141,7 @@ function closePlayer(skipRender = false) {
 
 byId('ppbtn').onclick = () => wantedPlay && !atEnd ? pauseAll() : playAll();
 byId('startmask').onclick = playAll;
+if (byId('parkmask')) byId('parkmask').onclick = playAll;
 byId('skip-back').onclick = () => { if (cur) seekWall(currentClip().start + playbackOffset() - 10, -1); };
 byId('skip-next').onclick = () => { if (cur) seekWall(currentClip().start + playbackOffset() + 10); };
 byId('trigger-marker').onclick = () => { if (triggerTime !== null) seekWall(triggerTime); };

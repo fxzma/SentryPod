@@ -666,6 +666,7 @@ document.addEventListener('visibilitychange', () => {
       liveTick(true);
     }
     if (curClips.length && wantedPlay && !atEnd) {
+      if (typeof resetVideoRenderGuard === 'function') resetVideoRenderGuard();
       if (camSel !== 'all') activeVideos().forEach(v => { if (v.paused && !v.ended && !v.dataset.positioning) tryPlay(v); });
       tick();
     }
@@ -1663,8 +1664,10 @@ function cameraBar() {
   const sxhCam = typeof byId === 'function' ? byId('sxh-cam') : null;
   const grid = typeof byId === 'function' ? byId('vgrid') : null;
   const mask = typeof byId === 'function' ? byId('startmask') : null;
+  const park = typeof byId === 'function' ? byId('parkmask') : null;
   const loading = !!(grid && grid.classList && grid.classList.contains('loading'));
-  const maskShown = !!(mask && mask.classList && mask.classList.contains('show'));
+  const maskShown = !!((mask && mask.classList && mask.classList.contains('show')) ||
+    (park && park.classList && park.classList.contains('show')));
   const show = !loading && !maskShown && allCameras.length > 1 && camSel !== 'all';
   const n = allCameras.length;
   const allTxt = (typeof LANG === 'undefined' || LANG === 'zh') ? (n + '路全览') : (n + ' ' + t('全览'));
@@ -3006,7 +3009,9 @@ function syncStageBuffering() {
   const wrap = (typeof byId === 'function' && byId('vwrap')) || (grid && grid.closest ? grid.closest('.vwrap') : null);
   if (!wrap || !grid) return;
   const mask = typeof byId === 'function' ? byId('startmask') : null;
-  const maskShown = !!(mask && mask.classList && mask.classList.contains && mask.classList.contains('show'));
+  const park = typeof byId === 'function' ? byId('parkmask') : null;
+  const maskShown = !!((mask && mask.classList && mask.classList.contains && mask.classList.contains('show')) ||
+    (park && park.classList && park.classList.contains && park.classList.contains('show')));
   const cells = grid.querySelectorAll
     ? [...grid.querySelectorAll('.vcell')].filter(c => !(c && c.classList && c.classList.contains && c.classList.contains('is-parked')))
     : [];
@@ -3346,6 +3351,99 @@ function clearPlayWatch(v, invalidate = false) {
   if (v.dataset) delete v.dataset.playPending;
 }
 
+function isTeslaRenderLockPlatform() {
+  const nav = typeof navigator !== 'undefined' ? navigator : null;
+  if (!nav) return false;
+  const ua = String(nav.userAgent || '');
+  const plat = String(nav.platform || '');
+  if (/Tesla|QtCarBrowser/i.test(ua)) return true;
+  return !/Android/i.test(ua) && /Linux/i.test(ua + ' ' + plat);
+}
+
+function resetVideoRenderGuard(videos = null) {
+  const list = videos || (typeof activeVideos === 'function' ? activeVideos() : []);
+  for (const v of list) {
+    if (v) v._renderGuard = null;
+  }
+}
+
+function clearDriveVideoLock() {
+  const mask = typeof byId === 'function' ? byId('parkmask') : null;
+  if (mask && mask.classList) mask.classList.remove('show');
+  resetVideoRenderGuard();
+}
+
+function showDriveVideoLock() {
+  if (typeof revealOverviewCurtain === 'function') revealOverviewCurtain();
+  pauseAll(false);
+  activeVideos().forEach(v => {
+    v._renderGuard = null;
+    const status = v.parentElement?.querySelector?.('.cload');
+    if (status && !v.dataset.outside && !v.dataset.loadFailed && !v.error) status.hidden = true;
+  });
+  const start = typeof byId === 'function' ? byId('startmask') : null;
+  if (start && start.classList) start.classList.remove('show');
+  const park = typeof byId === 'function' ? byId('parkmask') : null;
+  if (park && park.classList) park.classList.add('show');
+  if (typeof cameraBar === 'function') cameraBar();
+  if (typeof syncStageBuffering === 'function') syncStageBuffering();
+  if (typeof updateControls === 'function') updateControls();
+  try {
+    if (typeof window !== 'undefined' && window.__sentryDiag && typeof window.__sentryDiag.log === 'function') {
+      window.__sentryDiag.log('INFO', 'park_lock', 'video render blocked by browser (non-P gear)');
+    }
+  } catch (e) {}
+}
+
+function checkDriveVideoLock(advancing, now) {
+  if (!wantedPlay || !advancing || !advancing.length) return false;
+  if (!isTeslaRenderLockPlatform()) return false;
+  if (typeof document !== 'undefined' && document.hidden) return false;
+  const candidates = advancing.filter(v =>
+    v && !v.paused && !v.ended && !v.seeking && !v.dataset?.positioning &&
+    v.readyState >= 3 && typeof v.getVideoPlaybackQuality === 'function'
+  );
+  if (!candidates.length) return false;
+  let allLocked = true;
+  for (const v of candidates) {
+    let q = null;
+    try { q = v.getVideoPlaybackQuality(); } catch (e) { q = null; }
+    if (!q) { allLocked = false; continue; }
+    const tot = Number(q.totalVideoFrames) || 0;
+    const drp = Number(q.droppedVideoFrames) || 0;
+    const ren = Math.max(0, tot - drp);
+    const curT = Number(v.currentTime) || 0;
+    let st = v._renderGuard;
+    const dtJump = st ? curT - st.lastTime : 0;
+    const maxStep = st ? Math.max(2.0, ((now - st.lastNow) / 1000) * 6) : 2.0;
+    if (!st || tot < st.lastTot || dtJump < -0.05 || dtJump > maxStep || now - st.lastNow > 1500) {
+      v._renderGuard = { maxRen: ren, baseTotal: tot, baseTime: curT, baseNow: now, lastTot: tot, lastTime: curT, lastNow: now };
+      allLocked = false;
+      continue;
+    }
+    st.lastTot = tot;
+    st.lastTime = curT;
+    st.lastNow = now;
+    if (ren > st.maxRen + 1) {
+      st.maxRen = ren;
+      st.baseTotal = tot;
+      st.baseTime = curT;
+      st.baseNow = now;
+      allLocked = false;
+      continue;
+    }
+    const dWall = now - st.baseNow;
+    const dTime = curT - st.baseTime;
+    const dTot = tot - st.baseTotal;
+    if (!(dWall >= 1200 && dTime >= 0.85 && dTot >= 20)) {
+      allLocked = false;
+    }
+  }
+  if (!allLocked) return false;
+  showDriveVideoLock();
+  return true;
+}
+
 function showAutoplayFallback() {
   if (!wantedPlay) return;
   if (typeof revealOverviewCurtain === 'function') revealOverviewCurtain();
@@ -3354,6 +3452,8 @@ function showAutoplayFallback() {
     const status = v.parentElement?.querySelector?.('.cload');
     if (status && !v.dataset.outside && !v.dataset.loadFailed && !v.error) status.hidden = true;
   });
+  const park = byId('parkmask');
+  if (park) park.classList.remove('show');
   const mask = byId('startmask');
   if (mask) mask.classList.add('show');
   if (typeof cameraBar === 'function') cameraBar();
@@ -4215,6 +4315,8 @@ function showClip(ix, offset, continuous = false, seekStartup = false, reuseExis
   if (typeof scheduleTelemetry === 'function') scheduleTelemetry(metaFile.url, cur.meta);
   else loadTelemetry(metaFile.url, cur.meta);
   byId('startmask').classList.remove('show');
+  if (typeof wantedPlay !== 'undefined' && wantedPlay && typeof clearDriveVideoLock === 'function') clearDriveVideoLock();
+  else if (typeof resetVideoRenderGuard === 'function') resetVideoRenderGuard(incomingVideos);
   cameraBar();
   if (typeof syncStageBuffering === 'function') syncStageBuffering();
   if (camSel === 'all' && incomingVideos.length) {
@@ -6777,6 +6879,7 @@ function tick() {
   }
   const lead = advancing.find(v => v === clockVideo) || advancing.find(v => v.readyState >= 3) || advancing[0];
   if (lead) {
+    if (typeof checkDriveVideoLock === 'function' && checkDriveVideoLock(advancing, now)) return;
     clockVideo = lead;
     clipOffset = Math.max(clipOffset, lead.currentTime);
     lead.playbackRate = baseRate;
@@ -6824,6 +6927,7 @@ function tick() {
 function playAll() {
   wantedPlay = true; lastTick = performance.now();
   byId('startmask').classList.remove('show');
+  if (typeof clearDriveVideoLock === 'function') clearDriveVideoLock();
   if (!curClips.length) { updateControls(); return; }
   if (atEnd) {
     if (liveMode) {
@@ -6886,6 +6990,7 @@ function playAll() {
 function pauseAll(keepFollow = false) {
   if (curClips.length) clipOffset = playbackOffset();
   wantedPlay = false;
+  if (typeof resetVideoRenderGuard === 'function') resetVideoRenderGuard();
   dropPrefetch();
   if (typeof pauseHlsLoads === 'function') pauseHlsLoads();
   updateDemand();
@@ -6972,6 +7077,7 @@ function closePlayback() {
   if (byId('clipbar')) { byId('clipbar').replaceChildren(); byId('clipbar').classList.remove('show'); }
   if (byId('ic-fold')) byId('ic-fold').textContent = t('文件信息');
   byId('startmask').classList.remove('show');
+  if (typeof clearDriveVideoLock === 'function') clearDriveVideoLock();
   if (byId('vwrap')?.classList) byId('vwrap').classList.remove('is-buffering');
   if (byId('vload-pill')) byId('vload-pill').hidden = true;
   byId('ppbtn').disabled = true;
@@ -7013,6 +7119,7 @@ function closePlayer(skipRender = false) {
 
 byId('ppbtn').onclick = () => wantedPlay && !atEnd ? pauseAll() : playAll();
 byId('startmask').onclick = playAll;
+if (byId('parkmask')) byId('parkmask').onclick = playAll;
 byId('skip-back').onclick = () => { if (cur) seekWall(currentClip().start + playbackOffset() - 10, -1); };
 byId('skip-next').onclick = () => { if (cur) seekWall(currentClip().start + playbackOffset() + 10); };
 byId('trigger-marker').onclick = () => { if (triggerTime !== null) seekWall(triggerTime); };

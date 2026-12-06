@@ -375,6 +375,7 @@ document.addEventListener('visibilitychange', () => {
       liveTick(true);
     }
     if (curClips.length && wantedPlay && !atEnd) {
+      if (typeof resetVideoRenderGuard === 'function') resetVideoRenderGuard();
       if (camSel !== 'all') activeVideos().forEach(v => { if (v.paused && !v.ended && !v.dataset.positioning) tryPlay(v); });
       tick();
     }

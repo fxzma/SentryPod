@@ -166,7 +166,8 @@ body.watching { overflow:hidden; }
 .player .vwrap:has(#tpanel.show) .ghud-wrap[data-pos="bl"] { bottom:54px; }
 .player .vwrap:has(#tpanel.show) .ghud-wrap[data-pos="tr"] { top:32px; bottom:auto; }
 .player .vwrap:has(.vgrid.loading) #tpanel,
-.player .vwrap:has(.startmask.show) #tpanel { opacity:0; pointer-events:none; }
+.player .vwrap:has(.startmask.show) #tpanel,
+.player .vwrap:has(.parkmask.show) #tpanel { opacity:0; pointer-events:none; }
 .player .vwrap:has(#tpanel.show) .vgrid.one .clabel { display:none; }
 .player .vwrap:has(#tpanel.show) .vgrid:not(.one) .vcell[data-hud-row="top"] .clabel { top:auto; bottom:6px; left:8px; }
 .player .vwrap:has(#tpanel.show) .vgrid:not(.one) .vcell:not([data-hud-row="top"]) .clabel { top:6px; bottom:auto; left:8px; }

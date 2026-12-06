@@ -96,8 +96,10 @@ function cameraBar() {
   const sxhCam = typeof byId === 'function' ? byId('sxh-cam') : null;
   const grid = typeof byId === 'function' ? byId('vgrid') : null;
   const mask = typeof byId === 'function' ? byId('startmask') : null;
+  const park = typeof byId === 'function' ? byId('parkmask') : null;
   const loading = !!(grid && grid.classList && grid.classList.contains('loading'));
-  const maskShown = !!(mask && mask.classList && mask.classList.contains('show'));
+  const maskShown = !!((mask && mask.classList && mask.classList.contains('show')) ||
+    (park && park.classList && park.classList.contains('show')));
   const show = !loading && !maskShown && allCameras.length > 1 && camSel !== 'all';
   const n = allCameras.length;
   const allTxt = (typeof LANG === 'undefined' || LANG === 'zh') ? (n + '路全览') : (n + ' ' + t('全览'));
@@ -1439,7 +1441,9 @@ function syncStageBuffering() {
   const wrap = (typeof byId === 'function' && byId('vwrap')) || (grid && grid.closest ? grid.closest('.vwrap') : null);
   if (!wrap || !grid) return;
   const mask = typeof byId === 'function' ? byId('startmask') : null;
-  const maskShown = !!(mask && mask.classList && mask.classList.contains && mask.classList.contains('show'));
+  const park = typeof byId === 'function' ? byId('parkmask') : null;
+  const maskShown = !!((mask && mask.classList && mask.classList.contains && mask.classList.contains('show')) ||
+    (park && park.classList && park.classList.contains && park.classList.contains('show')));
   const cells = grid.querySelectorAll
     ? [...grid.querySelectorAll('.vcell')].filter(c => !(c && c.classList && c.classList.contains && c.classList.contains('is-parked')))
     : [];
