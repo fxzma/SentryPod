@@ -594,16 +594,7 @@ function pickDate() {
     }
     renderDatePicker();
     modal.classList.add('open');
-    return;
   }
-  const inp = document.getElementById('dpick');
-  if (!inp) return;
-  const t = new Date();
-  inp.max = t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' +
-    String(t.getDate()).padStart(2, '0');
-  inp.value = dateFilter !== 'all' ? dateFilter : '';
-  try { if (inp.showPicker) { inp.showPicker(); return; } } catch (e) {}
-  inp.click();
 }
 function closeDatePicker() {
   const modal = document.getElementById('dpick-modal');
@@ -994,12 +985,8 @@ function layoutPlayer() {
   const ratio = sizedVideo
     ? (lastPlayerRatio = normalizeVideoRatio(sizedVideo.videoWidth, sizedVideo.videoHeight, lastPlayerRatio))
     : lastPlayerRatio;
-  const ptopEl = document.querySelector('.player .ptop');
-  const ptopRect = ptopEl && typeof ptopEl.getBoundingClientRect === 'function' ? ptopEl.getBoundingClientRect() : null;
   const scrollerRect = scroller && typeof scroller.getBoundingClientRect === 'function' ? scroller.getBoundingClientRect() : null;
-  const top = (ptopRect && (ptopRect.height === undefined || ptopRect.height > 0))
-    ? ptopRect.bottom
-    : (scrollerRect ? scrollerRect.top : 0);
+  const top = scrollerRect ? scrollerRect.top : 0;
   const controls = transport ? transport.offsetHeight : 0;
   const telemetryHeight = byId('tpanel').offsetHeight;
   player.classList.toggle('has-telemetry', telemetryHeight > 0);

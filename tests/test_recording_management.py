@@ -52,7 +52,6 @@ class RecordingManagementTest(unittest.TestCase):
         self.viewer.ARCHIVE_TOTAL_GB = .0000001
         self.viewer.DRIVE_MAX_GB = .0000001
         self.viewer.roll_box()
-        self.viewer.roll_recent()
         self.viewer.roll_archive_total()
         drive = self.archive/'DriveClips'
         self.viewer.DriveArchive().rotate(str(drive), self.viewer._dir_size(str(drive)))

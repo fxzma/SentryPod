@@ -58,7 +58,7 @@ assert(cssSource.includes('.player .vgrid:not(.one) .cload.buffering'),
   'multi-cam must suppress redundant per-cell buffering corner boxes');
 assert(!cssSource.includes('body.watching .app-header { display:none; }'),
   'global app-header (traffic/temp/tabs) must remain visible during playback');
-assert(cssSource.includes('.player .vwrap,.player .transport,.player .infocard { max-width:none;'),
+assert(cssSource.includes('.player .vwrap,.player .transport { max-width:none;'),
   'desktop player stage must not cap .vwrap/.transport to 1200px so 6-cam & 2K/4K screens expand cleanly');
 assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
   'buffering animations must respect prefers-reduced-motion');
@@ -382,7 +382,6 @@ assert(cssSource.includes('@media (prefers-reduced-motion: reduce)'),
     t: s => s,
     allCameras: ['front', 'back', 'left_repeater', 'right_repeater'],
     camSel: 'front',
-    cameraBarSignature: '',
     curClips: [{vids: [{cam: 'back'}, {cam: 'front'}, {cam: 'left_repeater'}, {cam: 'right_repeater'}]}],
     wantedPlay: true,
     atEnd: false,

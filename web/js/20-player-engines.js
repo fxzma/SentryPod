@@ -89,7 +89,6 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
   }
 }
 
-let cameraBarSignature = '';
 function cameraBar() {
   const pill = typeof byId === 'function' ? byId('cam-all-pill') : null;
   const sxhAll = typeof byId === 'function' ? byId('sxh-all-btn') : null;
@@ -119,27 +118,6 @@ function cameraBar() {
   }
   if (sxhCam) {
     sxhCam.textContent = camSel === 'all' ? (n > 1 ? allTxt : t('全览')) : (typeof camLabel === 'function' ? camLabel(camSel) : String(camSel || '—'));
-  }
-  const bar = typeof byId === 'function' ? byId('cambar') : null;
-  if (!bar) return;
-  const cams = [...allCameras, 'all'];
-  const sig = LANG + '|' + cams.join(',');
-  bar.classList.toggle('show', allCameras.length > 1);
-  if (sig !== cameraBarSignature || bar.children.length !== cams.length) {
-    cameraBarSignature = sig;
-    bar.replaceChildren();
-    for (const cam of cams) {
-      const button = document.createElement('button');
-      button.dataset.cam = cam;
-      button.textContent = cam === 'all' ? t('全览') : camLabel(cam);
-      button.onclick = () => setCam(cam);
-      bar.append(button);
-    }
-  }
-  for (const button of bar.children) {
-    const on = button.dataset.cam === camSel;
-    button.classList.toggle('on', on);
-    button.setAttribute('aria-pressed', String(on));
   }
 }
 
@@ -1254,78 +1232,6 @@ async function prepareNext() {
   } catch (e) { /* 正式切段时重试。 */ }
   finally {
     slot.done = true;
-  }
-}
-
-async function prepareNextParts(next, files) {
-  const videos = activeVideos();
-  if (!videos.some(v => !v.paused && v.readyState >= 3)) return;
-  const currentFiles = curVids().filter(v => (camSel === 'all' || v.cam === camSel) && usesPreviewParts(v));
-  const quality = curQ, controller = new AbortController();
-  const slot = {controller, quality, nextKey: next.key, nextPaths: files.map(v => v.url).join(), done: false};
-  prefetch = slot;
-  try {
-    // 补齐当前播放位置到片尾的设备端缓存。镜头落后时，保留它还需要的片段。
-    const offset = Math.min(clipOffset, ...videos.filter(v => !v.ended).map(v => v.currentTime));
-    await cachePreviewFiles(currentFiles, slot, offset, false);
-    await cachePreviewFiles(files, slot, 0, true);
-  } catch (e) { /* 播放请求可以独立取片。 */ }
-  finally {
-    slot.done = true;
-    if (prefetch === slot && currentClip()?.key === slot.nextKey) dropPrefetch();
-  }
-}
-
-async function cachePreviewFiles(files, slot, offset, nextClip) {
-  const {quality, controller: {signal}} = slot;
-  const transport = supportsPreviewMse(quality) ? 'mp4' : 'ts';
-  const jobs = [];
-  for (const file of files) {
-    if (signal.aborted) return;
-    const source = await readySource(file, quality, signal, (seconds, _q, codec) => ({seconds, codec})).catch(() => null);
-    if (signal.aborted) return;
-    if (typeof source === 'string') {
-      if (nextClip && camSel !== 'all' && currentClip()?.key !== slot.nextKey) {
-        slot.file = file; slot.video = makeVideo(); slot.video.src = source;
-        slot.video.load();
-      }
-      continue;
-    }
-    const partSec = typeof source === 'number' ? source : (source && source.seconds);
-    const partCodec = (source && typeof source === 'object' && source.codec) || '';
-    if (!(partSec > 0)) continue;
-    const end = Math.max(1, Math.ceil((file.duration - .08) / partSec));
-    const start = Math.min(end, Math.max(1, Math.ceil(previewLeadForQuality() * baseRate / partSec)));
-    const index = Math.floor(offset / partSec);
-    jobs.push({file, end, start, index, seconds: partSec, codec: partCodec});
-  }
-  // 先给下一段的每路攒够起播缓存，再轮流补到片尾。
-  for (const limit of (nextClip ? ['start', 'end'] : ['end'])) {
-    while (!signal.aborted && jobs.some(job => job.index < job[limit])) {
-      for (const job of jobs) {
-        if (signal.aborted) return;
-        if (!nextClip) {
-          const floor = Math.floor(playbackOffset() / job.seconds);
-          if (job.index < floor) job.index = floor;
-        }
-        if (job.index >= job[limit]) continue;
-        const query = new URLSearchParams({file: job.file.url, q: quality, part: job.index, ahead: '1', cache_only: '1'});
-        if (job.codec) query.set('codec', job.codec);
-        if (limit === 'start') query.set('warm', '1');
-        const response = await fetch('/api/playback-preview/part.' + transport + '?' + query, {signal}).catch(() => null);
-        if (signal.aborted) return;
-        if (!response || response.status === 503) {
-          await new Promise(resolve => setTimeout(resolve, 750));
-          continue;
-        }
-        const nextIndex = Number(response.headers.get('X-Preview-Next-Part'));
-        if (response.status !== 204 || nextIndex <= job.index || !Number.isInteger(nextIndex)) {
-          job.index = job.end;
-          continue;
-        }
-        job.index = nextIndex;
-      }
-    }
   }
 }
 

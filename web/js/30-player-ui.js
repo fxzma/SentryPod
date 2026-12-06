@@ -214,8 +214,8 @@ function showDriveVideoLock() {
   if (typeof syncStageBuffering === 'function') syncStageBuffering();
   if (typeof updateControls === 'function') updateControls();
   try {
-    if (typeof window !== 'undefined' && window.__sentryDiag && typeof window.__sentryDiag.log === 'function') {
-      window.__sentryDiag.log('INFO', 'park_lock', 'video render blocked by browser (non-P gear)');
+    if (typeof window !== 'undefined' && typeof window.diagMark === 'function') {
+      window.diagMark('park_lock', 'video render blocked by browser (non-P gear)', 'WARN');
     }
   } catch (e) {}
 }
@@ -1223,8 +1223,6 @@ function renderInfo() {
     row.append(k, v); byId('ic-rows').append(row);
   });
 }
-
-function renderSegmentButtons() {}
 
 function timelineGaps() {
   if (!curClips.length) return [];

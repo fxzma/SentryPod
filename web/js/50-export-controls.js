@@ -174,12 +174,6 @@ function expToggleAll() {
   if (!allOn) vids.forEach(v => expSelCams.add(v.cam));
   renderExportPanel();
 }
-function expChk(on) {
-  const vids = camSort(curVids());
-  expSelCams.clear();
-  if (on) vids.forEach(v => expSelCams.add(v.cam));
-  renderExportPanel();
-}
 function onExportWmChange() {
   paintFont();
   renderExportPanel();
@@ -446,7 +440,6 @@ function doExportSecondary() {
   if (exportMode === 'raw') doExportZip();
   else doComposeExport(true);
 }
-function doExport() { doExportPrimary(); }
 function doExportZip() {
   if (!cur) return;
   const sel = selectedExportCams();
@@ -455,7 +448,6 @@ function doExportZip() {
   closeExport();
   downloadExport('/api/export/' + encodeURIComponent(libraryCat) + '/' + encodeURIComponent(cur.name) + '?' + query);
 }
-function doPushFeishu() { doComposeExport(true); }
 
 function doComposeExport(pushFeishu = false) {
   if (!cur || !curClips.length) return;
@@ -703,7 +695,6 @@ function updateControls() {
     const label = wallLabel(wallSec);
     byId('ptime').textContent = label;
     byId('seek').setAttribute('aria-valuetext', label);
-    if (typeof syncHudClock === 'function') syncHudClock(wallSec);
   }
   updateBufferedTimeline();
   if (liveMode) {
@@ -1050,10 +1041,6 @@ function setSpeed(rate) {
   activeVideos().forEach(v => v.playbackRate = baseRate);
   updateControls();
 }
-function cycleSpeed() {
-  const speeds = [0.5, 1, 2, 4];
-  setSpeed(speeds[(speeds.indexOf(baseRate) + 1) % speeds.length]);
-}
 
 function fmtSec(x) {
   const seconds = Math.max(0, Math.floor(x || 0));
@@ -1087,17 +1074,13 @@ function closePlayback() {
   playerRecording = null;
   updateRecordingActions();
   seekPointerStart = null; byId('seek').removeAttribute('title');
-  cameraBarSignature = '';
-  if (byId('cambar')) byId('cambar').replaceChildren();
   if (byId('cam-all-pill')) byId('cam-all-pill').hidden = true;
   if (byId('sxh-all-btn')) byId('sxh-all-btn').hidden = true;
   byId('track-bands').replaceChildren(); bufferedTimelineSignature = null;
-  byId('ic-rows').replaceChildren(); if (typeof closeFileInfo === 'function') closeFileInfo(); else byId('ic-rows').classList.remove('open');
+  byId('ic-rows').replaceChildren();
   closeTelDetails();
   byId('tpanel').classList.remove('show'); resetHud();
   byId('ptime').textContent = '--:--:--'; byId('track-end').textContent = '';
-  if (byId('clipbar')) { byId('clipbar').replaceChildren(); byId('clipbar').classList.remove('show'); }
-  if (byId('ic-fold')) byId('ic-fold').textContent = t('文件信息');
   byId('startmask').classList.remove('show');
   if (typeof clearDriveVideoLock === 'function') clearDriveVideoLock();
   if (byId('vwrap')?.classList) byId('vwrap').classList.remove('is-buffering');
@@ -1172,7 +1155,6 @@ function previewSeekValue(raw) {
   const time = wallLabel(wallSec);
   byId('ptime').textContent = time;
   seekEl.setAttribute('aria-valuetext', time);
-  if (typeof syncHudClock === 'function') syncHudClock(wallSec);
   return val;
 }
 function finishSeek() {

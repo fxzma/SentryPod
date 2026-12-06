@@ -229,7 +229,6 @@ function makeHarness(overrides = {}) {
     drawTimeline() {},
     cameraBar() {},
     updateControls() {},
-    renderSegmentButtons() {},
     loadGapEvidence() {},
     usesPreviewParts: () => false,
     advanceClip() { advanced.push(ctx.curClipIx + '->' + (ctx.curClips.length - 1)); },
@@ -564,7 +563,7 @@ function makeHarness(overrides = {}) {
       fetch: async url => { statusHits.push(url); throw new Error('should skip status'); },
       fetchTimeline: async () => { tlHits++; return [oldC, newC]; },
       showLibrary() {}, updateCameras() {}, drawTimeline() {}, cameraBar() {}, updateControls() {},
-      renderSegmentButtons() {}, loadGapEvidence() {}, usesPreviewParts: () => false,
+      loadGapEvidence() {}, usesPreviewParts: () => false,
       advanceClip() { adv.push(1); }, prepareNext() {}, console,
     });
     vm.runInContext(`${source.match(/^const videoDuration = .+;$/m)[0]}\n${['clipPlayableFiles', 'findPlayableClip', 'liveTick'].map(fn).join('\n')}`, fCtx);

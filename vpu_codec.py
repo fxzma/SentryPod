@@ -958,14 +958,6 @@ def _read_mp4_timing(fp, open_media_fn=None):
     return None
 
 
-def _read_mp4_keyframes(fp, open_media_fn=None):
-    """Parse MP4 moov (mdhd + stts + stss) to return sorted list of keyframe timestamps in seconds."""
-    timing = _read_mp4_timing(fp, open_media_fn=open_media_fn)
-    if not timing:
-        return None
-    return [t for _, t in timing["kfs"]]
-
-
 def _get_mp4_timing(fp, open_media_fn=None):
     ckey = None
     if isinstance(fp, str):
@@ -1743,10 +1735,9 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
                 "-r", "24", "-f", raw_fmt, "-i", "-", "-map", "0:v:0", "-c:v", "copy",
                 "-flush_packets", "1",
             ]
-            if c == "h265" and transport != "ts":
+            if c == "h265":
                 mux_parts += ["-tag:v", "hvc1"]
-            if transport != "ts":
-                mux_parts += list(BT709_COLOR_ARGS)
+            mux_parts += list(BT709_COLOR_ARGS)
             if transport == "m4s":
                 init_name = os.path.basename(str(init_path)) if init_path else "init.mp4"
                 out_m3u8 = str(playlist_path) if playlist_path else (str(tmp_pattern) + ".m3u8")
@@ -1769,17 +1760,11 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
                     mux_parts += ["-segment_times", ",".join(str(i * seconds) for i in range(1, count))]
                 else:
                     mux_parts += ["-segment_time", "86400"]
-                if transport == "ts":
-                    mux_parts += [
-                        "-initial_offset", str(index * seconds), "-segment_format", "mpegts",
-                        "-segment_format_options", "mpegts_copyts=1:mpegts_flags=+initial_discontinuity",
-                    ]
-                else:
-                    mux_parts += [
-                        "-reset_timestamps", "1", "-segment_format", "mp4",
-                        "-segment_format_options", "movflags=+empty_moov+default_base_moof+frag_keyframe",
-                    ]
-                mux_parts += ["-y", str(tmp_pattern)]
+                mux_parts += [
+                    "-reset_timestamps", "1", "-segment_format", "mp4",
+                    "-segment_format_options", "movflags=+empty_moov+default_base_moof+frag_keyframe",
+                    "-y", str(tmp_pattern),
+                ]
             mux = " ".join(shlex.quote(x) for x in mux_parts)
 
             if use_hybrid:
@@ -1871,17 +1856,11 @@ def build_preview_parts_cmd(fp, inp, tmp_pattern, index, count, length, seconds,
             cmd += ["-segment_times", ",".join(str(i * seconds) for i in range(1, count))]
         else:
             cmd += ["-segment_time", "86400"]
-        if transport == "ts":
-            cmd += [
-                "-initial_offset", str(index * seconds), "-segment_format", "mpegts",
-                "-segment_format_options", "mpegts_copyts=1:mpegts_flags=+initial_discontinuity",
-            ]
-        else:
-            cmd += [
-                "-reset_timestamps", "1", "-segment_format", "mp4",
-                "-segment_format_options", "movflags=+empty_moov+default_base_moof+frag_keyframe",
-            ]
-        cmd += ["-y", str(tmp_pattern)]
+        cmd += [
+            "-reset_timestamps", "1", "-segment_format", "mp4",
+            "-segment_format_options", "movflags=+empty_moov+default_base_moof+frag_keyframe",
+            "-y", str(tmp_pattern),
+        ]
     return cmd, False
 
 

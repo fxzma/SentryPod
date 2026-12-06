@@ -10,10 +10,6 @@ function t(s) {
   if (!s || LANG === 'zh') return s;
   return dictionary[s] || s;
 }
-function langName(code) {
-  const l = LANGS.find(x => x[0] === code);
-  return l ? l[1] : code;
-}
 const ZH_TXT = '__zh', ZH_TV = '__tv', ZH_ATTR = '__zha';
 function translateContent(root) {
   const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
@@ -122,12 +118,6 @@ function setStyle(s) {
   } catch (e) {}
 }
 applyStyle(initialStyle);
-function toggleStor() {
-  const c = document.getElementById('storcard'), b = document.getElementById('stortog');
-  if (!c || !b) return;
-  const open = c.classList.toggle('open');
-  b.setAttribute('aria-expanded', open ? 'true' : 'false');
-}
 /* 清晰度偏好按播放入口保存。 */
 const Q_LIST = [['orig', '原画'], ['720p', '720p'], ['480p', '480p'], ['360p', '360p']];
 const localAddress = /^(localhost$|127\.|192\.168\.|10\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$)/i.test(location.hostname);
@@ -183,7 +173,6 @@ function reasonLabel(r) {
   for (const k in REASON_LABEL) if (r.indexOf(k) === 0) return t(REASON_LABEL[k]);
   return r;
 }
-const EMPTY_HTML = document.getElementById('empty').innerHTML;
 const THUMB_PLACEHOLDER = '<div class="ph"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-image"/></svg></div>';
 /* Model 3/Y (HW3) 只有 4 路: front / back / left_repeater / right_repeater
    Model S/X 与 HW4 车型才有 6 路 (含 left_pillar / right_pillar)
@@ -211,10 +200,6 @@ function evTime(ev) {
   if (m) return `${m[1]}/${m[2]}/${m[3]} ${m[4]}:${m[5]}:${m[6]}`;
   return fmtFull(ev && ev.name);
 }
-function camShort(c) {
-  const m = {front:'前',back:'后',left_repeater:'左',right_repeater:'右',left_pillar:'左',right_pillar:'右'};
-  return m[c] || (camLabel(c) || '画').slice(0, 1);
-}
 let inspectorTab = 'tel';
 function switchInspector(tab) {
   inspectorTab = tab === 'file' ? 'file' : 'tel';
@@ -226,9 +211,8 @@ function switchInspector(tab) {
   if (tPane) { tPane.classList.toggle('on', isTel); tPane.hidden = !isTel; }
   if (fPane) { fPane.classList.toggle('on', !isTel); fPane.hidden = isTel; }
   const open = byId('tp-details').classList.contains('open');
-  const tpFold = byId('tp-fold'), icFold = byId('ic-fold');
+  const tpFold = byId('tp-fold');
   if (tpFold) { tpFold.setAttribute('aria-expanded', String(open)); tpFold.classList.toggle('on', open); }
-  if (icFold) { icFold.setAttribute('aria-expanded', String(open && !isTel)); icFold.classList.toggle('on', open && !isTel); }
   if (isTel && typeof renderTelDetails === 'function') {
     renderTelDetails(TEL && TEL.frames && TEL.frames.length ? telFrameAt(playbackOffset()) : null, TEL);
   }
@@ -244,18 +228,6 @@ function openInspector(tab) {
     layoutPlayer();
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(layoutPlayer);
   }
-}
-function toggleDetail() {
-  const details = byId('tp-details');
-  if (details.classList.contains('open') && inspectorTab === 'file') { closeFileInfo(); return; }
-  openInspector('file');
-}
-function closeFileInfo() {
-  closeTelDetails();
-}
-function fmtName(n) {
-  const m = (n || '').match(/^(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})/);
-  return m ? m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] : n;
 }
 function camSort(vs) {
   const order = vs.length > 4 ? CAM_ORDER_6 : CAM_ORDER_4;
@@ -885,16 +857,7 @@ function pickDate() {
     }
     renderDatePicker();
     modal.classList.add('open');
-    return;
   }
-  const inp = document.getElementById('dpick');
-  if (!inp) return;
-  const t = new Date();
-  inp.max = t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' +
-    String(t.getDate()).padStart(2, '0');
-  inp.value = dateFilter !== 'all' ? dateFilter : '';
-  try { if (inp.showPicker) { inp.showPicker(); return; } } catch (e) {}
-  inp.click();
 }
 function closeDatePicker() {
   const modal = document.getElementById('dpick-modal');
@@ -1285,12 +1248,8 @@ function layoutPlayer() {
   const ratio = sizedVideo
     ? (lastPlayerRatio = normalizeVideoRatio(sizedVideo.videoWidth, sizedVideo.videoHeight, lastPlayerRatio))
     : lastPlayerRatio;
-  const ptopEl = document.querySelector('.player .ptop');
-  const ptopRect = ptopEl && typeof ptopEl.getBoundingClientRect === 'function' ? ptopEl.getBoundingClientRect() : null;
   const scrollerRect = scroller && typeof scroller.getBoundingClientRect === 'function' ? scroller.getBoundingClientRect() : null;
-  const top = (ptopRect && (ptopRect.height === undefined || ptopRect.height > 0))
-    ? ptopRect.bottom
-    : (scrollerRect ? scrollerRect.top : 0);
+  const top = scrollerRect ? scrollerRect.top : 0;
   const controls = transport ? transport.offsetHeight : 0;
   const telemetryHeight = byId('tpanel').offsetHeight;
   player.classList.toggle('has-telemetry', telemetryHeight > 0);
@@ -1657,7 +1616,6 @@ async function openPlayer(ev, live = false, camera = '', clipName = '') {
   }
 }
 
-let cameraBarSignature = '';
 function cameraBar() {
   const pill = typeof byId === 'function' ? byId('cam-all-pill') : null;
   const sxhAll = typeof byId === 'function' ? byId('sxh-all-btn') : null;
@@ -1687,27 +1645,6 @@ function cameraBar() {
   }
   if (sxhCam) {
     sxhCam.textContent = camSel === 'all' ? (n > 1 ? allTxt : t('全览')) : (typeof camLabel === 'function' ? camLabel(camSel) : String(camSel || '—'));
-  }
-  const bar = typeof byId === 'function' ? byId('cambar') : null;
-  if (!bar) return;
-  const cams = [...allCameras, 'all'];
-  const sig = LANG + '|' + cams.join(',');
-  bar.classList.toggle('show', allCameras.length > 1);
-  if (sig !== cameraBarSignature || bar.children.length !== cams.length) {
-    cameraBarSignature = sig;
-    bar.replaceChildren();
-    for (const cam of cams) {
-      const button = document.createElement('button');
-      button.dataset.cam = cam;
-      button.textContent = cam === 'all' ? t('全览') : camLabel(cam);
-      button.onclick = () => setCam(cam);
-      bar.append(button);
-    }
-  }
-  for (const button of bar.children) {
-    const on = button.dataset.cam === camSel;
-    button.classList.toggle('on', on);
-    button.setAttribute('aria-pressed', String(on));
   }
 }
 
@@ -2825,78 +2762,6 @@ async function prepareNext() {
   }
 }
 
-async function prepareNextParts(next, files) {
-  const videos = activeVideos();
-  if (!videos.some(v => !v.paused && v.readyState >= 3)) return;
-  const currentFiles = curVids().filter(v => (camSel === 'all' || v.cam === camSel) && usesPreviewParts(v));
-  const quality = curQ, controller = new AbortController();
-  const slot = {controller, quality, nextKey: next.key, nextPaths: files.map(v => v.url).join(), done: false};
-  prefetch = slot;
-  try {
-    // 补齐当前播放位置到片尾的设备端缓存。镜头落后时，保留它还需要的片段。
-    const offset = Math.min(clipOffset, ...videos.filter(v => !v.ended).map(v => v.currentTime));
-    await cachePreviewFiles(currentFiles, slot, offset, false);
-    await cachePreviewFiles(files, slot, 0, true);
-  } catch (e) { /* 播放请求可以独立取片。 */ }
-  finally {
-    slot.done = true;
-    if (prefetch === slot && currentClip()?.key === slot.nextKey) dropPrefetch();
-  }
-}
-
-async function cachePreviewFiles(files, slot, offset, nextClip) {
-  const {quality, controller: {signal}} = slot;
-  const transport = supportsPreviewMse(quality) ? 'mp4' : 'ts';
-  const jobs = [];
-  for (const file of files) {
-    if (signal.aborted) return;
-    const source = await readySource(file, quality, signal, (seconds, _q, codec) => ({seconds, codec})).catch(() => null);
-    if (signal.aborted) return;
-    if (typeof source === 'string') {
-      if (nextClip && camSel !== 'all' && currentClip()?.key !== slot.nextKey) {
-        slot.file = file; slot.video = makeVideo(); slot.video.src = source;
-        slot.video.load();
-      }
-      continue;
-    }
-    const partSec = typeof source === 'number' ? source : (source && source.seconds);
-    const partCodec = (source && typeof source === 'object' && source.codec) || '';
-    if (!(partSec > 0)) continue;
-    const end = Math.max(1, Math.ceil((file.duration - .08) / partSec));
-    const start = Math.min(end, Math.max(1, Math.ceil(previewLeadForQuality() * baseRate / partSec)));
-    const index = Math.floor(offset / partSec);
-    jobs.push({file, end, start, index, seconds: partSec, codec: partCodec});
-  }
-  // 先给下一段的每路攒够起播缓存，再轮流补到片尾。
-  for (const limit of (nextClip ? ['start', 'end'] : ['end'])) {
-    while (!signal.aborted && jobs.some(job => job.index < job[limit])) {
-      for (const job of jobs) {
-        if (signal.aborted) return;
-        if (!nextClip) {
-          const floor = Math.floor(playbackOffset() / job.seconds);
-          if (job.index < floor) job.index = floor;
-        }
-        if (job.index >= job[limit]) continue;
-        const query = new URLSearchParams({file: job.file.url, q: quality, part: job.index, ahead: '1', cache_only: '1'});
-        if (job.codec) query.set('codec', job.codec);
-        if (limit === 'start') query.set('warm', '1');
-        const response = await fetch('/api/playback-preview/part.' + transport + '?' + query, {signal}).catch(() => null);
-        if (signal.aborted) return;
-        if (!response || response.status === 503) {
-          await new Promise(resolve => setTimeout(resolve, 750));
-          continue;
-        }
-        const nextIndex = Number(response.headers.get('X-Preview-Next-Part'));
-        if (response.status !== 204 || nextIndex <= job.index || !Number.isInteger(nextIndex)) {
-          job.index = job.end;
-          continue;
-        }
-        job.index = nextIndex;
-      }
-    }
-  }
-}
-
 function nativeBufferedLead(v, at = v ? v.currentTime : 0) {
   if (!v || !v.buffered || !v.buffered.length) return 0;
   for (let i = 0; i < v.buffered.length; i++) {
@@ -3389,8 +3254,8 @@ function showDriveVideoLock() {
   if (typeof syncStageBuffering === 'function') syncStageBuffering();
   if (typeof updateControls === 'function') updateControls();
   try {
-    if (typeof window !== 'undefined' && window.__sentryDiag && typeof window.__sentryDiag.log === 'function') {
-      window.__sentryDiag.log('INFO', 'park_lock', 'video render blocked by browser (non-P gear)');
+    if (typeof window !== 'undefined' && typeof window.diagMark === 'function') {
+      window.diagMark('park_lock', 'video render blocked by browser (non-P gear)', 'WARN');
     }
   } catch (e) {}
 }
@@ -4399,8 +4264,6 @@ function renderInfo() {
   });
 }
 
-function renderSegmentButtons() {}
-
 function timelineGaps() {
   if (!curClips.length) return [];
   const start = curClips[0].start, last = curClips[curClips.length - 1];
@@ -4582,12 +4445,6 @@ function hudClockDate(offsetSec, frame) {
   }
   return null;
 }
-function syncHudClock(wallSec) {
-  const tsEl = typeof document !== 'undefined' ? document.getElementById('sxh-time') : null;
-  if (!tsEl || !Number.isFinite(wallSec) || wallSec <= 0) return;
-  const text = fmtTelDate(new Date(wallSec * 1000));
-  if (tsEl.textContent !== text) tsEl.textContent = text;
-}
 function renderTelDetails(frame, telemetry, offsetSec) {
   const md = TEL_META || {};
   const clockDt = typeof hudClockDate === 'function'
@@ -4649,16 +4506,6 @@ function fmtHudGps(lat, lon) {
 function renderHudMeta(frame, offsetSec) {
   const q = id => document.getElementById(id);
   const md = TEL_META || {};
-  const tsEl = q('sxh-time');
-  if (tsEl) {
-    const clockDt = typeof hudClockDate === 'function'
-      ? hudClockDate(offsetSec, frame)
-      : (frame && telT0 ? new Date(telT0.getTime() + frame[0] * 1000) : telT0);
-    const ts = clockDt ? fmtTelDate(clockDt)
-      : md.timestamp ? String(md.timestamp).replace('T', ' ').replace(/Z$/, '').replace(/-/g, '/')
-      : '----/--/-- --:--:--';
-    if (tsEl.textContent !== ts) tsEl.textContent = ts;
-  }
   const loc = [md.city, md.street].filter(Boolean).join(' · ');
   const locEl = q('sxh-loc');
   if (locEl && locEl.textContent !== loc) locEl.textContent = loc;
@@ -4887,18 +4734,12 @@ function closeTelDetails() {
   if (player) player.classList.remove('inspector-open');
   byId('tp-fold').setAttribute('aria-expanded', 'false');
   byId('tp-fold').classList.remove('on');
-  const icFold = byId('ic-fold');
-  if (icFold) {
-    icFold.setAttribute('aria-expanded', 'false');
-    icFold.classList.remove('on');
-  }
   if (wasOpen) {
     layoutPlayer();
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(layoutPlayer);
   }
 }
 
-/* ---------- 导出视频水印 (与遥测面板同款) ---------- */
 function telFrameAt(t) {
   const fr = TEL.frames;
   let lo = 0, hi = fr.length - 1, ans = fr[0];
@@ -4907,125 +4748,6 @@ function telFrameAt(t) {
     if (fr[mid][0] <= t) { ans = fr[mid]; lo = mid + 1; } else { hi = mid - 1; }
   }
   return ans;
-}
-function rrPath(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-function wmPill(ctx, xRight, yMid, text, bg, fg, s) {
-  const fs = Math.round(12 * s);
-  ctx.font = '700 ' + fs + 'px system-ui,"Segoe UI",sans-serif';
-  const pw = ctx.measureText(text).width + Math.round(18 * s), ph = Math.round(24 * s);
-  const x = xRight - pw;
-  const sh = ctx.shadowBlur;
-  ctx.shadowBlur = 0;               // 胶囊是实心色块, 不需要投影
-  ctx.fillStyle = bg;
-  rrPath(ctx, x, yMid - ph / 2, pw, ph, ph / 2); ctx.fill();
-  ctx.shadowBlur = sh;
-  ctx.fillStyle = fg;
-  ctx.fillText(text, x + Math.round(9 * s), yMid + Math.round(fs * 0.36));
-  return x;
-}
-function drawWm(ctx, t, W) {
-  if (!TEL || !TEL.frames || !TEL.frames.length) return;
-  const f = telFrameAt(t);
-  const s = W / 1280, pad = Math.round(14 * s);
-  const h = Math.round(46 * s), yc = h / 2;   // 单行窄条: 1280 宽时约 46px, 仅占画面高度 ~5%
-  ctx.save();
-  ctx.textBaseline = 'middle';
-  // 极淡底 (15% 不透明): 只做一块轻微压暗, 天空/路面几乎不受影响
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = 'rgba(13,18,26,.15)';
-  ctx.fillRect(0, 0, W, h);
-  // 文字加深色投影, 保证在明亮天空上也能看清
-  ctx.shadowColor = 'rgba(0,0,0,.8)';
-  ctx.shadowBlur = Math.round(5 * s);
-  ctx.shadowOffsetY = Math.round(1.2 * s);
-  // 左: 日期时间 + 城市/位置
-  ctx.textAlign = 'left';
-  ctx.font = '600 ' + Math.round(14 * s) + 'px system-ui,"Segoe UI",sans-serif';
-  ctx.fillStyle = '#fff';
-  const dateStr = telT0 ? fmtTelDate(new Date(telT0.getTime() + f[0] * 1000)) : '';
-  ctx.fillText(dateStr, pad, yc + Math.round(1 * s));
-  const dw = ctx.measureText(dateStr).width;
-  const loc = [(TEL_META || {}).city, (TEL_META || {}).street].filter(Boolean).join(' · ');
-  if (loc) {
-    ctx.font = '500 ' + Math.round(13 * s) + 'px system-ui,"Segoe UI",sans-serif';
-    ctx.fillStyle = '#eef3f8';
-    ctx.fillText(loc, pad + dw + Math.round(10 * s), yc + Math.round(1 * s));
-  }
-  // 右侧自右向左: 油门 / 刹车 / 挡位 / 转向灯 / 车速
-  let xr = W - pad;
-  xr = wmPill(ctx, xr, yc, f[3] + '%', '#1f7ae0', '#fff', s) - Math.round(8 * s);
-  xr = wmPill(ctx, xr, yc, '刹车',
-    f[5] ? '#ff453a' : 'rgba(32,40,50,.5)', f[5] ? '#fff' : '#eef3f8', s) - Math.round(12 * s);
-  // 挡位圆徽
-  ctx.shadowBlur = 0;
-
-  const gr = Math.round(13 * s);
-  ctx.fillStyle = '#34c759';
-  ctx.beginPath(); ctx.arc(xr - gr, yc, gr, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
-  ctx.font = '800 ' + Math.round(14 * s) + 'px system-ui,"Segoe UI",sans-serif';
-  ctx.fillText(f[1], xr - gr, yc + Math.round(1 * s));
-  xr -= gr * 2 + Math.round(10 * s);
-  // 转向灯三角 (右/左): 打灯是"一闪一闪", 不是常亮 (0.4s 一个节拍, 与导出视频里的水印同相位)
-  const triS = Math.round(9 * s);
-  const blinkOn = (Math.floor(t / 0.4) % 2) === 0;
-  ctx.fillStyle = (f[6] === 2 && blinkOn) ? '#f59e0b' : '#4a545f';
-  ctx.beginPath(); ctx.moveTo(xr - triS, yc - triS * 0.62); ctx.lineTo(xr - triS, yc + triS * 0.62); ctx.lineTo(xr, yc); ctx.closePath(); ctx.fill();
-  xr -= triS + Math.round(7 * s);
-  ctx.fillStyle = (f[6] === 1 && blinkOn) ? '#f59e0b' : '#4a545f';
-  ctx.beginPath(); ctx.moveTo(xr, yc - triS * 0.62); ctx.lineTo(xr, yc + triS * 0.62); ctx.lineTo(xr - triS, yc); ctx.closePath(); ctx.fill();
-  xr -= triS + Math.round(12 * s);
-  // 车速 (先画右侧单位, 再画数字, 保证 "数字 km/h" 顺序)
-  ctx.shadowBlur = Math.round(4 * s);   // 文字恢复投影
-  ctx.textAlign = 'right';
-  ctx.font = '500 ' + Math.round(11 * s) + 'px system-ui,"Segoe UI",sans-serif';
-  ctx.fillStyle = '#eef3f8';
-  ctx.fillText('km/h', xr, yc + Math.round(1 * s));
-  xr -= ctx.measureText('km/h').width + Math.round(6 * s);
-  ctx.font = '800 ' + Math.round(22 * s) + 'px system-ui,"Segoe UI",sans-serif';
-  ctx.fillStyle = '#fff';
-  const sp = String(Math.max(0, Math.round(f[2])));
-  ctx.fillText(sp, xr, yc + Math.round(1 * s));
-  // AP 方向盘徽标: 开了辅助驾驶 = 橙红实心圆 + 白色方向盘, 没开 = 深灰半透明圆 + 灰色方向盘
-  // (以前没开就直接不画, 看起来像"没有这个图标"; 现在常显, 只区分状态)
-  xr -= ctx.measureText(sp).width + Math.round(9 * s);
-  const apv = f[7] | 0;
-  wmApWheel(ctx, xr, yc, s, apv !== 0);
-  ctx.restore();
-}
-function wmApWheel(ctx, xRight, yMid, s, on) {
-  // 圆形徽标 + 方向盘图形 (与遥测面板里的方向盘图标同款): 圆环 + 横辐 + 竖辐 + 中心毂
-  const R = Math.round(11 * s), cx = xRight - R, cy = yMid;
-  const sh = ctx.shadowBlur;
-  ctx.shadowBlur = 0;                       // 实心色块, 不要投影
-  if (on) {
-    // 启动: 蓝色渐变 (与车机上 AP 图标同色), 不再是橙红
-    const g = ctx.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
-    g.addColorStop(0, '#2f7cf6'); g.addColorStop(1, '#1d5fd0');
-    ctx.fillStyle = g;
-  } else {
-    ctx.fillStyle = 'rgba(38,46,56,.62)';   // 未启动: 中性灰底, 图标可见但明显灰掉
-  }
-  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
-  const ir = R * 0.60, lw = Math.max(1.2 * s, R * 0.13);
-  const col = on ? '#fff' : '#c3ccd6';
-  ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = lw;
-  ctx.beginPath(); ctx.arc(cx, cy, ir, 0, Math.PI * 2); ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(cx - ir, cy); ctx.lineTo(cx + ir, cy);
-  ctx.moveTo(cx, cy); ctx.lineTo(cx, cy + ir);
-  ctx.stroke();
-  ctx.beginPath(); ctx.arc(cx, cy, R * 0.16, 0, Math.PI * 2); ctx.fill();
-  ctx.shadowBlur = sh;
-  return cx - R - Math.round(8 * s);
 }
 function updateHud(t) {
   if (!TEL || !TEL.frames || !TEL.frames.length) {
@@ -5199,16 +4921,13 @@ function stopGforceLoop() {
 function applyGforcePrefs() {
   const wrap = document.getElementById('ghud-wrap');
   const box = document.getElementById('ghud');
-  const pill = document.getElementById('ghud-pill');
   const ubtn = document.getElementById('ghud-unit');
   const hasTel = !!(TEL && TEL.frames && TEL.frames.length && libraryCat !== 'SentryClips');
   if (wrap) {
     wrap.dataset.pos = ghudPos;
     wrap.hidden = !(hasTel && ghudEnabled);
-    wrap.classList.toggle('collapsed', !ghudEnabled);
   }
   if (box) box.hidden = !ghudEnabled;
-  if (pill) pill.hidden = true;
   if (ubtn) ubtn.textContent = ghudUnit === 'mps2' ? 'm/s²' : 'G';
   const sxhBox = document.getElementById('sxh-gbox');
   if (sxhBox && sxhBox.classList) sxhBox.classList.toggle('collapsed', !hasTel || ghudEnabled);
@@ -5509,11 +5228,9 @@ function renderGforceHud(t) {
   if (!ghudEnabled) {
     const sxhAx = document.getElementById('sxh-ax');
     const sxhAy = document.getElementById('sxh-ay');
-    const sxhAz = document.getElementById('sxh-az');
-    const axTxt = fmtGVal(current.gx, true), ayTxt = fmtGVal(current.gy, true), azTxt = fmtGVal(current.gz, true);
+    const axTxt = fmtGVal(current.gx, true), ayTxt = fmtGVal(current.gy, true);
     if (sxhAx && sxhAx.textContent !== axTxt) sxhAx.textContent = axTxt;
     if (sxhAy && sxhAy.textContent !== ayTxt) sxhAy.textContent = ayTxt;
-    if (sxhAz && sxhAz.textContent !== azTxt) sxhAz.textContent = azTxt;
     const sxhGl = document.getElementById('sxh-gline');
     const sxhGb = document.getElementById('sxh-gball');
     if (sxhGl && sxhGb && typeof sxhGl.setAttribute === 'function') {
@@ -5887,7 +5604,6 @@ async function liveTick(force = true, skipStatus = false) {
         usesPreviewParts(v)).map(v => v.url).join();
       if (following?.key !== prefetch.nextKey || nextPaths !== prefetch.nextPaths) dropPrefetch();
     }
-    renderSegmentButtons();
     const nextReadyIx = typeof findPlayableClip === 'function' ? findPlayableClip(curClipIx + 1, 1) : (curClipIx + 1 < curClips.length ? curClipIx + 1 : -1);
     if (atEnd && followLatest && nextReadyIx >= 0) {
       wantedPlay = true; advanceClip();
@@ -6150,12 +5866,6 @@ function expToggleAll() {
   const allOn = vids.length > 0 && vids.every(v => expSelCams.has(v.cam));
   expSelCams.clear();
   if (!allOn) vids.forEach(v => expSelCams.add(v.cam));
-  renderExportPanel();
-}
-function expChk(on) {
-  const vids = camSort(curVids());
-  expSelCams.clear();
-  if (on) vids.forEach(v => expSelCams.add(v.cam));
   renderExportPanel();
 }
 function onExportWmChange() {
@@ -6424,7 +6134,6 @@ function doExportSecondary() {
   if (exportMode === 'raw') doExportZip();
   else doComposeExport(true);
 }
-function doExport() { doExportPrimary(); }
 function doExportZip() {
   if (!cur) return;
   const sel = selectedExportCams();
@@ -6433,7 +6142,6 @@ function doExportZip() {
   closeExport();
   downloadExport('/api/export/' + encodeURIComponent(libraryCat) + '/' + encodeURIComponent(cur.name) + '?' + query);
 }
-function doPushFeishu() { doComposeExport(true); }
 
 function doComposeExport(pushFeishu = false) {
   if (!cur || !curClips.length) return;
@@ -6681,7 +6389,6 @@ function updateControls() {
     const label = wallLabel(wallSec);
     byId('ptime').textContent = label;
     byId('seek').setAttribute('aria-valuetext', label);
-    if (typeof syncHudClock === 'function') syncHudClock(wallSec);
   }
   updateBufferedTimeline();
   if (liveMode) {
@@ -7028,10 +6735,6 @@ function setSpeed(rate) {
   activeVideos().forEach(v => v.playbackRate = baseRate);
   updateControls();
 }
-function cycleSpeed() {
-  const speeds = [0.5, 1, 2, 4];
-  setSpeed(speeds[(speeds.indexOf(baseRate) + 1) % speeds.length]);
-}
 
 function fmtSec(x) {
   const seconds = Math.max(0, Math.floor(x || 0));
@@ -7065,17 +6768,13 @@ function closePlayback() {
   playerRecording = null;
   updateRecordingActions();
   seekPointerStart = null; byId('seek').removeAttribute('title');
-  cameraBarSignature = '';
-  if (byId('cambar')) byId('cambar').replaceChildren();
   if (byId('cam-all-pill')) byId('cam-all-pill').hidden = true;
   if (byId('sxh-all-btn')) byId('sxh-all-btn').hidden = true;
   byId('track-bands').replaceChildren(); bufferedTimelineSignature = null;
-  byId('ic-rows').replaceChildren(); if (typeof closeFileInfo === 'function') closeFileInfo(); else byId('ic-rows').classList.remove('open');
+  byId('ic-rows').replaceChildren();
   closeTelDetails();
   byId('tpanel').classList.remove('show'); resetHud();
   byId('ptime').textContent = '--:--:--'; byId('track-end').textContent = '';
-  if (byId('clipbar')) { byId('clipbar').replaceChildren(); byId('clipbar').classList.remove('show'); }
-  if (byId('ic-fold')) byId('ic-fold').textContent = t('文件信息');
   byId('startmask').classList.remove('show');
   if (typeof clearDriveVideoLock === 'function') clearDriveVideoLock();
   if (byId('vwrap')?.classList) byId('vwrap').classList.remove('is-buffering');
@@ -7150,7 +6849,6 @@ function previewSeekValue(raw) {
   const time = wallLabel(wallSec);
   byId('ptime').textContent = time;
   seekEl.setAttribute('aria-valuetext', time);
-  if (typeof syncHudClock === 'function') syncHudClock(wallSec);
   return val;
 }
 function finishSeek() {
@@ -7518,7 +7216,7 @@ function stab(which) {
   if (which === 'wraps') refreshWraps();
   if (which === 'brand') refreshBrand();
   if (which === 'skin') refreshSkins();
-  if (which === 'storage') { positionStorageBudget(null); storageLoad(); }
+  if (which === 'storage') { storageLoad(); }
 }
 
 const STORAGE_HELP = {
@@ -8008,7 +7706,6 @@ function storageRenderAllocation() {
     }
   }
 }
-function positionStorageBudget() {}
 
 // Bind direct pointer drag + keyboard control on the bar handles
 function storageBindHandles() {
@@ -9338,7 +9035,6 @@ async function adbToggle(on) {
         theme: htmlEl ? (htmlEl.getAttribute('data-theme') || '') : '',
         ui_style: htmlEl ? (htmlEl.getAttribute('data-style') || '') : '',
         quality: (typeof curQ !== 'undefined' ? curQ : ''),
-        view_mode: (typeof viewMode !== 'undefined' ? viewMode : ''),
         page_url_path: location.pathname || '/'
       },
       player_snapshot: _samplePlayerVideos(),
@@ -9909,7 +9605,6 @@ function syncOverlayScroll() {
 }
 function openPanel(which) {
   closePlayer();
-  document.getElementById('mask').classList.add('open');
   document.getElementById('panel').classList.add('open');
   document.body.classList.add('settings-open');
   syncOverlayScroll();
@@ -9926,7 +9621,6 @@ function closePanel() {
   storageHelpClose();
   clearTimeout(storageTimer);
   ++storageRequest;
-  document.getElementById('mask').classList.remove('open');
   document.getElementById('panel').classList.remove('open');
   document.body.classList.remove('settings-open');
   syncOverlayScroll();
@@ -10254,9 +9948,6 @@ function switchArea(a) {
   document.getElementById('st-files').classList.toggle('active', a === 'usb');
   document.getElementById('st-archive').classList.toggle('active', a === 'archive');
   document.getElementById('settings-title').textContent = document.getElementById(a === 'usb' ? 'st-files' : 'st-archive').textContent;
-  const usbBtn = document.getElementById('area-usb'), arcBtn = document.getElementById('area-archive');
-  if (usbBtn) usbBtn.classList.toggle('active', a === 'usb');
-  if (arcBtn) arcBtn.classList.toggle('active', a === 'archive');
   document.getElementById('usb-hint').style.display = a === 'usb' ? '' : 'none';
   document.getElementById('arch-hint').style.display = a === 'archive' ? '' : 'none';
   document.getElementById('purge-box').style.display = a === 'usb' ? 'flex' : 'none';

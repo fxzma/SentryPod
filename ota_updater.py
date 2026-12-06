@@ -932,68 +932,6 @@ def ota_sync_vpu_runtime(host, base=None, sync_loader=False, force_reload=False,
     return updated, failed
 
 
-def ota_sidecars(host, base):
-    """主程序升级后顺带更新配套脚本; 返回 (已更新列表, 跳过/失败数)。"""
-    d = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
-    if not os.path.isdir(d):
-        return [], len(host.OTA_SIDECARS)
-    updated, failed = [], 0
-    for rel, name, sig, minsz in host.OTA_SIDECARS:
-        dest = os.path.join(d, name)
-        if not os.path.isfile(dest) and name not in host.OTA_SIDECAR_ALLOW_CREATE:
-            failed += 1
-            continue
-        limit = (2 << 20) if name.startswith("static/") else (512 << 10)
-        try:
-            data = host._http_get("%s/%s?ts=%d" % (base, rel, int(time.time())),
-                                  timeout=8, limit=limit)
-            if len(data) < minsz or sig not in data:
-                raise ValueError("内容校验未通过")
-            if os.path.isfile(dest):
-                with open(dest, "rb") as f:
-                    if f.read() == data:
-                        continue
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            tmp = dest + ".ota-tmp"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            try:
-                os.chmod(tmp, 0o755 if name.endswith(".sh") else 0o644)
-            except OSError:
-                pass
-            os.replace(tmp, dest)
-            if name == "static/hls.light.min.js":
-                try:
-                    host.hls_js_representations.cache_clear()
-                except Exception:
-                    pass
-            updated.append(name)
-        except Exception as ex:
-            failed += 1
-            try:
-                os.unlink(dest + ".ota-tmp")
-            except OSError:
-                pass
-            print("ota sidecar skip %s: %s" % (name, ex))
-    try:
-        vpu_upd, vpu_fail = host._ota_sync_vpu_runtime(base=base, force_reload=("vpu-load.sh" in updated))
-        updated.extend(vpu_upd)
-        failed += vpu_fail
-    except Exception as ex:
-        print("ota vpu runtime sync error:", ex)
-    if any(n in updated for n in ("tesla-live-sync.py", "exfat_volume.py", "storage_allocation.py")):
-        try:
-            if os.path.isfile("/etc/init.d/tesla-live"):
-                subprocess.Popen(["/etc/init.d/tesla-live", "restart"],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            elif shutil.which("systemctl"):
-                subprocess.Popen(["systemctl", "restart", "tesla-live.service"],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass
-    return updated, failed
-
-
 def ota_hls_js_present(host, check_script_dir=True):
     tsf_dir = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
     candidates = [os.path.join(tsf_dir, "static", "hls.light.min.js")]
@@ -1053,21 +991,13 @@ def ota_ensure_hls_js(host, base=None, check_script_dir=True):
 
 def ota_restart():
     """优先交给 procd 的 init 脚本重启 (找不到就原地 exec)"""
-    cands = []
-    for p in ("/etc/init.d/tesla-viewer", "/etc/init.d/sentry-viewer"):
-        if os.path.isfile(p):
-            try:
-                txt = open(p, encoding="utf-8", errors="ignore").read()
-                score = (2 if "procd_set_param" in txt else 0) + (1 if "sentry-viewer.py" in txt else 0)
-            except OSError:
-                score = 0
-            cands.append((score, p))
-    cands.sort(reverse=True)
-    if cands and cands[0][0] > 0:
+    if os.path.isfile("/etc/init.d/tesla-viewer"):
         try:
-            subprocess.Popen([cands[0][1], "restart"], stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
-            return
+            txt = open("/etc/init.d/tesla-viewer", encoding="utf-8", errors="ignore").read()
+            if "procd_set_param" in txt or "sentry-viewer.py" in txt:
+                subprocess.Popen(["/etc/init.d/tesla-viewer", "restart"], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+                return
         except Exception:
             pass
     try:
@@ -1689,9 +1619,6 @@ def ota_rollback(host):
             try:
                 if os.path.isfile("/etc/init.d/tesla-live"):
                     subprocess.Popen(["/etc/init.d/tesla-live", "restart"],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                elif shutil.which("systemctl"):
-                    subprocess.Popen(["systemctl", "restart", "tesla-live.service"],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError:
                 pass

@@ -387,10 +387,6 @@ def ota_latest(force=False):
     return _sidecar_mod("ota_updater").ota_latest(_SELF, force=force)
 
 
-def _normalize_ota_notes(raw):
-    return _sidecar_mod("ota_updater").normalize_ota_notes(raw)
-
-
 def _build_ota_history(manifest, current_ver=None, limit=OTA_HISTORY_LIMIT):
     return _sidecar_mod("ota_updater").build_ota_history(_SELF, manifest, current_ver=current_ver, limit=limit)
 
@@ -407,20 +403,12 @@ def _write_each(paths, data):
     return _sidecar_mod("ota_updater").write_each(paths, data)
 
 
-def _ota_sha256_ok(data, expected_hex):
-    return _sidecar_mod("ota_updater").ota_sha256_ok(data, expected_hex)
-
-
 def _ota_usign_pubkey():
     return _sidecar_mod("ota_updater").ota_usign_pubkey(_SELF)
 
 
 def _ota_verify_manifest_sig(manifest, base):
     return _sidecar_mod("ota_updater").ota_verify_manifest_sig(_SELF, manifest, base)
-
-
-def _ota_resolve_manifest_dest(rel):
-    return _sidecar_mod("ota_updater").ota_resolve_manifest_dest(rel)
 
 
 # OTA 配套脚本: (仓库相对路径, 设备文件名, 特征串, 最小字节数)
@@ -446,8 +434,6 @@ OTA_SIDECARS = (
     ("scripts/tesla-usb-start.sh", "tesla-usb-start.sh", b"#!/bin/sh", 200),
     ("scripts/tesla-sync.sh", "tesla-sync.sh", b"#!/bin/sh", 200),
     ("scripts/usb-selfheal.sh", "usb-selfheal.sh", b"#!/bin/sh", 200),
-    ("scripts/tesla-img.sh", "tesla-img.sh", b"#!/bin/sh", 200),
-    ("scripts/tsf-check.sh", "tsf-check.sh", b"#!/bin/sh", 200),
     ("scripts/tsf-storage.sh", "tsf-storage.sh", b"#!/bin/sh", 100),
     ("scripts/tsf-maintenance.sh", "tsf-maintenance.sh", b"#!/bin/sh", 200),
     ("tesla-live-sync.py", "tesla-live-sync.py", b"def do_sync", 2000),
@@ -541,10 +527,6 @@ def _vpu_boot_init_once():
                 pass
         return not _ota_vpu_files_missing()
     return True
-
-
-def _ota_sidecars(base):
-    return _sidecar_mod("ota_updater").ota_sidecars(_SELF, base)
 
 
 def _ota_hls_js_present(check_script_dir=True):
@@ -1242,10 +1224,6 @@ def _is_apple_touch_icon_path(path):
     return bool(_APPLE_ICON_RE.match(path or ""))
 
 
-def _png_chunk(typ, payload):
-    return image_media.png_chunk(typ, payload)
-
-
 def _flatten_rgba_png_on_white(data):
     """将非隔行 8-bit RGBA PNG 合成到纯白不透明底 (RGB color_type=2)，委托 image_media 实现。"""
     return image_media.flatten_rgba_png_on_white(data)
@@ -1450,7 +1428,7 @@ if (systemDarkTheme) {
   --shadow:none; --headline:#ffffff0d;
   /* 播放器子页面专用 */
   --stage:#0d1117;                        /* 视频区域始终深色, 两种主题都不变 */
-  --amberbg:rgba(245,158,11,.14); --amber:#eab063; --amberb:#f7c67e; --amberline:rgba(245,158,11,.22);
+  --amberbg:rgba(245,158,11,.14); --amber:#eab063; --amberline:rgba(245,158,11,.22);
 }
 html[data-theme="light"], html[data-theme="light"] .stylepick [data-style="default"]:not(.on) .sw {
   color-scheme: light;
@@ -1458,7 +1436,7 @@ html[data-theme="light"], html[data-theme="light"] .stylepick [data-style="defau
   --line:#dce5eb; --line2:#e8eef2; --text:#1e2933; --muted:#536878; --muted2:#596d7c;
   --accent:#087fa1; --accent-text:#086782; --blue:#087fa1; --selected:#e6f3f8; --danger:#b33b3b; --danger-text:#9f3039;
   --shadow:none; --headline:#0f172a0d;
-  --amberbg:rgba(245,158,11,.16); --amber:#9a5b00; --amberb:#875000; --amberline:rgba(245,158,11,.34);
+  --amberbg:rgba(245,158,11,.16); --amber:#9a5b00; --amberline:rgba(245,158,11,.34);
 }
 html[data-style="apple"], .stylepick [data-style="apple"]:not(.on) .sw {
   --bg:#f5f5f7; --headbg:rgba(255,255,255,.78); --panel:#ffffff; --panel2:#f0f0f2; --chipbg:#ffffff;
@@ -1491,7 +1469,7 @@ html[data-style="pixel"], .stylepick [data-style="pixel"]:not(.on) .sw {
   --accent:#ff004d; --blue:#29adff; --shadow:4px 4px 0 #0a0b12; --headline:#00000000;
   --accent-text:#ff87aa; --selected:#382736;
   --pxshadow:#0a0b12; --pxhi:#ffec27; --pxink:#1a1c2c; --pxdot:#2b3152;
-  --amberbg:rgba(255,236,39,.16); --amber:#ffec27; --amberb:#ffec27; --amberline:#ffec27;
+  --amberbg:rgba(255,236,39,.16); --amber:#ffec27; --amberline:#ffec27;
 }
 /* 浅色: 纸白面板 + 深靛硬边框, 像 8-bit 游戏说明书; 蓝在浅底上要压深一档才够对比 */
 html[data-style="pixel"][data-theme="light"], html[data-theme="light"] .stylepick [data-style="pixel"]:not(.on) .sw {
@@ -1501,7 +1479,7 @@ html[data-style="pixel"][data-theme="light"], html[data-theme="light"] .stylepic
   --accent:#ff004d; --blue:#0074c9; --shadow:4px 4px 0 #1a1c2c; --headline:#00000000;
   --accent-text:#b00043; --selected:#f8e7ed;
   --pxshadow:#1a1c2c; --pxhi:#ffec27; --pxink:#1a1c2c; --pxdot:#dfe1ea;
-  --amberbg:rgba(255,236,39,.42); --amber:#7a5f00; --amberb:#5c4700; --amberline:#c2a000;
+  --amberbg:rgba(255,236,39,.42); --amber:#7a5f00; --amberline:#c2a000;
 }
 html { background-color:var(--bg); overflow-y:auto; scrollbar-gutter:stable; }
 html.overlay-open { overflow-y:auto; scrollbar-gutter:stable; overscroll-behavior:none; }
@@ -2063,38 +2041,6 @@ IMAGE_INDEX = image_media.ImageIndex(
     mounted_fn=lambda: usb_attached or os.path.ismount(MNT),
     ttl=float(os.environ.get("TSF_IMG_INDEX_TTL", "5.0")),
 )
-_PRUNED_CACHE = {"mtime_ns": -1, "size": -1, "data": frozenset()}
-_PRUNED_CACHE_LOCK = threading.Lock()
-
-
-def _invalidate_pruned_cache():
-    with _PRUNED_CACHE_LOCK:
-        _PRUNED_CACHE["mtime_ns"] = -1
-        _PRUNED_CACHE["size"] = -1
-
-
-def _pruned_events():
-    try:
-        st = os.stat(PRUNED_FILE)
-    except OSError:
-        with _PRUNED_CACHE_LOCK:
-            _PRUNED_CACHE["mtime_ns"] = -1
-            _PRUNED_CACHE["size"] = -1
-            _PRUNED_CACHE["data"] = frozenset()
-        return frozenset()
-    with _PRUNED_CACHE_LOCK:
-        if _PRUNED_CACHE["mtime_ns"] == st.st_mtime_ns and _PRUNED_CACHE["size"] == st.st_size:
-            return _PRUNED_CACHE["data"]
-    try:
-        with open(PRUNED_FILE, encoding="utf-8", errors="ignore") as stream:
-            data = frozenset(line.strip() for line in stream if "/" in line)
-    except OSError:
-        data = frozenset()
-    with _PRUNED_CACHE_LOCK:
-        _PRUNED_CACHE["mtime_ns"] = st.st_mtime_ns
-        _PRUNED_CACHE["size"] = st.st_size
-        _PRUNED_CACHE["data"] = data
-    return data
 
 
 def _is_img(src):
@@ -2142,10 +2088,6 @@ _FastStartPlan = getattr(image_media, "FastStartPlan", None)
 _FastStartStream = getattr(image_media, "FastStartStream", None)
 
 
-def _patch_moov_chunk_offsets(buf, delta, start, end, mdat_orig_start, moov_orig_start):
-    return image_media.patch_moov_chunk_offsets(buf, delta, start, end, mdat_orig_start, moov_orig_start)
-
-
 def _build_faststart_plan(raw_stream, size):
     return image_media.build_faststart_plan(raw_stream, size)
 
@@ -2185,10 +2127,6 @@ _ORIG_HLS_LOCK = threading.Lock()
 _ORIG_HLS_CACHE_MAX = 64
 ORIG_HLS_TARGET_SEC = max(0.5, min(6.0, float(os.environ.get("TSF_ORIG_HLS_SEC", "1.5"))))
 _OrigHlsIndex = getattr(image_media, "OrigHlsIndex", None)
-
-
-def _mp4_box(box_type, payload):
-    return image_media.mp4_box(box_type, payload)
 
 
 def _mp4_iter_boxes(buf, start, end):
@@ -4182,10 +4120,6 @@ def _preview_lru_remove(path, pdir=None):
     return _sidecar_mod("preview_engine").preview_lru_remove(_SELF, path, pdir=pdir)
 
 
-def _is_legacy_preview_disk_file(name):
-    return _sidecar_mod("preview_engine").is_legacy_preview_disk_file(name)
-
-
 def _purge_legacy_disk_preview_parts(target_dir=None, throttle=True, initial_delay=0.0):
     return _sidecar_mod("preview_engine").purge_legacy_disk_preview_parts(_SELF, target_dir=target_dir, throttle=throttle, initial_delay=initial_delay)
 
@@ -4202,10 +4136,8 @@ def _start_legacy_preview_purge(initial_delay=8.0):
 # 车机 U 盘那份完全不碰 (同步脚本只读 U 盘, 靠 exFAT 解析器读, 从不删源文件);
 # SentryClips / SavedClips 属于哨兵事件 + 用户主动保存的录像, 由下方 BOX_KEEP_DAYS /
 # BOX_MAX_GB 定期清理管理 (只删盒子归档副本, 车机 U 盘那份同样不碰)。
-RECENT_ROLL_MIN = int(os.environ.get("TSF_RECENT_ROLL_MIN", "60"))    # 归档滚动窗口(分钟), 0=关闭滚动
 FREE_MIN_MB = int(os.environ.get("TSF_FREE_MIN_MB", str(storage_allocation.DEFAULT_CARD_FREE_MIN_MIB)))       # 剩余低于此值暂停新增同步
 FREE_TARGET_MB = int(os.environ.get("TSF_FREE_TARGET_MB", str(storage_allocation.DEFAULT_CARD_FREE_MIN_MIB))) # 兜底清理恢复目标
-RECENT_KEEP_MIN = int(os.environ.get("TSF_RECENT_KEEP_MIN", "60"))    # 兜底清理时最近 N 分钟必留
 # 盒子侧 SentryClips / SavedClips 归档清理:
 # 车机 U 盘那份永远不碰, 这里只清盒子归档副本。
 # 正常由 storage.json 中用户配置的共享配额 (ARCHIVE_TOTAL_GB - DRIVE_MAX_GB) 统一管理;
@@ -4426,7 +4358,6 @@ def _apply_runtime_card_paths(uuid, data_mount, img_path, arc_path, cache_path, 
         "TSF_LIVE_STATE": LIVE_STATE,
     })
     _invalidate_card_cache()
-    _invalidate_pruned_cache()
     IMAGE_INDEX.invalidate()
     invalidate_events_cache()
     with _ARC_SIZE_LOCK:
@@ -5311,45 +5242,6 @@ def _ev_dt(name):
         return None
 
 
-def roll_recent():
-    """盒子侧 RecentClips 按滚动窗口自动淘汰 (只删盒子归档, 不碰车机 U 盘)"""
-    rd = os.path.join(ARCHIVE, "RecentClips")
-    if RECENT_ROLL_MIN <= 0 or not os.path.isdir(rd):
-        return 0
-    evs = []
-    for e in os.listdir(rd):
-        dt = _ev_dt(e)
-        if dt:                       # 非时间戳命名的目录一律不动
-            evs.append((dt, e))
-    if not evs:
-        return 0
-    evs.sort()
-    anchor = evs[-1][0]
-    img_newest = None
-    for e in IMAGE_INDEX.list_category("RecentClips"):
-        dt = _ev_dt(e)
-        if dt and (img_newest is None or dt > img_newest):
-            img_newest = dt
-    if img_newest and img_newest > anchor:
-        anchor = img_newest
-    elif len(evs) < 2:
-        return 0
-    locks = recording_locks()
-    cutoff = anchor - datetime.timedelta(minutes=RECENT_ROLL_MIN)
-    n = 0
-    for dt, e in evs:
-        if dt < cutoff:
-            if "RecentClips/" + e in locks:
-                continue
-            p = os.path.join(rd, e)
-            shutil.rmtree(p, ignore_errors=True)
-            if not os.path.isdir(p):
-                n += 1
-    if n:
-        invalidate_events_cache()
-    return n
-
-
 def _dir_size(p, deduplicate=False):
     sz = 0
     seen = set()
@@ -5376,7 +5268,6 @@ def _tombstone(cat, ev):
             f.write("%s/%s\n" % (cat, ev))
             f.flush()
             os.fsync(f.fileno())
-        _invalidate_pruned_cache()
         return True
     except OSError:
         return False
@@ -5815,10 +5706,6 @@ def _pick_clip(cat, name, allow_image=False):
     return _sidecar_mod("notify_service").pick_clip(_SELF, cat, name, allow_image=allow_image)
 
 
-def _sniff_image_type(data):
-    return _sidecar_mod("notify_service").sniff_image_type(data)
-
-
 def _event_thumb_png(cat, name, max_bytes=2 * 1024 * 1024):
     return _sidecar_mod("notify_service").event_thumb_png(_SELF, cat, name, max_bytes=max_bytes)
 
@@ -5853,10 +5740,6 @@ def _feishu_token(conf):
 
 def _feishu_upload_bytes(conf, data, content_type="image/jpeg"):
     return _sidecar_mod("notify_service").feishu_upload_bytes(_SELF, conf, data, content_type=content_type)
-
-
-def _feishu_upload(conf, jpg):
-    return _sidecar_mod("notify_service").feishu_upload(_SELF, conf, jpg)
 
 
 VID_Q = {"720p": (720, 2200), "480p": (480, 1200), "360p": (360, 550)}   # 输出高度, 目标码率 kbps
@@ -5912,26 +5795,6 @@ def _font_valid(fp, min_size=100 * 1024):
 
 def _font_download():
     return _sidecar_mod("watermark_ass").font_download(_SELF)
-
-
-def _wm_tw(text, fs):
-    return _sidecar_mod("watermark_ass").wm_tw(text, fs)
-
-
-def _ass_pts(pts):
-    return _sidecar_mod("watermark_ass").ass_pts(pts)
-
-
-def _ass_circle(cx, cy, r, steps=32):
-    return _sidecar_mod("watermark_ass").ass_circle(cx, cy, r, steps=steps)
-
-
-def _ass_rrect(x, y, w, h, r, steps=6):
-    return _sidecar_mod("watermark_ass").ass_rrect(x, y, w, h, r, steps=steps)
-
-
-def _ass_wheel(cx, cy, r, seg=16):
-    return _sidecar_mod("watermark_ass").ass_wheel(cx, cy, r, seg=seg)
 
 
 def _wm_ass(fp, ss, dur, meta, size=(1280, 720)):
@@ -6323,10 +6186,6 @@ def _encode_preview_parts(fp, quality, prefix, index, duration, transport, ahead
     return _sidecar_mod("preview_engine").encode_preview_parts(_SELF, fp, quality, prefix, index, duration, transport, ahead, connected, warm=warm, startup_boost=startup_boost, cache_only=cache_only, codec=codec, hw_hint=hw_hint, stream_meta=stream_meta, mode=mode, hybrid_burst=hybrid_burst, max_parts=max_parts)
 
 
-def _stream_covers(stream, prefix, transport, index, priority, want_init=False):
-    return _sidecar_mod("preview_engine").stream_covers(stream, prefix, transport, index, priority, want_init=want_init)
-
-
 def _mem_available_kb():
     return _sidecar_mod("preview_engine").mem_available_kb()
 
@@ -6401,11 +6260,6 @@ PREWARM_CATS = ("SentryClips", "SavedClips")
 PREWARM_Q = "480p"
 
 
-def _cam_of(f):
-    """片段文件名末尾是方位: 2026-11-08_19-43-36-front.mp4 -> front"""
-    return cam_of(f)
-
-
 def _prewarm_targets(cat, name):
     return _sidecar_mod("preview_engine").prewarm_targets(_SELF, cat, name)
 
@@ -6476,16 +6330,8 @@ def mem_available_mb():
     return -1
 
 
-def _stitch_worker(job_id, paths, out_path, total):
-    return _sidecar_mod("preview_engine").stitch_worker(_SELF, job_id, paths, out_path, total)
-
-
 def _queue_stitch_job(job_id, job, worker, args, busy_message):
-    return _sidecar_mod("preview_engine").queue_stitch_job(_SELF, job_id, job, worker, args, busy_message)
-
-
-def start_stitch(cat, name, cams):
-    return _sidecar_mod("preview_engine").start_stitch(_SELF, cat, name, cams)
+    return _sidecar_mod("export_worker").queue_stitch_job(_SELF, job_id, job, worker, args, busy_message)
 
 
 # ---------- 服务端"带水印导出": 给 iOS / 微信 一份标准 H.264 mp4 ----------
@@ -6541,14 +6387,6 @@ def _pb_varint(b, i):
     return image_media.pb_varint(b, i)
 
 
-def _pb_decode(b):
-    return image_media.pb_decode(b)
-
-
-def _strip_emulation(b):
-    return image_media.strip_emulation(b)
-
-
 def _mp4_video_samples(fp, max_samples=4000, with_duration=False, with_timing=False):
     """解析 moov, 返回 [(offset, size), ...] 与 lenSize; 失败返回 None"""
     with _open_media(fp) as f:
@@ -6589,10 +6427,6 @@ def drive_clip_gears(path):
             )
     except (IndexError, TypeError, ValueError, struct.error):
         return 60, []
-
-
-def _sample_tesla_sei(f, o, ln, len_size):
-    return image_media.sample_tesla_sei(f, o, ln, len_size, sei_fn=_tesla_sei)
 
 
 def parse_telemetry(fp, stride=3):
@@ -7407,7 +7241,7 @@ class Handler(BaseHTTPRequestHandler):
         index = query.get("part", [""])[0]
         if not re.fullmatch(r"[0-9]{1,4}", index) or int(index) >= total:
             return self._send(400, b"invalid part", "text/plain")
-        transport = "m4s" if path.endswith(".m4s") else ("ts" if path.endswith(".ts") else "mp4")
+        transport = "m4s" if path.endswith(".m4s") else "mp4"
         if transport == "m4s" and explicit_mode == "hw" and not eff_hw:
             return self._send(
                 409, b"hw preview fallback to sw", "text/plain",
@@ -7422,8 +7256,7 @@ class Handler(BaseHTTPRequestHandler):
             prime = True
         else:
             ahead = self._req_hint(query, "ahead", "X-TSF-Ahead", "0") == "1"
-            prime = transport in ("mp4", "m4s") and self._req_hint(query, "prime", "X-TSF-Prime", "0") == "1"
-        cache_only = query.get("cache_only") == ["1"]
+            prime = self._req_hint(query, "prime", "X-TSF-Prime", "0") == "1"
         try:
             lead_ds = int(self._req_hint(query, "lead", "X-TSF-Lead", "999"))
         except ValueError:
@@ -7431,7 +7264,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = preview_part(fp, quality, int(index), duration, transport, ahead, connected,
                                 warm=ahead and not prime and query.get("warm") == ["1"], prime=prime,
-                                cache_only=cache_only, lead_ds=lead_ds, codec=part_codec,
+                                cache_only=False, lead_ds=lead_ds, codec=part_codec,
                                 watch=watch, gen=gen, mode=explicit_mode)
         except PreviewHwFallbackError:
             return self._send(
@@ -7445,15 +7278,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if data is None:
             return self._send(503, b"preview unavailable", "text/plain")
-        if cache_only:
-            # The next clip will request these bytes when its decoder is attached.
-            self.send_response(204)
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Preview-Next-Part", str(data))
-            self.send_header("X-TSF-Source", src_tag)
-            self.end_headers()
-            return
-        self._send(200, data, "video/mp2t" if transport == "ts" else "video/mp4",
+        self._send(200, data, "video/mp4",
                    watch=watch, cache="private, max-age=600",
                    extra_headers={"X-TSF-Source": src_tag})
 
@@ -8286,40 +8111,6 @@ class Handler(BaseHTTPRequestHandler):
                 "name": job.get("name", ""), "push_feishu": bool(job.get("push_feishu")),
                 "has_file": bool(job.get("path") and os.path.isfile(job.get("path") or "")),
             })
-        elif path == "/api/stitch/dl":
-            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            jid = q.get("id", [""])[0]
-            job = STITCH_JOBS.get(jid)
-            if not job or job.get("state") != "done" or not os.path.isfile(job.get("path") or ""):
-                self._send(404, b"not ready")
-                return
-            fp = job["path"]
-            fname = job.get("name") or "stitch.mp4"
-            size = os.path.getsize(fp)
-            self.send_response(200)
-            self.send_header("Content-Type", "video/mp4")
-            self.send_header("Content-Length", str(size))
-            self.send_header("Content-Disposition", 'attachment; filename="%s"' % urllib.parse.quote(fname))
-            self.end_headers()
-            sent_stitch = 0
-            try:
-                with open(fp, "rb") as f:
-                    while True:
-                        chunk = f.read(262144)
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        sent_stitch += len(chunk)
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                self.close_connection = True
-            if sent_stitch != size:
-                self.close_connection = True
-            with STITCH_LOCK:
-                STITCH_JOBS.pop(jid, None)
-            try:
-                os.unlink(fp)
-            except OSError:
-                pass
         elif path == "/api/export/burn/dl":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             jid = q.get("id", [""])[0]
@@ -8424,7 +8215,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"gaps": gap_map})
                 return
             self._json(events, extra_headers={"X-TSF-Local-Now": time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())})
-        elif re.fullmatch(r"/api/(?:playback-preview|sentry-preview)/(?:init\.mp4|part\.m4s|part\.mp4|part\.ts|index\.m3u8|warm-next)", path):
+        elif re.fullmatch(r"/api/playback-preview/(?:init\.mp4|part\.m4s|part\.mp4|index\.m3u8|warm-next)", path):
             try:
                 self._playback_preview(path)
             except ConnectionError:
@@ -9395,20 +9186,6 @@ class Handler(BaseHTTPRequestHandler):
             jid = body.get("id") if isinstance(body, dict) else ""
             ok, msg = cancel_export(str(jid or ""))
             self._json({"ok": ok, "msg": msg}, 200 if ok else 404)
-            return
-        if path == "/api/stitch":
-            body = self._read_json()
-            if body == "TOOBIG":
-                self._json({"ok": False, "error": "请求体过大 (上限 1MB)"}, 413)
-                return
-            if not isinstance(body, dict):
-                self._json({"ok": False, "error": "参数错误"}, 400)
-                return
-            jid, err = start_stitch(body.get("cat") or "", body.get("name") or "", body.get("cams") or [])
-            if not jid:
-                self._json({"ok": False, "error": err}, 400)
-                return
-            self._json({"ok": True, "id": jid})
             return
         if path == "/api/upload/skin":
             if not _storage_mount_ready():

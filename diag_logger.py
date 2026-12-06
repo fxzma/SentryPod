@@ -290,10 +290,6 @@ def is_recording():
     return bool(_REC_STATE["active"])
 
 
-def current_level():
-    return "DEBUG" if _REC_STATE["active"] else "INFO"
-
-
 def incr(name, delta=1):
     with _LOCK:
         _COUNTERS[name] = _COUNTERS.get(name, 0) + delta

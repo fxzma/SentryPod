@@ -52,8 +52,8 @@ function player(category = 'SavedClips') {
   const nodes = new Map();
   const ids = ['tp-spd','tp-gear','tp-thr-n','tp-brk-n','tp-sig-n','tp-ap-n','tp-brk','tp-bl','tp-br','tp-st',
     'sxh-spd-arc','sxh-ped-arc','sxh-ped-lbl','sxh-rpin','sxh-ang','sxh-cam-sep','sxh-loc','sxh-gps',
-    'tp-rows','tpanel','tp-details','tp-details-shade','tp-fold','player','seek','cambar','track-bands','ic-rows',
-    'clipbar','ptime','track-end','ic-fold','startmask','ppbtn'];
+    'tp-rows','tpanel','tp-details','tp-details-shade','tp-fold','player','seek','track-bands','ic-rows',
+    'ptime','track-end','startmask','ppbtn'];
   ids.forEach(id => nodes.set(id, new Element(id)));
   const requests = [];
   const ctx = vm.createContext({
@@ -77,7 +77,7 @@ function player(category = 'SavedClips') {
   });
   vm.runInContext([
     'function currentClip() { return curClips[curClipIx]; }',
-    fn('fmtTelDate'), fn('fmtHudGps'), fn('hudClockDate'), fn('syncHudClock'), fn('renderHudMeta'), fn('renderTelDetails'), fn('resetHud'), fn('loadTelemetry'), fn('renderHud'),
+    fn('fmtTelDate'), fn('fmtHudGps'), fn('hudClockDate'), fn('renderHudMeta'), fn('renderTelDetails'), fn('resetHud'), fn('loadTelemetry'), fn('renderHud'),
     fn('playbackOffset'), fn('updateHud'), fn('telFrameAt'), fn('closeTelDetails'), fn('closePlayback')
   ].join('\n'), ctx);
   return {ctx, nodes, requests};

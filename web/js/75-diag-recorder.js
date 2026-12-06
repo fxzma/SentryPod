@@ -204,7 +204,6 @@
         theme: htmlEl ? (htmlEl.getAttribute('data-theme') || '') : '',
         ui_style: htmlEl ? (htmlEl.getAttribute('data-style') || '') : '',
         quality: (typeof curQ !== 'undefined' ? curQ : ''),
-        view_mode: (typeof viewMode !== 'undefined' ? viewMode : ''),
         page_url_path: location.pathname || '/'
       },
       player_snapshot: _samplePlayerVideos(),

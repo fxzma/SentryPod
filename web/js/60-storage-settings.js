@@ -113,7 +113,7 @@ function stab(which) {
   if (which === 'wraps') refreshWraps();
   if (which === 'brand') refreshBrand();
   if (which === 'skin') refreshSkins();
-  if (which === 'storage') { positionStorageBudget(null); storageLoad(); }
+  if (which === 'storage') { storageLoad(); }
 }
 
 const STORAGE_HELP = {
@@ -603,7 +603,6 @@ function storageRenderAllocation() {
     }
   }
 }
-function positionStorageBudget() {}
 
 // Bind direct pointer drag + keyboard control on the bar handles
 function storageBindHandles() {

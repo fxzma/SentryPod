@@ -137,7 +137,6 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
 <nav class="filters" id="filters"></nav>
 <button class="filter-reset" hidden onclick="reasonFilter='all';dateFilter='all';render(currentCat)">重置</button>
 </div></div>
-<input type="date" id="dpick" class="dpick" aria-hidden="true" tabindex="-1" onchange="if(this.value) setDate(this.value)">
 <div class="grid-wrap" id="grid"></div>
 <div class="empty" id="library-status">
   <span id="library-status-text" role="status">正在加载录像</span>
@@ -215,7 +214,6 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
               <span class="sxh-gnums">
                 <span><i>LAT</i><b id="sxh-ax">+0.00</b></span>
                 <span class="sxh-lon"><i>LON</i><b id="sxh-ay">+0.00</b></span>
-                <span class="sxh-vrt" hidden><i>VRT</i><b id="sxh-az">+0.00</b></span>
               </span>
               <span class="sxh-bump-wrap" id="sxh-bump-wrap">
                 <canvas class="sxh-bump-cv" id="sxh-bump-cv" width="184" height="44" aria-hidden="true"></canvas>
@@ -229,11 +227,6 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
       <button type="button" class="parkmask" id="parkmask"><span class="parkmask-pill">请挂入P档后观看</span></button>
       <div class="vgrid" id="vgrid"></div>
       <div class="ghud-wrap" id="ghud-wrap" data-pos="br" hidden>
-        <button type="button" class="ghud-pill" id="ghud-pill" onclick="toggleGforceHud(true, event)" aria-label="展开 G 值悬浮仪表" title="展开 G 值悬浮仪表" hidden>
-          <span class="ghud-pill-dot" id="ghud-pill-dot"></span>
-          <span class="ghud-pill-lbl" id="ghud-pill-lbl">G</span>
-          <span class="ghud-pill-val" id="ghud-pill-val">0.00</span>
-        </button>
         <section class="ghud" id="ghud" aria-label="三轴加速度悬浮仪表">
           <div class="ghud-head">
             <span class="ghud-title">
@@ -412,7 +405,6 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
 </div>
 
 <div class="storage-tip" id="storage-tip" role="note" hidden></div>
-<div class="mask" id="mask" onclick="closePanel()"></div>
 
 <div class="panel" id="panel">
   <aside class="settings-nav"><h2>设置 <button class="x" onclick="closePanel()" aria-label="关闭设置">✕</button></h2>

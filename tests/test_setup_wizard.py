@@ -579,7 +579,7 @@ class PackagingBuildersTest(unittest.TestCase):
         with tarfile.open(fileobj=io.BytesIO(payload), mode='r:gz') as tf:
             names = set(tf.getnames())
             for req in ('bootstrap-f50.sh', 'install.sh', 'sentry-viewer.py', 'scripts/mu300-usb-boot.py',
-                        'scripts/prepare-card.py', 'scripts/setup-wizard.py', 'openwrt/init.d/tesla-setup'):
+                        'scripts/prepare-card.py', 'scripts/setup-wizard.py', 'openwrt/init.d/tesla-viewer'):
                 self.assertIn(req, names)
                 self.assertEqual(tf.getmember(req).mode, 0o755)
             for mf_name in ('version.json', 'version.json.sig'):

@@ -9,10 +9,6 @@ function t(s) {
   if (!s || LANG === 'zh') return s;
   return dictionary[s] || s;
 }
-function langName(code) {
-  const l = LANGS.find(x => x[0] === code);
-  return l ? l[1] : code;
-}
 const ZH_TXT = '__zh', ZH_TV = '__tv', ZH_ATTR = '__zha';
 function translateContent(root) {
   const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
@@ -121,12 +117,6 @@ function setStyle(s) {
   } catch (e) {}
 }
 applyStyle(initialStyle);
-function toggleStor() {
-  const c = document.getElementById('storcard'), b = document.getElementById('stortog');
-  if (!c || !b) return;
-  const open = c.classList.toggle('open');
-  b.setAttribute('aria-expanded', open ? 'true' : 'false');
-}
 /* 清晰度偏好按播放入口保存。 */
 const Q_LIST = [['orig', '原画'], ['720p', '720p'], ['480p', '480p'], ['360p', '360p']];
 const localAddress = /^(localhost$|127\.|192\.168\.|10\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$)/i.test(location.hostname);
@@ -182,7 +172,6 @@ function reasonLabel(r) {
   for (const k in REASON_LABEL) if (r.indexOf(k) === 0) return t(REASON_LABEL[k]);
   return r;
 }
-const EMPTY_HTML = document.getElementById('empty').innerHTML;
 const THUMB_PLACEHOLDER = '<div class="ph"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-image"/></svg></div>';
 /* Model 3/Y (HW3) 只有 4 路: front / back / left_repeater / right_repeater
    Model S/X 与 HW4 车型才有 6 路 (含 left_pillar / right_pillar)
@@ -210,10 +199,6 @@ function evTime(ev) {
   if (m) return `${m[1]}/${m[2]}/${m[3]} ${m[4]}:${m[5]}:${m[6]}`;
   return fmtFull(ev && ev.name);
 }
-function camShort(c) {
-  const m = {front:'前',back:'后',left_repeater:'左',right_repeater:'右',left_pillar:'左',right_pillar:'右'};
-  return m[c] || (camLabel(c) || '画').slice(0, 1);
-}
 let inspectorTab = 'tel';
 function switchInspector(tab) {
   inspectorTab = tab === 'file' ? 'file' : 'tel';
@@ -225,9 +210,8 @@ function switchInspector(tab) {
   if (tPane) { tPane.classList.toggle('on', isTel); tPane.hidden = !isTel; }
   if (fPane) { fPane.classList.toggle('on', !isTel); fPane.hidden = isTel; }
   const open = byId('tp-details').classList.contains('open');
-  const tpFold = byId('tp-fold'), icFold = byId('ic-fold');
+  const tpFold = byId('tp-fold');
   if (tpFold) { tpFold.setAttribute('aria-expanded', String(open)); tpFold.classList.toggle('on', open); }
-  if (icFold) { icFold.setAttribute('aria-expanded', String(open && !isTel)); icFold.classList.toggle('on', open && !isTel); }
   if (isTel && typeof renderTelDetails === 'function') {
     renderTelDetails(TEL && TEL.frames && TEL.frames.length ? telFrameAt(playbackOffset()) : null, TEL);
   }
@@ -243,18 +227,6 @@ function openInspector(tab) {
     layoutPlayer();
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(layoutPlayer);
   }
-}
-function toggleDetail() {
-  const details = byId('tp-details');
-  if (details.classList.contains('open') && inspectorTab === 'file') { closeFileInfo(); return; }
-  openInspector('file');
-}
-function closeFileInfo() {
-  closeTelDetails();
-}
-function fmtName(n) {
-  const m = (n || '').match(/^(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})/);
-  return m ? m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] : n;
 }
 function camSort(vs) {
   const order = vs.length > 4 ? CAM_ORDER_6 : CAM_ORDER_4;

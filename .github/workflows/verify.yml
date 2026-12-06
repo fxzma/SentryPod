@@ -34,7 +34,6 @@ jobs:
           sh "$RUNNER_TEMP/tsf-test.run" --help
           sh "$RUNNER_TEMP/tsf-test.run" --extract-only "$RUNNER_TEMP/tsf-extracted"
           busybox ash -n "$RUNNER_TEMP/tsf-extracted/bootstrap-f50.sh"
-          busybox ash -n "$RUNNER_TEMP/tsf-extracted/openwrt/init.d/tesla-setup"
           test -f "$RUNNER_TEMP/tsf-extracted/scripts/setup-wizard.py"
           test -f "$RUNNER_TEMP/tsf-extracted/version.json"
           test -f "$RUNNER_TEMP/tsf-extracted/version.json.sig"

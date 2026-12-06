@@ -15,7 +15,7 @@
    - 用户配置与凭据（**严禁在升级时删除或覆盖**）：`/opt/tesla-sentry/{auth.conf,notify.json,storage.json,settings.json,installation.json}`
    - 外置 TF 卡挂载点：`/mnt/mmc`（物理 ext4 分区，目录 `/mnt/mmc/tesla-sentry/` 下存放 `teslacam.img`、`archive/`、`cache/`、`logs/`）
    - 256G 存储版机身数据目录：`/opt/tesla-sentry/data/`
-   - 服务脚本：`/etc/init.d/{tsf-mount,tesla-gadget,tesla-live,tesla-viewer}`（可选首次安装向导服务 `/etc/init.d/tesla-setup`，端口 `8088`）
+   - 服务脚本：`/etc/init.d/{tsf-mount,tesla-gadget,tesla-live,tesla-viewer}`
 4. **F50 内存盘与闪存保护**：`/tmp` 为 tmpfs 内存盘；运行期预览缓存位于 `/tmp/tsf-preview-cache`，诊断包位于 `/tmp/tsf-diag/`。切勿将大体积录像/临时文件写入 `/root` 或根分区 `/`（根分区较小）。
 
 ---

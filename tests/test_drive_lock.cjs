@@ -78,7 +78,7 @@ function makeHarness({
   const ctx = vm.createContext({
     navigator: {userAgent: ua, platform},
     document: {hidden},
-    window: {__sentryDiag: {log: (...args) => diagLogs.push(args)}},
+    window: {diagMark: (...args) => diagLogs.push(args)},
     performance: {now: () => now},
     wantedPlay: true,
     atEnd: false,

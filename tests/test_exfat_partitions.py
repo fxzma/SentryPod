@@ -145,16 +145,18 @@ def disk_image(layout="bare", start_lba=2048, second_volume=False):
 class ExfatPartitionTest(unittest.TestCase):
     def test_sidecar_update_can_install_missing_volume_module(self):
         app = self.root / 'app'
+        stage = self.root / 'stage'
         app.mkdir()
+        stage.mkdir()
         payload = (REPO / 'exfat_volume.py').read_bytes()
         with patch.dict(os.environ, TSF_DIR=str(app)), \
                 patch.object(self.viewer, 'OTA_SIDECARS', (('exfat_volume.py', 'exfat_volume.py', b'def detect_volume', 2000),)), \
-                patch.object(self.viewer, '_http_get', return_value=payload), \
-                patch.object(self.viewer.subprocess, 'Popen'):
-            updated, failed = self.viewer._ota_sidecars('https://fixture.invalid')
-        self.assertEqual(updated, ['exfat_volume.py'])
-        self.assertEqual(failed, 0)
-        self.assertEqual((app / 'exfat_volume.py').read_bytes(), payload)
+                patch.object(self.viewer, 'OTA_VPU_FILES', ()), \
+                patch.object(self.viewer, '_ota_fetch_rel', return_value=(payload, 'https://fixture.invalid')):
+            staged, skipped = self.viewer._ota_stage_components('https://fixture.invalid', str(app), str(stage))
+        self.assertEqual([item[0] for item in staged], ['exfat_volume.py'])
+        self.assertEqual(skipped, 0)
+        self.assertEqual(Path(staged[0][1]).read_bytes(), payload)
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))

@@ -23,8 +23,8 @@ import storage_allocation
 APP = '/opt/tesla-sentry'
 CONF = '/etc/tesla-sentry.conf'
 SERVICES = ('tsf-mount', 'tesla-gadget', 'tesla-live', 'tesla-viewer')
-SCRIPTS = ('mkexfat.py', 'prepare-card.py', 'tesla-gadget.sh', 'tesla-usb-start.sh', 'tesla-img.sh',
-           'tesla-sync.sh', 'usb-selfheal.sh', 'tsf-check.sh', 'tsf-storage.sh', 'tsf-maintenance.sh',
+SCRIPTS = ('mkexfat.py', 'prepare-card.py', 'tesla-gadget.sh', 'tesla-usb-start.sh',
+           'tesla-sync.sh', 'usb-selfheal.sh', 'tsf-storage.sh', 'tsf-maintenance.sh',
            'ffmpeg-system.py', 'mu300-usb-boot.py', 'vpu-load.sh')
 GIB = 1 << 30
 MARKER = 'installation.json'
@@ -615,12 +615,12 @@ class Installer:
                         TSF_LIVE_LOG=self.log_dir_path + '/tesla-live.log',
                         TSF_LIVE_STATE=self.live_state_path,
                         TSF_MNT='/tmp/teslamnt', TSF_LOOP=self.device['loop'],
-                        TSF_PORT=self.args.port, TSF_IDLE=600, TSF_USB_TIMEOUT=300,
+                        TSF_PORT=self.args.port, TSF_IDLE=600,
                         TSF_LOSETUP=self.device['losetup'], TSF_GADGET=self.device['gadget'],
                         TSF_GADGET_CONFIG=self.device['gadget_config'], TSF_UDC=self.device['udc'],
                         TSF_FFMPEG='/usr/bin/ffmpeg', TSF_FFPROBE='/usr/bin/ffprobe',
                         TSF_USB_LOCK='/tmp/tsf-usb.lock', TSF_RECENT_ROLL_MIN=60,
-                        TSF_RECENT_KEEP_MIN=60, TSF_BOX_KEEP_DAYS=0, TSF_BOX_MAX_GB=0,
+                        TSF_BOX_KEEP_DAYS=0, TSF_BOX_MAX_GB=0,
                         TSF_DRIVE_MAX_GB=self.args.drive_gb, TSF_ARCHIVE_TOTAL_GB=self.args.archive_gb,
                         TSF_DISK_GUARD_INTERVAL=60, TSF_FREE_MIN_MB=512, TSF_FREE_TARGET_MB=512,
                         TSF_LIVE_INTERVAL=15, TSF_SYNC_FAIL_RETRY_SEC=300,

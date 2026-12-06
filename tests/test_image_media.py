@@ -581,14 +581,9 @@ class ImageMediaTest(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_drive_archive_extracts_only_driving_clips_from_image_and_roll_recent_cleans_legacy(self):
+    def test_drive_archive_extracts_only_driving_clips_from_image(self):
         payloads = make_teslacam_image(self.img_path, layout="mbr")
         self.viewer.IMAGE_INDEX.invalidate()
-
-        # Also plant a legacy archived RecentClips folder (>60 min older than 09:01)
-        legacy = self.archive / "RecentClips" / "2026-11-26_07-00-00"
-        legacy.mkdir(parents=True)
-        (legacy / "2026-11-26_07-00-00-front.mp4").write_bytes(b"legacy")
 
         drive = self.viewer.DriveArchive()
         with patch.object(self.viewer, "free_mb", return_value=20000):
@@ -620,11 +615,6 @@ class ImageMediaTest(unittest.TestCase):
             (drive_dir / "2026-11-26_09-00-00-left_repeater.mp4").read_bytes(),
             payloads[("RecentClips", "2026-11-26_09-00-00", "2026-11-26_09-00-00-left_repeater.mp4")],
         )
-
-        # roll_recent uses image newest timestamp (09:01) as anchor and cleans 07:00 legacy copy
-        cleaned = self.viewer.roll_recent()
-        self.assertEqual(cleaned, 1)
-        self.assertFalse(legacy.exists())
 
     def test_lock_unlock_and_delete_on_image_only_sentry_and_recent_events(self):
         payloads = make_teslacam_image(self.img_path, layout="mbr")
@@ -799,16 +789,18 @@ class ImageMediaTest(unittest.TestCase):
 
     def test_ota_sidecar_installs_missing_image_media(self):
         app = self.root / "app"
+        stage = self.root / "stage"
         app.mkdir()
+        stage.mkdir()
         payload = (REPO / "image_media.py").read_bytes()
         with patch.dict(os.environ, TSF_DIR=str(app)), \
                 patch.object(self.viewer, "OTA_SIDECARS", (("image_media.py", "image_media.py", b"class ImageIndex", 2000),)), \
-                patch.object(self.viewer, "_http_get", return_value=payload), \
-                patch.object(self.viewer.subprocess, "Popen"):
-            updated, failed = self.viewer._ota_sidecars("https://fixture.invalid")
-        self.assertEqual(updated, ["image_media.py"])
-        self.assertEqual(failed, 0)
-        self.assertEqual((app / "image_media.py").read_bytes(), payload)
+                patch.object(self.viewer, "OTA_VPU_FILES", ()), \
+                patch.object(self.viewer, "_ota_fetch_rel", return_value=(payload, "https://fixture.invalid")):
+            staged, skipped = self.viewer._ota_stage_components("https://fixture.invalid", str(app), str(stage))
+        self.assertEqual([item[0] for item in staged], ["image_media.py"])
+        self.assertEqual(skipped, 0)
+        self.assertEqual(Path(staged[0][1]).read_bytes(), payload)
 
 
 if __name__ == "__main__":

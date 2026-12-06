@@ -301,7 +301,6 @@ function syncOverlayScroll() {
 }
 function openPanel(which) {
   closePlayer();
-  document.getElementById('mask').classList.add('open');
   document.getElementById('panel').classList.add('open');
   document.body.classList.add('settings-open');
   syncOverlayScroll();
@@ -318,7 +317,6 @@ function closePanel() {
   storageHelpClose();
   clearTimeout(storageTimer);
   ++storageRequest;
-  document.getElementById('mask').classList.remove('open');
   document.getElementById('panel').classList.remove('open');
   document.body.classList.remove('settings-open');
   syncOverlayScroll();
@@ -646,9 +644,6 @@ function switchArea(a) {
   document.getElementById('st-files').classList.toggle('active', a === 'usb');
   document.getElementById('st-archive').classList.toggle('active', a === 'archive');
   document.getElementById('settings-title').textContent = document.getElementById(a === 'usb' ? 'st-files' : 'st-archive').textContent;
-  const usbBtn = document.getElementById('area-usb'), arcBtn = document.getElementById('area-archive');
-  if (usbBtn) usbBtn.classList.toggle('active', a === 'usb');
-  if (arcBtn) arcBtn.classList.toggle('active', a === 'archive');
   document.getElementById('usb-hint').style.display = a === 'usb' ? '' : 'none';
   document.getElementById('arch-hint').style.display = a === 'archive' ? '' : 'none';
   document.getElementById('purge-box').style.display = a === 'usb' ? 'flex' : 'none';

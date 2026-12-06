@@ -12,4 +12,3 @@ device.env
 *.img
 dist/
 *.run
-*.apk

@@ -59,11 +59,11 @@ class FakeElement {
 function makeHarness(category = 'DriveClips') {
   const store = new Map();
   const ids = [
-    'ghud-wrap', 'ghud', 'ghud-pill', 'ghud-pill-dot', 'ghud-pill-val',
+    'ghud-wrap', 'ghud',
     'ghud-dot', 'ghud-total', 'ghud-unit', 'ghud-ay', 'ghud-ax', 'ghud-az',
     'ghud-pk', 'ghud-zpk', 'ghud-canvas', 'ghud-wave',
     'sxh-gbox',
-    'sxh-gline', 'sxh-gball', 'sxh-ax', 'sxh-ay', 'sxh-az', 'sxh-bump-cv', 'sxh-zpk'
+    'sxh-gline', 'sxh-gball', 'sxh-ax', 'sxh-ay', 'sxh-bump-cv', 'sxh-zpk'
   ];
   const nodes = new Map(ids.map(id => [id, new FakeElement(id)]));
   let rafCount = 0;
@@ -164,7 +164,6 @@ function makeHarness(category = 'DriveClips') {
   // Plan C default: compact bottom-right S2 G-ball + 5s Z bump waveform (zero obstruction), floating #ghud-wrap hidden & no 60fps rAF
   assert.equal(h.nodes.get('ghud-wrap').hidden, true, 'Plan C defaults to compact bottom strip with floating card hidden');
   assert.equal(h.nodes.get('ghud').hidden, true);
-  assert.equal(h.nodes.get('ghud-pill').hidden, true);
   assert.equal(h.nodes.get('sxh-gbox').classList.contains('collapsed'), false, 'S2 compact G-ball + bump wave shown by default');
   assert.match(h.nodes.get('sxh-ax').textContent, /^[+-]\d+\.\d{2}$/, 'S2 inline LAT value formatted cleanly');
   assert.match(h.nodes.get('sxh-zpk').textContent, /^\d+\.\d{2}$/, 'S2 inline Z bump readout updated');

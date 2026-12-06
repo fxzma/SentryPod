@@ -42,14 +42,6 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
     -webkit-mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent);
     mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent); }
 }
-.flab { font-size:11.5px; color:var(--muted2); flex:0 0 auto; letter-spacing:.5px; }
-.chip.d.on { background:var(--blue); border-color:var(--blue); }
-.chip.pick { border-style:dashed; background:var(--chipbg); color:var(--muted);
-  position:sticky; right:0; z-index:2; box-shadow:-10px 0 12px var(--bg); }
-.chip.pick:hover { color:var(--text); }
-/* 原生日期选择器本体: 仅作兜底保留 */
-.dpick { position:absolute; left:0; top:0; width:1px; height:1px; opacity:0; border:0; padding:0;
-  pointer-events:none; }
 /* 跨端内置日历弹窗: 解决 iOS/微信 WebView 经 select onchange 无法唤起隐藏 input[type=date] 的问题 */
 .dpick-modal { display:none; position:fixed; inset:0; z-index:270; background:rgba(0,0,0,.48); align-items:center; justify-content:center; padding:16px; box-sizing:border-box; }
 .dpick-modal.open { display:flex; }
@@ -79,43 +71,10 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
   .dpick-nav { width:40px; height:40px; min-height:40px; }
   .dpick-foot button { min-height:40px; padding:0 14px; }
 }
-.chip { padding:8px 13px; border-radius:14px; background:var(--chipbg); color:var(--muted); border:1px solid var(--line2);
-  font-size:12px; cursor:pointer; white-space:nowrap; flex:0 0 auto; transition:background .15s,color .15s; }
-.chip:hover { color:var(--text); border-color:var(--muted2); }
-.chip.on { background:var(--accent-text); border-color:var(--accent-text); color:var(--panel); }
-.chip .n { opacity:.62; margin-left:4px; font-variant-numeric:tabular-nums; }
-/* 存储卡: 默认只露「虚拟U盘」一行, 右下角小箭头展开归档区/总占用
-   (行距刻意压紧, 收起时约 40px, 手机首屏别占太多) */
 .storwrap { padding:8px 16px 0; }
 .storcard { position:relative; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:8px 13px 9px; box-shadow:var(--shadow); }
-.storrow { display:flex; justify-content:space-between; align-items:baseline; gap:10px; margin-bottom:4px; }
-.storrow + .storbar { margin-bottom:7px; }
-.storbar:last-child { margin-bottom:0; }
 .storlab { font-size:12px; color:var(--text); font-weight:600; }
 .storval { font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
-/* 进度条右侧留出小箭头的位子, 三行等宽 */
-.storbar { height:4px; margin-right:24px; border-radius:2px; background:var(--line2); overflow:hidden; }
-.storbar i { display:block; height:100%; width:0; background:var(--blue); border-radius:2px; transition:width .4s; }
-.storextra { display:none; }
-.storcard.open .storextra { display:block; }
-/* 系统状态: 与三条占用行分层 —— 细分隔线 + 三等分指标格 (标签在上/数值在下),
-   不再把三个值挤成一串灰字; 右侧同样留 24px 给折叠箭头, 与进度条右边缘对齐 */
-.storsys { margin-top:9px; padding-top:8px; border-top:1px solid var(--line2); }
-.storsys .storlab { display:block; margin-bottom:6px; }
-.sysgrid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin-right:24px; }
-.syscell { min-width:0; background:var(--panel2); border:1px solid var(--line);
-  border-radius:8px; padding:5px 7px 6px; }
-.syscell .k { display:block; font-size:10px; line-height:1.3; color:var(--muted2); }
-.syscell .v { display:block; margin-top:2px; font-size:12.5px; line-height:1.35; font-weight:600;
-  color:var(--text); font-variant-numeric:tabular-nums; white-space:nowrap;
-  overflow:hidden; text-overflow:ellipsis; }
-.syscell .v .u { font-size:10px; font-weight:400; color:var(--muted2); margin-left:1px; }
-.stortog { position:absolute; right:4px; bottom:3px; width:22px; height:20px; padding:0; border:0; border-radius:6px;
-  background:transparent; color:var(--muted2); cursor:pointer; display:flex; align-items:center; justify-content:center;
-  -webkit-tap-highlight-color:transparent; }
-.stortog svg { width:13px; height:13px; transition:transform .2s; }
-.stortog:hover { color:var(--text); background:var(--panel2); }
-.storcard.open .stortog svg { transform:rotate(180deg); }
 /* 主题切换按钮: 自动/浅色/深色 循环 */
 #theme { background:var(--panel2); border:none; color:var(--muted); font-size:15px; cursor:pointer; border-radius:10px; width:36px; height:32px; }
 #theme:hover { color:var(--text); }
@@ -126,7 +85,7 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
   header h1 .blogo { width:28px; height:28px; }
   header .sub { display:none; }
   #live { order:3; margin-left:0; max-width:108px; padding:4px 8px; }
-  #theme { order:4; margin-left:auto; } #gear { order:5; margin-left:0; } #out { order:6; margin-left:0; }
+  #theme { order:4; margin-left:auto; } #gear { order:5; margin-left:0; }
   /* 页签: 单行「分段控件」—— 灰槽里浮起一块选中的, 比两行卡片矮一半;
      计数收成右侧小徽章, 「实时预览」没有计数也不会跟旁边几个对不齐 */
   .tabs { order:10; width:100%; margin-left:0; gap:2px; overflow:visible;
@@ -144,22 +103,12 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
   html[data-theme="light"] .tab.active { box-shadow:0 1px 4px #0f172a29; }
   .tab.active .tn { background:#ffffff26; color:inherit; }
   .filters { padding-left:12px; padding-right:12px; }
-  .chip { padding:8px 12px; }
   /* 播放器手机端紧凑化: 面板/卡片占高更小, 视频尽量多露 */
   .pscroll { padding:2px 8px 10px; gap:8px; }
-  .infocard { padding:10px 12px 8px; }
-  .ptop { padding:6px 10px; }
-  /* 底部控制栏: 手机宽度紧张, 全面紧凑化 */
-  .pbar { gap:8px; padding-left:10px; padding-right:10px; }
-  .pp { width:38px; height:38px; font-size:14px; }
-  .pbar .t { min-width:38px; font-size:12.5px; }
-  .spd { padding:8px 11px; font-size:13px; }
   .qbtn { padding:8px 10px; font-size:12.5px; }
 }
 #gear { background:var(--panel2); border:none; color:var(--muted); font-size:18px; cursor:pointer; border-radius:10px; width:36px; height:32px; }
 #gear:hover { color:var(--text); }
-#out { background:var(--panel2); border:none; color:var(--muted); font-size:15px; cursor:pointer; border-radius:10px; width:36px; height:32px; }
-#out:hover { color:var(--text); }
 .grid-wrap { padding:14px 16px 20px; display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:10px; max-width:1180px; margin:0 auto; }
 /* 事件卡片: 官方App横排列表 (封面左, 信息右) */
 .card { display:flex; gap:12px; align-items:center; background:var(--panel); border-radius:14px; overflow:hidden; cursor:pointer; transition:transform .15s,box-shadow .15s; border:1px solid var(--line); box-shadow:var(--shadow); padding:9px; }
@@ -169,12 +118,6 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 .cnum { position:absolute; right:5px; bottom:5px; background:#000000b8; color:#fff; font-size:10.5px; line-height:1; padding:3px 6px; border-radius:8px; }
 .thumb .ph { background:var(--panel2); height:100%; display:flex; align-items:center; justify-content:center; color:var(--muted2); font-size:20px; }
 .meta { flex:1; min-width:0; }
-.meta .l1 { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
-.meta .rt { font-size:13.5px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.meta .tm { font-size:12px; color:var(--muted); white-space:nowrap; flex:0 0 auto; font-variant-numeric:tabular-nums; }
-.meta .l2 { display:flex; justify-content:space-between; gap:8px; margin-top:4px; font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; }
-.meta .l2 span { overflow:hidden; text-overflow:ellipsis; }
-.meta .l2 .sz { flex:0 0 auto; font-variant-numeric:tabular-nums; }
 /* 日期分组小标题 (全部日期视图) */
 .dhead { grid-column:1/-1; display:flex; align-items:baseline; gap:8px; padding:8px 2px 0; }
 .dhead b { font-size:13px; font-weight:700; }

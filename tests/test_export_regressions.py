@@ -24,7 +24,7 @@ class ExportRegressionTest(unittest.TestCase):
         self.first = "2026-11-19_09-00-00"
         env = dict(TSF_ARCHIVE=str(self.archive), TSF_CACHE=str(self.root / "cache"),
                    TSF_FFMPEG=str(self.root / "missing-ffmpeg"), TSF_AUTH_FILE=str(self.root / "auth.conf"),
-                   TSF_SETTINGS=str(self.root / "settings.json"), TSF_STITCH="1")
+                   TSF_SETTINGS=str(self.root / "settings.json"))
         self.enterContext(patch.dict(os.environ, env))
         viewer_path = Path(__file__).resolve().parents[1] / "sentry-viewer.py"
         spec = importlib.util.spec_from_file_location("viewer", viewer_path)
@@ -149,16 +149,16 @@ class ExportRegressionTest(unittest.TestCase):
 
         camera_names = ["front", "back"]
         files = [f"{self.first}-{camera}.mp4" for camera in camera_names]
+        second_files = [f"{self.event}-{camera}.mp4" for camera in camera_names]
         with (patch.object(viewer, "FFMPEG_BIN", sys.executable),
               patch.object(viewer, "mem_available_mb", return_value=1024),
               patch.object(viewer, "probe_duration", side_effect=probe_duration),
               patch.object(viewer, "_export_worker", lambda *args: None),
-              patch.object(viewer, "_stitch_worker", lambda *args: None),
               ThreadPoolExecutor(max_workers=2) as requests):
             first = requests.submit(viewer.start_export, self.category, self.event, camera_names, False, "orig", files)
             try:
                 self.assertTrue(probing.wait(5), "first request did not reach the duration probe")
-                second = requests.submit(viewer.start_stitch, self.category, self.event, camera_names)
+                second = requests.submit(viewer.start_export, self.category, self.event, camera_names, False, "orig", second_files)
                 second_result = second.result(timeout=5)
             finally:
                 resume_export.set()

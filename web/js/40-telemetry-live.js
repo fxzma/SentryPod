@@ -13,12 +13,6 @@ function hudClockDate(offsetSec, frame) {
   }
   return null;
 }
-function syncHudClock(wallSec) {
-  const tsEl = typeof document !== 'undefined' ? document.getElementById('sxh-time') : null;
-  if (!tsEl || !Number.isFinite(wallSec) || wallSec <= 0) return;
-  const text = fmtTelDate(new Date(wallSec * 1000));
-  if (tsEl.textContent !== text) tsEl.textContent = text;
-}
 function renderTelDetails(frame, telemetry, offsetSec) {
   const md = TEL_META || {};
   const clockDt = typeof hudClockDate === 'function'
@@ -80,16 +74,6 @@ function fmtHudGps(lat, lon) {
 function renderHudMeta(frame, offsetSec) {
   const q = id => document.getElementById(id);
   const md = TEL_META || {};
-  const tsEl = q('sxh-time');
-  if (tsEl) {
-    const clockDt = typeof hudClockDate === 'function'
-      ? hudClockDate(offsetSec, frame)
-      : (frame && telT0 ? new Date(telT0.getTime() + frame[0] * 1000) : telT0);
-    const ts = clockDt ? fmtTelDate(clockDt)
-      : md.timestamp ? String(md.timestamp).replace('T', ' ').replace(/Z$/, '').replace(/-/g, '/')
-      : '----/--/-- --:--:--';
-    if (tsEl.textContent !== ts) tsEl.textContent = ts;
-  }
   const loc = [md.city, md.street].filter(Boolean).join(' · ');
   const locEl = q('sxh-loc');
   if (locEl && locEl.textContent !== loc) locEl.textContent = loc;
@@ -318,18 +302,12 @@ function closeTelDetails() {
   if (player) player.classList.remove('inspector-open');
   byId('tp-fold').setAttribute('aria-expanded', 'false');
   byId('tp-fold').classList.remove('on');
-  const icFold = byId('ic-fold');
-  if (icFold) {
-    icFold.setAttribute('aria-expanded', 'false');
-    icFold.classList.remove('on');
-  }
   if (wasOpen) {
     layoutPlayer();
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(layoutPlayer);
   }
 }
 
-/* ---------- 导出视频水印 (与遥测面板同款) ---------- */
 function telFrameAt(t) {
   const fr = TEL.frames;
   let lo = 0, hi = fr.length - 1, ans = fr[0];
@@ -338,125 +316,6 @@ function telFrameAt(t) {
     if (fr[mid][0] <= t) { ans = fr[mid]; lo = mid + 1; } else { hi = mid - 1; }
   }
   return ans;
-}
-function rrPath(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-function wmPill(ctx, xRight, yMid, text, bg, fg, s) {
-  const fs = Math.round(12 * s);
-  ctx.font = '700 ' + fs + 'px system-ui,"Segoe UI",sans-serif';
-  const pw = ctx.measureText(text).width + Math.round(18 * s), ph = Math.round(24 * s);
-  const x = xRight - pw;
-  const sh = ctx.shadowBlur;
-  ctx.shadowBlur = 0;               // 胶囊是实心色块, 不需要投影
-  ctx.fillStyle = bg;
-  rrPath(ctx, x, yMid - ph / 2, pw, ph, ph / 2); ctx.fill();
-  ctx.shadowBlur = sh;
-  ctx.fillStyle = fg;
-  ctx.fillText(text, x + Math.round(9 * s), yMid + Math.round(fs * 0.36));
-  return x;
-}
-function drawWm(ctx, t, W) {
-  if (!TEL || !TEL.frames || !TEL.frames.length) return;
-  const f = telFrameAt(t);
-  const s = W / 1280, pad = Math.round(14 * s);
-  const h = Math.round(46 * s), yc = h / 2;   // 单行窄条: 1280 宽时约 46px, 仅占画面高度 ~5%
-  ctx.save();
-  ctx.textBaseline = 'middle';
-  // 极淡底 (15% 不透明): 只做一块轻微压暗, 天空/路面几乎不受影响
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = 'rgba(13,18,26,.15)';
-  ctx.fillRect(0, 0, W, h);
-  // 文字加深色投影, 保证在明亮天空上也能看清
-  ctx.shadowColor = 'rgba(0,0,0,.8)';
-  ctx.shadowBlur = Math.round(5 * s);
-  ctx.shadowOffsetY = Math.round(1.2 * s);
-  // 左: 日期时间 + 城市/位置
-  ctx.textAlign = 'left';
-  ctx.font = '600 ' + Math.round(14 * s) + 'px system-ui,"Segoe UI",sans-serif';
-  ctx.fillStyle = '#fff';
-  const dateStr = telT0 ? fmtTelDate(new Date(telT0.getTime() + f[0] * 1000)) : '';
-  ctx.fillText(dateStr, pad, yc + Math.round(1 * s));
-  const dw = ctx.measureText(dateStr).width;
-  const loc = [(TEL_META || {}).city, (TEL_META || {}).street].filter(Boolean).join(' · ');
-  if (loc) {
-    ctx.font = '500 ' + Math.round(13 * s) + 'px system-ui,"Segoe UI",sans-serif';
-    ctx.fillStyle = '#eef3f8';
-    ctx.fillText(loc, pad + dw + Math.round(10 * s), yc + Math.round(1 * s));
-  }
-  // 右侧自右向左: 油门 / 刹车 / 挡位 / 转向灯 / 车速
-  let xr = W - pad;
-  xr = wmPill(ctx, xr, yc, f[3] + '%', '#1f7ae0', '#fff', s) - Math.round(8 * s);
-  xr = wmPill(ctx, xr, yc, '刹车',
-    f[5] ? '#ff453a' : 'rgba(32,40,50,.5)', f[5] ? '#fff' : '#eef3f8', s) - Math.round(12 * s);
-  // 挡位圆徽
-  ctx.shadowBlur = 0;
-
-  const gr = Math.round(13 * s);
-  ctx.fillStyle = '#34c759';
-  ctx.beginPath(); ctx.arc(xr - gr, yc, gr, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
-  ctx.font = '800 ' + Math.round(14 * s) + 'px system-ui,"Segoe UI",sans-serif';
-  ctx.fillText(f[1], xr - gr, yc + Math.round(1 * s));
-  xr -= gr * 2 + Math.round(10 * s);
-  // 转向灯三角 (右/左): 打灯是"一闪一闪", 不是常亮 (0.4s 一个节拍, 与导出视频里的水印同相位)
-  const triS = Math.round(9 * s);
-  const blinkOn = (Math.floor(t / 0.4) % 2) === 0;
-  ctx.fillStyle = (f[6] === 2 && blinkOn) ? '#f59e0b' : '#4a545f';
-  ctx.beginPath(); ctx.moveTo(xr - triS, yc - triS * 0.62); ctx.lineTo(xr - triS, yc + triS * 0.62); ctx.lineTo(xr, yc); ctx.closePath(); ctx.fill();
-  xr -= triS + Math.round(7 * s);
-  ctx.fillStyle = (f[6] === 1 && blinkOn) ? '#f59e0b' : '#4a545f';
-  ctx.beginPath(); ctx.moveTo(xr, yc - triS * 0.62); ctx.lineTo(xr, yc + triS * 0.62); ctx.lineTo(xr - triS, yc); ctx.closePath(); ctx.fill();
-  xr -= triS + Math.round(12 * s);
-  // 车速 (先画右侧单位, 再画数字, 保证 "数字 km/h" 顺序)
-  ctx.shadowBlur = Math.round(4 * s);   // 文字恢复投影
-  ctx.textAlign = 'right';
-  ctx.font = '500 ' + Math.round(11 * s) + 'px system-ui,"Segoe UI",sans-serif';
-  ctx.fillStyle = '#eef3f8';
-  ctx.fillText('km/h', xr, yc + Math.round(1 * s));
-  xr -= ctx.measureText('km/h').width + Math.round(6 * s);
-  ctx.font = '800 ' + Math.round(22 * s) + 'px system-ui,"Segoe UI",sans-serif';
-  ctx.fillStyle = '#fff';
-  const sp = String(Math.max(0, Math.round(f[2])));
-  ctx.fillText(sp, xr, yc + Math.round(1 * s));
-  // AP 方向盘徽标: 开了辅助驾驶 = 橙红实心圆 + 白色方向盘, 没开 = 深灰半透明圆 + 灰色方向盘
-  // (以前没开就直接不画, 看起来像"没有这个图标"; 现在常显, 只区分状态)
-  xr -= ctx.measureText(sp).width + Math.round(9 * s);
-  const apv = f[7] | 0;
-  wmApWheel(ctx, xr, yc, s, apv !== 0);
-  ctx.restore();
-}
-function wmApWheel(ctx, xRight, yMid, s, on) {
-  // 圆形徽标 + 方向盘图形 (与遥测面板里的方向盘图标同款): 圆环 + 横辐 + 竖辐 + 中心毂
-  const R = Math.round(11 * s), cx = xRight - R, cy = yMid;
-  const sh = ctx.shadowBlur;
-  ctx.shadowBlur = 0;                       // 实心色块, 不要投影
-  if (on) {
-    // 启动: 蓝色渐变 (与车机上 AP 图标同色), 不再是橙红
-    const g = ctx.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
-    g.addColorStop(0, '#2f7cf6'); g.addColorStop(1, '#1d5fd0');
-    ctx.fillStyle = g;
-  } else {
-    ctx.fillStyle = 'rgba(38,46,56,.62)';   // 未启动: 中性灰底, 图标可见但明显灰掉
-  }
-  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
-  const ir = R * 0.60, lw = Math.max(1.2 * s, R * 0.13);
-  const col = on ? '#fff' : '#c3ccd6';
-  ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = lw;
-  ctx.beginPath(); ctx.arc(cx, cy, ir, 0, Math.PI * 2); ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(cx - ir, cy); ctx.lineTo(cx + ir, cy);
-  ctx.moveTo(cx, cy); ctx.lineTo(cx, cy + ir);
-  ctx.stroke();
-  ctx.beginPath(); ctx.arc(cx, cy, R * 0.16, 0, Math.PI * 2); ctx.fill();
-  ctx.shadowBlur = sh;
-  return cx - R - Math.round(8 * s);
 }
 function updateHud(t) {
   if (!TEL || !TEL.frames || !TEL.frames.length) {
@@ -630,16 +489,13 @@ function stopGforceLoop() {
 function applyGforcePrefs() {
   const wrap = document.getElementById('ghud-wrap');
   const box = document.getElementById('ghud');
-  const pill = document.getElementById('ghud-pill');
   const ubtn = document.getElementById('ghud-unit');
   const hasTel = !!(TEL && TEL.frames && TEL.frames.length && libraryCat !== 'SentryClips');
   if (wrap) {
     wrap.dataset.pos = ghudPos;
     wrap.hidden = !(hasTel && ghudEnabled);
-    wrap.classList.toggle('collapsed', !ghudEnabled);
   }
   if (box) box.hidden = !ghudEnabled;
-  if (pill) pill.hidden = true;
   if (ubtn) ubtn.textContent = ghudUnit === 'mps2' ? 'm/s²' : 'G';
   const sxhBox = document.getElementById('sxh-gbox');
   if (sxhBox && sxhBox.classList) sxhBox.classList.toggle('collapsed', !hasTel || ghudEnabled);
@@ -940,11 +796,9 @@ function renderGforceHud(t) {
   if (!ghudEnabled) {
     const sxhAx = document.getElementById('sxh-ax');
     const sxhAy = document.getElementById('sxh-ay');
-    const sxhAz = document.getElementById('sxh-az');
-    const axTxt = fmtGVal(current.gx, true), ayTxt = fmtGVal(current.gy, true), azTxt = fmtGVal(current.gz, true);
+    const axTxt = fmtGVal(current.gx, true), ayTxt = fmtGVal(current.gy, true);
     if (sxhAx && sxhAx.textContent !== axTxt) sxhAx.textContent = axTxt;
     if (sxhAy && sxhAy.textContent !== ayTxt) sxhAy.textContent = ayTxt;
-    if (sxhAz && sxhAz.textContent !== azTxt) sxhAz.textContent = azTxt;
     const sxhGl = document.getElementById('sxh-gline');
     const sxhGb = document.getElementById('sxh-gball');
     if (sxhGl && sxhGb && typeof sxhGl.setAttribute === 'function') {
@@ -1318,7 +1172,6 @@ async function liveTick(force = true, skipStatus = false) {
         usesPreviewParts(v)).map(v => v.url).join();
       if (following?.key !== prefetch.nextKey || nextPaths !== prefetch.nextPaths) dropPrefetch();
     }
-    renderSegmentButtons();
     const nextReadyIx = typeof findPlayableClip === 'function' ? findPlayableClip(curClipIx + 1, 1) : (curClipIx + 1 < curClips.length ? curClipIx + 1 : -1);
     if (atEnd && followLatest && nextReadyIx >= 0) {
       wantedPlay = true; advanceClip();

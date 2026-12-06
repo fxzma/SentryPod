@@ -629,3 +629,17 @@ def start_export(host, cat, name, cams, wm=True, q="720p", files=None, segments=
     worker_paths = [segs[0][0] for segs in cam_segs] if not trimmed else cam_segs
     return host._queue_stitch_job(job_id, job, host._export_worker,
                                   (worker_paths, out_path, total, bool(wm), q, meta, push_info), busy_message)
+
+
+def queue_stitch_job(host, job_id, job, worker, args, busy_message):
+    with host.STITCH_LOCK:
+        if any(j.get("state") == "running" for j in host.STITCH_JOBS.values()):
+            return None, busy_message
+        host.STITCH_JOBS[job_id] = job
+    try:
+        threading.Thread(target=worker, args=(job_id, *args), daemon=True).start()
+    except RuntimeError:
+        with host.STITCH_LOCK:
+            host.STITCH_JOBS.pop(job_id, None)
+        return None, "合成任务启动失败"
+    return job_id, None

@@ -201,12 +201,7 @@ class ArchitectureHardeningTest(unittest.TestCase):
             with self.viewer._storage_job_lock:
                 self.viewer._storage_job["state"] = "idle"
 
-        # 2) openwrt/init.d/tesla-setup allows legacy /etc/tesla-sentry.conf migration
-        setup_init = (REPO / "openwrt/init.d/tesla-setup").read_text(encoding="utf-8")
-        self.assertNotIn("[ -f /etc/tesla-sentry.conf ] && return 0", setup_init)
-        self.assertIn("[ -f /opt/tesla-sentry/installation.json ] && return 0", setup_init)
-
-        # 3) storage_apply refuses shrinking archive_gib below locked_bytes
+        # 2) storage_apply refuses shrinking archive_gib below locked_bytes
         fake_status = {
             "ok": True, "ready": True, "usb_gib": 32.0, "revision": "rev1",
             "values": {"archive_gib": 40.0, "drive_gib": 40.0, "free_min_gib": 0.0, "free_target_gib": 0.0},
@@ -647,10 +642,10 @@ console.log('REUSED_LISTENER_OK');
         self.assertTrue(callable(notify_service.notify_scan))
         self.assertTrue(callable(ota_updater.ota_apply))
         self.assertTrue(callable(export_worker.start_export))
+        self.assertTrue(callable(export_worker.queue_stitch_job))
         self.assertTrue(callable(preview_engine.preview_part))
         self.assertTrue(callable(preview_engine.res_cleanup))
         self.assertTrue(callable(preview_engine.live_demand))
-        self.assertTrue(callable(preview_engine.start_stitch))
         self.assertTrue(callable(diag_logger.start_recording))
         self.assertTrue(callable(diag_logger.stop_recording))
         self.assertTrue(callable(diag_logger.build_snapshot_bundle))
