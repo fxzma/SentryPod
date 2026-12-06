@@ -202,7 +202,7 @@ def detect_existing_install(root=Path('/'), data_mount='/mnt/mmc'):
             'exists': False, 'compatible': False, 'incompatible': False, 'status': 'none',
             'detected_version': '', 'issues': [], 'paths': [],
             'has_conf': False, 'has_app': False, 'has_marker': False,
-            'has_data': False, 'has_recordings': False,
+            'has_data': False, 'has_recordings': False, 'card_data_only': False,
         }
 
     detected_ver = _detect_viewer_version(viewer_file)
@@ -324,6 +324,7 @@ def detect_existing_install(root=Path('/'), data_mount='/mnt/mmc'):
             issues.append('定时任务中存在早期手动添加的旧维护或 @reboot 条目')
 
     incompatible = bool(issues)
+    card_data_only = bool(found_paths) and all(x == data_home for x in found_paths)
     return {
         'exists': True,
         'compatible': not incompatible,
@@ -337,6 +338,7 @@ def detect_existing_install(root=Path('/'), data_mount='/mnt/mmc'):
         'has_marker': has_marker,
         'has_data': has_data,
         'has_recordings': has_recordings,
+        'card_data_only': card_data_only,
     }
 
 

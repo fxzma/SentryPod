@@ -574,6 +574,38 @@ class SetupWizardWebApiTest(unittest.TestCase):
         self.assertEqual(snap2['state'], 'done')
         self.assertTrue(any(s['id'] == 'clean' for s in snap2['steps']))
 
+        # 3) Immediate cleanup endpoint frees existing install right away before Step 2
+        st_imm = self.mod.WizardState(source_dir=REPO, demo=True, demo_existing=legacy_info)
+        srv_imm = self.mod.ThreadingHTTPServer(('127.0.0.1', 0), self.mod.make_handler(st_imm))
+        t_imm = threading.Thread(target=srv_imm.serve_forever, daemon=True)
+        t_imm.start()
+        self.addCleanup(srv_imm.server_close)
+        self.addCleanup(srv_imm.shutdown)
+        port_imm = srv_imm.server_address[1]
+        status, _ = req(port_imm, 'POST', '/api/setup/clean-existing', {'confirm': 'NO'})
+        self.assertEqual(status, 400)
+        status, raw = req(port_imm, 'POST', '/api/setup/clean-existing', {'confirm': 'CLEAR'})
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(raw)['existing_install']['exists'])
+        status, raw = req(port_imm, 'GET', '/api/setup/env')
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(raw)['existing_install']['exists'])
+
+    def test_detect_existing_install_marks_card_data_only_on_fresh_host(self):
+        inst_mod = load_mod('scripts/install-f50.py', 'install_f50_card_only')
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'mnt/mmc/tesla-sentry').mkdir(parents=True)
+        det = inst_mod.detect_existing_install(root=root, data_mount='/mnt/mmc')
+        self.assertTrue(det['exists'])
+        self.assertTrue(det['card_data_only'])
+        self.assertFalse(det['has_app'])
+        self.assertFalse(det['has_conf'])
+        # Once host app exists too, card_data_only must be False
+        (root / 'opt/tesla-sentry').mkdir(parents=True)
+        det2 = inst_mod.detect_existing_install(root=root, data_mount='/mnt/mmc')
+        self.assertTrue(det2['exists'])
+        self.assertFalse(det2['card_data_only'])
+
     def test_wizard_embedded_js_syntax(self):
         m = re.search(r'<script>(.*?)</script>', self.mod.WIZARD_HTML, re.S)
         self.assertIsNotNone(m)

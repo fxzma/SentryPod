@@ -144,3 +144,24 @@
 ### 验证结果
 - `tests/test_setup_wizard.py` **14 / 14 通过**（新增整盘已挂载 ext4 自动卸载重分区、superfloppy 超级块擦除与受保护盘分区列表裁剪用例）；`tests/test_deploy_layer1.py` **6 / 6 通过**；F50 实机 BusyBox `ash -n bootstrap-f50.sh` 返回 `0`。
 - 全新 F50 实机（`192.168.77.1`）已部署更新后的 `.run` 并重启 `8088` 向导：`/api/setup/cards` 响应由 `~22 KB` 缩至 `1,827 B`，准确返回 `mounted.free_bytes` 与 `has_tesla_sentry: true`，待用户直接在浏览器页面实测格式化旧卡并走完第 3–5 步。
+
+---
+
+## 7. 消除安装向导第 1/2 步重复确认并精简向导文案（P14）
+
+### 改动清单
+- **`scripts/install-f50.py`**：
+  - `detect_existing_install()` 新增 `card_data_only` 标志：当设备机身无 `/opt/tesla-sentry`、`/etc/tesla-sentry.conf` 与服务脚本、仅外置 TF 卡上存在旧 `/mnt/mmc/tesla-sentry` 目录时标为 `True`，方便向导区分「本机已有安装」与「全新设备插了旧卡」。
+- **`scripts/setup-wizard.py`**：
+  - 新增 `POST /api/setup/clean-existing`（受同源校验与 `CLEAR` 二次确认保护）：本机确实存在旧安装且用户选择「清除并重装」时，在第 1 步当场调用 `Installer.clean_existing()` 立即删除旧程序、配置与旧 `tesla-sentry/` 目录并释放真实可用空间，消除延迟至第 5 步删除导致的第 2 步空间不足重复拦截与第 3 步容量核算失真；
+  - 第 1 步在 `card_data_only` 场景下不再弹出旧版拦截与 `CLEAR` 确认，统一交给第 2 步存储页一次选择「清空并格式化为 ext4…」或「保留录像直接安装」；同时修正第 2 步直接点击「保留录像直接安装」失败时的错误提示归属至 `#card-msg`；
+  - 精简第 1～5 步全部说明文案、字段提示与重复横幅；F50 普通版隐藏不可用的三模式选择网格，仅保留精简机身状态条与 TF 卡操作卡片；`WIZARD_HTML` 与响应体积进一步精简。
+- **`tests/test_setup_wizard.py`**：
+  - 新增 `card_data_only` 识别用例与 `/api/setup/clean-existing` 校验/即时清除用例。
+
+### 验证结果
+- `tests/test_setup_wizard.py` **15 / 15 通过**（含 Node 嵌入式 JS 语法校验）；`tests/test_install_f50.py` **25 / 25 通过**。
+- 全新 F50 实机（`192.168.77.1`）已重新打包上传并重启 `8088` 向导（未改动 `/mnt/mmc`）：
+  - `GET /` 返回 `200`（`52,098 B`）；
+  - `GET /api/setup/env` 返回 `200`，`can_proceed: true`、`exists: true`、`card_data_only: true`（第 1 步不再弹 `CLEAR` 拦截）；
+  - `GET /api/setup/cards` 返回 `200`，准确识别 `/dev/mmcblk1`（`free_bytes: 10705735680`、`has_tesla_sentry: true`）。

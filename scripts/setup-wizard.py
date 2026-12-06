@@ -139,9 +139,24 @@ class WizardState:
                 'exists': False, 'compatible': False, 'incompatible': False, 'status': 'none',
                 'detected_version': '', 'issues': [], 'paths': [],
                 'has_conf': False, 'has_app': False, 'has_marker': False,
-                'has_data': False, 'has_recordings': False,
+                'has_data': False, 'has_recordings': False, 'card_data_only': False,
             }
         return self.install_f50.detect_existing_install(root=self.root, data_mount=self.data_mount)
+
+    def clean_existing(self, confirm):
+        if str(confirm or '').strip() != 'CLEAR':
+            raise ValueError('请输入 CLEAR 确认清除')
+        if self.demo:
+            removed = list((self.demo_existing or {}).get('paths') or ['/opt/tesla-sentry'])
+            self.demo_existing = None
+            return {'ok': True, 'removed': removed, 'existing_install': self.existing_install()}
+        args = self.install_f50.arguments([
+            '--apply', '--existing', 'clean', '--confirm-clean',
+            '--data-mount', self.data_mount,
+        ])
+        inst = self.install_f50.Installer(self.source, args, root=self.root)
+        removed = inst.clean_existing()
+        return {'ok': True, 'removed': removed, 'existing_install': self.existing_install()}
 
     def check_environment(self):
         if self.demo:
@@ -152,12 +167,12 @@ class WizardState:
                 'can_proceed': True,
                 'pkg_manager': 'apk',
                 'checks': [
-                    {'id': 'arch', 'label': '处理器与系统架构', 'status': 'ok', 'detail': 'Linux aarch64（ARM64 F50 模拟环境）'},
-                    {'id': 'openwrt', 'label': 'OpenWrt / procd 服务框架', 'status': 'ok', 'detail': '已检测到 /etc/rc.common 与 cron'},
-                    {'id': 'usb', 'label': 'USB Gadget 与 mass_storage', 'status': 'ok', 'detail': 'UDC 25100000.dwc3 就绪'},
-                    {'id': 'python', 'label': 'Python 运行环境', 'status': 'ok', 'detail': f'Python {platform.python_version()}'},
-                    {'id': 'tools', 'label': '磁盘与初始化工具', 'status': 'ok', 'detail': 'blkid、flock、mkfs.ext4 已就绪'},
-                    {'id': 'ffmpeg', 'label': 'FFmpeg / FFprobe 编解码', 'status': 'warn', 'detail': '安装时将自动下载并校验 ARM64 静态构建'},
+                    {'id': 'arch', 'label': '系统架构', 'status': 'ok', 'detail': 'Linux aarch64（模拟环境）'},
+                    {'id': 'openwrt', 'label': '系统服务', 'status': 'ok', 'detail': 'OpenWrt / procd 就绪'},
+                    {'id': 'usb', 'label': 'USB 控制器', 'status': 'ok', 'detail': '25100000.dwc3'},
+                    {'id': 'python', 'label': 'Python', 'status': 'ok', 'detail': platform.python_version()},
+                    {'id': 'tools', 'label': '磁盘工具', 'status': 'ok', 'detail': '已就绪'},
+                    {'id': 'ffmpeg', 'label': 'FFmpeg', 'status': 'warn', 'detail': '安装时自动下载'},
                 ],
             }
 
@@ -165,32 +180,32 @@ class WizardState:
         arch_ok = platform.system() == 'Linux' and platform.machine() in ('aarch64', 'arm64')
         checks.append({
             'id': 'arch',
-            'label': '处理器与系统架构',
+            'label': '系统架构',
             'status': 'ok' if arch_ok else 'error',
-            'detail': f'{platform.system()} {platform.machine()}' + ('' if arch_ok else '（需要 ARM64 Linux F50）'),
+            'detail': f'{platform.system()} {platform.machine()}' + ('' if arch_ok else '（需 ARM64 Linux）'),
         })
         openwrt_ok = (self.root / 'etc/rc.common').is_file() and (self.root / 'etc/init.d/cron').is_file()
         checks.append({
             'id': 'openwrt',
-            'label': 'OpenWrt / procd 服务框架',
+            'label': '系统服务',
             'status': 'ok' if openwrt_ok else 'error',
-            'detail': '已就绪' if openwrt_ok else '缺少 /etc/rc.common 或 /etc/init.d/cron',
+            'detail': 'OpenWrt / procd 就绪' if openwrt_ok else '缺少 /etc/rc.common 或 cron',
         })
         gadgets = list((self.root / 'sys/kernel/config/usb_gadget').glob('*/configs'))
         udcs = list((self.root / 'sys/class/udc').iterdir()) if (self.root / 'sys/class/udc').is_dir() else []
         usb_ok = len(gadgets) == 1 and len(udcs) >= 1
         checks.append({
             'id': 'usb',
-            'label': 'USB Gadget 与 UDC 控制器',
+            'label': 'USB 控制器',
             'status': 'ok' if usb_ok else 'warn',
-            'detail': f'控制器 {udcs[0].name}' if usb_ok else '尚未检测到已挂载的 USB Gadget（将由固件/启动脚本检查）',
+            'detail': udcs[0].name if usb_ok else '待启动时配置',
         })
         py_ok = sys.version_info >= (3, 11)
         checks.append({
             'id': 'python',
-            'label': 'Python 运行环境',
+            'label': 'Python',
             'status': 'ok' if py_ok else 'error',
-            'detail': f'Python {platform.python_version()}',
+            'detail': platform.python_version(),
         })
         pkg_mgr = 'apk' if shutil.which('apk') else ('opkg' if shutil.which('opkg') else '')
         has_losetup = bool(shutil.which('losetup') or (self.root / 'opt/mu300/busybox-bin/losetup').is_file())
@@ -200,14 +215,14 @@ class WizardState:
         has_mkfs = bool(shutil.which('mkfs.ext4') or shutil.which('mke2fs'))
         if missing_tools:
             tool_status = 'warn' if pkg_mgr else 'error'
-            tool_detail = f'缺少 {", ".join(missing_tools)}' + (f'（安装时通过 {pkg_mgr} 自动补齐）' if pkg_mgr else '')
+            tool_detail = f'缺少 {", ".join(missing_tools)}' + ('（安装时补齐）' if pkg_mgr else '')
         elif not has_mkfs:
             tool_status = 'warn'
-            tool_detail = '基础挂载工具齐全；mkfs.ext4 将在格式化新卡时自动安装' if pkg_mgr else '基础工具齐全，缺少 mkfs.ext4（无法格式化新卡）'
+            tool_detail = '格式化时自动补齐 mkfs.ext4' if pkg_mgr else '缺少 mkfs.ext4'
         else:
             tool_status = 'ok'
-            tool_detail = 'blkid、flock、losetup、mkfs.ext4 全部就绪'
-        checks.append({'id': 'tools', 'label': '磁盘与初始化工具', 'status': tool_status, 'detail': tool_detail})
+            tool_detail = '已就绪'
+        checks.append({'id': 'tools', 'label': '磁盘工具', 'status': tool_status, 'detail': tool_detail})
 
         ffmpeg_ok = False
         try:
@@ -218,9 +233,9 @@ class WizardState:
             ffmpeg_ok = False
         checks.append({
             'id': 'ffmpeg',
-            'label': 'FFmpeg / FFprobe 编解码',
+            'label': 'FFmpeg',
             'status': 'ok' if ffmpeg_ok else 'warn',
-            'detail': '系统 FFmpeg 已达标' if ffmpeg_ok else '安装时将自动下载并校验 ARM64 静态 FFmpeg',
+            'detail': '已就绪' if ffmpeg_ok else '安装时自动下载',
         })
 
         can_proceed = all(c['status'] != 'error' for c in checks)
@@ -552,11 +567,12 @@ class WizardState:
             existing = self.existing_install()
             clean_existing = (payload.get('existing_action') == 'clean' and payload.get('confirm_clean') is True)
             if mode == 'apply':
-                if existing.get('exists') and not clean_existing:
-                    raise ValueError('检测到本机已有旧版本安装，请先选择「覆盖安装」或确认「清除旧安装后全新重装」')
                 storage_mode = payload.get('storage_mode', 'card')
                 roles = payload.get('roles')
                 norm_mode, norm_roles = storage_allocation.normalize_storage_layout(storage_mode, roles)
+                card_only_ignored = bool(existing.get('card_data_only')) and norm_mode == 'internal'
+                if existing.get('exists') and not clean_existing and not card_only_ignored:
+                    raise ValueError('检测到本机已有旧版本安装，请先选择「覆盖安装」或确认「清除旧安装后全新重装」')
                 payload = dict(payload, storage_mode=norm_mode, roles=norm_roles)
                 self.validate_quota(
                     payload.get('size_gb', 64), payload.get('archive_gb', 34), payload.get('drive_gb', 12),
@@ -996,8 +1012,8 @@ a:hover{text-decoration:underline}
 
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:22px}
 .panel h1{margin:0 0 6px;font-size:19px;font-weight:650;letter-spacing:-.01em}
-.panel h2{margin:0 0 6px;font-size:17px;font-weight:650}
-.sub{margin:0 0 18px;color:var(--muted);font-size:13.5px;max-width:65ch}
+.panel h2{margin:0 0 12px;font-size:17px;font-weight:650}
+.sub{margin:-6px 0 16px;color:var(--muted);font-size:13px;max-width:65ch}
 
 .banner{border-radius:9px;padding:12px 14px;margin-bottom:16px;font-size:13.5px;border:1px solid var(--line);background:var(--panel2)}
 .banner.warn{background:var(--amber-bg);border-color:var(--amber-line);color:var(--amber)}
@@ -1146,106 +1162,102 @@ details.opt[open] summary::before{transform:rotate(90deg)}
 
   <!-- Step 1: Environment -->
   <section class="panel" id="sec-1">
-    <h2>1. 设备环境自检</h2>
-    <p class="sub">确认 ARM64 F50 固件、USB Gadget 控制器与基础系统工具状态；缺失的软件依赖将在安装阶段自动补齐。</p>
+    <h2>环境自检</h2>
     <div id="existing-banner" class="banner warn hidden">
       <div class="banner-row" style="align-items:flex-start">
-        <div style="flex:1 1 260px">
-          <div id="existing-title"><strong>检测到本机已安装 SentryPod。</strong></div>
-          <ul id="existing-issues" class="hidden" style="margin:6px 0 6px 18px;padding:0;font-size:12.5px"></ul>
-          <div id="existing-desc" style="font-size:12.5px;margin-top:4px">请选择处理方式：覆盖安装（保留现有录像与密码，自动备份迁移旧配置）或清除旧安装后全新重装。</div>
+        <div style="flex:1 1 240px">
+          <div id="existing-title"><strong>检测到已有安装</strong></div>
+          <ul id="existing-issues" class="hidden" style="margin:6px 0 4px 18px;padding:0;font-size:12.5px"></ul>
+          <div id="existing-desc" style="font-size:12.5px;margin-top:4px">可直接升级保留录像，或先清除再重装。</div>
         </div>
         <div class="btn-group">
-          <button class="btn primary sm" id="btn-upgrade-now" type="button">安全原地升级</button>
+          <button class="btn primary sm" id="btn-upgrade-now" type="button">原地升级</button>
           <button class="btn primary sm hidden" id="btn-overwrite-now" type="button">覆盖安装（保留录像）</button>
-          <button class="btn sm" id="btn-open-clean" type="button">清除并全新重装…</button>
+          <button class="btn sm" id="btn-open-clean" type="button">清除并重装…</button>
         </div>
       </div>
       <div id="clean-box" class="wipe-box hidden">
-        <p><strong>注意：</strong>清除重装将停止旧服务并删除 <code class="mono">/opt/tesla-sentry</code>、<code class="mono">/etc/tesla-sentry.conf</code> 及数据盘 <code class="mono">tesla-sentry/</code> 目录下的历史录像与旧 U 盘镜像（不格式化 TF 卡其它文件）。确认后将进入全新配置流程，请输入 <code class="mono">CLEAR</code> 确认：</p>
+        <p>将立即删除旧程序、配置及 <code class="mono">tesla-sentry/</code> 录像目录。输入 <code class="mono">CLEAR</code> 确认：</p>
         <div class="wipe-row">
-          <input class="text-input" style="max-width:180px" id="clean-confirm-in" placeholder="输入 CLEAR">
-          <button class="btn danger sm" id="btn-confirm-clean" type="button">确认清除并进入重装</button>
+          <input class="text-input" style="max-width:170px" id="clean-confirm-in" placeholder="输入 CLEAR">
+          <button class="btn danger sm" id="btn-confirm-clean" type="button">立即清除</button>
         </div>
       </div>
-      <div id="clean-armed" class="hidden" style="margin-top:10px;font-size:13px;font-weight:600;color:var(--danger)">✓ 已选择「清除旧安装并全新重装」，请点击下方「下一步」继续配置容量与新密码（在第 5 步执行安装时正式清除）。</div>
     </div>
+    <div id="clean-done" class="banner ok hidden">旧版安装已清除，请点击「下一步」继续。</div>
     <div id="env-err" class="banner err hidden"></div>
     <div class="list" id="env-list"></div>
     <div class="btn-row">
       <button class="btn" id="btn-env-refresh" type="button">重新检查</button>
-      <button class="btn primary" id="btn-to-2" type="button">下一步：选择存储方式</button>
+      <button class="btn primary" id="btn-to-2" type="button">下一步</button>
     </div>
   </section>
 
   <!-- Step 2: Storage Mode & Disk Preparation -->
   <section class="panel hidden" id="sec-2">
-    <h2>2. 存储方式选择与磁盘准备</h2>
-    <p class="sub">程序本体与全部配置始终安装在 F50 机身内部（<code class="mono">/opt/tesla-sentry</code>）。以下自动识别机身容量版本与外置 TF 卡，按机型选择录像存放位置。</p>
+    <h2>存储准备</h2>
     <div id="internal-card" class="disk-item"></div>
     <div class="mode-grid" id="mode-grid" role="radiogroup" aria-label="存储模式">
       <button class="mode-card active" type="button" data-mode="card" id="mode-btn-card">
-        <div class="mode-card-head"><span class="mode-card-title">仅外置 TF 卡</span><span class="badge info">全机型支持</span></div>
-        <div class="mode-card-desc">车机 U 盘、录像归档与缓存全部存放在外置 ext4 TF 卡（<code class="mono" id="mount-label">/mnt/mmc</code>），不占用机身录像空间。</div>
+        <div class="mode-card-head"><span class="mode-card-title">仅外置 TF 卡</span><span class="badge info">全机型</span></div>
+        <div class="mode-card-desc">U 盘与录像均存放在 TF 卡（<code class="mono" id="mount-label">/mnt/mmc</code>）</div>
       </button>
       <button class="mode-card" type="button" data-mode="internal" id="mode-btn-internal">
-        <div class="mode-card-head"><span class="mode-card-title">仅机身内部存储</span><span class="badge ok" id="mode-tag-internal">存储版推荐</span></div>
-        <div class="mode-card-desc">免插 TF 卡，直接使用 256G 存储版机身高速 eMMC（自动保留 8 GiB 系统空间不可分配）。</div>
+        <div class="mode-card-head"><span class="mode-card-title">仅机身存储</span><span class="badge ok" id="mode-tag-internal">推荐</span></div>
+        <div class="mode-card-desc">免插卡，使用机身空间（预留 8 GiB 系统空间）</div>
       </button>
       <button class="mode-card" type="button" data-mode="hybrid" id="mode-btn-hybrid">
-        <div class="mode-card-head"><span class="mode-card-title">双存储分工</span><span class="badge info" id="mode-tag-hybrid">存储版专享</span></div>
-        <div class="mode-card-desc">同时使用机身内部 + 外置 TF 卡，自由指定 U 盘、历史归档与转码缓存各自落点。</div>
+        <div class="mode-card-head"><span class="mode-card-title">双存储分工</span><span class="badge info" id="mode-tag-hybrid">存储版</span></div>
+        <div class="mode-card-desc">机身与 TF 卡分别承担 U 盘、归档与缓存</div>
       </button>
     </div>
     <div id="hybrid-roles-box" class="role-box hidden">
-      <div class="role-box-title">双存储功能分工</div>
-      <div class="role-box-sub">历史录像归档（哨兵 / 手动 / 行车记录）保持在同一盘内以确保零拷贝硬链接；机身 eMMC 自动预留 8 GiB 系统空间，外置 TF 卡无此限制。</div>
+      <div class="role-box-title">双存储分工</div>
       <div class="role-row">
-        <div class="role-info"><div class="role-name">车机虚拟 U 盘（teslacam.img）</div><div class="role-hint">推荐机身内部：写入更快、开机零等卡，拔卡车机仍可录像</div></div>
+        <div class="role-info"><div class="role-name">车机 U 盘</div><div class="role-hint">推荐机身内部</div></div>
         <div class="seg-toggle" data-role="img">
           <button class="seg-btn active" type="button" data-pool="internal">机身内部</button>
           <button class="seg-btn" type="button" data-pool="card">外置 TF 卡</button>
         </div>
       </div>
       <div class="role-row">
-        <div class="role-info"><div class="role-name">历史录像归档（哨兵 + 手动 + 行车）</div><div class="role-hint">推荐外置 TF 卡：整卡大容量留存历史录像，随时可取卡备份</div></div>
+        <div class="role-info"><div class="role-name">录像归档</div><div class="role-hint">推荐外置 TF 卡</div></div>
         <div class="seg-toggle" data-role="archive">
           <button class="seg-btn" type="button" data-pool="internal">机身内部</button>
           <button class="seg-btn active" type="button" data-pool="card">外置 TF 卡</button>
         </div>
       </div>
       <div class="role-row">
-        <div class="role-info"><div class="role-name">转码 / 缩略图缓存（cache/）</div><div class="role-hint">推荐机身内部：加快回放缩略图加载，减少 TF 卡小文件擦写</div></div>
+        <div class="role-info"><div class="role-name">转码缓存</div><div class="role-hint">推荐机身内部</div></div>
         <div class="seg-toggle" data-role="cache">
           <button class="seg-btn active" type="button" data-pool="internal">机身内部</button>
           <button class="seg-btn" type="button" data-pool="card">外置 TF 卡</button>
         </div>
       </div>
-      <div id="hybrid-same-hint" class="banner warn hidden" style="margin:10px 0 0">三项功能均指向同一存储，安装时将自动按单存储模式配置。</div>
+      <div id="hybrid-same-hint" class="banner warn hidden" style="margin:10px 0 0">三项指向同一存储，将按单存储配置。</div>
     </div>
     <div id="card-msg" class="banner hidden"></div>
-    <div id="internal-only-note" class="banner ok hidden">当前选择「仅机身内部存储」，无需插入或格式化外置 TF 卡。机身 eMMC 受硬件护栏保护不会格式化，直接复用系统 ext4 目录并扣留 8 GiB 系统安全空间。</div>
+    <div id="internal-only-note" class="banner ok hidden">已选仅机身存储，无需准备 TF 卡。</div>
     <div id="tf-card-section">
       <div id="card-list"></div>
     </div>
     <details class="opt hidden" id="protected-details">
-      <summary id="protected-summary">已自动保护的机身内置磁盘</summary>
+      <summary id="protected-summary">已保护系统盘</summary>
       <div class="list" id="protected-list" style="margin-bottom:0"></div>
     </details>
     <div class="btn-row">
       <div class="btn-group">
         <button class="btn" id="btn-back-1" type="button">上一步</button>
-        <button class="btn" id="btn-card-refresh" type="button">重新扫描存储</button>
+        <button class="btn" id="btn-card-refresh" type="button">重新扫描</button>
       </div>
-      <button class="btn primary" id="btn-to-3" type="button" disabled>下一步：分配容量</button>
+      <button class="btn primary" id="btn-to-3" type="button" disabled>下一步</button>
     </div>
   </section>
 
   <!-- Step 3: Capacity -->
   <section class="panel hidden" id="sec-3">
-    <h2>3. 车机虚拟 U 盘与归档容量分配</h2>
-    <div id="cap-mode-banner" class="banner hidden" style="margin-bottom:12px"></div>
-    <p class="sub" id="cap-sub">已自动读取数据盘可用空间并生成推荐配额；安装后仍可在网页设置中随时调整。</p>
+    <h2>容量分配</h2>
+    <p class="sub" id="cap-sub">安装后可在设置页随时调整。</p>
     <div id="cap-err" class="banner err hidden"></div>
     <div id="cap-single-wrap">
       <div class="cap-bar" id="cap-bar">
@@ -1259,13 +1271,13 @@ details.opt[open] summary::before{transform:rotate(90deg)}
     <div id="cap-hybrid-wrap" class="pool-stack hidden"></div>
     <div class="presets">
       <button class="preset-btn active" data-preset="balanced" type="button">均衡推荐</button>
-      <button class="preset-btn" data-preset="drive_first" type="button">行车记录优先</button>
-      <button class="preset-btn" data-preset="sentry_first" type="button">哨兵留存优先</button>
+      <button class="preset-btn" data-preset="drive_first" type="button">行车优先</button>
+      <button class="preset-btn" data-preset="sentry_first" type="button">哨兵优先</button>
     </div>
     <div class="field">
       <div class="field-head">
-        <label for="in-usb">车机虚拟 U 盘镜像（teslacam.img）</label>
-        <span class="field-hint">整数 GiB（最高受当前存储可用空间限制），供特斯拉车机循环写入</span>
+        <label for="in-usb">车机虚拟 U 盘</label>
+        <span class="field-hint">供车机循环写入</span>
       </div>
       <div class="slider-row">
         <input id="sl-usb" type="range" min="1" max="2047" value="64">
@@ -1274,8 +1286,8 @@ details.opt[open] summary::before{transform:rotate(90deg)}
     </div>
     <div class="field">
       <div class="field-head">
-        <label for="in-arch">盒子归档总上限</label>
-        <span class="field-hint" id="hint-arch">包含哨兵录像、手动保存与行车记录</span>
+        <label for="in-arch">录像归档上限</label>
+        <span class="field-hint" id="hint-arch">哨兵 / 手动 / 行车</span>
       </div>
       <div class="slider-row">
         <input id="sl-arch" type="range" min="1" max="512" value="34">
@@ -1284,8 +1296,8 @@ details.opt[open] summary::before{transform:rotate(90deg)}
     </div>
     <div class="field">
       <div class="field-head">
-        <label for="in-drv">其中：行车记录配额</label>
-        <span class="field-hint" id="hint-drv">按约 8.5 GB/小时估算</span>
+        <label for="in-drv">其中行车记录</label>
+        <span class="field-hint" id="hint-drv">按 ~8.5 GB/小时估算</span>
       </div>
       <div class="slider-row">
         <input id="sl-drv" type="range" min="1" max="512" value="12">
@@ -1294,73 +1306,73 @@ details.opt[open] summary::before{transform:rotate(90deg)}
     </div>
     <div class="btn-row">
       <button class="btn" id="btn-back-2" type="button">上一步</button>
-      <button class="btn primary" id="btn-to-4" type="button">下一步：账号与服务配置</button>
+      <button class="btn primary" id="btn-to-4" type="button">下一步</button>
     </div>
   </section>
 
   <!-- Step 4: Account & Options -->
   <section class="panel hidden" id="sec-4">
-    <h2>4. 设置管理员密码与服务端口</h2>
-    <p class="sub">设置 Web 查看器的 <code class="mono">admin</code> 登录密码（留空则使用默认密码 <code class="mono">admin</code>，安装后可在网页设置页随时修改），可选顺手配置推送通知。</p>
+    <h2>账号与端口</h2>
+    <p class="sub">密码留空默认 <code class="mono">admin</code>，安装后可随时修改。</p>
     <div id="cfg-err" class="banner err hidden"></div>
     <form id="cfg-form" onsubmit="return false">
     <div id="pw-fields" class="grid2">
       <div class="field">
-        <label for="in-pw">管理员密码（可选，留空默认 admin）</label>
-        <input id="in-pw" class="text-input" type="password" autocomplete="new-password" placeholder="留空默认 admin；自定义需 6～128 位">
+        <label for="in-pw">管理员密码</label>
+        <input id="in-pw" class="text-input" type="password" autocomplete="new-password" placeholder="留空默认 admin，自定义需 6 位以上">
       </div>
       <div class="field">
-        <label for="in-pw2">确认密码（自定义时填写）</label>
-        <input id="in-pw2" class="text-input" type="password" autocomplete="new-password" placeholder="留空则跳过">
+        <label for="in-pw2">确认密码</label>
+        <input id="in-pw2" class="text-input" type="password" autocomplete="new-password" placeholder="留空跳过">
       </div>
     </div>
     <div class="grid2">
       <div class="field">
-        <label for="in-port">Web 播放器监听端口</label>
+        <label for="in-port">访问端口</label>
         <input id="in-port" class="text-input" type="number" min="1" max="65535" value="8080">
       </div>
       <div class="field" style="display:flex;align-items:flex-end">
         <label class="check-line" style="margin-bottom:9px">
           <input id="chk-font" type="checkbox" checked>
-          <span>同时安装导出水印中文字体（NotoSansSC）</span>
+          <span>安装导出水印中文字体</span>
         </label>
       </div>
     </div>
     <details class="opt">
-      <summary>可选：顺手配置哨兵告警推送（可跳过，安装后在设置页随时修改）</summary>
+      <summary>哨兵告警推送（可选）</summary>
       <div class="field">
         <label for="nt-pp">微信 PushPlus Token</label>
-        <input id="nt-pp" class="text-input" type="password" placeholder="留空则跳过">
+        <input id="nt-pp" class="text-input" type="password" placeholder="留空跳过">
       </div>
       <div class="field">
-        <label for="nt-bark">Bark（iOS）推送地址或 Device Key</label>
-        <input id="nt-bark" class="text-input" type="password" placeholder="例如 https://api.day.app/你的Key，留空则跳过">
+        <label for="nt-bark">Bark（iOS）地址或 Key</label>
+        <input id="nt-bark" class="text-input" type="password" placeholder="留空跳过">
       </div>
       <div class="field" style="margin-bottom:0">
         <label for="nt-fs">飞书机器人 Webhook</label>
-        <input id="nt-fs" class="text-input" type="password" placeholder="留空则跳过">
+        <input id="nt-fs" class="text-input" type="password" placeholder="留空跳过">
       </div>
     </details>
     </form>
     <div class="btn-row">
       <button class="btn" id="btn-back-3" type="button">上一步</button>
-      <button class="btn primary" id="btn-install" type="button">开始安装并启动服务</button>
+      <button class="btn primary" id="btn-install" type="button">开始安装</button>
     </div>
   </section>
 
   <!-- Step 5: Progress & Done -->
   <section class="panel hidden" id="sec-5">
-    <h2 id="p-title">5. 正在安装 SentryPod</h2>
-    <p class="sub" id="p-sub">安装过程请保持设备供电，系统正在配置依赖、创建虚拟 U 盘镜像并启动服务。</p>
+    <h2 id="p-title">正在安装</h2>
+    <p class="sub" id="p-sub">请保持供电，完成后自动启动服务。</p>
     <div id="p-banner" class="banner hidden"></div>
     <div class="list" id="p-steps"></div>
     <div id="p-cred" class="cred-box hidden"></div>
     <details class="opt" open>
-      <summary>安装执行日志</summary>
+      <summary>安装日志</summary>
       <pre class="log-box" id="p-logs">等待开始...</pre>
     </details>
     <div class="btn-row">
-      <button class="btn hidden" id="btn-retry" type="button">返回修改配置</button>
+      <button class="btn hidden" id="btn-retry" type="button">返回修改</button>
       <a class="btn primary hidden" id="btn-open-app" href="#">打开 SentryPod</a>
     </div>
   </section>
@@ -1373,8 +1385,7 @@ const S = {
   env: null, cards: null, allocation: null, pollTimer: null,
   storageMode: 'card', modePicked: false,
   roles: {img: 'internal', archive: 'card', cache: 'internal'},
-  size_gb: 64, archive_gb: 34, drive_gb: 12,
-  cleanExisting: false
+  size_gb: 64, archive_gb: 34, drive_gb: 12
 };
 
 // Theme init
@@ -1425,28 +1436,27 @@ async function loadEnv(){
     const env = await api('/api/setup/env');
     S.env = env;
     const ex = env.existing_install || {};
+    const hostExisting = Boolean(ex.exists) && !ex.card_data_only;
     const banner = $('existing-banner');
-    banner.classList.toggle('hidden', !ex.exists);
-    if(ex.exists){
+    banner.classList.toggle('hidden', !hostExisting);
+    if(hostExisting){
+      $('clean-done').classList.add('hidden');
       const incomp = Boolean(ex.incompatible || ex.status === 'incompatible');
       banner.className = 'banner ' + (incomp ? 'err' : 'warn');
-      const verTag = ex.detected_version ? ('（v' + ex.detected_version + '）') : '';
+      const verTag = ex.detected_version ? (' v' + ex.detected_version) : '';
       $('existing-title').innerHTML = incomp
-        ? '<strong>检测到不兼容的旧版本安装' + esc(verTag) + '。</strong>'
-        : '<strong>检测到本机已安装 SentryPod' + esc(verTag) + '。</strong>';
+        ? '<strong>检测到不兼容旧版' + esc(verTag) + '</strong>'
+        : '<strong>本机已安装 SentryPod' + esc(verTag) + '</strong>';
       const issues = ex.issues || [];
       $('existing-issues').classList.toggle('hidden', !issues.length);
       $('existing-issues').innerHTML = issues.map(i => '<li>' + esc(i) + '</li>').join('');
       $('existing-desc').textContent = incomp
-        ? '请选择一种处理方式：推荐「覆盖安装」（自动更新程序与服务脚本、将旧路径统一归位至标准目录 /mnt/mmc/tesla-sentry/ 并迁移配置，完整保留历史录像与车机 U 盘）；若需彻底从零开始，可选择「清除并全新重装」。'
-        : '为保护现有录像与配置，推荐直接执行安全原地升级；如需彻底重装，也可选择「清除并全新重装」。';
+        ? '可「覆盖安装」保留录像，或先清除再重装。'
+        : '推荐「原地升级」保留录像与配置，也可先清除再重装。';
       $('btn-upgrade-now').classList.toggle('hidden', incomp);
       $('btn-overwrite-now').classList.toggle('hidden', !incomp);
-      $('clean-armed').classList.toggle('hidden', !S.cleanExisting);
     } else {
-      S.cleanExisting = false;
       $('clean-box').classList.add('hidden');
-      $('clean-armed').classList.add('hidden');
     }
     $('env-list').innerHTML = env.checks.map(c => `
       <div class="row">
@@ -1454,9 +1464,9 @@ async function loadEnv(){
           <div class="row-title">${esc(c.label)}</div>
           <div class="row-desc">${esc(c.detail)}</div>
         </div>
-        <span class="badge ${c.status}">${c.status==='ok'?'通过':c.status==='warn'?'待自动处理':'不满足'}</span>
+        <span class="badge ${c.status}">${c.status==='ok'?'通过':c.status==='warn'?'自动补齐':'不满足'}</span>
       </div>`).join('');
-    $('btn-to-2').disabled = !env.can_proceed || (Boolean(ex.exists) && !S.cleanExisting);
+    $('btn-to-2').disabled = !env.can_proceed || hostExisting;
   }catch(e){
     $('env-err').textContent = e.message;
     $('env-err').classList.remove('hidden');
@@ -1496,17 +1506,16 @@ function renderStorageSelection(){
   const ic = $('internal-card');
   if(ic){
     const badge = eligible
-      ? `<span class="badge ok">F50 存储版 · 可分配 ${esc(internal.allocatable_gib)} GiB</span>`
-      : `<span class="badge warn">F50 普通版 · 仅安装程序本体</span>`;
-    const emmcPart = internal.emmc_gib ? `物理 eMMC ${esc(internal.emmc_gib)} GiB · ` : '';
-    const extra = eligible
-      ? `已扣留 ${esc(internal.os_reserve_gib)} GiB 系统保留空间（不可分配） · 数据目录 <code class="mono">${esc(internal.data_dir || '/opt/tesla-sentry/data')}</code>`
-      : esc(internal.reason || '普通版机身不支持机身录像或双存储模式，请使用外置 TF 卡。');
+      ? `<span class="badge ok">存储版 · 可分配 ${esc(internal.allocatable_gib)} GiB</span>`
+      : `<span class="badge info">普通版 · 使用外置 TF 卡</span>`;
+    const emmcPart = internal.emmc_gib ? `eMMC ${esc(internal.emmc_gib)} GiB · ` : '';
+    const extra = eligible ? ` · 已预留 ${esc(internal.os_reserve_gib)} GiB 系统空间` : '';
     ic.className = 'disk-item' + (eligible && S.storageMode !== 'card' ? ' ready' : '');
-    ic.innerHTML = `<div class="disk-head"><div><span class="disk-name">F50 机身内部存储（/）</span></div>${badge}</div>
-      <div class="disk-meta">${emmcPart}根分区总容量 ${esc(internal.total_gib)} GiB · 当前剩余 ${esc(internal.free_gib)} GiB · ${extra}</div>`;
+    ic.innerHTML = `<div class="disk-head"><div><span class="disk-name">F50 机身存储</span></div>${badge}</div>
+      <div class="disk-meta">${emmcPart}根分区 ${esc(internal.total_gib)} GiB（剩 ${esc(internal.free_gib)} GiB）${extra}</div>`;
   }
 
+  $('mode-grid').classList.toggle('hidden', !eligible);
   for(const m of ['card', 'internal', 'hybrid']){
     const btn = $('mode-btn-' + m);
     if(!btn) continue;
@@ -1516,8 +1525,8 @@ function renderStorageSelection(){
   }
   const tInt = $('mode-tag-internal');
   const tHyb = $('mode-tag-hybrid');
-  if(tInt){ tInt.textContent = eligible ? '存储版推荐' : '仅存储版可用'; tInt.className = 'badge ' + (eligible ? 'ok' : 'warn'); }
-  if(tHyb){ tHyb.textContent = eligible ? '存储版专享' : '仅存储版可用'; tHyb.className = 'badge ' + (eligible ? 'info' : 'warn'); }
+  if(tInt){ tInt.textContent = eligible ? '推荐' : '存储版'; tInt.className = 'badge ' + (eligible ? 'ok' : 'warn'); }
+  if(tHyb){ tHyb.textContent = '存储版'; tHyb.className = 'badge ' + (eligible ? 'info' : 'warn'); }
 
   const isHybrid = S.storageMode === 'hybrid' && eligible;
   $('hybrid-roles-box').classList.toggle('hidden', !isHybrid);
@@ -1559,13 +1568,8 @@ async function refreshStoragePlan(){
   if(eff.mode === 'card'){
     const alloc = data.mounted.allocation;
     const ok = Boolean(alloc?.compatible);
-    const hasOld = Boolean(data.mounted.has_tesla_sentry) && !S.cleanExisting;
+    const hasOld = Boolean(data.mounted.has_tesla_sentry);
     $('btn-to-3').disabled = !(ok && !hasOld);
-    if(alloc && !ok){
-      setCardMsg(alloc.reason + '。如需清空旧数据全新安装，请在下方卡片点击「清空并重新格式化为 ext4…」。', 'err');
-    } else if(hasOld){
-      setCardMsg('检测到卡内已有旧版 tesla-sentry 数据目录：如需全新安装，请点击下方「清空并重新格式化为 ext4…」；如需保留旧录像，可点击「保留录像直接安装」。', 'warn');
-    }
     if(ok && !hasOld){
       S.allocation = alloc;
       applyPreset('balanced');
@@ -1575,11 +1579,9 @@ async function refreshStoragePlan(){
   try{
     const plan = await api('/api/setup/storage-plan', {storage_mode: 'hybrid', roles: eff.roles});
     S.allocation = plan.allocation;
-    const hasOld = Boolean(data.mounted.has_tesla_sentry) && !S.cleanExisting;
+    const hasOld = Boolean(data.mounted.has_tesla_sentry);
     $('btn-to-3').disabled = !(plan.allocation?.compatible && !hasOld);
-    if(hasOld){
-      setCardMsg('检测到卡内已有旧版 tesla-sentry 数据目录：请先在下方选择「清空并重新格式化为 ext4…」后再继续全新安装。', 'warn');
-    } else if(plan.allocation?.compatible){
+    if(plan.allocation?.compatible && !hasOld){
       applyPreset('balanced');
     }
   }catch(e){
@@ -1620,59 +1622,55 @@ async function loadCards(){
     $('mount-label').textContent = data.data_mount;
     const ext = data.external_cards || [];
     if(!ext.length){
-      $('card-list').innerHTML = `<div class="banner warn">未检测到可用的外置 TF 卡。请将 TF 卡插入 F50 卡槽后点击「重新扫描存储」；如插卡时设备曾断电重启，请先在 SSH 重新运行安装包再次启动本向导。</div>`;
+      $('card-list').innerHTML = `<div class="banner warn">未检测到外置 TF 卡。插卡后点「重新扫描」；若设备重启过请重新运行安装器。</div>`;
     } else {
       const mAlloc = data.mounted?.allocation;
       const mountedCompat = Boolean(mAlloc && mAlloc.compatible);
       const mountedFreeGib = data.mounted ? Math.floor((data.mounted.free_bytes || 0) / 1073741824) : 0;
       $('card-list').innerHTML = ext.map(c => {
         const isMounted = c.status === 'mounted_ready';
-        const hasOldData = Boolean(c.has_tesla_sentry) && !S.cleanExisting;
+        const hasOldData = Boolean(c.has_tesla_sentry);
         const lowSpace = isMounted && !mountedCompat;
         const cardReady = isMounted && mountedCompat && !hasOldData;
         const badge = cardReady
           ? '<span class="badge ok">已就绪</span>'
           : lowSpace
-          ? `<span class="badge error">空间不足（剩 ${esc(mountedFreeGib)} GiB）</span>`
+          ? `<span class="badge error">空间不足（剩 ${esc(mountedFreeGib)} GiB，需 ≥16 GiB）</span>`
           : (isMounted && hasOldData)
-          ? '<span class="badge warn">含旧版数据 · 待选择处理</span>'
+          ? '<span class="badge warn">含旧版数据</span>'
           : c.status === 'mountable_ext4'
           ? '<span class="badge info">已有 ext4 分区</span>'
-          : '<span class="badge warn">需格式化为 ext4</span>';
+          : '<span class="badge warn">需格式化</span>';
         const otherMnts = Array.isArray(c.other_mountpoints) ? c.other_mountpoints.filter(Boolean) : [];
-        const extra = (isMounted ? ` · 当前剩余 ${esc(mountedFreeGib)} GiB` : '')
-          + (c.has_tesla_sentry ? ' · 检测到已有 SentryPod 数据' : '')
-          + (otherMnts.length ? ' · 当前挂载于非标准路径 ' + esc(otherMnts.join('、')) : '');
+        const extra = (isMounted ? ` · 剩 ${esc(mountedFreeGib)} GiB` : '')
+          + (c.has_tesla_sentry ? ' · 含旧版数据' : '')
+          + (otherMnts.length ? ' · 挂于 ' + esc(otherMnts.join('、')) : '');
         let actions = '';
         if(isMounted){
-          const mntTag = `<span class="badge ${cardReady ? 'ok' : 'info'}">已挂载至 ${esc(data.data_mount)}（${esc(c.mounted_device)}）</span>`;
+          const mntTag = `<span class="badge ${cardReady ? 'ok' : 'info'}">${esc(data.data_mount)}</span>`;
           const wipeBtn = c.safe_to_format
-            ? `<button class="btn ${lowSpace ? 'danger' : (hasOldData ? 'primary' : '')} sm" type="button" data-open-wipe="${esc(c.name)}">${lowSpace || hasOldData ? '清空并重新格式化为 ext4…' : '重新格式化此卡…'}</button>`
+            ? `<button class="btn ${lowSpace ? 'danger' : (hasOldData ? 'primary' : '')} sm" type="button" data-open-wipe="${esc(c.name)}">${lowSpace || hasOldData ? '清空并格式化为 ext4…' : '重新格式化…'}</button>`
             : '';
           const owBtn = (hasOldData && S.storageMode === 'card')
-            ? `<button class="btn ${lowSpace ? 'primary' : ''} sm" type="button" data-overwrite-card="1">保留卡内录像直接安装</button>`
+            ? `<button class="btn ${lowSpace ? 'primary' : ''} sm" type="button" data-overwrite-card="1">保留录像直接安装</button>`
             : '';
           actions = `<div class="disk-actions">${mntTag}${wipeBtn}${owBtn}</div>`;
         } else if(c.status === 'mountable_ext4'){
-          const mountLabel = otherMnts.length
-            ? `统一挂载 ${esc(c.ext4_device)} 到标准路径 ${esc(data.data_mount)}`
-            : `挂载 ${esc(c.ext4_device)} 到 ${esc(data.data_mount)}`;
           actions = `<div class="disk-actions">
-            <button class="btn primary sm" type="button" data-mount-dev="${esc(c.ext4_device)}">${mountLabel}</button>
-            <button class="btn sm" type="button" data-open-wipe="${esc(c.name)}">清空并重新初始化…</button>
+            <button class="btn primary sm" type="button" data-mount-dev="${esc(c.ext4_device)}">挂载到 ${esc(data.data_mount)}</button>
+            <button class="btn sm" type="button" data-open-wipe="${esc(c.name)}">清空并格式化…</button>
           </div>`;
         } else {
           actions = `<div class="disk-actions">
-            <button class="btn primary sm" type="button" data-open-wipe="${esc(c.name)}">初始化为 ext4 并挂载…</button>
+            <button class="btn primary sm" type="button" data-open-wipe="${esc(c.name)}">格式化为 ext4 并挂载…</button>
           </div>`;
         }
-        const umountNote = isMounted ? `将自动先安全卸载 <code class="mono">${esc(data.data_mount)}</code>，再` : '即将';
         const wipePanel = c.safe_to_format ? `
           <div class="wipe-box hidden" id="wipe-${esc(c.name)}">
-            <p><strong>注意：</strong>${umountNote}对 <code class="mono">${esc(c.device)}</code>（${esc(c.size_gib)} GiB，当前 ${esc(c.primary_fstype)}）创建新的 MBR 单分区并格式化为 ext4，<strong>该卡上的全部现有文件将被清空</strong>。请输入设备名 <code class="mono">${esc(c.name)}</code> 确认：</p>
+            <p>将清空 <code class="mono">${esc(c.device)}</code>（${esc(c.size_gib)} GiB）全部文件并格式化为 ext4，输入 <code class="mono">${esc(c.name)}</code> 确认：</p>
             <div class="wipe-row">
-              <input class="text-input" style="max-width:200px" id="wipe-in-${esc(c.name)}" placeholder="输入 ${esc(c.name)}">
-              <button class="btn danger sm" type="button" data-do-wipe="${esc(c.name)}">确认清空并格式化</button>
+              <input class="text-input" style="max-width:190px" id="wipe-in-${esc(c.name)}" placeholder="输入 ${esc(c.name)}">
+              <button class="btn danger sm" type="button" data-do-wipe="${esc(c.name)}">确认格式化</button>
             </div>
           </div>` : '';
         const itemCls = cardReady ? 'ready' : (lowSpace ? 'err' : ((isMounted && hasOldData) ? 'warn' : ''));
@@ -1681,7 +1679,7 @@ async function loadCards(){
             <div><span class="disk-name">${esc(c.device)}</span> ${c.model ? '<span class="ver-pill">' + esc(c.model) + '</span>' : ''}</div>
             ${badge}
           </div>
-          <div class="disk-meta">物理容量 ${esc(c.size_gib)} GiB · 类型 ${esc(c.type)} · 当前文件系统 ${esc(c.primary_fstype)}${extra}</div>
+          <div class="disk-meta">${esc(c.size_gib)} GiB · ${esc(c.primary_fstype)}${extra}</div>
           ${actions}${wipePanel}
         </div>`;
       }).join('');
@@ -1689,7 +1687,7 @@ async function loadCards(){
     const prot = data.protected_disks || [];
     $('protected-details').classList.toggle('hidden', !prot.length);
     if(prot.length){
-      $('protected-summary').textContent = `已自动保护 ${prot.length} 个系统/受保护磁盘`;
+      $('protected-summary').textContent = `已保护系统盘（${prot.map(p => p.name).join('、')}）`;
       $('protected-list').innerHTML = prot.map(p => `
         <div class="row">
           <div class="row-main"><div class="row-title mono">${esc(p.device)}（${esc(p.size_gib)} GiB）</div><div class="row-desc">${esc(p.block_reason)}</div></div>
@@ -1717,9 +1715,9 @@ $('card-list').addEventListener('click', async ev => {
       await api('/api/setup/cards/mount', {device: mBtn.dataset.mountDev});
       await loadCards();
       const allocOk = Boolean(S.cards?.mounted?.allocation?.compatible);
-      const hasOld = Boolean(S.cards?.mounted?.has_tesla_sentry) && !S.cleanExisting;
+      const hasOld = Boolean(S.cards?.mounted?.has_tesla_sentry);
       if(allocOk && !hasOld){
-        setCardMsg('ext4 分区挂载成功，可以继续下一步。', 'ok');
+        setCardMsg('挂载成功。', 'ok');
       }
     }catch(e){
       setCardMsg(e.message, 'err');
@@ -1742,11 +1740,11 @@ $('card-list').addEventListener('click', async ev => {
       return;
     }
     wBtn.disabled = true;
-    setCardMsg(`正在对 /dev/${disk} 分区、格式化为 ext4 并挂载，请勿断电...`, 'warn');
+    setCardMsg(`正在格式化 /dev/${disk}，请勿断电...`, 'warn');
     try{
       await api('/api/setup/cards/format', {disk, confirm: confirmVal});
       await loadCards();
-      setCardMsg(`外置存储卡 /dev/${disk} 已格式化为 ext4 并挂载完成。`, 'ok');
+      setCardMsg(`/dev/${disk} 格式化并挂载完成。`, 'ok');
     }catch(e){
       setCardMsg(e.message, 'err');
       wBtn.disabled = false;
@@ -1766,20 +1764,6 @@ function syncQuotaInputs(){
   const a = S.allocation;
   if(!a || !a.compatible) return;
   const eff = effectiveStorageSelection();
-  const modeBanner = $('cap-mode-banner');
-  if(modeBanner){
-    modeBanner.classList.remove('hidden');
-    if(eff.mode === 'internal'){
-      modeBanner.className = 'banner ok';
-      modeBanner.innerHTML = `<strong>存储模式：仅机身内部存储</strong> · 机身系统已预留 ${esc(a.os_reserve_gib || 8)} GiB（不可分配），其余空间全部分配给录像与车机 U 盘。`;
-    } else if(eff.mode === 'hybrid'){
-      modeBanner.className = 'banner';
-      modeBanner.innerHTML = `<strong>存储模式：双存储分工</strong> · 车机 U 盘 → <b>${poolLabel(eff.roles.img)}</b> · 历史归档 → <b>${poolLabel(eff.roles.archive)}</b> · 转码缓存 → <b>${poolLabel(eff.roles.cache)}</b>`;
-    } else {
-      modeBanner.className = 'banner';
-      modeBanner.innerHTML = `<strong>存储模式：仅外置 TF 卡</strong> · 程序与配置位于机身，全部录像与缓存位于外置 TF 卡（无机身 8 GiB 系统保留限制）。`;
-    }
-  }
 
   let maxUsb, maxArch;
   if(eff.mode === 'hybrid' && a.pools){
@@ -1819,7 +1803,7 @@ function syncQuotaInputs(){
   if(eff.mode === 'hybrid' && a.pools){
     singleWrap.classList.add('hidden');
     hybridWrap.classList.remove('hidden');
-    $('cap-sub').textContent = '两块存储各自独立核算可用空间：机身内部已扣留 8 GiB 系统保留，外置 TF 卡可按需全量分配（留出的剩余空间自然作为预留）。';
+    $('cap-sub').textContent = `双存储分工：U 盘→${poolLabel(eff.roles.img)} · 归档→${poolLabel(eff.roles.archive)} · 缓存→${poolLabel(eff.roles.cache)}，安装后可调。`;
     const renderPoolBar = (pname, title) => {
       const p = a.pools[pname];
       const cap = Math.max(1, p.usable_gib);
@@ -1828,44 +1812,44 @@ function syncQuotaInputs(){
       const s = eff.roles.archive === pname ? sentryGb : 0;
       const r = (p.cache_gb || 0) + (p.free_target_gb || 0);
       const un = Math.max(0, cap - (u + d + s + r));
-      const osNote = p.os_reserve_gib ? `（已扣留 ${p.os_reserve_gib} GiB 系统保留）` : '（无系统保留限制）';
+      const osNote = p.os_reserve_gib ? `（已预留 ${p.os_reserve_gib} GiB）` : '';
       const segs = [];
       const legs = [];
-      if(u){ segs.push(`<div class="cap-seg" style="width:${(u/cap*100).toFixed(2)}%;background:var(--usb)"></div>`); legs.push(`<span><i class="dot" style="background:var(--usb)"></i>车机 U 盘 ${u} GiB</span>`); }
-      if(d){ segs.push(`<div class="cap-seg" style="width:${(d/cap*100).toFixed(2)}%;background:var(--drive)"></div>`); legs.push(`<span><i class="dot" style="background:var(--drive)"></i>行车记录 ${d} GiB</span>`); }
+      if(u){ segs.push(`<div class="cap-seg" style="width:${(u/cap*100).toFixed(2)}%;background:var(--usb)"></div>`); legs.push(`<span><i class="dot" style="background:var(--usb)"></i>U 盘 ${u} GiB</span>`); }
+      if(d){ segs.push(`<div class="cap-seg" style="width:${(d/cap*100).toFixed(2)}%;background:var(--drive)"></div>`); legs.push(`<span><i class="dot" style="background:var(--drive)"></i>行车 ${d} GiB</span>`); }
       if(s){ segs.push(`<div class="cap-seg" style="width:${(s/cap*100).toFixed(2)}%;background:var(--sentry)"></div>`); legs.push(`<span><i class="dot" style="background:var(--sentry)"></i>哨兵/手动 ${s} GiB</span>`); }
       if(r){
         segs.push(`<div class="cap-seg" style="width:${(r/cap*100).toFixed(2)}%;background:var(--res)"></div>`);
         legs.push(`<span><i class="dot" style="background:var(--res)"></i>预留 ${r} GiB</span>`);
       }
-      legs.push(`<span><i class="dot" style="background:var(--free);border:1px solid var(--line2)"></i>剩余预留 ${un} GiB</span>`);
+      legs.push(`<span><i class="dot" style="background:var(--free);border:1px solid var(--line2)"></i>剩余 ${un} GiB</span>`);
       return `<div class="pool-card">
-        <div class="pool-head"><strong>${title}</strong><span class="pool-meta">可分配 ${cap} GiB ${osNote}</span></div>
+        <div class="pool-head"><strong>${title}</strong><span class="pool-meta">可分配 ${cap} GiB${osNote}</span></div>
         <div class="cap-bar" style="margin-bottom:8px">${segs.join('')}</div>
         <div class="cap-legend" style="margin-bottom:0">${legs.join('')}</div>
       </div>`;
     };
-    hybridWrap.innerHTML = renderPoolBar('internal', '机身内部存储（F50 存储版）') + renderPoolBar('card', '外置 TF 卡（/mnt/mmc）');
+    hybridWrap.innerHTML = renderPoolBar('internal', '机身内部') + renderPoolBar('card', '外置 TF 卡');
   } else {
     singleWrap.classList.remove('hidden');
     hybridWrap.classList.add('hidden');
     const usable = a.usable_gib;
     const overhead = a.overhead_gib || 0;
     const unalloc = Math.max(0, usable - (S.size_gb + S.archive_gb + overhead));
-    const osTag = a.os_reserve_gib ? `（已另扣留 ${a.os_reserve_gib} GiB 机身系统保留）` : '（无需额外扣留，留出的剩余空间即自然预留）';
-    $('cap-sub').textContent = `当前${eff.mode === 'internal' ? '机身' : '数据盘'}可分配 ${usable} GiB${osTag}，可按需微调。`;
+    const osTag = a.os_reserve_gib ? `（已预留 ${a.os_reserve_gib} GiB 系统空间）` : '';
+    $('cap-sub').textContent = `可分配 ${usable} GiB${osTag}，安装后可随时调整。`;
     $('seg-usb').style.width = (S.size_gb / usable * 100).toFixed(2) + '%';
     $('seg-drv').style.width = (S.drive_gb / usable * 100).toFixed(2) + '%';
     $('seg-sen').style.width = (sentryGb / usable * 100).toFixed(2) + '%';
     $('seg-res').style.width = (overhead / usable * 100).toFixed(2) + '%';
     $('cap-legend').innerHTML = `
-      <span><i class="dot" style="background:var(--usb)"></i>车机 U 盘 ${S.size_gb} GiB</span>
-      <span><i class="dot" style="background:var(--drive)"></i>行车记录 ${S.drive_gb} GiB</span>
+      <span><i class="dot" style="background:var(--usb)"></i>U 盘 ${S.size_gb} GiB</span>
+      <span><i class="dot" style="background:var(--drive)"></i>行车 ${S.drive_gb} GiB</span>
       <span><i class="dot" style="background:var(--sentry)"></i>哨兵/手动 ${sentryGb} GiB</span>
-      <span><i class="dot" style="background:var(--free);border:1px solid var(--line2)"></i>剩余预留 ${unalloc} GiB</span>`;
+      <span><i class="dot" style="background:var(--free);border:1px solid var(--line2)"></i>剩余 ${unalloc} GiB</span>`;
   }
-  $('hint-arch').textContent = `哨兵与手动可存约 ${Math.floor(sentryGb / 1.1)} 条事件（按 ~1.1 GB/条）`;
-  $('hint-drv').textContent = `约可保留 ${(S.drive_gb / 8.5).toFixed(1)} 小时四路行车记录（按 ~8.5 GB/小时）`;
+  $('hint-arch').textContent = `哨兵/手动约 ${Math.floor(sentryGb / 1.1)} 条`;
+  $('hint-drv').textContent = `约 ${(S.drive_gb / 8.5).toFixed(1)} 小时`;
 }
 
 document.querySelectorAll('.preset-btn').forEach(b => b.onclick = () => applyPreset(b.dataset.preset));
@@ -1908,16 +1892,13 @@ async function startInstall(mode){
         feishu_webhook: $('nt-fs').value.trim(),
       }
     };
-    if(S.cleanExisting){
-      body.existing_action = 'clean';
-      body.confirm_clean = true;
-    }
   }
   try{
     await api('/api/setup/install', body);
     showStep(5);
     pollProgress();
   }catch(e){
+    if(S.step === 2){ setCardMsg(e.message, 'err'); return; }
     const errEl = S.step === 1 ? $('env-err') : cfgErr;
     errEl.textContent = e.message;
     errEl.classList.remove('hidden');
@@ -1943,31 +1924,31 @@ async function pollProgress(){
     if(st.state === 'running'){
       S.pollTimer = setTimeout(pollProgress, 500);
     } else if(st.state === 'done'){
-      $('p-title').textContent = '5. 安装完成';
-      $('p-sub').textContent = 'SentryPod 服务已就绪，首次安装向导已自动锁定。';
+      $('p-title').textContent = '安装完成';
+      $('p-sub').textContent = '服务已启动，安装向导已锁定。';
       $('p-banner').className = 'banner ok';
-      $('p-banner').textContent = '全部步骤已成功完成！现在可以打开 Web 查看器开始使用。';
+      $('p-banner').textContent = '安装完成，现在可以打开 SentryPod。';
       $('p-banner').classList.remove('hidden');
       const res = st.result || {};
       const appUrl = `${location.protocol}//${location.hostname}:${res.port || S.targetPort}/`;
       const sm = res.storage_mode || 'card';
       const sr = res.roles || {};
-      const smText = sm === 'internal' ? '仅机身内部存储（已保留 8 GiB 系统空间）'
-        : sm === 'hybrid' ? `双存储分工（U盘:${poolLabel(sr.img)} · 归档:${poolLabel(sr.archive)} · 缓存:${poolLabel(sr.cache)}）`
+      const smText = sm === 'internal' ? '仅机身存储'
+        : sm === 'hybrid' ? `双存储（U盘:${poolLabel(sr.img)} · 归档:${poolLabel(sr.archive)}）`
         : '仅外置 TF 卡';
       $('p-cred').innerHTML = `
         <div class="cred-row"><span>访问地址</span><strong class="mono">${esc(appUrl)}</strong></div>
         <div class="cred-row"><span>存储模式</span><strong>${esc(smText)}</strong></div>
-        <div class="cred-row"><span>管理员账号</span><strong class="mono">${esc(res.user || 'admin')}</strong></div>
+        <div class="cred-row"><span>管理员</span><strong class="mono">${esc(res.user || 'admin')}</strong></div>
         <div class="cred-row"><span>登录密码</span><strong class="mono">${esc(res.password_display || '')}</strong></div>`;
       $('p-cred').classList.remove('hidden');
       $('btn-open-app').href = appUrl;
       $('btn-open-app').classList.remove('hidden');
       $('btn-retry').classList.add('hidden');
     } else if(st.state === 'error'){
-      $('p-title').textContent = '5. 安装未完成';
+      $('p-title').textContent = '安装未完成';
       $('p-banner').className = 'banner err';
-      $('p-banner').textContent = st.error || '安装过程遇到错误，请查看下方日志。';
+      $('p-banner').textContent = st.error || '安装出错，请查看下方日志。';
       $('p-banner').classList.remove('hidden');
       $('btn-retry').classList.remove('hidden');
     }
@@ -1980,17 +1961,29 @@ $('btn-env-refresh').onclick = loadEnv;
 $('btn-upgrade-now').onclick = () => startInstall('upgrade');
 $('btn-overwrite-now').onclick = () => startInstall('overwrite');
 $('btn-open-clean').onclick = () => $('clean-box').classList.toggle('hidden');
-$('btn-confirm-clean').onclick = () => {
+$('btn-confirm-clean').onclick = async () => {
   $('env-err').classList.add('hidden');
-  if(($('clean-confirm-in').value || '').trim() !== 'CLEAR'){
-    $('env-err').textContent = '请准确输入 CLEAR 以确认清除旧安装及历史录像。';
+  const val = ($('clean-confirm-in').value || '').trim();
+  if(val !== 'CLEAR'){
+    $('env-err').textContent = '请输入 CLEAR 确认清除。';
     $('env-err').classList.remove('hidden');
     return;
   }
-  S.cleanExisting = true;
-  $('clean-box').classList.add('hidden');
-  $('clean-armed').classList.remove('hidden');
-  $('btn-to-2').disabled = !S.env?.can_proceed;
+  const btn = $('btn-confirm-clean');
+  btn.disabled = true;
+  btn.textContent = '清除中...';
+  try{
+    await api('/api/setup/clean-existing', {confirm: val});
+    $('clean-confirm-in').value = '';
+    await loadEnv();
+    $('clean-done').classList.remove('hidden');
+  }catch(e){
+    $('env-err').textContent = e.message;
+    $('env-err').classList.remove('hidden');
+  }finally{
+    btn.disabled = false;
+    btn.textContent = '立即清除';
+  }
 };
 $('btn-to-2').onclick = async () => { showStep(2); await loadCards(); };
 $('btn-back-1').onclick = () => showStep(1);
@@ -2122,7 +2115,10 @@ def make_handler(state):
                 return
 
             try:
-                if path == '/api/setup/cards/mount':
+                if path == '/api/setup/clean-existing':
+                    res = state.clean_existing(body.get('confirm', ''))
+                    self._send_json(200, res)
+                elif path == '/api/setup/cards/mount':
                     res = state.mount_card(body.get('device', ''))
                     self._send_json(200, {'ok': True, **res})
                 elif path == '/api/setup/cards/format':
@@ -2142,7 +2138,7 @@ def make_handler(state):
                     self._send_json(202, {'ok': True, 'state': 'running'})
                 else:
                     self._send_json(404, {'ok': False, 'error': '未找到接口'})
-            except (ValueError, RuntimeError, state.prepare_card.CardError) as exc:
+            except (ValueError, RuntimeError, state.prepare_card.CardError, state.install_f50.InstallError) as exc:
                 self._send_json(400, {'ok': False, 'error': str(exc)})
             except Exception as exc:
                 self._send_json(500, {'ok': False, 'error': str(exc)})
