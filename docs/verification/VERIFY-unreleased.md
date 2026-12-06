@@ -106,3 +106,21 @@
   - 原子更新 `sentry-viewer.py`、`preview_engine.py`、`vpu_codec.py`、`ffmpeg-system.py` 与 `static/app.js` 共 5 个文件；
   - `python3 -B /opt/tesla-sentry/sentry-viewer.py --ota-check` 返回 `ok 26.6.6`，`python3 -B /opt/tesla-sentry/ffmpeg-system.py --check` 返回「视频依赖检查通过。」；
   - `/etc/init.d/tesla-viewer restart` 后 `SERVICE_RUNNING=yes`，5 个文件落盘 SHA-256 与本机 100% 匹配，部署后的 `sentry-viewer.py` 与 `static/app.js` 中 `part.mp4` 命中均为 `0`，`/api/ver` 返回 `200 {"v": "26.6.6"}`，首页 `/` 返回 HTTP `200`，`/opt/tesla-sentry` 占用 `25.6 MB`，`logread` 无服务报错。
+
+---
+
+## 5. 取消 Web 安装向导 6 位配对码并优化局域网地址展示
+
+### 改动清单
+- **`scripts/setup-wizard.py`**：
+  - 移除安装向导 6 位配对码门槛（移除 `token` / `/tmp/tsf-setup-token` / `verify_pin` / `is_authorized` / `/api/setup/unlock` / `tsf_setup_sid` Cookie 与前端第 0 步解锁卡片），浏览器打开 `http://<F50-IP>:8088/` 直接进入第 1 步环境自检。
+  - 在 `WizardHandler.do_POST()` 增加同源校验 `_check_same_origin()`（核对 `Origin` 与 `Host` 及 `Sec-Fetch-Site`，拦截跨站浏览器写请求返回 `403`），配合格式化/清除旧版既有的二次确认护栏保障安全。
+  - 改进 `detect_lan_ips()`：优先筛选 `br-lan` / `eth*` / `wlan*` / `usb*` 等局域网地址，过滤蜂窝 `sipa_eth*` / `wwan*` / `rmnet*` 不可达 CGNAT 地址，避免终端首行输出无法打开的蜂窝 IP。
+- **文档与测试**：
+  - 同步更新 `README.md`（同步补齐 32G 普通版机型说明与清理旧离线包提示）、`docs/INSTALL-F50.md`、`docs/AI-INSTALL.md` 与 `tests/test_setup_wizard.py`。
+
+### 验证结果
+- `python -B tests/test_setup_wizard.py`：**13 / 13 用例全部通过**（含嵌入式 JS 语法检查、直连免配对码全流程、跨站 `Origin`/`Sec-Fetch-Site` 拦截 `403`、`detect_lan_ips()` 优先选 `br-lan`、以及 `.run` 自解压包构建）。
+- **全新 F50 实机验收（`192.168.77.1`，MU300 `v2026.11.02.1` / OpenWrt `25.12.6`）**：
+  - 使用新打包 `.run` 启动 `8088` 安装向导，终端仅打印 `http://192.168.77.1:8088/`（不再输出蜂窝 `10.8.247.95` 与配对码，且不再生成 `/tmp/tsf-setup-token`）；
+  - 实测免 Cookie 直连 `GET /`（`200`，无 `pin-input`）、`GET /api/setup/ping`（`unlocked: true`）、`GET /api/setup/env`（`200`，`can_proceed: true`）、`GET /api/setup/cards`（`200`）；跨站 `POST /api/setup/cards/format`（`Origin: https://evil.example`）返回 `403 拒绝跨站请求`。

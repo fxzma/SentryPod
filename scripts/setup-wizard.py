@@ -2,7 +2,6 @@
 """First-run Web & CLI setup wizard for SentryPod (ARM64 / OpenWrt)."""
 import argparse
 import getpass
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
@@ -10,7 +9,6 @@ import os
 from pathlib import Path
 import platform
 import re
-import secrets
 import shutil
 import socket
 import subprocess
@@ -18,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -58,16 +57,31 @@ def detect_version(source_dir):
 
 
 def detect_lan_ips():
-    ips = []
+    lan_ips = []
+    other_ips = []
+    cellular_prefixes = ('sipa_eth', 'wwan', 'rmnet', 'ccmni', 'qmi', 'ppp', 'tun', 'wg')
+    lan_prefixes = ('br-lan', 'lan', 'eth', 'wlan', 'phy', 'ap', 'usb', 'rndis', 'en', 'wl')
     try:
         out = subprocess.check_output(['ip', '-4', '-o', 'addr', 'show'], text=True, timeout=5)
         for line in out.splitlines():
-            m = re.search(r'inet\s+(\d+\.\d+\.\d+\.\d+)/', line)
-            if m and not m.group(1).startswith('127.'):
-                if m.group(1) not in ips:
-                    ips.append(m.group(1))
+            m = re.match(r'^\d+:\s+([^\s:@]+).*?\binet\s+(\d+\.\d+\.\d+\.\d+)/', line)
+            if not m:
+                continue
+            iface, ip = m.group(1), m.group(2)
+            if ip.startswith(('127.', '169.254.')):
+                continue
+            if iface.startswith(cellular_prefixes):
+                if ip not in other_ips:
+                    other_ips.append(ip)
+            elif iface.startswith(lan_prefixes) or ip.startswith(('192.168.', '172.')):
+                if ip not in lan_ips:
+                    lan_ips.append(ip)
+            else:
+                if ip not in other_ips:
+                    other_ips.append(ip)
     except (OSError, subprocess.SubprocessError):
         pass
+    ips = lan_ips or other_ips
     if not ips:
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -83,8 +97,8 @@ def detect_lan_ips():
 
 class WizardState:
     def __init__(self, source_dir, data_mount='/mnt/mmc', target_port=8080, wizard_port=8088,
-                 root=Path('/'), token=None, token_file='/tmp/tsf-setup-token', demo=False,
-                 demo_edition='standard', env_file='', ffmpeg_url='', ffmpeg_sha256='', no_download=False,
+                 root=Path('/'), demo=False, demo_edition='standard', env_file='',
+                 ffmpeg_url='', ffmpeg_sha256='', no_download=False,
                  skip_pkgs=False, skip_font=False, demo_existing=None):
         self.source = Path(source_dir).resolve()
         self.data_mount = data_mount
@@ -104,10 +118,6 @@ class WizardState:
         self.prepare_card = _load_prepare_card(self.source)
         self.install_f50 = _load_install_f50(self.source)
 
-        self.token = str(token) if token else f'{secrets.randbelow(900000) + 100000}'
-        self.token_file = Path(token_file) if token_file else None
-        self.sessions = set()
-        self.fail_times = []
         self.lock = threading.Lock()
         self.install_state = 'idle'  # idle | running | done | error
         self.install_steps = []
@@ -121,15 +131,6 @@ class WizardState:
         self._demo_formatted = False
         self._demo_usable_bytes = 119 * (1 << 30)
 
-        if self.token_file and not self.demo:
-            try:
-                self.token_file.parent.mkdir(parents=True, exist_ok=True)
-                fd = os.open(str(self.token_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                    f.write(self.token + '\n')
-            except OSError:
-                pass
-
     def existing_install(self):
         if self.demo:
             if isinstance(self.demo_existing, dict):
@@ -141,23 +142,6 @@ class WizardState:
                 'has_data': False, 'has_recordings': False,
             }
         return self.install_f50.detect_existing_install(root=self.root, data_mount=self.data_mount)
-
-    def verify_pin(self, pin):
-        now = time.monotonic()
-        with self.lock:
-            self.fail_times = [t for t in self.fail_times if now - t < 60.0]
-            if len(self.fail_times) >= 8:
-                return None, '失败次数过多，请 60 秒后重试'
-            if not isinstance(pin, str) or not secrets.compare_digest(pin.strip(), self.token):
-                self.fail_times.append(now)
-                return None, '安装配对码不正确，请核对终端输出或 /tmp/tsf-setup-token'
-            sid = secrets.token_hex(24)
-            self.sessions.add(sid)
-            return sid, ''
-
-    def is_authorized(self, sid):
-        with self.lock:
-            return bool(sid) and sid in self.sessions
 
     def check_environment(self):
         if self.demo:
@@ -1015,10 +999,6 @@ a:hover{text-decoration:underline}
 .panel h2{margin:0 0 6px;font-size:17px;font-weight:650}
 .sub{margin:0 0 18px;color:var(--muted);font-size:13.5px;max-width:65ch}
 
-.pin-box{max-width:420px;margin:28px auto}
-.pin-input{width:100%;padding:12px 14px;border:1px solid var(--line2);border-radius:8px;background:var(--bg);font-size:20px;letter-spacing:.35em;text-align:center;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-weight:600}
-.pin-input:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
-
 .banner{border-radius:9px;padding:12px 14px;margin-bottom:16px;font-size:13.5px;border:1px solid var(--line);background:var(--panel2)}
 .banner.warn{background:var(--amber-bg);border-color:var(--amber-line);color:var(--amber)}
 .banner.err{background:var(--danger-bg);border-color:var(--danger-line);color:var(--danger)}
@@ -1154,7 +1134,7 @@ details.opt[open] summary::before{transform:rotate(90deg)}
 </header>
 
 <main class="wrap">
-  <nav class="stepper hidden" id="stepper" aria-label="安装步骤">
+  <nav class="stepper" id="stepper" aria-label="安装步骤">
     <div class="step-item" data-step="1"><span class="step-num">1</span><span class="step-label">环境自检</span></div>
     <div class="step-item" data-step="2"><span class="step-num">2</span><span class="step-label">存储选择</span></div>
     <div class="step-item" data-step="3"><span class="step-num">3</span><span class="step-label">容量分配</span></div>
@@ -1162,22 +1142,8 @@ details.opt[open] summary::before{transform:rotate(90deg)}
     <div class="step-item" data-step="5"><span class="step-num">5</span><span class="step-label">执行安装</span></div>
   </nav>
 
-  <!-- Step 0: Unlock -->
-  <section class="panel pin-box" id="sec-unlock">
-    <h1>解锁首次安装向导</h1>
-    <p class="sub">请输入终端打印的 6 位安装配对码（或查看设备上的 <code class="mono">/tmp/tsf-setup-token</code>），以确认本次安装操作来自本机管理员。</p>
-    <div id="unlock-err" class="banner err hidden"></div>
-    <form id="unlock-form">
-      <div class="field">
-        <label for="pin-input">6 位安装配对码</label>
-        <input id="pin-input" class="pin-input" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" required>
-      </div>
-      <button class="btn primary" style="width:100%" id="unlock-btn" type="submit">验证并进入安装向导</button>
-    </form>
-  </section>
-
   <!-- Step 1: Environment -->
-  <section class="panel hidden" id="sec-1">
+  <section class="panel" id="sec-1">
     <h2>1. 设备环境自检</h2>
     <p class="sub">确认 ARM64 F50 固件、USB Gadget 控制器与基础系统工具状态；缺失的软件依赖将在安装阶段自动补齐。</p>
     <div id="existing-banner" class="banner warn hidden">
@@ -1401,7 +1367,7 @@ details.opt[open] summary::before{transform:rotate(90deg)}
 <script>
 const $ = id => document.getElementById(id);
 const S = {
-  step: 0, unlocked: false, targetPort: 8080, demo: false,
+  step: 1, targetPort: 8080, demo: false,
   env: null, cards: null, allocation: null, pollTimer: null,
   storageMode: 'card', modePicked: false,
   roles: {img: 'internal', archive: 'card', cache: 'internal'},
@@ -1437,8 +1403,6 @@ async function api(path, body){
 
 function showStep(n){
   S.step = n;
-  $('sec-unlock').classList.toggle('hidden', n !== 0);
-  $('stepper').classList.toggle('hidden', n === 0);
   for(let i=1;i<=5;i++){
     $('sec-' + i).classList.toggle('hidden', n !== i);
   }
@@ -1970,23 +1934,6 @@ async function pollProgress(){
   }
 }
 
-$('unlock-form').onsubmit = async ev => {
-  ev.preventDefault();
-  $('unlock-err').classList.add('hidden');
-  $('unlock-btn').disabled = true;
-  try{
-    await api('/api/setup/unlock', {pin: $('pin-input').value.trim()});
-    S.unlocked = true;
-    showStep(1);
-    await loadEnv();
-  }catch(e){
-    $('unlock-err').textContent = e.message;
-    $('unlock-err').classList.remove('hidden');
-  }finally{
-    $('unlock-btn').disabled = false;
-  }
-};
-
 $('btn-env-refresh').onclick = loadEnv;
 $('btn-upgrade-now').onclick = () => startInstall('upgrade');
 $('btn-overwrite-now').onclick = () => startInstall('overwrite');
@@ -2023,16 +1970,14 @@ $('btn-retry').onclick = () => showStep(4);
     if(ping.completed){
       showStep(5);
       pollProgress();
-    } else if(ping.unlocked){
-      S.unlocked = true;
+    } else {
       showStep(1);
       await loadEnv();
-    } else {
-      showStep(0);
     }
   }catch(e){
-    $('unlock-err').textContent = '无法连接安装向导服务：' + e.message;
-    $('unlock-err').classList.remove('hidden');
+    showStep(1);
+    $('env-err').textContent = '无法连接安装向导服务：' + e.message;
+    $('env-err').classList.remove('hidden');
   }
 })();
 </script>
@@ -2064,18 +2009,20 @@ def make_handler(state):
             raw = self.rfile.read(length) if length > 0 else b'{}'
             return json.loads(raw.decode('utf-8'))
 
-        def _session_id(self):
-            raw = self.headers.get('Cookie', '')
-            if not raw:
-                return ''
-            c = SimpleCookie()
-            c.load(raw)
-            morsel = c.get('tsf_setup_sid')
-            return morsel.value if morsel else ''
-
-        def _require_auth(self):
-            if not state.is_authorized(self._session_id()):
-                self._send_json(401, {'ok': False, 'error': '请先输入 6 位安装配对码解锁向导'})
+        def _check_same_origin(self):
+            origin = (self.headers.get('Origin') or '').strip()
+            host = (self.headers.get('Host') or '').strip().lower()
+            if origin:
+                parsed = urllib.parse.urlsplit(origin)
+                if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+                    self._send_json(403, {'ok': False, 'error': '拒绝跨站请求'})
+                    return False
+                if host and parsed.netloc.lower() != host:
+                    self._send_json(403, {'ok': False, 'error': '拒绝跨站请求'})
+                    return False
+            sec_site = (self.headers.get('Sec-Fetch-Site') or '').strip().lower()
+            if sec_site and sec_site not in ('same-origin', 'same-site', 'none'):
+                self._send_json(403, {'ok': False, 'error': '拒绝跨站请求'})
                 return False
             return True
 
@@ -2099,14 +2046,12 @@ def make_handler(state):
                 self._send_json(200, {
                     'ok': True,
                     'version': state.version,
-                    'unlocked': state.is_authorized(self._session_id()),
+                    'unlocked': True,
                     'existing_install': state.existing_install(),
                     'completed': state.completed,
                     'demo': state.demo,
                     'target_port': state.target_port,
                 })
-                return
-            if not self._require_auth():
                 return
             try:
                 if path == '/api/setup/env':
@@ -2122,24 +2067,14 @@ def make_handler(state):
 
         def do_POST(self):
             path = self.path.split('?', 1)[0]
+            if not self._check_same_origin():
+                return
             try:
                 body = self._read_json()
             except Exception as exc:
                 self._send_json(400, {'ok': False, 'error': f'无效 JSON：{exc}'})
                 return
 
-            if path == '/api/setup/unlock':
-                sid, err = state.verify_pin(body.get('pin', ''))
-                if not sid:
-                    self._send_json(403, {'ok': False, 'error': err})
-                    return
-                self._send_json(200, {'ok': True}, {
-                    'Set-Cookie': f'tsf_setup_sid={sid}; Path=/; HttpOnly; SameSite=Strict'
-                })
-                return
-
-            if not self._require_auth():
-                return
             if state.completed:
                 self._send_json(410, {'ok': False, 'error': '安装已完成，向导已永久锁定'})
                 return
@@ -2348,8 +2283,6 @@ def main(argv=None):
     parser.add_argument('--port', type=int, default=8088, help='Web 向导监听端口（默认 8088）')
     parser.add_argument('--target-port', type=int, default=8080, help='安装后主程序默认端口（默认 8080）')
     parser.add_argument('--data-mount', default='/mnt/mmc', help='数据盘挂载点（默认 /mnt/mmc）')
-    parser.add_argument('--token', default='', help='可选：指定 6 位配对码')
-    parser.add_argument('--token-file', default='/tmp/tsf-setup-token', help='配对码写入路径')
     parser.add_argument('--cli', action='store_true', help='使用 SSH 终端交互向导')
     parser.add_argument('--demo', action='store_true', help='演示模式（仅内存模拟，不操作真实磁盘或服务）')
     parser.add_argument('--demo-edition', choices=('standard', 'storage'), default='standard',
@@ -2367,8 +2300,6 @@ def main(argv=None):
         data_mount=args.data_mount,
         target_port=args.target_port,
         wizard_port=args.port,
-        token=args.token or None,
-        token_file=args.token_file,
         demo=args.demo,
         demo_edition=args.demo_edition,
         env_file=args.env_file,
@@ -2390,7 +2321,6 @@ def main(argv=None):
     print(f'SentryPod Web 安装向导已启动 (v{state.version})')
     for ip in ips:
         print(f'  浏览器打开：http://{ip}:{actual_port}/')
-    print(f'  6 位安装配对码：{state.token}')
     if args.demo:
         print('  [演示模式] 所有磁盘与安装步骤均为内存模拟，不会改动本机')
     print('=' * 60, flush=True)

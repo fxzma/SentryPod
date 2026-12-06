@@ -61,7 +61,7 @@ ls -la /sys/class/udc/ 2>/dev/null || true
   ```sh
   sh /tmp/sentrypod-<版本>.run
   ```
-  随后把终端输出的 `http://<F50_IP>:8088/` 和 6 位配对码（`/tmp/tsf-setup-token`）告知用户，引导用户在浏览器完成 5 步向导。
+  随后把终端输出的 `http://<F50_IP>:8088/` 告知用户，引导用户在浏览器直接打开完成 5 步向导。
 - **如果用户明确要求你全程命令行静默安装**：
   1. 先跑只读预检：`sh /tmp/sentrypod-<版本>.run --check`
   2. 根据 `lsblk` / `blkid` 结果：

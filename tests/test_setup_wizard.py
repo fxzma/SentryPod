@@ -231,24 +231,21 @@ class SetupWizardWebApiTest(unittest.TestCase):
         self.mod = load_mod('scripts/setup-wizard.py', 'setup_wizard_test')
         self.state = self.mod.WizardState(
             source_dir=REPO, data_mount='/mnt/mmc', target_port=8080, wizard_port=0,
-            token='246810', token_file='', demo=True,
+            demo=True,
         )
         self.server = self.mod.ThreadingHTTPServer(('127.0.0.1', 0), self.mod.make_handler(self.state))
         self.port = self.server.server_address[1]
         self.state.wizard_port = self.port
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-        self.cookie = ''
 
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
 
-    def _req(self, method, path, body=None, use_cookie=True):
+    def _req(self, method, path, body=None, extra_headers=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
-        headers = {}
-        if use_cookie and self.cookie:
-            headers['Cookie'] = self.cookie
+        headers = dict(extra_headers or {})
         raw = None
         if body is not None:
             raw = json.dumps(body).encode('utf-8')
@@ -256,65 +253,70 @@ class SetupWizardWebApiTest(unittest.TestCase):
         conn.request(method, path, body=raw, headers=headers)
         resp = conn.getresponse()
         data = resp.read()
-        sc = resp.getheader('Set-Cookie')
-        if sc:
-            self.cookie = sc.split(';', 1)[0]
         conn.close()
-        return resp.status, data, resp.getheader('Set-Cookie')
+        return resp.status, data
 
-    def test_pin_auth_and_end_to_end_demo_flow(self):
-        status, html_bytes, _ = self._req('GET', '/', use_cookie=False)
+    def test_direct_access_same_origin_guard_and_end_to_end_demo_flow(self):
+        status, html_bytes = self._req('GET', '/')
         self.assertEqual(status, 200)
-        self.assertIn('SentryPod 安装向导', html_bytes.decode('utf-8'))
+        html = html_bytes.decode('utf-8')
+        self.assertIn('SentryPod 安装向导', html)
+        self.assertNotIn('pin-input', html)
 
-        # Unauthenticated calls must be rejected
-        status, _, _ = self._req('GET', '/api/setup/env', use_cookie=False)
-        self.assertEqual(status, 401)
-        status, _, _ = self._req('POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1'}, use_cookie=False)
-        self.assertEqual(status, 401)
+        # Direct access without PIN works immediately; cross-origin browser POSTs are blocked
+        status, raw = self._req('GET', '/api/setup/ping')
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(raw)['unlocked'])
 
-        # Wrong PIN fails; right PIN unlocks with HttpOnly cookie
-        status, _, _ = self._req('POST', '/api/setup/unlock', {'pin': '000000'}, use_cookie=False)
+        status, _ = self._req(
+            'POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1'},
+            extra_headers={'Origin': 'https://evil.example'},
+        )
         self.assertEqual(status, 403)
-        status, _, sc = self._req('POST', '/api/setup/unlock', {'pin': '246810'}, use_cookie=False)
-        self.assertEqual(status, 200)
-        self.assertIn('HttpOnly', sc)
+        status, _ = self._req(
+            'POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1'},
+            extra_headers={'Sec-Fetch-Site': 'cross-site'},
+        )
+        self.assertEqual(status, 403)
 
         # Step 1 & 2: env + cards
-        status, raw, _ = self._req('GET', '/api/setup/env')
+        status, raw = self._req('GET', '/api/setup/env')
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(raw)['can_proceed'])
 
-        status, raw, _ = self._req('GET', '/api/setup/cards')
+        status, raw = self._req('GET', '/api/setup/cards')
         cards = json.loads(raw)
         self.assertEqual([c['name'] for c in cards['external_cards']], ['mmcblk1'])
         self.assertEqual([c['name'] for c in cards['protected_disks']], ['mmcblk0'])
         self.assertIsNone(cards['mounted'])
 
         # Format guardrail check: protected disk & wrong confirm must fail
-        status, _, _ = self._req('POST', '/api/setup/cards/format', {'disk': 'mmcblk0', 'confirm': 'mmcblk0'})
+        status, _ = self._req('POST', '/api/setup/cards/format', {'disk': 'mmcblk0', 'confirm': 'mmcblk0'})
         self.assertEqual(status, 400)
-        status, _, _ = self._req('POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'wrong'})
+        status, _ = self._req('POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'wrong'})
         self.assertEqual(status, 400)
 
-        # Format mmcblk1 succeeds and mounts
-        status, raw, _ = self._req('POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1'})
+        # Format mmcblk1 succeeds and mounts (same-origin browser Origin allowed)
+        status, raw = self._req(
+            'POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1'},
+            extra_headers={'Origin': f'http://127.0.0.1:{self.port}', 'Sec-Fetch-Site': 'same-origin'},
+        )
         self.assertEqual(status, 200)
         self.assertIsNotNone(json.loads(raw)['mounted'])
 
         # Step 3: quota validation
-        status, raw, _ = self._req('POST', '/api/setup/validate-quota', {'size_gb': 64, 'archive_gb': 34, 'drive_gb': 12})
+        status, raw = self._req('POST', '/api/setup/validate-quota', {'size_gb': 64, 'archive_gb': 34, 'drive_gb': 12})
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(raw)['ok'])
 
         # Step 4 & 5: blank password defaults to 'admin' (no random 24-char password); short custom password rejected
-        status_bad, _, _ = self._req('POST', '/api/setup/install', {
+        status_bad, _ = self._req('POST', '/api/setup/install', {
             'mode': 'apply', 'size_gb': 64, 'archive_gb': 34, 'drive_gb': 12,
             'port': 8080, 'auto_password': False, 'password': '123', 'install_font': True,
         })
         self.assertEqual(status_bad, 400)
 
-        status, _, _ = self._req('POST', '/api/setup/install', {
+        status, _ = self._req('POST', '/api/setup/install', {
             'mode': 'apply', 'size_gb': 64, 'archive_gb': 34, 'drive_gb': 12,
             'port': 8080, 'auto_password': False, 'password': '', 'install_font': True,
         })
@@ -322,7 +324,7 @@ class SetupWizardWebApiTest(unittest.TestCase):
         deadline = time.monotonic() + 8
         snap = {}
         while time.monotonic() < deadline:
-            _, raw, _ = self._req('GET', '/api/setup/progress')
+            _, raw = self._req('GET', '/api/setup/progress')
             snap = json.loads(raw)
             if snap['state'] != 'running':
                 break
@@ -333,35 +335,43 @@ class SetupWizardWebApiTest(unittest.TestCase):
         self.assertFalse(snap['result']['password_generated'])
 
         # After completion, mutating endpoints must be locked with 410 Gone
-        status, _, _ = self._req('POST', '/api/setup/install', {'mode': 'apply'})
+        status, _ = self._req('POST', '/api/setup/install', {'mode': 'apply'})
         self.assertEqual(status, 410)
+
+    def test_detect_lan_ips_prefers_lan_over_cellular_wan(self):
+        fake_ip_out = (
+            '1: lo    inet 127.0.0.1/8 scope host lo\n'
+            '4: sipa_eth0    inet 10.8.247.95/8 scope global sipa_eth0\n'
+            '7: br-lan    inet 192.168.77.1/24 brd 192.168.77.255 scope global br-lan\n'
+        )
+        with patch.object(self.mod.subprocess, 'check_output', return_value=fake_ip_out):
+            self.assertEqual(self.mod.detect_lan_ips(), ['192.168.77.1'])
 
     def test_standard_edition_blocks_internal_and_hybrid_while_storage_edition_supports_both(self):
         # 1) Default demo is 64G Standard Edition: internal & hybrid MUST be rejected
-        status, _, _ = self._req('POST', '/api/setup/unlock', {'pin': '246810'}, use_cookie=False)
+        status, raw = self._req('GET', '/api/setup/cards')
         self.assertEqual(status, 200)
-        status, raw, _ = self._req('GET', '/api/setup/cards')
         cards = json.loads(raw)
         self.assertFalse(cards['internal_storage']['eligible'])
         self.assertEqual(cards['supported_modes'], ['card'])
 
-        status, raw, _ = self._req('POST', '/api/setup/storage-plan', {'storage_mode': 'internal'})
+        status, raw = self._req('POST', '/api/setup/storage-plan', {'storage_mode': 'internal'})
         self.assertEqual(status, 400)
         self.assertIn('普通版', raw.decode('utf-8'))
-        status, raw, _ = self._req('POST', '/api/setup/storage-plan', {
+        status, raw = self._req('POST', '/api/setup/storage-plan', {
             'storage_mode': 'hybrid', 'roles': {'img': 'internal', 'archive': 'card', 'cache': 'internal'},
         })
         self.assertEqual(status, 400)
-        status, _, _ = self._req('POST', '/api/setup/validate-quota', {
+        status, _ = self._req('POST', '/api/setup/validate-quota', {
             'size_gb': 64, 'archive_gb': 34, 'drive_gb': 12, 'storage_mode': 'internal',
         })
         self.assertEqual(status, 400)
 
         # 2) 256G Storage Edition supports internal-only (no TF card required!) and hybrid dual-storage
-        def run_storage_server(token):
+        def run_storage_server():
             st = self.mod.WizardState(
                 source_dir=REPO, data_mount='/mnt/mmc', target_port=8080, wizard_port=0,
-                token=token, token_file='', demo=True, demo_edition='storage',
+                demo=True, demo_edition='storage',
             )
             srv = self.mod.ThreadingHTTPServer(('127.0.0.1', 0), self.mod.make_handler(st))
             t = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -370,9 +380,9 @@ class SetupWizardWebApiTest(unittest.TestCase):
             self.addCleanup(srv.shutdown)
             return st, srv.server_address[1]
 
-        def req(port, method, path, body=None, cookie=''):
+        def req(port, method, path, body=None):
             conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
-            hdrs = {'Cookie': cookie} if cookie else {}
+            hdrs = {}
             raw_b = None
             if body is not None:
                 raw_b = json.dumps(body).encode('utf-8')
@@ -380,14 +390,12 @@ class SetupWizardWebApiTest(unittest.TestCase):
             conn.request(method, path, body=raw_b, headers=hdrs)
             resp = conn.getresponse()
             data = resp.read()
-            sc = resp.getheader('Set-Cookie') or ''
             conn.close()
-            return resp.status, data, sc.split(';', 1)[0] if sc else cookie
+            return resp.status, data
 
-        _, p_int = run_storage_server('112233')
-        status, _, ck = req(p_int, 'POST', '/api/setup/unlock', {'pin': '112233'})
+        _, p_int = run_storage_server()
+        status, raw = req(p_int, 'GET', '/api/setup/cards')
         self.assertEqual(status, 200)
-        status, raw, _ = req(p_int, 'GET', '/api/setup/cards', cookie=ck)
         scards = json.loads(raw)
         self.assertTrue(scards['internal_storage']['eligible'])
         self.assertEqual(scards['supported_modes'], ['card', 'internal', 'hybrid'])
@@ -395,23 +403,23 @@ class SetupWizardWebApiTest(unittest.TestCase):
         self.assertEqual(scards['internal_storage']['allocatable_gib'], 192)
 
         # Internal-only install works WITHOUT formatting/mounting TF card!
-        status, raw, _ = req(p_int, 'POST', '/api/setup/storage-plan', {'storage_mode': 'internal'}, cookie=ck)
+        status, raw = req(p_int, 'POST', '/api/setup/storage-plan', {'storage_mode': 'internal'})
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(raw)['allocation']['usable_gib'], 192)
         # Exceeding 192 GiB internal allocatable fails (64 + 129 = 193 > 192, 8 GiB OS reserve strictly enforced!)
-        status, raw, _ = req(p_int, 'POST', '/api/setup/validate-quota', {
+        status, raw = req(p_int, 'POST', '/api/setup/validate-quota', {
             'storage_mode': 'internal', 'size_gb': 64, 'archive_gb': 129, 'drive_gb': 40,
-        }, cookie=ck)
+        })
         self.assertEqual(status, 400)
         self.assertIn('8 GiB', raw.decode('utf-8'))
         # Valid internal-only install completes cleanly
-        status, _, _ = req(p_int, 'POST', '/api/setup/install', {
+        status, _ = req(p_int, 'POST', '/api/setup/install', {
             'mode': 'apply', 'storage_mode': 'internal', 'size_gb': 64, 'archive_gb': 100, 'drive_gb': 40,
             'port': 8080, 'auto_password': True,
-        }, cookie=ck)
+        })
         self.assertEqual(status, 202)
         for _ in range(60):
-            _, raw, _ = req(p_int, 'GET', '/api/setup/progress', cookie=ck)
+            _, raw = req(p_int, 'GET', '/api/setup/progress')
             snap = json.loads(raw)
             if snap['state'] != 'running':
                 break
@@ -420,36 +428,35 @@ class SetupWizardWebApiTest(unittest.TestCase):
         self.assertEqual(snap['result']['storage_mode'], 'internal')
 
         # Hybrid mode on 256G Storage Edition: USB+cache on internal, archive on 119 GiB TF card
-        _, p_hyb = run_storage_server('445566')
-        _, _, ck2 = req(p_hyb, 'POST', '/api/setup/unlock', {'pin': '445566'})
-        req(p_hyb, 'POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1'}, cookie=ck2)
+        _, p_hyb = run_storage_server()
+        req(p_hyb, 'POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1'})
         roles = {'img': 'internal', 'archive': 'card', 'cache': 'internal'}
-        status, raw, _ = req(p_hyb, 'POST', '/api/setup/storage-plan', {
+        status, raw = req(p_hyb, 'POST', '/api/setup/storage-plan', {
             'storage_mode': 'hybrid', 'roles': roles,
-        }, cookie=ck2)
+        })
         self.assertEqual(status, 200)
         plan = json.loads(raw)
         self.assertEqual(plan['storage_mode'], 'hybrid')
         self.assertTrue(plan['allocation']['split_img_archive'])
         # 128G USB on internal + 119G archive on 119G TF card (total 247G across 2 pools!) succeeds
-        status, raw, _ = req(p_hyb, 'POST', '/api/setup/validate-quota', {
+        status, raw = req(p_hyb, 'POST', '/api/setup/validate-quota', {
             'storage_mode': 'hybrid', 'roles': roles, 'size_gb': 128, 'archive_gb': 119, 'drive_gb': 40,
-        }, cookie=ck2)
+        })
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(raw)['ok'])
         # 120G archive > 119G TF card fails
-        status, raw, _ = req(p_hyb, 'POST', '/api/setup/validate-quota', {
+        status, raw = req(p_hyb, 'POST', '/api/setup/validate-quota', {
             'storage_mode': 'hybrid', 'roles': roles, 'size_gb': 64, 'archive_gb': 120, 'drive_gb': 40,
-        }, cookie=ck2)
+        })
         self.assertEqual(status, 400)
         self.assertIn('外置 TF 卡', raw.decode('utf-8'))
-        status, _, _ = req(p_hyb, 'POST', '/api/setup/install', {
+        status, _ = req(p_hyb, 'POST', '/api/setup/install', {
             'mode': 'apply', 'storage_mode': 'hybrid', 'roles': roles,
             'size_gb': 96, 'archive_gb': 100, 'drive_gb': 40, 'port': 8080, 'auto_password': True,
-        }, cookie=ck2)
+        })
         self.assertEqual(status, 202)
         for _ in range(60):
-            _, raw, _ = req(p_hyb, 'GET', '/api/setup/progress', cookie=ck2)
+            _, raw = req(p_hyb, 'GET', '/api/setup/progress')
             snap2 = json.loads(raw)
             if snap2['state'] != 'running':
                 break
@@ -467,16 +474,16 @@ class SetupWizardWebApiTest(unittest.TestCase):
             'has_conf': True, 'has_app': True, 'has_marker': False, 'has_data': True, 'has_recordings': True,
         }
         # 1) Test overwrite flow on incompatible existing install
-        st_ow = self.mod.WizardState(source_dir=REPO, demo=True, token='135790', token_file=None, demo_existing=legacy_info)
+        st_ow = self.mod.WizardState(source_dir=REPO, demo=True, demo_existing=legacy_info)
         srv_ow = self.mod.ThreadingHTTPServer(('127.0.0.1', 0), self.mod.make_handler(st_ow))
         t_ow = threading.Thread(target=srv_ow.serve_forever, daemon=True)
         t_ow.start()
         self.addCleanup(srv_ow.server_close)
         self.addCleanup(srv_ow.shutdown)
 
-        def req(port, method, path, body=None, cookie=''):
+        def req(port, method, path, body=None):
             conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
-            hdrs = {'Cookie': cookie} if cookie else {}
+            hdrs = {}
             raw = None
             if body is not None:
                 raw = json.dumps(body).encode('utf-8')
@@ -484,31 +491,29 @@ class SetupWizardWebApiTest(unittest.TestCase):
             conn.request(method, path, body=raw, headers=hdrs)
             resp = conn.getresponse()
             data = resp.read()
-            sc = resp.getheader('Set-Cookie') or ''
             conn.close()
-            return resp.status, data, sc.split(';', 1)[0] if sc else cookie
+            return resp.status, data
 
         port_ow = srv_ow.server_address[1]
-        status, _, ck = req(port_ow, 'POST', '/api/setup/unlock', {'pin': '135790'})
+        status, raw = req(port_ow, 'GET', '/api/setup/env')
         self.assertEqual(status, 200)
-        status, raw, _ = req(port_ow, 'GET', '/api/setup/env', cookie=ck)
         env = json.loads(raw)
         self.assertEqual(env['existing_install']['status'], 'incompatible')
         self.assertEqual(len(env['existing_install']['issues']), 2)
 
         # Plain apply without clean confirmation must be rejected (400)
-        req(port_ow, 'POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1'}, cookie=ck)
-        status, raw, _ = req(port_ow, 'POST', '/api/setup/install', {
+        req(port_ow, 'POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1'})
+        status, raw = req(port_ow, 'POST', '/api/setup/install', {
             'mode': 'apply', 'size_gb': 64, 'archive_gb': 34, 'drive_gb': 12, 'port': 8080, 'auto_password': True,
-        }, cookie=ck)
+        })
         self.assertEqual(status, 400)
         self.assertIn('覆盖安装', raw.decode('utf-8'))
 
         # Overwrite mode succeeds cleanly
-        status, _, _ = req(port_ow, 'POST', '/api/setup/install', {'mode': 'overwrite', 'port': 8080}, cookie=ck)
+        status, _ = req(port_ow, 'POST', '/api/setup/install', {'mode': 'overwrite', 'port': 8080})
         self.assertEqual(status, 202)
         for _ in range(60):
-            _, raw, _ = req(port_ow, 'GET', '/api/setup/progress', cookie=ck)
+            _, raw = req(port_ow, 'GET', '/api/setup/progress')
             snap = json.loads(raw)
             if snap['state'] != 'running':
                 break
@@ -517,22 +522,21 @@ class SetupWizardWebApiTest(unittest.TestCase):
         self.assertEqual(snap['result']['mode'], 'overwrite')
 
         # 2) Test clean reinstall flow with explicit confirmation
-        st_cl = self.mod.WizardState(source_dir=REPO, demo=True, token='246802', token_file=None, demo_existing=legacy_info)
+        st_cl = self.mod.WizardState(source_dir=REPO, demo=True, demo_existing=legacy_info)
         srv_cl = self.mod.ThreadingHTTPServer(('127.0.0.1', 0), self.mod.make_handler(st_cl))
         t_cl = threading.Thread(target=srv_cl.serve_forever, daemon=True)
         t_cl.start()
         self.addCleanup(srv_cl.server_close)
         self.addCleanup(srv_cl.shutdown)
         port_cl = srv_cl.server_address[1]
-        _, _, ck2 = req(port_cl, 'POST', '/api/setup/unlock', {'pin': '246802'})
-        req(port_cl, 'POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1'}, cookie=ck2)
-        status, _, _ = req(port_cl, 'POST', '/api/setup/install', {
+        req(port_cl, 'POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1'})
+        status, _ = req(port_cl, 'POST', '/api/setup/install', {
             'mode': 'apply', 'existing_action': 'clean', 'confirm_clean': True,
             'size_gb': 64, 'archive_gb': 34, 'drive_gb': 12, 'port': 8080, 'auto_password': True,
-        }, cookie=ck2)
+        })
         self.assertEqual(status, 202)
         for _ in range(60):
-            _, raw, _ = req(port_cl, 'GET', '/api/setup/progress', cookie=ck2)
+            _, raw = req(port_cl, 'GET', '/api/setup/progress')
             snap2 = json.loads(raw)
             if snap2['state'] != 'running':
                 break
