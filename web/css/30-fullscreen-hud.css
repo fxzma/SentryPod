@@ -87,14 +87,15 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .app-header #theme,.app-header #gear { order:0; height:54px; }
   .app-header .tabs { flex:1 0 100%; height:50px; order:4; justify-content:space-between; gap:4px; }
   .app-header .tab { flex:1; padding:0 4px; }
-  .library-page { padding:20px; }
-  .library-toolbar { flex-wrap:wrap; }
-  .library-filters { flex:1 0 100%; margin:4px 0 0; }
+  .library-page { padding:14px 18px 28px; }
+  .library-toolbar { flex-wrap:nowrap; margin-bottom:12px; }
+  .library-filters { margin-left:auto; flex:0 1 auto; }
   #grid .card { grid-template-columns:132px minmax(0,1fr) 80px 22px; gap:16px; }
   #grid .thumb { width:132px; height:76px; }
   .record-location,.record-cameras { display:none; }
   .player .watch-list { display:none; }
-  .player.library-open .watch-list { display:flex; position:absolute; inset:0 auto 0 0; z-index:6; width:min(300px,80vw); background:var(--panel); border-right:1px solid var(--line); flex-direction:column; }
+  .player.library-open .watch-list { display:flex; position:absolute; inset:0 auto 0 0; z-index:6; width:min(268px,78vw); padding:14px 10px; background:var(--panel); border-right:1px solid var(--line); box-shadow:8px 0 28px rgba(0,0,0,.22); flex-direction:column; }
+  .player.library-open #watch-items button { padding:10px 8px; gap:5px; }
   .player.library-open .library-shade { display:block; position:absolute; inset:0; z-index:5; background:#0006; border:0; width:100%; }
   .player .ptop { padding-inline:16px; flex-wrap:wrap; row-gap:8px; }
   .player .ptitle { display:block; }
@@ -108,6 +109,28 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .settings-nav { width:190px; }
   .settings-content { padding:24px; }
 }
+@media (min-width:601px) and (max-width:999px) and (max-height:760px) {
+  /* 特斯拉车机浏览器 / 紧凑中屏：压紧双行顶栏与播放留白，释放视频观看高度并增大画面面积 */
+  :root { --app-header:84px; }
+  .app-header { --app-header:84px; height:84px; }
+  .app-header h1, .app-header #theme, .app-header #gear { height:46px; }
+  .app-header .tabs { height:38px; }
+  .app-header .tab { min-height:38px; font-size:13.5px; }
+  .storwrap { margin-bottom:10px; }
+  .storcard { min-height:36px; padding:5px 12px; }
+  .stor-segbar { width:76px; }
+  .library-page { padding:10px 18px 20px; }
+  .library-toolbar { margin-bottom:10px; }
+  .library-toolbar h2 { font-size:19px; }
+  .filters select { min-height:34px; font-size:13px; }
+  .player .pscroll { padding:4px 14px 6px; gap:4px; }
+  .player .transport { padding:0; }
+  .player .timeline { margin:-2px 0 0; }
+}
+@media (max-width:680px) {
+  .library-toolbar { flex-wrap:wrap; }
+  .library-filters { flex:1 0 100%; margin:4px 0 0; }
+}
 @media (max-width:600px) {
   .app-header { padding-inline:12px; }
   .app-header h1 { font-size:17px; }
@@ -115,20 +138,23 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .app-header .bver-up { width:9px; height:9px; }
   .app-header .blogo { width:25px; height:25px; }
   .app-header .tab { font-size:12px; min-width:0; }
+  #tab-live { position:relative; }
+  #tab-live.is-rec::before { position:absolute; top:11px; right:3px; width:5px; height:5px; margin:0; }
   .app-header #gear { margin-inline-end:-8px; }
   .app-header #gear span { display:none; }
-  .library-page { padding:16px 12px 28px; }
-  .storwrap { margin-bottom:12px; }
-  .storcard { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 12px; padding:8px 44px 8px 10px; }
-  .storcard #live { grid-column:1 / -1; justify-self:start; min-width:0; max-width:100%; }
-  .storage-brief { width:auto; }
-  .storcard .storrow { flex-wrap:wrap; justify-content:flex-start; gap:1px 6px; margin:0; }
-  .storcard .storval { white-space:normal; overflow-wrap:anywhere; }
-  .storcard:not(.open) .storage-brief .storbar { display:none; }
-  .storcard .storextra { grid-column:1 / -1; padding-top:6px; }
-  .storcard .storbar { margin-right:0; }
-  .stortog { top:0; right:0; bottom:auto; width:44px; height:44px; }
-  .library-toolbar h2 { font-size:20px; }
+  .library-page { padding:12px 12px 24px; }
+  .storwrap { margin-bottom:10px; }
+  .storcard { flex-direction:column; align-items:stretch; gap:4px; padding:6px 10px; }
+  .storcard #live { font-size:12px; }
+  .stor-meter { margin-left:0; width:100%; display:grid; grid-template-columns:minmax(0,1fr) auto auto; grid-template-rows:auto auto; align-items:center; gap:5px 6px; padding:2px 0 0; border:0; border-radius:0; }
+  .stor-meter:hover { background:transparent; border-color:transparent; }
+  .stor-items { grid-column:1; grid-row:1; gap:6px; font-size:11.5px; }
+  .storcard .storlab, .storcard .storval { font-size:11.5px; }
+  .stor-tot-tag { grid-column:2; grid-row:1; font-size:11px; }
+  .stor-go { grid-column:3; grid-row:1; }
+  .stor-segbar { grid-column:1 / -1; grid-row:2; width:100%; height:4px; }
+  .library-toolbar { margin-bottom:10px; }
+  .library-toolbar h2 { font-size:19px; }
   .library-filters { gap:8px; flex-wrap:wrap; }
   .library-filters .filters.show { display:block; flex:1; min-width:0; }
   .filters select { min-height:44px; width:100%; padding:0 8px; font-size:12px; max-width:none; }
@@ -356,7 +382,7 @@ body:has(.player.fs-idle) .app-header { opacity:0; pointer-events:none; }
   .player .playtools .play-step { gap:3px; }
   .player .playtools .play-step #skip-back,.player .playtools .play-step #skip-next { width:32px; padding:0; font-size:11px; }
   .player .playtools .play-step #ppbtn { width:36px; }
-  .player .playtools .qsel .qbtn { width:48px; padding:0 4px; font-size:11.5px; }
+  .player .playtools .qsel .qbtn { min-width:52px; width:auto; padding:0 6px; font-size:11.5px; }
   .player .playtools .viewtools #spdbtn { min-width:30px; padding:0 5px; font-size:11.5px; }
   .player .playtools .viewtools #screenbtn { width:32px; }
   .player .playtools .player-actions { margin-left:4px; padding-left:6px; gap:3px; }

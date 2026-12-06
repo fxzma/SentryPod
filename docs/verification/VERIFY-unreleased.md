@@ -41,3 +41,34 @@
 - **静态构建与语法检查**：`python -B scripts/build-web.py --check --check-js` 通过。
 - **前端 JS 单测**：`14/14` 个 `tests/*.cjs` 通过（[test_header_stability.cjs](../../tests/test_header_stability.cjs) 第 5 组校验 DOM 结构、绝对定位防抖、绿色描边及 `syncUpdateIndicators` 有/无更新切换）；`test_ota_history` 10/10 通过。
 - **F50 真机（`10.10.1.240`）部署验收（零拉流）**：原子部署 `static/{index.html,app.css,app.js}`（3/3 SHA-256 一致），验证真机 `homepage_representations` SSR 输出 `<span id="bver-txt">v26.6.4</span>` 与隐藏态 `#bver-up`，重启 `tesla-viewer` 后 `/api/ver` 返回 `{"v": "26.6.4"}`。
+
+---
+
+## 3. 首页状态与存储条重构、特斯拉车机适配及遥测 HUD / 清晰度箭头修复
+
+### 背景与问题
+- 2022 款 Model 3/Y（HW3.0）车机非全屏浏览器右侧卡片视口约为 `820×600`（DPR ~`1.25–1.53`），落入 `601–999px` 中屏区间：
+  1. 4:3 视频舞台仅约 `550px` 宽，SpaceX 底部遥测栏中 `MAN` 与 `LAT / LON` 文本碰撞重叠；
+  2. 车机 Linux 字体缺少 `U+2303 ⌃`，导致清晰度按钮显示 `720p ☒`；
+  3. 首页顶栏 + 3 行展开式 `.storcard` + 换行筛选栏占高过多，首屏仅可见 2 条录像且「已同步 · XX秒前」对车主价值有限；
+  4. 实渲染排查同时发现 `<svg id="bver-up" hidden>` 属于 `SVGElement`，仅写 `bup.hidden = false` 无法移除 DOM `hidden` 属性导致真实浏览器下绿色升级箭头不显示。
+
+### 代码改动
+1. **[web/index.html](../../web/index.html)** & **[web/js/10-library.js](../../web/js/10-library.js)**：
+   - 重构 `.storcard` 为单行（手机端两行紧凑）零跳动状态与存储条，移除 `#stortog` / `#storextra` 展开折叠，右侧整合为可点击 `<button id="stor-meter" onclick="openPanel('storage')">`（保留 `#storvusb` / `#storarc` / `#storvusbbar` / `#storarcbar` / `#stortot` 兼容 ID）与蓝/绿双色分段进度条 `.stor-segbar`。
+   - `refreshLive()` 改为语义状态（`车机录制中` / `录制待机` / `归档中 · N` / `未插入 TF 卡` / `监听已停止`），并通过 `lastLiveRecording` 将 `.is-rec` 绿色呼吸点同步联动至 `#tab-live`（「实时预览」）。
+   - `layoutPlayer()` 针对车机中屏矮高视口 `(min-width:601px) and (max-width:999px) and (max-height:760px)` 收紧垂直余量（`26 -> 12`），放大 4:3 视频舞台面积，同时不影响桌面 `1366×768` 等常规视口计算。
+2. **[web/css/10-player-panels.css](../../web/css/10-player-panels.css)** & **[web/js/00-state-i18n.js](../../web/js/00-state-i18n.js)**：
+   - `.vwrap` 启用 CSS 容器查询 `container-type: inline-size; container-name: vstage;`；新增 `@container vstage (max-width: 689px)` 隐藏 `.sxh-gnums` 并收紧波形宽度至 `68px`，新增 `@container vstage (max-width: 500px)` 进一步收起 `.sxh-ruler` 并缩放微弧，确保桌面/车机/手机全宽幅零重叠。
+   - `renderQSel()` 将 `⌃` 替换为内联矢量 SVG `<svg class="qbtn-ic">`（展开旋转 `180deg`）。
+3. **[web/css/20-themes-storage.css](../../web/css/20-themes-storage.css)** & **[web/css/30-fullscreen-hud.css](../../web/css/30-fullscreen-hud.css)**：
+   - 新增单行 `.storcard` / `.stor-meter` / `.stor-segbar` 与 `#tab-live.is-rec::before` 脉冲动效（遵循 `prefers-reduced-motion: reduce`）；手机端 `≤600px` 将绿点绝对定位在标签右上角，避免 `实时预览` 文本截断，并适当放宽 `.qbtn` 宽度。
+   - 将 `.library-toolbar` 换行断点由 `860px` 收紧至 `680px`，保证车机首页标题与双筛选下拉同排显示；新增车机紧凑视口媒体查询压缩顶栏与播放区边距，收窄 `≤999px` `.watch-list` 抽屉至 `min(268px, 78vw)` 并增强阴影分隔。
+   - 明确 `.app-header .bver-up { display: none; }` 与 `.app-header .bver.hasupd .bver-up { display: inline-block; }`。
+4. **[web/js/80-ota-wraps-boot.js](../../web/js/80-ota-wraps-boot.js)** & **[tests/test_header_stability.cjs](../../tests/test_header_stability.cjs)** & **[static/{index.html,app.css,app.js}](../../static/)**：
+   - `syncUpdateIndicators()` 改为显式调用 `removeAttribute('hidden')` / `setAttribute('hidden', '')` 修复 `SVGElement` 属性切换缺陷，并在单测中增加回归断言。
+
+### 测试与真机验收
+- **静态构建与自动化单测**：`python -B scripts/build-web.py --check --check-js` 通过；`14/14` 个 `tests/*.cjs` 全部通过；`tests/test_ota_history.py` `10/10` 通过。
+- **三端实渲染视觉核验（本地 Chrome + Playwright，零 F50 流量）**：对车机 `820×600`（DPR 1.5）、手机 `390×844`（DPR 2.0）、电脑 `1440×900`（DPR 1.0）共 6 屏首页与播放器截图逐一核验，确认 HUD 零重叠、`720p` 矢量箭头清晰、`v26.6.4 ↑` 绿色更新箭头清晰、手机端 `实时预览` 完整不截断、车机首屏可见 3 条完整录像 + 第 4 条露头。
+- **F50 真机（`10.10.1.240`）部署验收（零拉流）**：原子部署 `static/{index.html,app.css,app.js}` 至 `/opt/tesla-sentry/static/`（3/3 SHA-256 与本地一致：`3b9fcb569738` / `45eadc9b1194` / `680cc983d400`），重启 `/etc/init.d/tesla-viewer` 后 `--ota-check` 返回 `ok 26.6.4`，`homepage_representations('sentry')` SSR 校验全部新标记与带版本号资源链接就绪，直连 `http://10.10.1.240:8080/api/ver` 返回 `200 {"v": "26.6.4"}`，实测 HTTP 拉取 `/static/app.css?v=45eadc9b1194` 与 `/static/app.js?v=680cc983d400` 内容哈希 100% 一致。

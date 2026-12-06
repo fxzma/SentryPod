@@ -115,17 +115,17 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
 <main class="library-page">
 <nav class="storwrap status-only" id="storwrap">
   <div class="storcard" id="storcard">
-<span id="live" title="车机在线只读同步状态" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:4px 10px;white-space:nowrap"><span id="livedot" style="width:7px;height:7px;border-radius:50%;background:#5f6b76"></span><span id="livetxt">同步状态</span></span>
-<div class="storage-brief"><div class="storrow"><span class="storlab">车机 U 盘</span><span class="storval" id="storvusb"></span></div>
-<div class="storbar" id="storage-usb-bar"><i id="storvusbbar"></i></div>
-</div><div class="storage-brief"><div class="storrow"><span class="storlab">盒子归档</span><span class="storval" id="storarc"></span></div>
-<div class="storbar" id="storage-archive-bar"><i id="storarcbar"></i></div>
-</div>
-<div class="storextra" id="storextra">
-<div class="storrow"><span class="storlab">总占用</span><span class="storval" id="stortot"></span></div>
-<div class="storbar"><i id="stortotbar"></i></div>
-</div>
-<button type="button" class="stortog" id="stortog" onclick="toggleStor()" title="存储用量详情" aria-expanded="false" aria-controls="storage-usb-bar storage-archive-bar storextra"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <span id="live" class="live-pill" title="车机录制监听状态"><span id="livedot" class="live-dot" aria-hidden="true"></span><span id="livetxt">录制待机</span></span>
+    <button type="button" class="stor-meter" id="stor-meter" onclick="openPanel('storage')" title="点击查看或调整存储分配">
+      <span class="stor-items">
+        <span class="stor-item"><i class="stor-sw stor-sw-usb" aria-hidden="true"></i><span class="storlab">U盘</span><span class="storval" id="storvusb">—</span></span>
+        <span class="stor-sep" aria-hidden="true">·</span>
+        <span class="stor-item"><i class="stor-sw stor-sw-arc" aria-hidden="true"></i><span class="storlab">归档</span><span class="storval" id="storarc">—</span></span>
+      </span>
+      <span class="stor-segbar" id="stor-segbar" aria-hidden="true"><i class="seg-usb" id="storvusbbar"></i><i class="seg-arc" id="storarcbar"></i></span>
+      <span class="stor-tot-tag" id="stortot"></span>
+      <svg class="stor-go" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.2 2.4 7.8 6 4.2 9.6"/></svg>
+    </button>
   </div>
 </nav>
 <div class="nocard-banner" id="no-card-banner" role="status" hidden>

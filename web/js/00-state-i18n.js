@@ -139,7 +139,7 @@ if (!Q_LIST.some(x => x[0] === curQ)) curQ = defaultQuality;
 function renderQSel() {
   const curLabel = (Q_LIST.find(x => x[0] === curQ) || Q_LIST[0])[1];
   document.getElementById('qsel').innerHTML =
-    `<button class="qbtn ${curQ !== 'orig' ? 'on' : ''}" onclick="toggleQ(event)">${curLabel} ⌃</button>` +
+    `<button class="qbtn ${curQ !== 'orig' ? 'on' : ''}" onclick="toggleQ(event)"><span>${curLabel}</span><svg class="qbtn-ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 7.6 6 4.2l3.4 3.4"/></svg></button>` +
     '<div class="qmenu">' + Q_LIST.map(([k, label]) =>
       `<button class="${k === curQ ? 'on' : ''}" onclick="setQuality('${k}')">${label}</button>`).join('') + '</div>';
 }

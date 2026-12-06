@@ -143,6 +143,7 @@ for (const rule of [
       hidden: false, textContent: '', title: '', attrs: {},
       classList: { toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)), contains: c => cls.has(c) },
       setAttribute(k, v) { this.attrs[k] = String(v); },
+      removeAttribute(k) { delete this.attrs[k]; },
       ...extra,
     };
   };
@@ -150,7 +151,7 @@ for (const rule of [
     gear: mk(),
     bver: mk(),
     'bver-txt': mk({ textContent: 'v26.6.4' }),
-    'bver-up': mk({ hidden: true }),
+    'bver-up': mk({ hidden: true, attrs: { hidden: '' } }),
   };
   const vCtx = vm.createContext({
     document: { getElementById: id => els[id] || null },
@@ -161,6 +162,7 @@ for (const rule of [
   vCtx.syncUpdateIndicators({ current: '26.6.4', latest: '26.6.5', has_update: true });
   assert.equal(els['bver-txt'].textContent, 'v26.6.4');
   assert.equal(els['bver-up'].hidden, false, 'green up-arrow appears when has_update=true');
+  assert.equal('hidden' in els['bver-up'].attrs, false, 'SVG hidden attribute must be removed for real browsers');
   assert.equal(els.bver.classList.contains('hasupd'), true);
   assert.equal(els.gear.classList.contains('hasupd'), true);
   assert.ok(els.bver.title.includes('v26.6.5'), 'tooltip names new available version');
@@ -168,6 +170,7 @@ for (const rule of [
   vCtx.syncUpdateIndicators({ current: '26.6.5', latest: '26.6.5', has_update: false });
   assert.equal(els['bver-txt'].textContent, 'v26.6.5');
   assert.equal(els['bver-up'].hidden, true, 'green up-arrow hides when already up-to-date');
+  assert.equal('hidden' in els['bver-up'].attrs, true, 'SVG hidden attribute restored when up-to-date');
   assert.equal(els.bver.classList.contains('hasupd'), false);
   assert.equal(els.gear.classList.contains('hasupd'), false);
 }

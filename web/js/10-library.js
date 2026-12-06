@@ -49,7 +49,7 @@ function renderLibrary() {
   }
   /* 实时预览与分类页签同级 */
   const lv = document.createElement('button');
-  lv.className = 'tab' + (liveOpen ? ' active' : '');
+  lv.className = 'tab' + (liveOpen ? ' active' : '') + (lastLiveRecording ? ' is-rec' : '');
   lv.id = 'tab-live';
   lv.innerHTML = `<span class="tl">${t('实时预览')}</span>`;   // 与其它页签同结构 (单行分段控件里才不会错位)
   lv.onclick = () => {
@@ -144,6 +144,7 @@ function noteUserActivity() { lastUserActivityAt = Date.now(); }
 if (typeof document !== 'undefined' && document.addEventListener) {
   ['pointerdown', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, noteUserActivity, {passive:true}));
 }
+let lastLiveRecording = false;
 function scheduleLiveRefresh(delayOverride) {
   clearTimeout(liveStatusTimer);
   liveStatusTimer = null;
@@ -180,49 +181,97 @@ async function refreshLive() {
       if (btxt) btxt.textContent = stateMsgs[live.storage_state] || stateMsgs.no_card;
     }
   }
+  const livePill = document.getElementById('live');
+  let isRecording = false;
+  let liveTip = '';
   if (!cardReady) {
     dot.style.background = '#d99b26';
-    txt.textContent = live.storage_state === 'no_card' ? '未插入 TF 卡' : 'TF 卡待初始化';
+    txt.textContent = live.storage_state === 'no_card' ? t('未插入 TF 卡') : t('TF 卡待初始化');
+    liveTip = txt.textContent;
   } else if (live.running) {
-    dot.style.background = '#4cc38a';
-    if (live.pending > 0) txt.textContent = `${t('正在写入')} · ${live.pending} ${t('个片段')}`;
-    else if (live.ago !== null && live.ago !== undefined) {
-      const agoTxt = live.ago >= 60 ? Math.floor(live.ago / 60) + ' ' + t('分钟前') : live.ago + ' ' + t('秒前');
-      txt.textContent = `${t('已同步')} · ${agoTxt}`;
-    } else txt.textContent = t('同步已就绪');
+    const hasAgo = live.ago !== null && live.ago !== undefined;
+    const agoTxt = hasAgo
+      ? (live.ago >= 3600 ? Math.floor(live.ago / 3600) + ' 小时前'
+        : (live.ago >= 60 ? Math.floor(live.ago / 60) + ' ' + t('分钟前') : live.ago + ' ' + t('秒前')))
+      : '';
+    if (live.pending > 0) {
+      dot.style.background = 'var(--accent)';
+      txt.textContent = `${t('归档中')} · ${live.pending}`;
+      isRecording = true;
+      liveTip = `正在写入 ${live.pending} 个片段`;
+    } else if (hasAgo && live.ago <= 120) {
+      dot.style.background = '#22c55e';
+      txt.textContent = t('车机录制中');
+      isRecording = true;
+      liveTip = `车机正在录制 · 最近落盘 ${agoTxt}`;
+    } else {
+      dot.style.background = '#4cc38a';
+      txt.textContent = t('录制待机');
+      liveTip = agoTxt ? `监听正常 · 最近活动 ${agoTxt}` : '监听运行正常';
+    }
   } else {
     dot.style.background = '#e8443f';
-    txt.textContent = t('同步已停止');
+    txt.textContent = t('监听已停止');
+    liveTip = '后台监听服务已停止，请检查设备状态';
   }
+  lastLiveRecording = isRecording;
+  if (livePill) {
+    livePill.classList.toggle('is-rec', isRecording);
+    livePill.title = liveTip;
+  }
+  const liveTabEl = document.getElementById('tab-live');
+  if (liveTabEl) liveTabEl.classList.toggle('is-rec', isRecording);
+
   // 同步状态常驻；容量尚未读到时只隐藏容量摘要。
   const sw = document.getElementById('storwrap');  const dk = live.disk;
   sw.classList.toggle('status-only', !(dk && dk.disk_total > 0));
   if (dk && dk.disk_total > 0) {
     const GB = 1073741824;
     const gb = n => {
-      if (!n || n < 0) return '0MB';
-      return n >= GB ? (n / GB).toFixed(1) + 'GB' : Math.round(n / 1048576) + 'MB';
+      if (!n || n < 0) return '0M';
+      if (n >= GB) {
+        const v = n / GB;
+        return (Math.abs(v - Math.round(v)) < 0.05 && v >= 10 ? Math.round(v) : v.toFixed(1)) + 'G';
+      }
+      return Math.round(n / 1048576) + 'M';
     };
-    const tset = (v, used, total, bar) => {
-      document.getElementById(v).textContent = total > 0 ? gb(used) + ' / ' + gb(total) : gb(used);
-      const pct = total > 0 ? Math.min(100, used / total * 100) : 0;
-      const el = document.getElementById(bar);
-      el.style.width = pct.toFixed(1) + '%';
-      el.style.background = storColor(pct);
-    };
-    // 虚拟U盘: 卷内实际写入 / 镜像标称容量
-    // (img_real 是镜像在宿主盘上的预分配占用, 几乎等于标称容量, 永远 100% 不直观)
-    tset('storvusb', dk.img_used != null ? dk.img_used : dk.img_real, dk.img_nominal,
-         'storvusbbar');
+    const usbUsed = dk.img_used != null ? dk.img_used : dk.img_real;
+    const usbNom = dk.img_nominal || 0;
+    const arcUsed = dk.arc_used || 0;
+    const arcTot = dk.arc_limit > 0 ? dk.arc_limit : arcUsed + (dk.arc_free || 0);
     const vu = document.getElementById('storvusb');
-    if (vu) vu.title = t('车机 U 盘里已写入的数据 / 车机看到的容量');
-    // 归档区: 已归档 / 配置的归档总量上限
-    const arcTot = dk.arc_limit > 0 ? dk.arc_limit : (dk.arc_used || 0) + (dk.arc_free || 0);
-    tset('storarc', dk.arc_used, arcTot, 'storarcbar');
     const ia = document.getElementById('storarc');
-    if (ia) ia.title = t('盒子上保存的历史副本 (车机 U 盘里只保留滚动缓冲)');
-    // 总占用: 整盘已用 / 整盘容量 (三行统一按 storColor 的占用比例取色)
-    tset('stortot', dk.disk_used, dk.disk_total, 'stortotbar');
+    const totEl = document.getElementById('stortot');
+    const usbTxt = usbNom > 0 ? gb(usbUsed) + '/' + gb(usbNom) : gb(usbUsed);
+    const arcTxt = arcTot > 0 ? gb(arcUsed) + '/' + gb(arcTot) : gb(arcUsed);
+    if (vu) vu.textContent = usbTxt;
+    if (ia) ia.textContent = arcTxt;
+
+    const totalCap = Math.max(1, dk.disk_total || (usbNom + arcTot));
+    const totalUsed = Math.max(0, dk.disk_used != null ? dk.disk_used : (usbUsed + arcUsed));
+    const totPct = Math.min(100, Math.round(totalUsed * 100 / totalCap));
+    if (totEl) totEl.textContent = totPct + '%';
+
+    let usbPct = usbUsed > 0 ? Math.max(2, (usbUsed / totalCap) * 100) : 0;
+    let arcPct = arcUsed > 0 ? Math.max(2, (arcUsed / totalCap) * 100) : 0;
+    if (usbPct + arcPct > 100) {
+      const k = 100 / (usbPct + arcPct);
+      usbPct *= k; arcPct *= k;
+    }
+    const ub = document.getElementById('storvusbbar');
+    const ab = document.getElementById('storarcbar');
+    const arcRatio = arcTot > 0 ? (arcUsed / arcTot) * 100 : totPct;
+    const warn = totPct >= 85 || arcRatio >= 85;
+    if (ub) ub.style.width = usbPct.toFixed(1) + '%';
+    if (ab) {
+      ab.style.width = arcPct.toFixed(1) + '%';
+      ab.style.background = warn ? storColor(Math.max(totPct, arcRatio)) : '';
+    }
+    const meter = document.getElementById('stor-meter');
+    if (meter) {
+      meter.classList.toggle('is-warn', warn);
+      meter.title = `车机 U 盘 ${usbTxt} · 盒子归档 ${arcTxt} · 总盘 ${gb(totalUsed)}/${gb(dk.disk_total)}（${totPct}%）· 点击调整存储分配`;
+    }
   }
   // 实时预览或播放器全屏观看时跳过全量归档轮询，避免与视频拉流争用连接和设备磁盘 IO。
   const playerOpen = !!document.getElementById('player')?.classList.contains('open');
@@ -953,7 +1002,8 @@ function layoutPlayer() {
   const controls = transport ? transport.offsetHeight : 0;
   const telemetryHeight = byId('tpanel').offsetHeight;
   player.classList.toggle('has-telemetry', telemetryHeight > 0);
-  const available = innerHeight - top - controls - 26;
+  const compactH = typeof matchMedia === 'function' && matchMedia('(min-width:601px) and (max-width:999px) and (max-height:760px)').matches;
+  const available = innerHeight - top - controls - (compactH ? 12 : 26);
   const limit = immersive ? Math.max(160, innerHeight) :
     landscapePhone ? Math.max(100, innerHeight - top - 14) :
     Math.max(160, available);

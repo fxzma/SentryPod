@@ -269,7 +269,11 @@ function syncUpdateIndicators(j) {
   const btxt = document.getElementById('bver-txt');
   const bup = document.getElementById('bver-up');
   if (btxt && curVer) btxt.textContent = 'v' + curVer;
-  if (bup) bup.hidden = !hasUpd;
+  if (bup) {
+    if (hasUpd) bup.removeAttribute && bup.removeAttribute('hidden');
+    else bup.setAttribute && bup.setAttribute('hidden', '');
+    bup.hidden = !hasUpd;
+  }
   if (bver) {
     bver.classList.toggle('hasupd', hasUpd);
     const curLabel = (btxt && btxt.textContent) || (curVer ? ('v' + curVer) : '');
