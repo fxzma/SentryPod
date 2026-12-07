@@ -710,10 +710,15 @@ class SetupWizardWebApiTest(unittest.TestCase):
         self.assertNotIn(b'\n', bat.replace(b'\r\n', b''), '.bat must use CRLF')
         bat_txt = bat.decode('utf-8')
         self.assertIn('--wizard-daemon', bat_txt)
+        self.assertIn('--wizard --wizard-port', bat_txt)
         self.assertIn('StrictHostKeyChecking=no', bat_txt)
+        # First 9 lines (cmd.exe stub before marker) must be pure ASCII to avoid CP65001 cmd seek bugs
+        stub = bat_txt.split('#___TSF_PS1_START___', 1)[0]
+        self.assertTrue(all(ord(ch) < 128 for ch in stub), 'cmd.exe stub must be pure ASCII')
 
         ps1_txt = (REPO / 'scripts/install-f50.ps1').read_text(encoding='utf-8')
         self.assertIn('--wizard-daemon', ps1_txt)
+        self.assertIn('--wizard --wizard-port', ps1_txt)
         self.assertIn('StrictHostKeyChecking=no', ps1_txt)
 
         sh_raw = (REPO / 'scripts/install-from-host.sh').read_bytes()
@@ -721,6 +726,7 @@ class SetupWizardWebApiTest(unittest.TestCase):
         sh_txt = sh_raw.decode('utf-8')
         self.assertIn('/dev/tty', sh_txt)
         self.assertIn('--wizard-daemon', sh_txt)
+        self.assertIn('--wizard --wizard-port', sh_txt)
         self.assertIn('shasum -a 256', sh_txt)
 
     def test_wizard_embedded_js_syntax(self):

@@ -135,7 +135,7 @@ while ($true) {
     $HostIp = ""
 }
 
-$remoteCmd = "cat > /tmp/sentrypod.run && chmod +x /tmp/sentrypod.run && if sh /tmp/sentrypod.run --help 2>/dev/null | grep -q -- --wizard-daemon; then sh /tmp/sentrypod.run --wizard-daemon --wizard-port $WizardPort; else sh /tmp/sentrypod.run --wizard-port $WizardPort; fi"
+$remoteCmd = "cat > /tmp/sentrypod.run && chmod +x /tmp/sentrypod.run && if sh /tmp/sentrypod.run --help 2>/dev/null | grep -q -- --wizard-daemon; then sh /tmp/sentrypod.run --wizard-daemon --wizard-port $WizardPort; else sh /tmp/sentrypod.run --wizard --wizard-port $WizardPort; fi"
 
 while ($true) {
     Write-Host ""
@@ -161,6 +161,16 @@ while ($true) {
 }
 
 $wizardUrl = "http://${HostIp}:${WizardPort}/"
+$tcpWiz = New-Object Net.Sockets.TcpClient
+$wizReady = $false
+try {
+    $arW = $tcpWiz.BeginConnect($HostIp, $WizardPort, $null, $null)
+    if ($arW.AsyncWaitHandle.WaitOne(3000, $false)) { $tcpWiz.EndConnect($arW); $wizReady = $true }
+} catch {} finally { try { $tcpWiz.Close() } catch {} }
+if (-not $wizReady) {
+    Write-Host "[警告] 命令已返回，但暂未检测到 ${HostIp}:${WizardPort} 端口监听，请查看上方输出。" -ForegroundColor Yellow
+    return
+}
 Write-Host ""
 Write-Host "============================================================" -ForegroundColor Green
 Write-Host "  安装向导已启动！正在打开浏览器：" -ForegroundColor Green

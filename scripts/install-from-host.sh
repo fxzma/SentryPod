@@ -131,7 +131,7 @@ while :; do
     break
 done
 
-REMOTE_CMD="cat > /tmp/sentrypod.run && chmod +x /tmp/sentrypod.run && if sh /tmp/sentrypod.run --help 2>/dev/null | grep -q -- --wizard-daemon; then sh /tmp/sentrypod.run --wizard-daemon --wizard-port ${WIZARD_PORT}; else sh /tmp/sentrypod.run --wizard-port ${WIZARD_PORT}; fi"
+REMOTE_CMD="cat > /tmp/sentrypod.run && chmod +x /tmp/sentrypod.run && if sh /tmp/sentrypod.run --help 2>/dev/null | grep -q -- --wizard-daemon; then sh /tmp/sentrypod.run --wizard-daemon --wizard-port ${WIZARD_PORT}; else sh /tmp/sentrypod.run --wizard --wizard-port ${WIZARD_PORT}; fi"
 
 while :; do
     say ""
