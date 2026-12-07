@@ -13,7 +13,7 @@
 
 围绕车载长期使用的三大核心诉求深度打磨：**更省空间、更护卡的 TF 卡高可用方案**、**速度快且不发热的 F50 硬件视频加速**，以及**平时零开销、出问题一键导出脱敏日志的排障体验**。
 
-> 当前已发布版本：`v26.6.6` · 更新记录见 [CHANGELOG.md](CHANGELOG.md) · 详细运维手册见 [安装与运维指南](docs/INSTALL-F50.md) · AI 助手专用手册见 [docs/AI-INSTALL.md](docs/AI-INSTALL.md)
+> 当前已发布版本：`v26.6.7` · 更新记录见 [CHANGELOG.md](CHANGELOG.md) · 详细运维手册见 [安装与运维指南](docs/INSTALL-F50.md) · AI 助手专用手册见 [docs/AI-INSTALL.md](docs/AI-INSTALL.md)
 
 ---
 
