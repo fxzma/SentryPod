@@ -10,7 +10,7 @@
 
 - **架构与系统**：AArch64 / ARM64，运行兼容 OpenWrt / procd 的固件（支持 `/etc/rc.common`、procd、cron），且可通过 SSH 以 `root` 登录。
 - **内核能力**：已内建或加载 `ext4`、`exfat`、`configfs`、`loop`、`usb_f_mass_storage` 支持，并具备可用的 USB Device 控制器（UDC）与基础 USB Gadget 配置（安装器保留固件原有的网卡、串口等功能，仅挂载 `mass_storage`）。
-- **基础工具**：`blkid`、`flock`、`mount`、`umount`、`readlink`、`setsid`、`losetup`（联网安装模式由 `bootstrap-f50.sh` 自动补齐，离线完整包由 `runtime/` 自带）。
+- **基础工具**：`blkid`、`flock`、`mount`、`umount`、`readlink`、`setsid`、`losetup`（安装时由 `bootstrap-f50.sh` 自动补齐）。
 - **数据存储**：插入一张外置 TF 卡（推荐 64 GiB 及以上，128 GiB 以上更佳）。**无需提前在电脑上格式化为 ext4**——全新出厂的 exFAT / FAT32 / 未分区 TF 卡可直接通过 Web 安装向导（或终端向导）在硬件防误格护栏保护下自动完成 MBR 单分区、ext4 格式化与挂载。
 
 可先在设备 SSH 终端核对基础环境：
@@ -27,13 +27,18 @@ cat /proc/mounts
 
 ## 2. 方式一：单文件 `.run` 安装器 / Web 图形安装向导（推荐）
 
-最接近手机/路由器装插件的零门槛方式：下载单个自解压文件 `sentrypod-<版本>.run`（也可通过 `python3 -B scripts/build-run-installer.py` 本地构建），上传到 F50 的 `/tmp/` 目录后直接运行：
+最接近手机/路由器装插件的零门槛方式，支持直接从电脑端一键推送并自动打开浏览器：
+
+- **Windows（拖放/双击批处理）**：从 Releases 下载 `SentryPod-Installer.bat`，将 `sentrypod-<版本>.run` 拖到图标上（或直接双击自动下载最新版），按提示输入 F50 IP、用户名与 1 次 SSH 密码，就绪后自动弹出 `http://<F50-IP>:8088/`。
+- **Windows（PowerShell 一行命令）**：`irm https://ghfast.top/https://raw.githubusercontent.com/fxzma/SentryPod/main/scripts/install-f50.ps1 | iex`
+- **macOS / Linux（一行命令）**：`curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/fxzma/SentryPod/main/scripts/install-from-host.sh | sh`
+- **手动上传运行**：将 `sentrypod-<版本>.run` 上传至 F50 的 `/tmp/` 目录后执行：
 
 ```sh
 sh /tmp/sentrypod-<版本>.run
 ```
 
-> 若已在设备上拉取仓库，直接执行 `sh bootstrap-f50.sh --wizard` 效果完全一致。
+> 若已在设备上拉取仓库，直接执行 `sh bootstrap-f50.sh --wizard`（或后台常驻模式 `sh bootstrap-f50.sh --wizard-daemon`）效果完全一致。
 
 ### Web 图形首次安装向导流程
 
@@ -85,6 +90,7 @@ sh bootstrap-f50.sh --upgrade --start
 | 参数 | 说明 |
 | --- | --- |
 | `--wizard` / `--web` | 启动 Web 图形首次安装向导（默认端口 `8088`，`.run` 安装器无参数默认模式） |
+| `--wizard-daemon` | 装齐依赖并在后台常驻启动 Web 安装向导，健康探测通过后立即退出（供 Windows/macOS 一键引导调用） |
 | `--cli` | 启动 SSH 终端交互安装向导 |
 | `--check` | 只读预检环境、依赖与容量，不改动设备（`bootstrap-f50.sh` 默认模式） |
 | `--apply` | 在全新设备上非交互安装并生成配置、凭据与 exFAT 镜像 |

@@ -142,6 +142,7 @@ SentryPod 单文件安装器 (v__VERSION__)
 默认无参数启动 Web 图形首次安装向导（浏览器访问 http://<设备IP>:8088）。
 常用模式：
   (无参数) / --wizard     启动 Web 图形安装向导（端口 8088，可用 --wizard-port 修改）
+  --wizard-daemon         装齐依赖并在后台常驻启动 Web 安装向导（就绪即退出，供批处理/一键脚本调用）
   --cli                   启动 SSH 终端交互安装向导
   --upgrade --start       在已有 F50 上安全原地升级（保留录像、凭据与配置）
   --check                 仅做只读预检，不写入设备

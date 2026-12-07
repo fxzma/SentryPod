@@ -18,6 +18,7 @@ jobs:
         run: |
           mkdir -p dist
           python3 -B scripts/build-run-installer.py
+          python3 -c 'import pathlib; p=pathlib.Path("scripts/SentryPod-Installer.bat"); pathlib.Path("dist/SentryPod-Installer.bat").write_bytes(p.read_bytes().replace(b"\r\n",b"\n").replace(b"\n",b"\r\n"))'
           ls -lh dist/
           sh dist/sentrypod-*.run --help
           sh dist/sentrypod-*.run --extract-only /tmp/tsf-run-verify
@@ -26,7 +27,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: sentrypod-run-installer
-          path: dist/*.run*
+          path: |
+            dist/*.run*
+            dist/SentryPod-Installer.bat
 
   publish-release:
     needs: [build-run]

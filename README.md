@@ -55,30 +55,52 @@
 
 ---
 
-### 方式一：单文件 `.run` 安装包 + 网页图形向导（最推荐，小白首选）
+### 方式一：一键引导 + 网页图形向导（最推荐，小白首选）
 
-> 优点：只有一个不到 `1 MB` 的安装包，全程浏览器点点点完成，不需要记任何复杂 Linux 命令。
+> 无需装任何额外软件、无需记 `scp -O` / `ssh` 命令，全程只输 **1 次 SSH 密码**，就绪后自动弹出浏览器 `http://<F50的IP>:8088/` 按页面引导完成安装。
 
-1. **下载安装包**：从 [Releases](https://github.com/fxzma/SentryPod/releases) 下载最新的 `sentrypod-<版本>.run`。
-2. **上传到 F50 的 `/tmp/` 目录**：
-   - **Windows / macOS 命令行**（注意 F50 OpenWrt 默认未启用 SFTP，请使用 `scp -O` 或直接管道）：
-     ```sh
-     scp -O sentrypod-<版本>.run root@<F50的IP>:/tmp/
-     ```
-   - 或者用 WinSCP（协议选 **SCP**，不要选 SFTP）把文件拖到 `/tmp/` 目录。
-3. **SSH 登录 F50 并运行安装向导**：
+#### Windows 用户（任选其一）
+- **方法 A · 拖放 / 双击批处理（直观推荐）**：
+  1. 从 [Releases](https://github.com/fxzma/SentryPod/releases) 下载 `SentryPod-Installer.bat`（也可一并下载最新的 `sentrypod-<版本>.run`）。
+  2. 把下载好的 `sentrypod-<版本>.run` **直接拖到 `SentryPod-Installer.bat` 图标上**（或直接双击它，会自动查找本机 `.run` 或从国内镜像自动下载最新版）。
+  3. 按提示输入 F50 的 IP、用户名（回车默认 `root`），在随后提示中输入 **1 次 SSH 密码**，等待就绪后自动打开浏览器完成安装。
+  > 首次运行从浏览器下载的 `.bat` 如遇 Windows SmartScreen 提示，点「更多信息 → 仍要运行」即可；不想触发提示可直接用下方方法 B。
+- **方法 B · PowerShell 一键指令（免下载文件、无 SmartScreen 拦截）**：
+  右键开始菜单打开 **终端 / PowerShell**，复制粘贴回车：
+  ```powershell
+  irm https://ghfast.top/https://raw.githubusercontent.com/fxzma/SentryPod/main/scripts/install-f50.ps1 | iex
+  ```
+
+#### macOS / Linux 用户（一行命令）
+打开「终端」，复制粘贴回车（自动下载校验最新版、支持复用 `~/Downloads` 里的 `.run`）：
+```sh
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/fxzma/SentryPod/main/scripts/install-from-host.sh | sh
+```
+> 若已手动下载 `.run` 文件，也可直接传入本地路径：`sh scripts/install-from-host.sh ~/Downloads/sentrypod-<版本>.run`
+
+<details>
+<summary><b>手动上传 `.run` 与 SSH 启动命令（备用）</b></summary>
+
+1. 从 [Releases](https://github.com/fxzma/SentryPod/releases) 下载最新的 `sentrypod-<版本>.run`。
+2. 上传到 F50 的 `/tmp/`（F50 OpenWrt 默认未启用 SFTP，请使用 `scp -O` 或 WinSCP 的 SCP 协议）：
+   ```sh
+   scp -O sentrypod-<版本>.run root@<F50的IP>:/tmp/
+   ```
+3. SSH 登录 F50 启动向导：
    ```sh
    ssh root@<F50的IP>
    sh /tmp/sentrypod-<版本>.run
    ```
-4. **打开浏览器完成 5 步图形向导**：
-   - 运行后终端会打印访问地址 `http://<F50的IP>:8088/`。
-   - 用手机或电脑直接打开 `http://<F50的IP>:8088/`，按页面引导完成安装：
-     1. **环境自检**：自动检测硬件与系统，若发现旧版本会自动提示「安全原地升级」或「覆盖迁移（保留录像与配置）」。
-     2. **选择存储**：256G 版可选机身/双存储；外置 TF 卡已有 ext4 可一键挂载，新卡输入设备名（如 `mmcblk1`）二次确认后自动安全初始化（程序已硬屏蔽机身内置闪存，绝不会误格系统）。
-     3. **分配空间**：拖动滑块设定 **车机 U 盘** 与 **归档区** 容量。
-     4. **设置密码与可选推送**：可自定义管理员密码（留空则默认密码为 `admin`），端口默认 `8080`。
-     5. **自动部署并启动**：实时查看安装进度，完成后直接点击按钮跳转主界面！
+
+</details>
+
+#### 浏览器 5 步图形向导
+自动弹出 `http://<F50的IP>:8088/` 后，按页面一步步点完即可：
+1. **环境自检**：核对硬件与系统；本机已有旧版可直接「原地升级」「覆盖保留录像」或「立即清除重装」。
+2. **存储准备**：256G 存储版可选机身/双存储；外置 TF 卡支持一键挂载或带实时进度条的 ext4 初始化（内置闪存受硬件护栏锁定，不会误格）。
+3. **容量分配**：拖动滑块设定 **车机 U 盘** 与 **归档上限**。
+4. **账号与端口**：密码留空默认 `admin`（可随时修改），端口默认 `8080`。
+5. **自动安装并启动**：实时查看安装日志，完成后点按钮直接进入主界面。
 
 ---
 

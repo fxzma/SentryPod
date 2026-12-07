@@ -2,6 +2,7 @@
 * text=auto eol=lf
 
 *.sh text eol=lf
+*.bat text eol=crlf
 openwrt/init.d/* text eol=lf
 *.py text eol=lf
 *.cjs text eol=lf

@@ -33,7 +33,7 @@ DRIVE_GB="12"
 PORT="8080"
 FFMPEG_URL="${TSF_FFMPEG_URL:-}"
 FFMPEG_SHA256="${TSF_FFMPEG_SHA256:-}"
-FONT_URL="${TSF_FONT_URL:-https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf}"
+FONT_URL="${TSF_FONT_URL:-}"
 
 usage() {
     cat <<'EOF'
@@ -41,6 +41,7 @@ usage() {
 
 模式（默认 --check）：
   --wizard             启动 Web 图形首次安装向导（浏览器一步步完成 TF 卡初始化、容量分配、设密码与安装）
+  --wizard-daemon      装齐依赖并在后台常驻启动 Web 安装向导（自检就绪后立即返回，适合一键脚本/批处理调用）
   --cli                启动 SSH 终端交互向导（无浏览器环境下逐步引导安装）
   --check              只检查本机条件与依赖，不写入任何文件
   --apply              在全新 F50 上自动补齐依赖并完整安装
@@ -74,6 +75,7 @@ EOF
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --wizard|--web) MODE="wizard" ;;
+        --wizard-daemon|--daemon) MODE="wizard_daemon" ;;
         --cli) MODE="cli" ;;
         --check) MODE="check" ;;
         --apply) MODE="apply" ;;
@@ -126,7 +128,7 @@ ensure_packages() {
     [ "$SKIP_PKGS" = "1" ] && { say "跳过系统软件包安装（--skip-pkgs）"; return 0; }
 
     local pkgs="python3 python3-lzma python3-openssl python3-urllib blkid flock ca-bundle"
-    if [ -n "$FORMAT_CARD" ] || [ "$MODE" = "wizard" ] || [ "$MODE" = "cli" ]; then
+    if [ -n "$FORMAT_CARD" ] || [ "$MODE" = "wizard" ] || [ "$MODE" = "wizard_daemon" ] || [ "$MODE" = "cli" ]; then
         pkgs="$pkgs e2fsprogs"
     fi
     if [ -n "$ENV_FILE" ]; then
@@ -308,30 +310,50 @@ ensure_font() {
     fi
     local py
     py=$(command -v python3 || echo /usr/bin/python3)
-    say "下载导出水印中文字体（如网络慢失败不影响主程序运行）..."
+    say "下载导出水印中文字体（多镜像自动回退，如网络慢失败不影响主程序运行）..."
     if "$py" - "$FONT_URL" "$target" <<'PY'
-import os, sys, urllib.request
-url, dst = sys.argv[1], sys.argv[2]
+import os, sys, urllib.parse, urllib.request
+custom_url, dst = sys.argv[1].strip(), sys.argv[2]
+urls = [
+    'https://ghfast.top/https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+    'https://gcore.jsdelivr.net/gh/google/fonts@main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+    'https://gh-proxy.org/https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+    'https://gh-proxy.com/https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+    'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+    'https://fastly.jsdelivr.net/gh/google/fonts@main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+    'https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+]
+if custom_url:
+    urls = [custom_url] + [u for u in urls if u != custom_url]
 tmp = dst + '.part'
-try:
-    req = urllib.request.Request(url, headers={'User-Agent': 'f50-bootstrap/1.0'})
-    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, 'wb') as out:
-        while True:
-            chunk = r.read(262144)
-            if not chunk:
-                break
-            out.write(chunk)
-    if os.path.getsize(tmp) < 100000:
-        raise RuntimeError('font file too small')
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, dst)
-except Exception as exc:
+magic = (b'\x00\x01\x00\x00', b'OTTO', b'ttcf', b'true')
+last_err = ''
+for url in urls:
+    host = urllib.parse.urlsplit(url).netloc or url
     try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    print('字体下载跳过：', exc, file=sys.stderr)
-    sys.exit(1)
+        req = urllib.request.Request(url, headers={'User-Agent': 'f50-bootstrap/1.0'})
+        with urllib.request.urlopen(req, timeout=45) as r, open(tmp, 'wb') as out:
+            while True:
+                chunk = r.read(262144)
+                if not chunk:
+                    break
+                out.write(chunk)
+        size = os.path.getsize(tmp)
+        with open(tmp, 'rb') as chk:
+            head = chk.read(4)
+        if size < 2 * 1024 * 1024 or head not in magic:
+            raise RuntimeError('invalid font file (%d B)' % size)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dst)
+        sys.exit(0)
+    except Exception as exc:
+        last_err = '%s: %s' % (host, exc)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+print('字体下载跳过：', last_err, file=sys.stderr)
+sys.exit(1)
 PY
     then
         say "中文字体已安装：$target"
@@ -340,9 +362,57 @@ PY
     fi
 }
 
-if [ "$MODE" = "wizard" ] || [ "$MODE" = "cli" ]; then
+if [ "$MODE" = "wizard" ] || [ "$MODE" = "wizard_daemon" ] || [ "$MODE" = "cli" ]; then
     ensure_packages
     py=$(command -v python3 || die "缺少 python3，无法启动安装向导")
+    if [ "$MODE" = "wizard_daemon" ]; then
+        STAGE_DIR="/tmp/tsf-wizard-runtime"
+        WIZ_LOG="/tmp/tsf-wizard.log"
+        stale_pids=$(ps w | awk '/setup-wizard\.py/ && !/awk/ {print $1}')
+        if [ -n "$stale_pids" ]; then
+            # shellcheck disable=SC2086
+            kill $stale_pids 2>/dev/null || true
+            sleep 1
+        fi
+        rm -rf "$STAGE_DIR"
+        mkdir -p "$STAGE_DIR"
+        (cd "$TSF_SOURCE" && tar -cf - .) | tar -xf - -C "$STAGE_DIR"
+        set -- "$py" -B "$STAGE_DIR/scripts/setup-wizard.py" --source "$STAGE_DIR" --data-mount "$DATA_MOUNT" --target-port "$PORT" --port "$WIZARD_PORT"
+        [ -n "$ENV_FILE" ] && set -- "$@" --env "$ENV_FILE"
+        [ -n "$FFMPEG_URL" ] && set -- "$@" --ffmpeg-url "$FFMPEG_URL"
+        [ -n "$FFMPEG_SHA256" ] && set -- "$@" --ffmpeg-sha256 "$FFMPEG_SHA256"
+        [ "$NO_DOWNLOAD" = "1" ] && set -- "$@" --no-download
+        [ "$SKIP_PKGS" = "1" ] && set -- "$@" --skip-pkgs
+        [ "$SKIP_FONT" = "1" ] && set -- "$@" --skip-font
+        : > "$WIZ_LOG"
+        if command -v setsid >/dev/null 2>&1; then
+            setsid "$@" >>"$WIZ_LOG" 2>&1 </dev/null &
+        else
+            "$@" >>"$WIZ_LOG" 2>&1 </dev/null &
+        fi
+        if "$py" - "$WIZARD_PORT" <<'PY'
+import sys, time, urllib.request
+port = sys.argv[1]
+url = f'http://127.0.0.1:{port}/api/setup/ping'
+deadline = time.monotonic() + 15.0
+while time.monotonic() < deadline:
+    try:
+        with urllib.request.urlopen(url, timeout=2) as r:
+            if r.status == 200:
+                sys.exit(0)
+    except Exception:
+        time.sleep(0.3)
+sys.exit(1)
+PY
+        then
+            cat "$WIZ_LOG"
+            say "Web 安装向导已在后台常驻运行（关闭此终端窗口不影响安装）。"
+            exit 0
+        else
+            cat "$WIZ_LOG" >&2
+            die "Web 安装向导启动失败（端口 $WIZARD_PORT 未就绪）"
+        fi
+    fi
     set -- "$py" -B "$TSF_SOURCE/scripts/setup-wizard.py" --source "$TSF_SOURCE" --data-mount "$DATA_MOUNT" --target-port "$PORT"
     if [ "$MODE" = "cli" ]; then
         set -- "$@" --cli

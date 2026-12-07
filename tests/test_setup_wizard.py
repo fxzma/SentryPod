@@ -671,6 +671,58 @@ class SetupWizardWebApiTest(unittest.TestCase):
         _, raw_c = self._req('GET', '/api/setup/cards')
         self.assertIsNotNone(json.loads(raw_c)['mounted'])
 
+    def test_download_font_falls_back_across_mirrors_and_validates_ttf_magic(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        st = self.mod.WizardState(source_dir=REPO, root=root, demo=False)
+        calls = []
+
+        class FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                self.close()
+
+        def fake_open(req, timeout=45):
+            url = req.full_url
+            calls.append(url)
+            if 'bad-ssl' in url:
+                raise OSError('SSL: CERTIFICATE_VERIFY_FAILED')
+            if 'html-err' in url:
+                return FakeResp(b'<html>502 Bad Gateway</html>' * 100)
+            return FakeResp(b'\x00\x01\x00\x00' + b'A' * 4096)
+
+        ok = st._download_font(
+            urls=['https://bad-ssl.example/f.ttf', 'https://html-err.example/f.ttf', 'https://good-mirror.example/f.ttf'],
+            min_bytes=1024,
+            opener=fake_open,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(len(calls), 3)
+        dst = root / 'opt/tesla-sentry/fonts/NotoSansSC.ttf'
+        self.assertTrue(dst.is_file())
+        self.assertEqual(dst.read_bytes()[:4], b'\x00\x01\x00\x00')
+        self.assertFalse(dst.with_name('NotoSansSC.ttf.part').exists())
+
+    def test_host_installer_scripts_present_and_well_formed(self):
+        bat = (REPO / 'scripts/SentryPod-Installer.bat').read_bytes()
+        self.assertFalse(bat.startswith(b'\xef\xbb\xbf'), '.bat must not have UTF-8 BOM')
+        self.assertIn(b'\r\n', bat)
+        self.assertNotIn(b'\n', bat.replace(b'\r\n', b''), '.bat must use CRLF')
+        bat_txt = bat.decode('utf-8')
+        self.assertIn('--wizard-daemon', bat_txt)
+        self.assertIn('StrictHostKeyChecking=no', bat_txt)
+
+        ps1_txt = (REPO / 'scripts/install-f50.ps1').read_text(encoding='utf-8')
+        self.assertIn('--wizard-daemon', ps1_txt)
+        self.assertIn('StrictHostKeyChecking=no', ps1_txt)
+
+        sh_raw = (REPO / 'scripts/install-from-host.sh').read_bytes()
+        self.assertNotIn(b'\r\n', sh_raw, 'POSIX sh installer must use LF')
+        sh_txt = sh_raw.decode('utf-8')
+        self.assertIn('/dev/tty', sh_txt)
+        self.assertIn('--wizard-daemon', sh_txt)
+        self.assertIn('shasum -a 256', sh_txt)
+
     def test_wizard_embedded_js_syntax(self):
         m = re.search(r'<script>(.*?)</script>', self.mod.WIZARD_HTML, re.S)
         self.assertIsNotNone(m)

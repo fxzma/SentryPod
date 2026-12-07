@@ -24,6 +24,17 @@ DEFAULT_SOURCE = SCRIPTS_DIR.parent
 sys.path.insert(0, str(DEFAULT_SOURCE))
 import storage_allocation
 
+DEFAULT_FONT_URLS = (
+    'https://ghfast.top/https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+    'https://gcore.jsdelivr.net/gh/google/fonts@main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+    'https://gh-proxy.org/https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+    'https://gh-proxy.com/https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+    'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+    'https://fastly.jsdelivr.net/gh/google/fonts@main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+    'https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+)
+FONT_MAGIC_HEADERS = (b'\x00\x01\x00\x00', b'OTTO', b'ttcf', b'true')
+
 
 def _load_prepare_card(source_dir):
     mod_path = Path(source_dir) / 'scripts/prepare-card.py'
@@ -780,44 +791,56 @@ class WizardState:
         self._log('已写入初始推送配置 /opt/tesla-sentry/notify.json (0600)')
         return True
 
-    def _download_font(self):
+    def _download_font(self, urls=None, min_bytes=2 * 1024 * 1024, opener=None):
         target = self.root / 'opt/tesla-sentry/fonts/NotoSansSC.ttf'
-        if target.is_file() and target.stat().st_size > 100000:
+        if target.is_file() and target.stat().st_size >= min_bytes:
             self._log('中文字体已存在，跳过下载')
-            return
+            return True
         target.parent.mkdir(parents=True, exist_ok=True)
-        bundled = self.source / 'runtime/fonts/NotoSansSC.ttf'
-        if bundled.is_file():
-            shutil.copyfile(bundled, target)
-            os.chmod(target, 0o644)
-            self._log('已从离线包复制导出水印中文字体')
-            return
         if self.no_download:
             self._log('离线模式跳过中文字体下载（后续可在网页导出页按需下载）')
-            return
-        url = os.environ.get(
-            'TSF_FONT_URL',
-            'https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf',
-        )
+            return False
+        candidates = []
+        custom_url = os.environ.get('TSF_FONT_URL', '').strip()
+        if custom_url:
+            candidates.append(custom_url)
+        for u in (urls if urls is not None else DEFAULT_FONT_URLS):
+            if u and u not in candidates:
+                candidates.append(u)
+        open_fn = opener or urllib.request.urlopen
         tmp = target.with_name('NotoSansSC.ttf.part')
-        try:
-            self._log('正在下载导出水印中文字体（非致命，慢网失败可稍后下载）...')
-            req = urllib.request.Request(url, headers={'User-Agent': 'sentrypod-wizard/1.0'})
-            with urllib.request.urlopen(req, timeout=60) as resp, tmp.open('wb') as out:
-                while True:
-                    chunk = resp.read(262144)
-                    if not chunk:
-                        break
-                    out.write(chunk)
-            if tmp.stat().st_size < 100000:
-                raise RuntimeError('字体文件过小')
-            os.chmod(tmp, 0o644)
-            tmp.replace(target)
-            self._log('导出水印中文字体安装完成')
-        except Exception as exc:
-            if tmp.exists():
-                tmp.unlink()
-            self._log(f'字体下载跳过（不影响主功能）：{exc}')
+        last_err = ''
+        self._log('正在下载导出水印中文字体（非致命，失败可稍后在导出页下载）...')
+        for idx, url in enumerate(candidates, 1):
+            host = urllib.parse.urlsplit(url).netloc or url
+            try:
+                req = urllib.request.Request(url, headers={'User-Agent': 'sentrypod-wizard/1.0'})
+                with open_fn(req, timeout=45) as resp, tmp.open('wb') as out:
+                    while True:
+                        chunk = resp.read(262144)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                size = tmp.stat().st_size
+                with tmp.open('rb') as chk:
+                    head = chk.read(4)
+                if size < min_bytes or head not in FONT_MAGIC_HEADERS:
+                    raise RuntimeError(f'字体校验未通过（{size} B）')
+                os.chmod(tmp, 0o644)
+                tmp.replace(target)
+                self._log(f'导出水印中文字体安装完成（来源 {host}，{size / (1024 * 1024):.1f} MB）')
+                return True
+            except Exception as exc:
+                last_err = f'{host}: {exc}'
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+                if idx < len(candidates):
+                    self._log(f'字体源 {host} 不可用，自动切换下一镜像...')
+        self._log(f'字体下载跳过（不影响主功能）：{last_err}')
+        return False
 
     def _disable_setup_service(self):
         init_setup = self.root / 'etc/init.d/tesla-setup'

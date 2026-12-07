@@ -186,3 +186,30 @@
 - **全新 F50 实机（`192.168.77.1`，ARM64 / `mke2fs 1.47.3`）验收**：
   - 实机对 64 MiB 临时镜像运行 `_run_mkfs_with_progress()`，实时捕获全部 8 条阶段与计数进度事件（`10% 分配块组表 0/8 组 → 22% 已完成 → 22% 写入索引节点表 0/8 组 → 68% 已完成 → 72% 创建文件系统日志 4,096 块 → 82% 已完成 → 82% 写入超级块 0/8 组 → 95% 已完成`），退出码 `0`；
   - 同期确认该机刚刚走完的第 2→5 步全新安装全部 5 项健康检查通过（`ffmpeg-system.py --check` 通过、`lun.0/file=/mnt/mmc/tesla-sentry/teslacam.img`、`tesla-live-sync.py` 与 `sentry-viewer.py` 运行中、`http://192.168.77.1:8080/api/ver` 返回 `200 {"v": "26.6.6"}`、`mu300-usb-boot.py` 匹配全部 3 项补丁）。
+
+---
+
+## 9. Windows / macOS 一键引导安装器、后台向导模式与字体下载多镜像修复（P17）
+
+### 改动清单
+- **`bootstrap-f50.sh` & `scripts/build-run-installer.py`**：
+  - 新增 `--wizard-daemon`（别名 `--daemon`）：前台输出 `apk`/`opkg` 依赖补齐过程，装齐后将解包目录完整暂存至 `/tmp/tsf-wizard-runtime`（避免 `.run` 退出清理 `$TMPDIR` 误删运行中向导源码），经 `setsid` 在后台常驻启动 `setup-wizard.py`，等待 `http://127.0.0.1:<port>/api/setup/ping` 返回 `200` 后输出访问地址并正常退出，使宿主机终端关闭也不影响 F50 后台向导；
+  - `ensure_font()` 升级为多镜像（`ghfast.top` / `gcore.jsdelivr.net` / `gh-proxy.org` / `gh-proxy.com` / `cdn.jsdelivr.net` / `fastly.jsdelivr.net` / `raw.githubusercontent.com`）下载 `NotoSansSC[wght].ttf`，并增加 TrueType/OTF 魔数头与 `>= 2 MiB` 校验。
+- **`scripts/setup-wizard.py` & `sentry-viewer.py`**：
+  - `setup-wizard.py` `_download_font()` 同步升级为 7 源自动回退 + 魔数头/体积校验，修复国内蜂窝直连 `github.com` 触发 SSL 校验失败的问题（P17）；
+  - `sentry-viewer.py` `FONT_SRC` 调整为优先使用实测可用的 `ghfast.top` 与 `gcore.jsdelivr.net`。
+- **宿主机一键引导脚本与发版流程**：
+  - 新增 [scripts/SentryPod-Installer.bat](../../scripts/SentryPod-Installer.bat)（UTF-8 无 BOM + CRLF，`.gitattributes` 锁定 `*.bat text eol=crlf`）：支持将 `.run` 拖到批处理图标上或直接双击自动找本地/镜像下载最新 `.run` 并校验 SHA-256、TCP 22 连通性预检、单次原生 `ssh.exe -T` 二进制管道上传与拉起 `--wizard-daemon`（向下兼容旧版 `.run`）、仅需输 1 次密码、失败可重试、就绪后自动弹出浏览器；
+  - 新增 [scripts/install-f50.ps1](../../scripts/install-f50.ps1)（Windows PowerShell 一行命令，规避 SmartScreen，经 `cmd.exe /c` 二进制重定向避免 PowerShell 文本管线损坏 `.run`）；
+  - 新增 [scripts/install-from-host.sh](../../scripts/install-from-host.sh)（macOS / Linux 一行 `curl | sh` 命令，交互均显式从 `/dev/tty` 读取，兼容 `shasum -a 256` 与 `sha256sum`，就绪后自动 `open` / `xdg-open` 弹出浏览器）；
+  - 更新 `.github/workflows/release-packages.yml` 自动随 GitHub Release 附带发布 `SentryPod-Installer.bat`，同步更新 `README.md` 与 `docs/INSTALL-F50.md`。
+
+### 验证结果
+- **本地单元测试与语法检查**：
+  - `tests/test_setup_wizard.py` **19 / 19 通过**（新增字体 SSL 失败 / HTML 错误页自动切换镜像并校验 TTF 魔数头用例，以及 3 个宿主机脚本编码/换行符/关键防护检查用例）；
+  - `tests/test_deploy_layer1.py` **6 / 6 通过**；
+  - PowerShell 5.1 AST 解析校验 `scripts/install-f50.ps1` 与 `SentryPod-Installer.bat` 内全部 3 段内联 PowerShell 语句均 0 错误；`cmd.exe` 实跑 `SentryPod-Installer.bat` 中文含空格路径与 TCP 22 探测（对 `192.168.77.1:22`）全部通过。
+- **全新 F50 实机（`192.168.77.1`，未改动重置态）验证**：
+  - BusyBox `ash -n` 校验 `bootstrap-f50.sh` 与 `scripts/install-from-host.sh` 均返回 `0`；
+  - 实机蜂窝网络经 `ghfast.top` 拉取完整 `NotoSansSC[wght].ttf` 耗时 **`4.93s`**，文件大小 `17,772,300 B`，魔数头 `00010000` 校验通过（随后清理临时文件）；
+  - 实机验证新打包 `.run` 的 `--help` 识别 `--wizard-daemon` 且 `--extract-only` 解包与 SHA-256 校验通过（随后清理 `/tmp` 临时文件，保持设备干净待测）。
