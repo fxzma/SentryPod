@@ -166,6 +166,43 @@ class PrepareCardGuardrailsTest(unittest.TestCase):
         self.assertEqual(res['device'], '/dev/mmcblk1p1')
         self.assertTrue(any('umount' in ' '.join(c) and '/mnt/mmc' in ' '.join(c) for c in calls))
 
+    def test_mke2fs_progress_parser_handles_real_pty_output_and_nodiscard(self):
+        # 1) Exact mke2fs 1.47.3 PTY capture (with discard + \x08 backspaces), fed in tiny 7-char chunks
+        raw_discard = (
+            'mke2fs 1.47.3 (8-Jul-2025)\r\n'
+            'Discarding device blocks:     0/65536\x08\x08\x08\x08\x08\x08\x08\x08\x08\x08\x08'
+            ' 32768/65536\x08\x08\x08\x08\x08\x08\x08\x08\x08\x08\x08\x08'
+            '            \x08\x08\x08\x08\x08\x08\x08\x08\x08\x08\x08\x08done\r\n'
+            'Allocating group tables: 0/8\x08\x08\x08   \x08\x08\x08done\r\n'
+            'Writing inode tables: 0/8\x08\x08\x084/8\x08\x08\x08   \x08\x08\x08done\r\n'
+            'Creating journal (4096 blocks): done\r\n'
+            'Writing superblocks and filesystem accounting information: 0/8\x08\x08\x08   \x08\x08\x08done\r\n'
+        )
+        p1 = self.mod.Mke2fsProgressParser()
+        evs = []
+        for i in range(0, len(raw_discard), 7):
+            evs.extend(p1.feed(raw_discard[i:i + 7]))
+        self.assertTrue(p1.saw_discard)
+        pcts = [e['percent'] for e in evs]
+        self.assertEqual(pcts, sorted(pcts), 'progress must be strictly monotonic')
+        self.assertTrue(any(e['phase'] == 'discard' and '32,768 / 65,536' in e['detail'] for e in evs))
+        self.assertTrue(any(e['phase'] == 'inode' and '4 / 8' in e['detail'] for e in evs))
+        self.assertEqual(p1.percent, 95)
+
+        # 2) -E nodiscard capture: skips discard cleanly, maps alloc..superblock across 10..95%
+        raw_nodiscard = (
+            'mke2fs 1.47.3 (8-Jul-2025)\r\n'
+            'Allocating group tables: 0/472\x08\x08\x08\x08\x08done\r\n'
+            'Writing inode tables: 236/472\x08\x08\x08\x08\x08\x08\x08done\r\n'
+            'Creating journal (262144 blocks): done\r\n'
+            'Writing superblocks and filesystem accounting information: 472/472\x08\x08\x08\x08\x08\x08\x08done\r\n'
+        )
+        p2 = self.mod.Mke2fsProgressParser()
+        evs2 = p2.feed(raw_nodiscard)
+        self.assertFalse(p2.saw_discard)
+        self.assertTrue(any(e['phase'] == 'inode' and '236 / 472' in e['detail'] for e in evs2))
+        self.assertEqual(p2.percent, 95)
+
     def test_recommend_allocation_valid_across_card_sizes(self):
         for gib in (24, 58, 116, 232, 465):
             rec = self.mod.recommend_allocation(gib * GIB, gib * GIB)
@@ -605,6 +642,34 @@ class SetupWizardWebApiTest(unittest.TestCase):
         det2 = inst_mod.detect_existing_install(root=root, data_mount='/mnt/mmc')
         self.assertTrue(det2['exists'])
         self.assertFalse(det2['card_data_only'])
+
+    def test_async_format_card_progress_endpoint_streams_and_completes(self):
+        # Protected disk and wrong confirmation must be rejected upfront with 400
+        status, _ = self._req('POST', '/api/setup/cards/format', {'disk': 'mmcblk0', 'confirm': 'mmcblk0', 'async': True})
+        self.assertEqual(status, 400)
+        status, _ = self._req('POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'wrong', 'async': True})
+        self.assertEqual(status, 400)
+
+        status, raw = self._req('POST', '/api/setup/cards/format', {'disk': 'mmcblk1', 'confirm': 'mmcblk1', 'async': True})
+        self.assertEqual(status, 202)
+        self.assertEqual(json.loads(raw)['state'], 'running')
+
+        seen_pcts = []
+        snap = {}
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            st, raw_p = self._req('GET', '/api/setup/cards/format-progress')
+            self.assertEqual(st, 200)
+            snap = json.loads(raw_p)
+            seen_pcts.append(snap['percent'])
+            if snap['state'] != 'running':
+                break
+            time.sleep(0.05)
+        self.assertEqual(snap['state'], 'done')
+        self.assertEqual(snap['percent'], 100)
+        self.assertEqual(seen_pcts, sorted(seen_pcts))
+        _, raw_c = self._req('GET', '/api/setup/cards')
+        self.assertIsNotNone(json.loads(raw_c)['mounted'])
 
     def test_wizard_embedded_js_syntax(self):
         m = re.search(r'<script>(.*?)</script>', self.mod.WIZARD_HTML, re.S)

@@ -126,6 +126,15 @@ class WizardState:
         self.install_result = {}
         self.completed = False
 
+        self.format_state = 'idle'  # idle | running | done | error
+        self.format_disk = ''
+        self.format_percent = 0
+        self.format_stage = ''
+        self.format_detail = ''
+        self.format_started_at = 0.0
+        self.format_elapsed = 0.0
+        self.format_error = ''
+
         # Demo fixtures (purely in-memory, zero host side effects)
         self._demo_mounted = False
         self._demo_formatted = False
@@ -405,6 +414,15 @@ class WizardState:
             subprocess.run(['opkg', 'update'], capture_output=True, timeout=60)
             subprocess.run(['opkg', 'install', 'e2fsprogs'], check=True, capture_output=True, text=True, timeout=120)
 
+    def _update_format_progress(self, ev):
+        with self.lock:
+            pct = int(ev.get('percent', self.format_percent))
+            self.format_percent = max(self.format_percent, min(100, pct))
+            if ev.get('stage'):
+                self.format_stage = str(ev['stage'])
+            if 'detail' in ev:
+                self.format_detail = str(ev.get('detail') or '')
+
     def format_card(self, disk_name, confirm):
         if self.demo:
             if disk_name != 'mmcblk1':
@@ -419,6 +437,94 @@ class WizardState:
         self.prepare_card.format_card_ext4(
             disk_name, confirm, data_mount=self.data_mount, root=self.root, source_path=str(self.source))
         return self.scan_cards()
+
+    def start_format_card(self, disk_name, confirm):
+        disk_name = str(disk_name or '').strip()
+        confirm = str(confirm or '').strip()
+        if not disk_name or not re.fullmatch(r'[A-Za-z0-9_-]+', disk_name):
+            raise self.prepare_card.CardError(f'无效的磁盘名称：{disk_name}')
+        if confirm != disk_name:
+            raise self.prepare_card.CardError(f'二次确认不匹配：请输入完整设备名 {disk_name}')
+        if self.demo:
+            if disk_name != 'mmcblk1':
+                raise self.prepare_card.CardError(f'安全护栏拒绝格式化 {disk_name}：非候选外置存储卡')
+        else:
+            cards = self.prepare_card.discover_cards(
+                root=self.root, source_path=str(self.source), data_mount=self.data_mount)
+            target = next((c for c in cards if c['name'] == disk_name), None)
+            if not target:
+                raise self.prepare_card.CardError(f'未检测到磁盘 {disk_name}')
+            if not target['safe_to_format']:
+                raise self.prepare_card.CardError(f'安全护栏拒绝格式化 {disk_name}：{target["block_reason"]}')
+        with self.lock:
+            if self.format_state == 'running':
+                raise RuntimeError('已有格式化任务正在执行')
+            self.format_state = 'running'
+            self.format_disk = disk_name
+            self.format_percent = 1
+            self.format_stage = '准备格式化'
+            self.format_detail = f'/dev/{disk_name}'
+            self.format_started_at = time.monotonic()
+            self.format_elapsed = 0.0
+            self.format_error = ''
+        t = threading.Thread(target=self._run_format_worker, args=(disk_name, confirm), daemon=True)
+        t.start()
+
+    def _run_format_worker(self, disk_name, confirm):
+        try:
+            if self.demo:
+                steps = [
+                    (10, '创建分区表', f'/dev/{disk_name}'),
+                    (25, '分配块组表', '8 / 8 组'),
+                    (58, '写入索引节点表', '240 / 472 组'),
+                    (78, '创建文件系统日志', '65,536 块'),
+                    (92, '写入超级块', '472 / 472 组'),
+                    (96, '挂载数据盘', self.data_mount),
+                ]
+                for pct, stage, detail in steps:
+                    self._update_format_progress({'percent': pct, 'stage': stage, 'detail': detail})
+                    time.sleep(0.08)
+                self._demo_formatted = True
+                self._demo_mounted = True
+            else:
+                self._update_format_progress({'percent': 2, 'stage': '检查格式化工具', 'detail': 'mkfs.ext4'})
+                self._ensure_e2fsprogs()
+                self.prepare_card.format_card_ext4(
+                    disk_name, confirm, data_mount=self.data_mount, root=self.root,
+                    source_path=str(self.source), progress_cb=self._update_format_progress,
+                )
+            with self.lock:
+                self.format_percent = 100
+                self.format_stage = '格式化完成'
+                self.format_detail = self.data_mount
+                self.format_elapsed = round(max(0.0, time.monotonic() - self.format_started_at), 1)
+                self.format_state = 'done'
+        except Exception as exc:
+            with self.lock:
+                self.format_elapsed = round(max(0.0, time.monotonic() - self.format_started_at), 1)
+                self.format_error = str(exc)
+                self.format_state = 'error'
+
+    def format_progress_snapshot(self):
+        with self.lock:
+            elapsed = (
+                round(max(0.0, time.monotonic() - self.format_started_at), 1)
+                if self.format_state == 'running' and self.format_started_at
+                else self.format_elapsed
+            )
+            eta = None
+            if self.format_state == 'running' and self.format_percent >= 12 and elapsed >= 2.0:
+                eta = max(1, int(round(elapsed * (100 - self.format_percent) / self.format_percent)))
+            return {
+                'state': self.format_state,
+                'disk': self.format_disk,
+                'percent': self.format_percent,
+                'stage': self.format_stage,
+                'detail': self.format_detail,
+                'elapsed_sec': elapsed,
+                'eta_sec': eta,
+                'error': self.format_error,
+            }
 
     def plan_storage(self, storage_mode='card', roles=None):
         cards_state = self.scan_cards()
@@ -1074,6 +1180,12 @@ a:hover{text-decoration:underline}
 .wipe-box p{margin:0 0 10px;font-size:13px;color:var(--danger)}
 .wipe-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 
+.prog-box{border:1px solid var(--amber-line);background:var(--amber-bg);border-radius:9px;padding:12px 14px;margin-bottom:14px}
+.prog-head{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13.5px;margin-bottom:8px;color:var(--text)}
+.prog-track{height:10px;border-radius:999px;background:var(--panel);border:1px solid var(--line);overflow:hidden}
+.prog-fill{height:100%;background:var(--accent-btn);border-radius:999px;transition:width .22s ease}
+.prog-meta{margin-top:6px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+
 .cap-bar{height:18px;border-radius:6px;overflow:hidden;display:flex;background:var(--free);border:1px solid var(--line);margin-bottom:10px}
 .cap-seg{height:100%;transition:width .18s ease}
 .cap-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);margin-bottom:16px}
@@ -1237,6 +1349,14 @@ details.opt[open] summary::before{transform:rotate(90deg)}
       <div id="hybrid-same-hint" class="banner warn hidden" style="margin:10px 0 0">三项指向同一存储，将按单存储配置。</div>
     </div>
     <div id="card-msg" class="banner hidden"></div>
+    <div id="fmt-prog" class="prog-box hidden" aria-live="polite">
+      <div class="prog-head">
+        <strong id="fmt-stage">准备格式化</strong>
+        <span class="mono" id="fmt-pct">0%</span>
+      </div>
+      <div class="prog-track"><div class="prog-fill" id="fmt-fill" style="width:0%"></div></div>
+      <div class="prog-meta" id="fmt-meta"></div>
+    </div>
     <div id="internal-only-note" class="banner ok hidden">已选仅机身存储，无需准备 TF 卡。</div>
     <div id="tf-card-section">
       <div id="card-list"></div>
@@ -1695,9 +1815,74 @@ async function loadCards(){
         </div>`).join('');
     }
     renderStorageSelection();
+    checkRunningFormat();
   }catch(e){
     setCardMsg(e.message, 'err');
   }
+}
+
+let fmtPollTimer = null;
+function setFormatControlsDisabled(disabled){
+  $('btn-card-refresh').disabled = disabled;
+  $('card-list').querySelectorAll('button').forEach(b => { b.disabled = disabled; });
+  if(disabled) $('btn-to-3').disabled = true;
+}
+
+function renderFormatProgress(st){
+  const box = $('fmt-prog');
+  if(!st || st.state !== 'running'){
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+  const pct = Math.max(0, Math.min(100, Number(st.percent) || 0));
+  $('fmt-stage').textContent = `${st.stage || '正在格式化'}（/dev/${st.disk || ''}）`;
+  $('fmt-pct').textContent = pct + '%';
+  $('fmt-fill').style.width = pct + '%';
+  const parts = [];
+  if(st.detail) parts.push(st.detail);
+  parts.push(`已用 ${Math.floor(Number(st.elapsed_sec) || 0)} 秒`);
+  if(st.eta_sec) parts.push(`预计约剩 ${st.eta_sec} 秒`);
+  parts.push('请勿断电');
+  $('fmt-meta').textContent = parts.join(' · ');
+}
+
+async function pollFormatProgress(disk){
+  if(fmtPollTimer) clearTimeout(fmtPollTimer);
+  try{
+    const st = await api('/api/setup/cards/format-progress');
+    if(st.state === 'running'){
+      setFormatControlsDisabled(true);
+      renderFormatProgress(st);
+      fmtPollTimer = setTimeout(() => pollFormatProgress(disk || st.disk), 300);
+    } else if(st.state === 'done'){
+      $('fmt-prog').classList.add('hidden');
+      setFormatControlsDisabled(false);
+      await loadCards();
+      setCardMsg(`/dev/${disk || st.disk} 格式化并挂载完成（用时 ${Math.max(1, Math.round(st.elapsed_sec || 0))} 秒）。`, 'ok');
+    } else if(st.state === 'error'){
+      $('fmt-prog').classList.add('hidden');
+      setFormatControlsDisabled(false);
+      setCardMsg(st.error || '格式化失败。', 'err');
+    } else {
+      $('fmt-prog').classList.add('hidden');
+      setFormatControlsDisabled(false);
+    }
+  }catch(e){
+    fmtPollTimer = setTimeout(() => pollFormatProgress(disk), 600);
+  }
+}
+
+async function checkRunningFormat(){
+  try{
+    const st = await api('/api/setup/cards/format-progress');
+    if(st.state === 'running'){
+      setCardMsg('');
+      setFormatControlsDisabled(true);
+      renderFormatProgress(st);
+      pollFormatProgress(st.disk);
+    }
+  }catch(_){}
 }
 
 $('card-list').addEventListener('click', async ev => {
@@ -1739,15 +1924,16 @@ $('card-list').addEventListener('click', async ev => {
       setCardMsg(`请准确输入设备名 ${disk} 以确认清空并格式化。`, 'err');
       return;
     }
-    wBtn.disabled = true;
-    setCardMsg(`正在格式化 /dev/${disk}，请勿断电...`, 'warn');
+    setCardMsg('');
+    setFormatControlsDisabled(true);
     try{
-      await api('/api/setup/cards/format', {disk, confirm: confirmVal});
-      await loadCards();
-      setCardMsg(`/dev/${disk} 格式化并挂载完成。`, 'ok');
+      await api('/api/setup/cards/format', {disk, confirm: confirmVal, async: true});
+      renderFormatProgress({state: 'running', disk, percent: 1, stage: '准备格式化', detail: '/dev/' + disk, elapsed_sec: 0});
+      pollFormatProgress(disk);
     }catch(e){
+      $('fmt-prog').classList.add('hidden');
+      setFormatControlsDisabled(false);
       setCardMsg(e.message, 'err');
-      wBtn.disabled = false;
     }
   }
 });
@@ -2093,6 +2279,8 @@ def make_handler(state):
                     self._send_json(200, state.check_environment())
                 elif path == '/api/setup/cards':
                     self._send_json(200, state.scan_cards())
+                elif path == '/api/setup/cards/format-progress':
+                    self._send_json(200, state.format_progress_snapshot())
                 elif path == '/api/setup/progress':
                     self._send_json(200, state.progress_snapshot())
                 else:
@@ -2122,8 +2310,12 @@ def make_handler(state):
                     res = state.mount_card(body.get('device', ''))
                     self._send_json(200, {'ok': True, **res})
                 elif path == '/api/setup/cards/format':
-                    res = state.format_card(body.get('disk', ''), body.get('confirm', ''))
-                    self._send_json(200, {'ok': True, **res})
+                    if body.get('async'):
+                        state.start_format_card(body.get('disk', ''), body.get('confirm', ''))
+                        self._send_json(202, {'ok': True, 'state': 'running', 'disk': body.get('disk', '')})
+                    else:
+                        res = state.format_card(body.get('disk', ''), body.get('confirm', ''))
+                        self._send_json(200, {'ok': True, **res})
                 elif path == '/api/setup/storage-plan':
                     res = state.plan_storage(body.get('storage_mode', 'card'), body.get('roles'))
                     self._send_json(200, res)

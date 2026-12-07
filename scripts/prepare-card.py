@@ -8,7 +8,12 @@ except ImportError:
 import json
 import os
 from pathlib import Path, PurePosixPath
+try:
+    import pty
+except ImportError:
+    pty = None
 import re
+import select
 import shutil
 import struct
 import subprocess
@@ -632,6 +637,181 @@ def _validate_data_mount(data_mount):
         raise CardError('数据盘挂载点必须是独立路径（例如 /mnt/mmc）')
 
 
+class Mke2fsProgressParser:
+    """Parse live mke2fs/mkfs.ext4 PTY output (including backspace-overwritten counters)."""
+
+    _PHASES = (
+        ('Discarding device blocks:', 'discard', '擦除旧数据块', '块'),
+        ('Allocating group tables:', 'alloc', '分配块组表', '组'),
+        ('Writing inode tables:', 'inode', '写入索引节点表', '组'),
+        ('Creating journal', 'journal', '创建文件系统日志', ''),
+        ('Writing superblocks and filesystem accounting information:', 'superblock', '写入超级块', '组'),
+    )
+
+    def __init__(self):
+        self._buf = []
+        self._cursor = 0
+        self.saw_discard = False
+        self.percent = 8
+        self.stage = '格式化 ext4'
+        self.detail = ''
+        self.lines = []
+
+    def _range_for(self, key):
+        if self.saw_discard:
+            return {
+                'discard': (8, 62),
+                'alloc': (62, 68),
+                'inode': (68, 84),
+                'journal': (84, 90),
+                'superblock': (90, 95),
+            }[key]
+        return {
+            'alloc': (10, 22),
+            'inode': (22, 68),
+            'journal': (68, 82),
+            'superblock': (82, 95),
+        }[key]
+
+    def _inspect_line(self, line):
+        text = line.strip()
+        if not text:
+            return None
+        for prefix, key, label, unit in self._PHASES:
+            if not text.startswith(prefix):
+                continue
+            if key == 'discard':
+                self.saw_discard = True
+            rest = text[len(prefix):].strip()
+            lo, hi = self._range_for(key)
+            if key == 'journal':
+                m_blk = re.search(r'\((\d+)\s+blocks\)', rest)
+                if re.search(r'\bdone\b', rest):
+                    frac = 1.0
+                    detail = f'{int(m_blk.group(1)):,} 块已完成' if m_blk else '已完成'
+                else:
+                    frac = 0.25
+                    detail = f'{int(m_blk.group(1)):,} 块' if m_blk else '写入中'
+            else:
+                m_cnt = re.search(r'(\d+)\s*/\s*(\d+)', rest)
+                if re.search(r'\bdone\b', rest):
+                    frac = 1.0
+                    detail = '已完成'
+                elif m_cnt:
+                    cur, tot = int(m_cnt.group(1)), int(m_cnt.group(2))
+                    frac = min(1.0, max(0.0, cur / tot)) if tot > 0 else 0.0
+                    detail = f'{cur:,} / {tot:,} {unit}'.strip()
+                else:
+                    return None
+            pct = max(self.percent, min(95, int(round(lo + (hi - lo) * frac))))
+            changed = (pct != self.percent or label != self.stage or detail != self.detail)
+            self.percent = pct
+            self.stage = label
+            self.detail = detail
+            if changed:
+                return {'percent': self.percent, 'stage': self.stage, 'detail': self.detail, 'phase': key}
+            return None
+        return None
+
+    def feed(self, text):
+        events = []
+        prev_bs = False
+        for ch in text:
+            if ch == '\n':
+                line = ''.join(self._buf).rstrip()
+                if line.strip():
+                    self.lines.append(line.strip())
+                ev = self._inspect_line(line)
+                if ev:
+                    events.append(ev)
+                self._buf = []
+                self._cursor = 0
+                prev_bs = False
+            elif ch == '\r':
+                if self._buf:
+                    ev = self._inspect_line(''.join(self._buf))
+                    if ev:
+                        events.append(ev)
+                self._cursor = 0
+                prev_bs = False
+            elif ch == '\x08':
+                if not prev_bs and self._buf:
+                    ev = self._inspect_line(''.join(self._buf))
+                    if ev:
+                        events.append(ev)
+                if self._cursor > 0:
+                    self._cursor -= 1
+                prev_bs = True
+            else:
+                if self._cursor < len(self._buf):
+                    self._buf[self._cursor] = ch
+                else:
+                    self._buf.append(ch)
+                self._cursor += 1
+                prev_bs = False
+        if self._buf:
+            ev = self._inspect_line(''.join(self._buf))
+            if ev:
+                events.append(ev)
+        return events
+
+
+def _run_mkfs_with_progress(mkfs_cmd, progress_cb=None, timeout=300):
+    """Run mkfs.ext4 attached to a PTY so mke2fs streams real numeric progress counters."""
+    if pty is None:
+        return _run_cmd(mkfs_cmd, timeout=timeout)
+    master, slave = pty.openpty()
+    parser = Mke2fsProgressParser()
+    proc = None
+    deadline = time.monotonic() + timeout
+    try:
+        proc = subprocess.Popen(
+            mkfs_cmd, stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+        )
+        os.close(slave)
+        slave = -1
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                proc.kill()
+                raise CardError('格式化超时，请检查 TF 卡状态后重试')
+            r, _, _ = select.select([master], [], [], min(0.25, rem))
+            if r:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                for ev in parser.feed(chunk.decode('utf-8', 'replace')):
+                    if progress_cb:
+                        progress_cb(ev)
+            elif proc.poll() is not None:
+                break
+        rc = proc.wait(timeout=max(1.0, deadline - time.monotonic()))
+    except OSError as exc:
+        raise CardError(f'无法执行 {mkfs_cmd[0]}：{exc}') from exc
+    finally:
+        if slave >= 0:
+            try:
+                os.close(slave)
+            except OSError:
+                pass
+        try:
+            os.close(master)
+        except OSError:
+            pass
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+    if rc != 0:
+        tail = parser.lines[-1] if parser.lines else f'退出码 {rc}'
+        raise CardError(f'{mkfs_cmd[0]} 执行失败：{tail}')
+    return '\n'.join(parser.lines)
+
+
 def mount_existing_ext4(dev_path, data_mount='/mnt/mmc', root=Path('/'), runner=None, blkid_runner=None):
     """Mount an existing ext4 partition read-write at data_mount without formatting."""
     _validate_data_mount(data_mount)
@@ -685,7 +865,7 @@ def mount_existing_ext4(dev_path, data_mount='/mnt/mmc', root=Path('/'), runner=
 
 
 def format_card_ext4(disk_name, confirm_token, data_mount='/mnt/mmc', root=Path('/'),
-                     source_path=None, runner=None, blkid_runner=None, log_cb=None):
+                     source_path=None, runner=None, blkid_runner=None, log_cb=None, progress_cb=None):
     """Safely partition (single MBR ext4 partition), format (-m 1), and mount an external TF card."""
     _validate_data_mount(data_mount)
     if not disk_name or not re.fullmatch(r'[A-Za-z0-9_-]+', disk_name):
@@ -695,6 +875,7 @@ def format_card_ext4(disk_name, confirm_token, data_mount='/mnt/mmc', root=Path(
 
     root = Path(root)
     log = log_cb or (lambda msg: None)
+    report = progress_cb or (lambda ev: None)
     run_fn = runner or _run_cmd
 
     # Re-scan live and strictly enforce every guardrail right before destructive writes
@@ -718,12 +899,14 @@ def format_card_ext4(disk_name, confirm_token, data_mount='/mnt/mmc', root=Path(
         if m['source'].startswith('/dev/') and parent_disk_name(m['source']) == disk_name:
             if m['target'] in PROTECTED_MOUNTS:
                 raise CardError(f'拒绝卸载受保护的系统挂载点：{m["target"]}')
+            report({'percent': 2, 'stage': '卸载旧挂载', 'detail': m['target'], 'phase': 'unmount'})
             log(f'卸载旧挂载：{m["source"]} ({m["target"]})')
             run_fn([umount_bin, m['target']], timeout=30)
 
     disk_dev = '/dev/' + disk_name
     part_dev = partition_node(disk_name, 1)
 
+    report({'percent': 5, 'stage': '创建分区表', 'detail': disk_dev, 'phase': 'partition'})
     log(f'正在为 {disk_dev} 创建 MBR 单分区表...')
     sfdisk = shutil.which('sfdisk')
     if sfdisk and runner is None:
@@ -754,19 +937,25 @@ def format_card_ext4(disk_name, confirm_token, data_mount='/mnt/mmc', root=Path(
         if not os.path.exists(part_dev):
             raise CardError(f'分区表已写入但未出现 {part_dev}，请拔插 TF 卡或重启后重试')
 
+    report({'percent': 8, 'stage': '格式化 ext4', 'detail': part_dev, 'phase': 'mkfs'})
     log(f'正在将 {part_dev} 格式化为 ext4（卷标 TSF_DATA，保留块 1%）...')
-    mkfs_cmd = [mkfs, '-F', '-m', '1', '-L', 'TSF_DATA', part_dev]
+    mkfs_cmd = [mkfs, '-F', '-m', '1', '-E', 'nodiscard', '-L', 'TSF_DATA', part_dev]
     if Path(mkfs).name == 'mke2fs':
-        mkfs_cmd = [mkfs, '-t', 'ext4', '-F', '-m', '1', '-L', 'TSF_DATA', part_dev]
-    run_fn(mkfs_cmd, timeout=300)
+        mkfs_cmd = [mkfs, '-t', 'ext4', '-F', '-m', '1', '-E', 'nodiscard', '-L', 'TSF_DATA', part_dev]
+    if runner is None and progress_cb is not None and pty is not None:
+        _run_mkfs_with_progress(mkfs_cmd, progress_cb=progress_cb, timeout=300)
+    else:
+        run_fn(mkfs_cmd, timeout=300)
 
     target_dir = root / data_mount.lstrip('/')
     target_dir.mkdir(parents=True, exist_ok=True)
+    report({'percent': 96, 'stage': '挂载数据盘', 'detail': data_mount, 'phase': 'mount'})
     log(f'正在挂载 {part_dev} -> {data_mount} (ext4, noatime)...')
     run_fn([shutil.which('mount') or 'mount', '-t', 'ext4', '-o', 'noatime', part_dev, data_mount], timeout=30)
 
     info = probe_blkid(part_dev, runner=blkid_runner)
     usage = shutil.disk_usage(target_dir)
+    report({'percent': 100, 'stage': '格式化完成', 'detail': f'可用 {usage.free // GIB} GiB', 'phase': 'done'})
     log(f'TF 卡初始化完成：{part_dev}（UUID={info["uuid"] or "待读取"}，可用 {usage.free // GIB} GiB）')
     return {
         'disk': disk_name,

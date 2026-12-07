@@ -165,3 +165,24 @@
   - `GET /` 返回 `200`（`52,098 B`）；
   - `GET /api/setup/env` 返回 `200`，`can_proceed: true`、`exists: true`、`card_data_only: true`（第 1 步不再弹 `CLEAR` 拦截）；
   - `GET /api/setup/cards` 返回 `200`，准确识别 `/dev/mmcblk1`（`free_bytes: 10705735680`、`has_tesla_sentry: true`）。
+
+---
+
+## 8. 外置 TF 卡格式化实时进度与速度优化（P16）
+
+### 改动清单
+- **`scripts/prepare-card.py`**：
+  - 新增 `Mke2fsProgressParser` 与基于 Linux `pty.openpty()` 的 `_run_mkfs_with_progress()`：实时解析 `mke2fs` / `mkfs.ext4` 输出的退格刷新计数器（`Discarding device blocks` / `Allocating group tables` / `Writing inode tables` / `Creating journal` / `Writing superblocks`），输出单调递增百分比、阶段名与实时计数明细；
+  - `format_card_ext4()` 新增可选 `progress_cb` 回调（覆盖卸载旧挂载、创建 MBR 分区表、`mkfs.ext4` 各子阶段与挂载数据盘），并为 `mkfs.ext4` 增加 `-E nodiscard` 以缩短格式化等待并避免 256G/512G 大卡触发 300s 超时。
+- **`scripts/setup-wizard.py`**：
+  - `POST /api/setup/cards/format` 在 `async: true` 时先完成设备护栏与二次确认校验后后台执行格式化并返回 `202`（未传 `async` 保持原同步 `200` 兼容）；
+  - 新增 `GET /api/setup/cards/format-progress` 返回真实进度百分比、阶段、明细、已用秒数及基于真实吞吐计算的预计剩余时间（`percent >= 12` 且 `elapsed >= 2s` 才给出 ETA）；
+  - 第 2 步前端新增 `#fmt-prog` 进度条，按 300ms 轮询刷新并在页面刷新时自动重连正在运行的格式化任务。
+- **`tests/test_setup_wizard.py`**：
+  - 新增 `Mke2fsProgressParser` 实机 PTY 退格流与 `-E nodiscard` 解析用例，以及异步格式化与 `/api/setup/cards/format-progress` 端到端用例。
+
+### 验证结果
+- `tests/test_setup_wizard.py` **17 / 17 通过**（含嵌入式 Node JS 语法检查、PTY 退格流解析、异步进度轮询与安全护栏）。
+- **全新 F50 实机（`192.168.77.1`，ARM64 / `mke2fs 1.47.3`）验收**：
+  - 实机对 64 MiB 临时镜像运行 `_run_mkfs_with_progress()`，实时捕获全部 8 条阶段与计数进度事件（`10% 分配块组表 0/8 组 → 22% 已完成 → 22% 写入索引节点表 0/8 组 → 68% 已完成 → 72% 创建文件系统日志 4,096 块 → 82% 已完成 → 82% 写入超级块 0/8 组 → 95% 已完成`），退出码 `0`；
+  - 同期确认该机刚刚走完的第 2→5 步全新安装全部 5 项健康检查通过（`ffmpeg-system.py --check` 通过、`lun.0/file=/mnt/mmc/tesla-sentry/teslacam.img`、`tesla-live-sync.py` 与 `sentry-viewer.py` 运行中、`http://192.168.77.1:8080/api/ver` 返回 `200 {"v": "26.6.6"}`、`mu300-usb-boot.py` 匹配全部 3 项补丁）。
