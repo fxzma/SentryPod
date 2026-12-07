@@ -1,5 +1,5 @@
 {
-  "version": "26.6.7",
+  "version": "26.6.8",
   "date": "2026-12-07",
   "files": [
     "sentry-viewer.py",
@@ -50,11 +50,20 @@
     "vpu-runtime/lib/libomx_hevcenc_hw_sprd.so"
   ],
   "notes": [
-    "新增 Windows 拖放批处理（SentryPod-Installer.bat）及 PowerShell / macOS 一行命令安装方式，输入设备地址、用户名与 1 次密码即可自动上传并打开安装网页",
-    "简化网页安装向导：取消 6 位配对码、精简界面文案、合并重复确认步骤，并为外置 TF 卡格式化增加实时进度显示与耗时优化",
-    "修复全新安装接入旧 TF 卡可能卡在存储页、弱网安装系统组件偶发中断、导出水印中文字体在部分网络下载失败，以及设置页 USB 调试开关样式与非 P 挡诊断记录缺失的问题"
+    "顶栏新增系统运行状态指示灯，点击可查看服务与写入状态；U 盘与归档写入数据时，对应圆点边缘亮起柔和闪光",
+    "优化顶栏与存储条在桌面、车机与手机端的多分辨率统一排版，存储条精简为单行；强化「USB 调试」开关的掉盘风险确认",
+    "修复存储高占用时归档颜色显示不一致，以及 USB 连接下切换「USB 调试」偶发误报失败的问题"
   ],
   "history": [
+    {
+      "version": "26.6.8",
+      "date": "2026-12-07",
+      "notes": [
+        "顶栏新增系统运行状态指示灯，点击可查看服务与写入状态；U 盘与归档写入数据时，对应圆点边缘亮起柔和闪光",
+        "优化顶栏与存储条在桌面、车机与手机端的多分辨率统一排版，存储条精简为单行；强化「USB 调试」开关的掉盘风险确认",
+        "修复存储高占用时归档颜色显示不一致，以及 USB 连接下切换「USB 调试」偶发误报失败的问题"
+      ]
+    },
     {
       "version": "26.6.7",
       "date": "2026-12-07",
@@ -119,29 +128,10 @@
         "改善飞书视频上传体验，手动推送时实时显示已上传体积与当前速率并支持中途取消，同时降低内存占用与弱网超时等待",
         "修复飞书告警等待时间判断偏差，以及导出与推送飞书时合成进度停留在 5% 的问题"
       ]
-    },
-    {
-      "version": "26.6.0",
-      "date": "2026-12-05",
-      "notes": [
-        "优化回看回拖、单/多路切换与倍速播放衔接，暂停/拖动/导出时停止后台拉取，降低播放页耗电",
-        "修正 360P/480P/720P 画面偏灰问题并提高清晰度，宽画幅车型在线预览保持原生比例，加快 720P 多路加载",
-        "提高合成导出默认流畅度，改善 5–6 路合成导出速度与温升，飞书导出推送自动控制体积不超限",
-        "优化列表加载、原画下载、6 路实时预览与旧封面/临时文件清理，修复手机多路切原画一秒一卡及遥测详情无法复制问题"
-      ]
-    },
-    {
-      "version": "26.5.1",
-      "date": "2026-12-05",
-      "notes": [
-        "取消电脑宽屏与高分屏播放区固定宽度限制，大幅增大 1080p 6 路及 2K/4K/带鱼屏观看面积，底栏进度条自动贴合画面左右边缘",
-        "优化 4G/5G 移动网络与跨网远程访问下的视频传输流畅度与上行速度，改善多路并发排队延迟与速率波动",
-        "修复手机竖屏播放页底栏错位，恢复右侧固定清晰度/倍速/全屏、左侧单行可左滑拉出低频操作的紧凑布局"
-      ]
     }
   ],
   "files_sha256": {
-    "sentry-viewer.py": "72df8d8a4db034260cdc29d64944a7c568d4225e3287a4103b52534e02396d60",
+    "sentry-viewer.py": "7673087d9c44cbbee90afda78009d65a06c9890fd8396378ffe51fcfd0dae49d",
     "exfat_volume.py": "f899ed1edfeaccc3e0acf96c8e5995b83baa88cc5ef46b295094fbc782f2583c",
     "image_media.py": "9f2a06b1a58004108436a2556db8aa35aad177bb7cf4504ef1fc473e70bb8a23",
     "storage_allocation.py": "6014d10030e5062cbaa51e0722828b9df0c19fc0e7af538283c50f254d1faf56",
@@ -149,7 +139,7 @@
     "vpu_codec.py": "91b11f6ddfd111c18178c21bc556abeda8716010df8eeed86315cc97af6fc310",
     "watermark_ass.py": "e0797ff13de76e3a00c05bcee29cf37408ad9508b6cbeda7e7e05eb663f11960",
     "notify_service.py": "a15928936ba27f8c22c1de41e939f681e289a16581b2d8b1d186e0bb070449db",
-    "ota_updater.py": "3e0d831ea7784aaff2d5cd02b8abcff7c6e52160b2a2619509471310636949fa",
+    "ota_updater.py": "937b27307af57ba86a7c80f605cf0f85a66905a954f0c3ed236a5532fdc89684",
     "export_worker.py": "9bb1ec08a19f75f52934bf69120ef18c8598f6a880af80860cdeccc069c01ef9",
     "preview_engine.py": "cef145b605f48c040087afbec622bf643620db8b258669e7962ec789a90d1dd1",
     "diag_logger.py": "32121bedb98a223a34917101e80079ac9d3258a7158c36aace0c10b64e16d290",
@@ -166,9 +156,9 @@
     "scripts/tsf-maintenance.sh": "e271460f6ed949f938e9c47240a16fe1f3651a2a694475fa3319f6fadfbaba08",
     "tesla-live-sync.py": "30c96223b002d318df4ce5cc39e850acd0b4c6bf875b074123dc9e028c8d917b",
     "static/hls.light.min.js": "482cccb3a224554f64d8c2cf0d335dba4a3819bdb726afbfddfe15de4c277d82",
-    "static/index.html": "dff5e313881fe1503a1d86d4c4c360692fb811047173180f988ea05c87ebfc96",
-    "static/app.css": "8dc83f4b6bdf920bfd0dfbe9a14fa952df40f486bd20688acac138e8e261dd74",
-    "static/app.js": "d846e7bee8887cbe2efb06f51d4c33f95d60cbee4f9e5f6374e5c5cd31a854b4",
+    "static/index.html": "5027821ec4ab8e3da0bd8d118421ae49387055c0698a9f1efc27999ef02fa47a",
+    "static/app.css": "3215565970e01268eb1c35dc90f0b925a06aac6014a7bef2016d28982937d326",
+    "static/app.js": "1a2824551e148cdf6003b75063cf3becb275449ba291df33e4c231f012e5068e",
     "static/i18n.json": "e4f3416e80f954f53f9d3d6dfc22ab17909edc86d1321671246b60fc62fae077",
     "static/brand-logo.png": "ca94efc1bb4e05cc61bea61044d9791d7aceb08969d613c805cd8471ef0f240e",
     "static/apple-touch-icon.png": "4d1c517360a704b63f5cf08da7d95b3db10b90adf9a80647f3b4c090988a2546",
