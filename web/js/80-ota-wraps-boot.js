@@ -382,8 +382,6 @@ function applyBrand() {
   if (lockup) lockup.classList.toggle('is-default', isDefault);
   const p = document.getElementById('brand-prevname');
   if (p) p.textContent = nm;
-  const ps = document.getElementById('brand-prevsub');
-  if (ps) ps.textContent = isDefault ? '官方默认标识' : 'SentryPod · 官方图标固定保留';
   document.title = nm;
   const u = brandLogoURL();
   ['blogo', 'brand-prev'].forEach(id => {

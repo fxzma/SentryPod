@@ -497,10 +497,10 @@ async function refreshLive() {
   if (ledBtn) {
     ledBtn.dataset.health = health;
     const tip = health === 'err'
-      ? '系统异常：后台监听服务已停止（点击查看明细）'
+      ? '后台监听服务已停止'
       : health === 'warn'
-        ? (live.storage_state === 'no_card' ? '注意：未检测到外置 TF 卡（点击查看明细）' : '注意：外置 TF 卡待初始化（点击查看明细）')
-        : (usbAgoTxt ? `系统运行正常 · 最近写入 ${usbAgoTxt}（点击查看明细）` : '系统运行正常（点击查看明细）');
+        ? (live.storage_state === 'no_card' ? '未检测到外置 TF 卡' : '外置 TF 卡待初始化')
+        : (usbAgoTxt ? `系统正常 · 最近写入 ${usbAgoTxt}` : '系统正常');
     ledBtn.title = tip;
     ledBtn.setAttribute('aria-label', tip);
   }
@@ -9504,8 +9504,6 @@ function applyBrand() {
   if (lockup) lockup.classList.toggle('is-default', isDefault);
   const p = document.getElementById('brand-prevname');
   if (p) p.textContent = nm;
-  const ps = document.getElementById('brand-prevsub');
-  if (ps) ps.textContent = isDefault ? '官方默认标识' : 'SentryPod · 官方图标固定保留';
   document.title = nm;
   const u = brandLogoURL();
   ['blogo', 'brand-prev'].forEach(id => {

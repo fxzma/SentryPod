@@ -109,7 +109,7 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
     <span id="sys-memory">内存 <strong id="sys-mem"><span><span>—</span></span><span>%</span></strong></span>
   </div>
   <div class="play-traffic">
-    <span class="sys-health-wrap"><button type="button" class="sys-led-btn" id="sys-health-led" data-health="ok" aria-label="系统运行状态" aria-expanded="false" aria-controls="health-pop" title="系统运行状态（点击查看明细）"><i class="sys-led-dot" aria-hidden="true"></i></button><span class="sys-health-sep" aria-hidden="true"></span></span>
+    <span class="sys-health-wrap"><button type="button" class="sys-led-btn" id="sys-health-led" data-health="ok" aria-label="系统运行状态" aria-expanded="false" aria-controls="health-pop" title="系统运行状态"><i class="sys-led-dot" aria-hidden="true"></i></button><span class="sys-health-sep" aria-hidden="true"></span></span>
     <span title="视频接收速度"><span aria-hidden="true">↓</span><span class="visually-hidden">视频接收速度</span><strong id="play-rate"><span><span>0</span><span class="reading-fraction">.00</span></span><span>MB/s</span></strong></span>
     <span title="本次累计"><span>累计</span><strong id="play-bytes"><span><span>0</span><span class="reading-fraction">.00</span></span><span>GB</span></strong></span>
   </div>
@@ -557,10 +557,10 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
     </div>
   </div>
   <div id="tab-brand" style="display:none">
-    <div class="hint">自定义页面展示名称 · 改完立即生效，留空即用默认「SentryPod」；官方图标与「SentryPod」产品标识固定保留</div>
+    <div class="hint">自定义页面名称，留空恢复默认「SentryPod」</div>
     <div class="brandbox">
       <img class="blogo" id="brand-prev" src="/api/brand/logo__LOGO_Q__" alt="">
-      <div class="brandmeta"><b id="brand-prevname">__L_BRAND__</b><span id="brand-prevsub">SentryPod · 官方图标已锁定</span></div>
+      <div class="brandmeta"><b id="brand-prevname">__L_BRAND__</b></div>
     </div>
     <div class="brandrow">
       <input class="ninput" id="brand-name" maxlength="24" placeholder="SentryPod" autocomplete="off" autocapitalize="none" onkeydown="if(event.key==='Enter')saveBrandName()">
