@@ -123,7 +123,12 @@ if [ -n "$ENV_FILE" ]; then
     sh "$TSF_SOURCE/scripts/setup-remote-access.sh" --env "$ENV_FILE" --check
 fi
 
-# 1. 系统依赖包（apk / opkg）
+# 1. 系统依赖包（apk / opkg，支持弱网自动重试与 apk fix 自愈）
+python_runtime_ok() {
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 -B -c "import lzma, ssl, urllib.request" >/dev/null 2>&1
+}
+
 ensure_packages() {
     [ "$SKIP_PKGS" = "1" ] && { say "跳过系统软件包安装（--skip-pkgs）"; return 0; }
 
@@ -143,39 +148,99 @@ ensure_packages() {
     fi
 
     if command -v apk >/dev/null 2>&1; then
-        local missing="" p
+        local missing="" p attempt
         for p in $pkgs; do
             apk info -e "$p" >/dev/null 2>&1 || missing="$missing $p"
         done
-        if [ -z "$missing" ]; then
+        if [ -z "$missing" ] && python_runtime_ok; then
             say "apk 系统依赖已齐全"
             return 0
         fi
         if [ "$MODE" = "check" ]; then
-            say "待安装 apk 软件包：$missing"
+            [ -n "$missing" ] && say "待安装 apk 软件包：$missing"
+            if [ -z "$missing" ] && ! python_runtime_ok; then
+                say "警告：Python 运行依赖存在残缺（如 liblzma/ssl），安装时将自动通过 apk fix 修复"
+            fi
             return 0
         fi
-        say "安装缺失 apk 软件包：$missing"
-        apk update || true
-        # shellcheck disable=SC2086
-        apk add $missing
+        attempt=1
+        while [ "$attempt" -le 3 ]; do
+            missing=""
+            for p in $pkgs; do
+                apk info -e "$p" >/dev/null 2>&1 || missing="$missing $p"
+            done
+            if [ -z "$missing" ] && python_runtime_ok; then
+                say "apk 系统依赖已齐全"
+                return 0
+            fi
+            if [ "$attempt" -eq 1 ]; then
+                if [ -n "$missing" ]; then
+                    say "安装缺失 apk 软件包：$missing"
+                else
+                    say "检测到 Python 运行依赖残缺（如上次弱网中断导致），正在执行 apk fix 自动修复..."
+                fi
+                apk update || true
+            else
+                say "apk 安装遭遇网络抖动，正在自动重试（第 ${attempt}/3 次）..."
+                apk update || true
+            fi
+            if [ -n "$missing" ]; then
+                # shellcheck disable=SC2086
+                apk add $missing || true
+            fi
+            if ! python_runtime_ok; then
+                say "执行 apk fix 修复缺失的底层动态库..."
+                apk fix || true
+            fi
+            missing=""
+            for p in $pkgs; do
+                apk info -e "$p" >/dev/null 2>&1 || missing="$missing $p"
+            done
+            if [ -z "$missing" ] && python_runtime_ok; then
+                say "apk 系统依赖已就绪"
+                return 0
+            fi
+            attempt=$((attempt + 1))
+            [ "$attempt" -le 3 ] && sleep 2
+        done
+        die "apk 系统依赖安装未完成（请检查设备外网连接后重试）"
     elif command -v opkg >/dev/null 2>&1; then
-        local missing="" p
+        local missing="" p attempt
         for p in $pkgs; do
             opkg status "$p" 2>/dev/null | grep -q "Status:.*installed" || missing="$missing $p"
         done
-        if [ -z "$missing" ]; then
+        if [ -z "$missing" ] && python_runtime_ok; then
             say "opkg 系统依赖已齐全"
             return 0
         fi
         if [ "$MODE" = "check" ]; then
-            say "待安装 opkg 软件包：$missing"
+            [ -n "$missing" ] && say "待安装 opkg 软件包：$missing"
             return 0
         fi
-        say "安装缺失 opkg 软件包：$missing"
-        opkg update || true
-        # shellcheck disable=SC2086
-        opkg install $missing
+        attempt=1
+        while [ "$attempt" -le 3 ]; do
+            missing=""
+            for p in $pkgs; do
+                opkg status "$p" 2>/dev/null | grep -q "Status:.*installed" || missing="$missing $p"
+            done
+            if [ -z "$missing" ] && python_runtime_ok; then
+                say "opkg 系统依赖已就绪"
+                return 0
+            fi
+            if [ "$attempt" -eq 1 ]; then
+                say "安装缺失 opkg 软件包：$missing"
+            else
+                say "opkg 安装遭遇网络抖动，正在自动重试（第 ${attempt}/3 次）..."
+            fi
+            opkg update || true
+            if [ -n "$missing" ]; then
+                # shellcheck disable=SC2086
+                opkg install $missing || true
+            fi
+            attempt=$((attempt + 1))
+            [ "$attempt" -le 3 ] && sleep 2
+        done
+        python_runtime_ok || die "opkg 系统依赖安装未完成（请检查设备外网连接后重试）"
     else
         say "未检测到 apk/opkg，跳过系统包安装"
     fi

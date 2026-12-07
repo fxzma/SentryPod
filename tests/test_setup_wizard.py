@@ -729,6 +729,22 @@ class SetupWizardWebApiTest(unittest.TestCase):
         self.assertIn('--wizard --wizard-port', sh_txt)
         self.assertIn('shasum -a 256', sh_txt)
 
+    def test_ensure_runtime_pkgs_runs_apk_fix_when_liblzma_is_broken(self):
+        st = self.mod.WizardState(source_dir=REPO, demo=False)
+        streamed = []
+        runtime_checks = iter([False, False, True])
+
+        def fake_stream(cmd, timeout=180):
+            streamed.append(list(cmd))
+            return ''
+
+        with patch.object(self.mod.shutil, 'which', side_effect=lambda name: '/sbin/apk' if name == 'apk' else None), \
+             patch.object(self.mod.subprocess, 'run', return_value=types.SimpleNamespace(returncode=0, stdout='')), \
+             patch.object(st, '_python_runtime_ok', side_effect=lambda: next(runtime_checks)), \
+             patch.object(st, '_run_cmd_stream', side_effect=fake_stream):
+            st._ensure_runtime_pkgs()
+        self.assertIn(['apk', 'fix'], streamed)
+
     def test_wizard_embedded_js_syntax(self):
         m = re.search(r'<script>(.*?)</script>', self.mod.WIZARD_HTML, re.S)
         self.assertIsNotNone(m)

@@ -418,12 +418,81 @@ class WizardState:
             return
         if self.skip_pkgs:
             return
+        for attempt in range(1, 4):
+            try:
+                if shutil.which('apk'):
+                    subprocess.run(['apk', 'update'], capture_output=True, timeout=60)
+                    r = subprocess.run(['apk', 'add', 'e2fsprogs'], capture_output=True, text=True, timeout=120)
+                    if r.returncode != 0:
+                        subprocess.run(['apk', 'fix'], capture_output=True, text=True, timeout=120)
+                elif shutil.which('opkg'):
+                    subprocess.run(['opkg', 'update'], capture_output=True, timeout=60)
+                    subprocess.run(['opkg', 'install', 'e2fsprogs'], check=True, capture_output=True, text=True, timeout=120)
+                if shutil.which('mkfs.ext4') or shutil.which('mke2fs'):
+                    return
+            except subprocess.SubprocessError:
+                if attempt >= 3:
+                    raise
+            if attempt < 3:
+                time.sleep(2)
+        if not (shutil.which('mkfs.ext4') or shutil.which('mke2fs')):
+            raise self.prepare_card.CardError('安装格式化工具 e2fsprogs 失败，请检查网络连接后重试')
+
+    def _python_runtime_ok(self):
+        try:
+            r = subprocess.run([sys.executable, '-B', '-c', 'import lzma, ssl, urllib.request'],
+                               capture_output=True, timeout=15)
+            return r.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def _ensure_runtime_pkgs(self):
+        if self.skip_pkgs:
+            return
+        pkgs = ['python3', 'python3-lzma', 'python3-openssl', 'python3-urllib', 'blkid', 'flock', 'ca-bundle']
         if shutil.which('apk'):
-            subprocess.run(['apk', 'update'], capture_output=True, timeout=60)
-            subprocess.run(['apk', 'add', 'e2fsprogs'], check=True, capture_output=True, text=True, timeout=120)
+            for attempt in range(1, 4):
+                missing = [p for p in pkgs if subprocess.run(['apk', 'info', '-e', p], capture_output=True).returncode != 0]
+                if not missing and self._python_runtime_ok():
+                    return
+                if attempt > 1:
+                    self._log(f'apk 依赖安装重试（第 {attempt}/3 次）...')
+                subprocess.run(['apk', 'update'], capture_output=True, timeout=60)
+                if missing:
+                    try:
+                        self._run_cmd_stream(['apk', 'add', *missing], timeout=180)
+                    except RuntimeError:
+                        pass
+                if not self._python_runtime_ok():
+                    self._log('检测到 Python 运行库残缺，正在执行 apk fix 自动修复...')
+                    try:
+                        self._run_cmd_stream(['apk', 'fix'], timeout=180)
+                    except RuntimeError:
+                        pass
+                missing = [p for p in pkgs if subprocess.run(['apk', 'info', '-e', p], capture_output=True).returncode != 0]
+                if not missing and self._python_runtime_ok():
+                    return
+                if attempt < 3:
+                    time.sleep(2)
+            raise RuntimeError('系统依赖安装未完成（apk 重试 3 次仍失败，请检查设备外网连接）')
         elif shutil.which('opkg'):
-            subprocess.run(['opkg', 'update'], capture_output=True, timeout=60)
-            subprocess.run(['opkg', 'install', 'e2fsprogs'], check=True, capture_output=True, text=True, timeout=120)
+            for attempt in range(1, 4):
+                missing = [p for p in pkgs if 'Status: install' not in
+                           subprocess.run(['opkg', 'status', p], capture_output=True, text=True).stdout]
+                if not missing and self._python_runtime_ok():
+                    return
+                if attempt > 1:
+                    self._log(f'opkg 依赖安装重试（第 {attempt}/3 次）...')
+                subprocess.run(['opkg', 'update'], capture_output=True, timeout=60)
+                if missing:
+                    try:
+                        self._run_cmd_stream(['opkg', 'install', *missing], timeout=180)
+                    except RuntimeError:
+                        pass
+                if attempt < 3:
+                    time.sleep(2)
+            if not self._python_runtime_ok():
+                raise RuntimeError('系统依赖安装未完成（opkg 重试 3 次仍失败，请检查设备外网连接）')
 
     def _update_format_progress(self, ev):
         with self.lock:
@@ -909,19 +978,7 @@ class WizardState:
 
             if mode == 'overwrite':
                 self._set_step('pkgs', 'running', '检查系统软件包...')
-                if not self.skip_pkgs:
-                    pkgs = ['python3', 'python3-lzma', 'python3-openssl', 'python3-urllib', 'blkid', 'flock', 'ca-bundle']
-                    if shutil.which('apk'):
-                        missing = [p for p in pkgs if subprocess.run(['apk', 'info', '-e', p], capture_output=True).returncode != 0]
-                        if missing:
-                            subprocess.run(['apk', 'update'], capture_output=True, timeout=60)
-                            self._run_cmd_stream(['apk', 'add', *missing], timeout=180)
-                    elif shutil.which('opkg'):
-                        missing = [p for p in pkgs if 'Status: install' not in
-                                   subprocess.run(['opkg', 'status', p], capture_output=True, text=True).stdout]
-                        if missing:
-                            subprocess.run(['opkg', 'update'], capture_output=True, timeout=60)
-                            self._run_cmd_stream(['opkg', 'install', *missing], timeout=180)
+                self._ensure_runtime_pkgs()
                 self._set_step('pkgs', 'done', '系统依赖齐全')
 
                 self._set_step('ffmpeg', 'running', '校验 / 获取 ARM64 静态 FFmpeg...')
@@ -957,19 +1014,7 @@ class WizardState:
 
             # Fresh apply
             self._set_step('pkgs', 'running', '检查系统软件包...')
-            if not self.skip_pkgs:
-                pkgs = ['python3', 'python3-lzma', 'python3-openssl', 'python3-urllib', 'blkid', 'flock', 'ca-bundle']
-                if shutil.which('apk'):
-                    missing = [p for p in pkgs if subprocess.run(['apk', 'info', '-e', p], capture_output=True).returncode != 0]
-                    if missing:
-                        subprocess.run(['apk', 'update'], capture_output=True, timeout=60)
-                        self._run_cmd_stream(['apk', 'add', *missing], timeout=180)
-                elif shutil.which('opkg'):
-                    missing = [p for p in pkgs if 'Status: install' not in
-                               subprocess.run(['opkg', 'status', p], capture_output=True, text=True).stdout]
-                    if missing:
-                        subprocess.run(['opkg', 'update'], capture_output=True, timeout=60)
-                        self._run_cmd_stream(['opkg', 'install', *missing], timeout=180)
+            self._ensure_runtime_pkgs()
             self._set_step('pkgs', 'done', '系统依赖齐全')
 
             self._set_step('ffmpeg', 'running', '校验 / 获取 ARM64 静态 FFmpeg...')

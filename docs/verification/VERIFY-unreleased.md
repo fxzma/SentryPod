@@ -213,3 +213,22 @@
   - BusyBox `ash -n` 校验 `bootstrap-f50.sh` 与 `scripts/install-from-host.sh` 均返回 `0`；
   - 实机蜂窝网络经 `ghfast.top` 拉取完整 `NotoSansSC[wght].ttf` 耗时 **`4.93s`**，文件大小 `17,772,300 B`，魔数头 `00010000` 校验通过（随后清理临时文件）；
   - 实机验证新打包 `.run` 的 `--help` 识别 `--wizard-daemon` 且 `--extract-only` 解包与 SHA-256 校验通过（随后清理 `/tmp` 临时文件，保持设备干净待测）。
+
+---
+
+## 10. 修复弱网 `apk` 半残依赖自愈（P18）与批处理 `cmd.exe` CP65001 偏移错位
+
+### 改动清单
+- **`scripts/SentryPod-Installer.bat`、`scripts/install-f50.ps1`、`scripts/install-from-host.sh`**：
+  - 将 `SentryPod-Installer.bat` 改为 9 行纯 ASCII `cmd.exe` 引导头 + 内嵌完整 UTF-8 PowerShell 逻辑，彻底消除 Windows `cmd.exe` 在 `chcp 65001` 下解析中文行触发文件偏移错位的问题；
+  - 修正旧版 `.run` 回退分支显式传入 `--wizard --wizard-port 8088`（避免旧版落回默认 `--check`），并在自动打开浏览器前增加目标 `8088` 端口真通探测。
+- **`bootstrap-f50.sh` & `scripts/setup-wizard.py`**：
+  - 新增 `python_runtime_ok` 真校验（`python3 -B -c "import lzma, ssl, urllib.request"`），解决弱网 `apk add` 偶发 `liblzma` 下载断流（`wget error 4`）后重跑被 `apk info -e python3-lzma` 误判“依赖已齐全”的隐患；
+  - 为 `ensure_packages()`、`_ensure_runtime_pkgs()` 与 `_ensure_e2fsprogs()` 统一增加最多 3 次自动重试 + `apk fix` 自动修复残缺动态库。
+- **`scripts/build-run-installer.py` & `.github/workflows/release-packages.yml`**：
+  - `build_run()` 自动在 `.run` 同级输出目录同步生成 CRLF 格式的 `SentryPod-Installer.bat`。
+
+### 验证结果
+- `tests/test_setup_wizard.py` **20 / 20 通过**（新增 `_ensure_runtime_pkgs()` 遇到 `liblzma` 残缺自动触发 `apk fix` 用例，以及 `.bat` 纯 ASCII 引导头与 `--wizard --wizard-port` 校验）；
+- `192.168.77.1` 实机 BusyBox `ash -n bootstrap-f50.sh` 返回 `0`，且实测 `apk fix --simulate` 精准检出缺失的 `liblzma (5.8.3-r1)`；
+- 本地 `cmd.exe` 实跑 `D:/AI/F50/dist/SentryPod-Installer.bat` 中文带空格路径通过，无乱码、无 `'50' is not recognized` 错位。
