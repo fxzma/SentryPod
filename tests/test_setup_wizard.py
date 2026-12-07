@@ -745,6 +745,9 @@ class PackagingBuildersTest(unittest.TestCase):
         self.assertNotEqual(res['version'], '0.0.0')
         self.assertTrue(out.is_file())
         self.assertTrue(out.with_suffix('.run.sha256').is_file())
+        bat_out = td / 'SentryPod-Installer.bat'
+        self.assertTrue(bat_out.is_file())
+        self.assertIn(b'\r\n', bat_out.read_bytes())
         self.assertLess(res['bytes'], 1536 * 1024, 'source .run installer should stay compact (<1.5 MiB)')
 
         raw = out.read_bytes()

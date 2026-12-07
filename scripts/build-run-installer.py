@@ -232,6 +232,13 @@ def build_run(source, output, allow_dirty=False):
 
     file_sha = hashlib.sha256(output.read_bytes()).hexdigest()
     output.with_suffix(output.suffix + '.sha256').write_text(f'{file_sha}  {output.name}\n', encoding='utf-8')
+    bat_src = source / 'scripts/SentryPod-Installer.bat'
+    bat_out = ''
+    if bat_src.is_file():
+        bat_dst = output.parent / 'SentryPod-Installer.bat'
+        bat_raw = bat_src.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+        bat_dst.write_bytes(bat_raw)
+        bat_out = str(bat_dst)
     return {
         'output': str(output),
         'version': version,
@@ -240,6 +247,7 @@ def build_run(source, output, allow_dirty=False):
         'sha256': file_sha,
         'payload_sha256': payload_sha,
         'files': len(INCLUDE_FILES),
+        'windows_installer': bat_out,
     }
 
 

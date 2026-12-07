@@ -18,8 +18,8 @@ jobs:
         run: |
           mkdir -p dist
           python3 -B scripts/build-run-installer.py
-          python3 -c 'import pathlib; p=pathlib.Path("scripts/SentryPod-Installer.bat"); pathlib.Path("dist/SentryPod-Installer.bat").write_bytes(p.read_bytes().replace(b"\r\n",b"\n").replace(b"\n",b"\r\n"))'
           ls -lh dist/
+          test -f dist/SentryPod-Installer.bat
           sh dist/sentrypod-*.run --help
           sh dist/sentrypod-*.run --extract-only /tmp/tsf-run-verify
           test -f /tmp/tsf-run-verify/bootstrap-f50.sh
