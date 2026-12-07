@@ -51,18 +51,20 @@ assert.doesNotMatch(
   '.system-status strong.is-empty must not shrink column width to max-content'
 );
 
-// 3b. Mobile portrait status strip aligns flush with header/card edges and tightens fixed slots without layout shift.
+// 3b. Mobile portrait status strip uses clean 2-breakpoint architecture, single-line fluid bar, Scheme-B LEDs, and zero layout shift.
 for (const rule of [
-  '.app-header #gear { margin-inline-end:-8px; }',
   '.player .pscroll { padding:8px 12px max(14px,env(safe-area-inset-bottom)); gap:8px; }',
-  'justify-content:space-between; gap:2px 8px;',
   '.system-readings { --number-width:3.05ch; --fraction-width:1.3ch; --compact-digits:2; }',
-  '.play-traffic { --number-width:3.85ch; --fraction-width:2.25ch; --compact-digits:1.85; gap:2px 7px; }',
+  '.play-traffic { --number-width:3.85ch; --fraction-width:2.25ch; --compact-digits:1.85; }',
   '.system-status strong.is-empty > :first-child { text-align:center; margin-inline-start:0; }',
-  '.system-readings,.play-traffic { width:100%; justify-content:space-between; }',
+  '.system-status .sr-k { display:none; }',
+  '.health-pop[hidden] { display:none; }',
+  '@keyframes edgeEmitB {',
+  '.stor-sw.is-writing::after {',
 ]) {
-  assert(cssAll.includes(rule), `missing mobile status alignment/slot CSS rule: ${rule}`);
+  assert(cssAll.includes(rule), `missing header/status/LED CSS rule: ${rule}`);
 }
+assert.doesNotMatch(cssAll, /#tab-live\.is-rec::before/, 'Live Preview tab must not show redundant green dot');
 
 // 4. closePlayer(true) skips redundant render/scroll, while closePlayer() still restores list scroll.
 {
@@ -127,13 +129,17 @@ for (const rule of [
   assert.equal(firstTab.classList.contains('active'), true);
 }
 
-// 5. Header brand version badge & green upgrade arrow (Zero Layout Shift via absolute lockup + syncUpdateIndicators).
+// 5. Scheme 2 Brand lockup (locked official logo + SentryPod subline + green upgrade arrow + Health LED + syncUpdateIndicators).
 {
   const htmlAll = fs.readFileSync(path.join(__dirname, '..', 'static', 'index.html'), 'utf8');
-  assert.ok(htmlAll.includes('class="brand-lockup"'), 'header must wrap brand title in .brand-lockup');
-  assert.ok(htmlAll.includes('id="bver-txt">v__APP_VER__</span>'), 'header must SSR-render tiny version text');
+  assert.ok(htmlAll.includes('class="brand-lockup__BRAND_DEFAULT_CLS__" id="brand-lockup"'), 'header must wrap brand title in .brand-lockup with SSR default class');
+  assert.ok(htmlAll.includes('<span class="bver-brand">SentryPod</span>'), 'Scheme 2 subline must permanently include SentryPod mark');
+  assert.ok(htmlAll.includes('id="bver-txt">v__APP_VER__</span>'), 'header must SSR-render version text');
   assert.ok(htmlAll.includes('class="bver-up" id="bver-up"') && htmlAll.includes('hidden><path'), 'green upgrade arrow defaults hidden');
-  assert.ok(cssAll.includes('.app-header .bver {') && cssAll.includes('position:absolute; right:0;'), 'version badge must be absolute right-aligned (0px layout shift)');
+  assert.ok(htmlAll.includes('id="sys-health-led"') && htmlAll.includes('id="health-pop" role="status" hidden'), 'header must include clickable system health LED and hidden heartbeat popover');
+  assert.ok(!htmlAll.includes('id="brand-file"'), 'Settings brand tab must not allow uploading custom logo');
+  assert.ok(cssAll.includes('.app-header .brand-lockup {') && cssAll.includes('flex-direction:column;'), 'brand lockup must use normal 2-line flex flow (zero absolute float)');
+  assert.ok(cssAll.includes('.app-header .brand-lockup.is-default .bver-brand,'), 'default SentryPod name hides duplicate subline brand label');
   assert.ok(cssAll.includes('.app-header .bver-up[hidden] { display:none; }'), 'green upgrade arrow must enforce [hidden]{display:none}');
   assert.ok(cssAll.includes('stroke:#22c55e;') && cssAll.includes('stroke:#16a34a;'), 'upgrade arrow uses green stroke for dark/light themes');
 

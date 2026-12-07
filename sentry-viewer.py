@@ -1174,18 +1174,7 @@ def save_settings(patch):
 
 
 def brand_logo_bytes():
-    """当前标题图标: 有自定义就用自定义, 没有就用外置默认图 (static/brand-logo.png)。
-    永远尽量返回一张图, 前端不用为 404 做兜底 (img 破图比没有更难看)。"""
-    lg = load_settings().get("brand_logo") or ""
-    if lg:
-        fp = os.path.join(BRAND_DIR, lg)
-        if os.path.isfile(fp):
-            try:
-                with open(fp, "rb") as f:
-                    return f.read(), ("image/png" if lg.lower().endswith(".png") else
-                                      "image/webp" if lg.lower().endswith(".webp") else "image/jpeg")
-            except OSError:
-                pass
+    """标题图标固定使用官方 SentryPod 图标 (static/brand-logo.png)，不允许自定义覆盖。"""
     data = _load_static_binary("brand-logo.png")
     if not data:
         try:
@@ -1210,29 +1199,7 @@ def _flatten_rgba_png_on_white(data):
 
 
 def apple_touch_icon_bytes():
-    """iOS Safari 主屏幕/分享图标：默认返回内置 180x180 纯白不透明底 PNG；
-    若有自定义品牌 Logo，透明 PNG 会自动铺纯白底后缓存返回。"""
-    lg = load_settings().get("brand_logo") or ""
-    if lg:
-        fp = os.path.join(BRAND_DIR, lg)
-        try:
-            st = os.stat(fp)
-            if stat.S_ISREG(st.st_mode):
-                key = (fp, st.st_mtime_ns, st.st_size)
-                cached = _APPLE_ICON_CACHE.get(key)
-                if cached is not None:
-                    return cached
-                with open(fp, "rb") as f:
-                    raw = f.read()
-                low = lg.lower()
-                ct = "image/png" if low.endswith(".png") else ("image/webp" if low.endswith(".webp") else "image/jpeg")
-                if ct == "image/png":
-                    raw = _flatten_rgba_png_on_white(raw)
-                _APPLE_ICON_CACHE.clear()
-                _APPLE_ICON_CACHE[key] = (raw, ct)
-                return raw, ct
-        except OSError:
-            pass
+    """iOS Safari 主屏幕/分享图标：固定返回官方内置 180x180 纯白不透明底 PNG。"""
     data = _load_static_binary("apple-touch-icon.png")
     if not data:
         try:
@@ -1280,13 +1247,7 @@ def brand_name():
 
 
 def brand_logo_ver():
-    """自定义图标的 mtime, 前端拿它当 ?v= 破缓存 (同名覆盖也能立刻刷新)"""
-    lg = load_settings().get("brand_logo") or ""
-    if lg:
-        try:
-            return int(os.path.getmtime(os.path.join(BRAND_DIR, lg)))
-        except OSError:
-            return 0
+    """官方图标固定随应用发布，不随自定义文件变化。"""
     return 0
 
 
@@ -3715,8 +3676,18 @@ def disk_usage():
     return d
 
 
+def _parse_live_log_ts(line):
+    if not line or not line.startswith("[") or len(line) < 21 or line[20] != "]":
+        return None
+    try:
+        return time.mktime(time.strptime(line[1:20], "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
 def live_status():
-    """车机在线只读同步的健康状态 (给页面显示心跳)"""
+    """车机在线只读同步的健康状态与实时写入心跳"""
+    now = time.time()
     running = _proc_running(LIVE_SCRIPT)
     pending = 0
     try:
@@ -3725,24 +3696,72 @@ def live_status():
     except Exception:
         pass
     ago, last = None, ""
+    last_live_ts = None
+    last_sync_ts = None
     try:
         st = os.stat(LIVE_LOG)
-        ago = int(time.time() - st.st_mtime)
+        ago = max(0, int(now - st.st_mtime))
         with open(LIVE_LOG, "rb") as f:
-            f.seek(max(0, st.st_size - 2048))
+            f.seek(max(0, st.st_size - 4096))
             lines = [l for l in f.read().decode("utf-8", "replace").splitlines() if l.strip()]
         for line in reversed(lines):
-            if "已同步" in line or "实时片段就绪" in line:
-                last = line.split("] ", 1)[-1]
+            if "已同步" in line:
+                if last_sync_ts is None:
+                    last_sync_ts = _parse_live_log_ts(line)
+                if not last:
+                    last = line.split("] ", 1)[-1]
+            elif "实时片段就绪" in line:
+                if last_live_ts is None:
+                    last_live_ts = _parse_live_log_ts(line)
+                if not last:
+                    last = line.split("] ", 1)[-1]
+            if last and last_sync_ts is not None and last_live_ts is not None:
                 break
         if not last and lines:
             last = lines[-1].split("] ", 1)[-1]
     except Exception:
         pass
+    img_ago = None
+    try:
+        img_ago = max(0, int(now - os.stat(IMG).st_mtime))
+    except OSError:
+        pass
+    live_clip_ago = max(0, int(now - last_live_ts)) if last_live_ts is not None else None
+    sync_ago = max(0, int(now - last_sync_ts)) if last_sync_ts is not None else None
+    arc_dir_ago = None
+    for sub in ("", "DriveClips", "SentryClips", "SavedClips", "RecentClips"):
+        p = os.path.join(ARCHIVE, sub) if sub else ARCHIVE
+        try:
+            d_ago = max(0, int(now - os.stat(p).st_mtime))
+            if arc_dir_ago is None or d_ago < arc_dir_ago:
+                arc_dir_ago = d_ago
+        except OSError:
+            pass
     card_st = storage_card_state_code()
+    card_ready = card_st == "ready"
+    usb_ago_candidates = [x for x in (img_ago, live_clip_ago, ago) if x is not None]
+    usb_ago = min(usb_ago_candidates) if usb_ago_candidates else None
+    arc_ago_candidates = [x for x in (sync_ago, arc_dir_ago) if x is not None]
+    arc_ago = min(arc_ago_candidates) if arc_ago_candidates else None
+    usb_writing = bool(
+        card_ready and running and (
+            (img_ago is not None and img_ago <= 30)
+            or (live_clip_ago is not None and live_clip_ago <= 75)
+        )
+    )
+    arc_writing = bool(
+        card_ready and (
+            pending > 0
+            or _proc_running("tesla-archive")
+            or (sync_ago is not None and sync_ago <= 20)
+            or (arc_dir_ago is not None and arc_dir_ago <= 15)
+        )
+    )
     return {"running": running, "pending": pending, "ago": ago, "last": last,
+            "usb_ago": usb_ago, "arc_ago": arc_ago,
+            "usb_writing": usb_writing, "arc_writing": arc_writing,
             "disk": disk_usage(), "sys": sys_status(),
-            "storage_ready": card_st == "ready", "storage_state": card_st}
+            "storage_ready": card_ready, "storage_state": card_st}
 
 
 def active_skin():
@@ -6563,15 +6582,19 @@ def homepage_representations(style, bname=BRAND_NAME_DEFAULT, bver=0, bcustom=""
         css_ver = static_asset_representations("app.css")[1] or VIEWER_BUILD
     if not js_ver:
         js_ver = static_asset_representations("app.js")[1] or VIEWER_BUILD
-    esc_brand = (bname or BRAND_NAME_DEFAULT).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+    eff_name = (bname or BRAND_NAME_DEFAULT).strip() or BRAND_NAME_DEFAULT
+    esc_brand = eff_name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+    is_default = (not (bcustom or "").strip()) or eff_name.lower() == BRAND_NAME_DEFAULT.lower()
+    brand_def_cls = " is-default" if is_default else ""
     icon_q = ("?v=%d" % bver) if bver else ""
     logo_q = "?v=%s" % (bver if bver else "d")
-    brand_init = json.dumps({"custom": bcustom or "", "logo": blogo or "", "ver": int(bver or 0)}, ensure_ascii=False, separators=(",", ":"))
+    brand_init = json.dumps({"custom": (bcustom or "").strip(), "logo": "", "ver": int(bver or 0)}, ensure_ascii=False, separators=(",", ":"))
     html = (tmpl.replace("__DEVICE_STYLE__", style).replace("__CAT_NAMES__", json.dumps(CAT_NAMES, ensure_ascii=False))
             .replace("__LANGS__", LANG_JS).replace("__APP_VER__", VIEWER_BUILD)
             .replace("__HLS_VER__", HLS_JS_VERSION)
             .replace("__CSS_VER__", css_ver).replace("__JS_VER__", js_ver)
-            .replace("__L_BRAND__", esc_brand).replace("__ICON_Q__", icon_q)
+            .replace("__L_BRAND__", esc_brand).replace("__BRAND_DEFAULT_CLS__", brand_def_cls)
+            .replace("__ICON_Q__", icon_q)
             .replace("__LOGO_Q__", logo_q).replace("__BRAND_INIT__", brand_init))
     return text_representations(html.encode("utf-8"))
 
@@ -7437,11 +7460,10 @@ class Handler(BaseHTTPRequestHandler):
                 _ota_ensure_web_assets()
             st = load_settings()
             bcustom = st.get("brand_name") or ""
-            blogo = st.get("brand_logo") or ""
             css_ver = static_asset_representations("app.css")[1] or VIEWER_BUILD
             js_ver = static_asset_representations("app.js")[1] or VIEWER_BUILD
             variants = homepage_representations(
-                st["ui_style"], bcustom or BRAND_NAME_DEFAULT, brand_logo_ver(), bcustom, blogo, css_ver, js_ver
+                st["ui_style"], bcustom or BRAND_NAME_DEFAULT, brand_logo_ver(), bcustom, "", css_ver, js_ver
             )
             ctype = "text/html; charset=utf-8"
             policy = "private, no-cache"
@@ -8226,7 +8248,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "auto_update": st_s.get("auto_update", True),
                         "ui_style": st_s.get("ui_style", "default"),
                         "brand_name": brand_name(), "brand_default": BRAND_NAME_DEFAULT,
-                        "brand_logo": st_s.get("brand_logo", ""),
+                        "brand_logo": "",
                         "brand_logo_v": brand_logo_ver(),
                         "video_decode_mode": st_s.get("video_decode_mode", vpu_codec.DEFAULT_DECODE_MODE),
                         "video_power_profile": st_s.get("video_power_profile", vpu_codec.DEFAULT_POWER_PROFILE),
@@ -9082,30 +9104,11 @@ class Handler(BaseHTTPRequestHandler):
             save_settings({"brand_name": nm})
             self._json({"ok": True, "name": nm or BRAND_NAME_DEFAULT})
         elif path == "/api/upload/brand-logo":
-            fn, data, _f = self._read_upload(max_bytes=3 * 1048576 + 65536)
-            if fn == "TOOBIG":
-                self._json({"ok": False, "msg": "文件超过 3MB"}, 400)
-                return
-            ext = os.path.splitext(fn or "")[1].lower()
-            if ext == ".jpeg":
-                ext = ".jpg"
-            if not data or ext not in (".jpg", ".png", ".webp"):
-                self._json({"ok": False, "msg": "仅支持 png/jpg/webp"}, 400)
-                return
-            try:
-                os.makedirs(BRAND_DIR, exist_ok=True)
-                brand_clear_files()          # 换格式时旧文件不能留着, 否则会两份并存
-                with open(os.path.join(BRAND_DIR, "logo" + ext), "wb") as f:
-                    f.write(data)
-            except OSError as ex:
-                self._json({"ok": False, "msg": "写入失败: %s" % ex}, 500)
-                return
-            save_settings({"brand_logo": "logo" + ext})
-            self._json({"ok": True, "msg": "图标已更新", "logo": "logo" + ext})
+            self._json({"ok": False, "msg": "官方图标已锁定，仅支持自定义设备名称"}, 403)
         elif path == "/api/brand/reset":
             save_settings({"brand_name": "", "brand_logo": ""})
             brand_clear_files()
-            self._json({"ok": True, "msg": "已恢复默认图标与名称"})
+            self._json({"ok": True, "msg": "已恢复默认名称"})
         elif path == "/api/upload/audio":
             if not _storage_mount_ready():
                 self._json({"ok": False, "msg": "未检测到已就绪的 TF 存储卡，请先在「设置 → 存储分配」挂载或格式化 TF 卡"}, 409)

@@ -300,13 +300,14 @@ function syncOverlayScroll() {
   if (locked) window.scrollTo(0, 0);
 }
 function openPanel(which) {
+  if (typeof closeHealthPop === 'function') closeHealthPop();
   closePlayer();
   document.getElementById('panel').classList.add('open');
   document.body.classList.add('settings-open');
   syncOverlayScroll();
   document.getElementById('gear').setAttribute('aria-expanded', 'true');
   stab(which || 'storage');
-  if (!which && matchMedia('(max-width:600px)').matches) settingsBack();
+  if (!which && matchMedia('(max-width:640px)').matches) settingsBack();
 }
 document.getElementById('gear').onclick = () => openPanel();
 function settingsBack() {
@@ -367,17 +368,22 @@ document.getElementById('skin-file').onchange = async function () {
   if (j && j.ok) { refreshSkins(); if (j.activated) { injectSkin(); } }
 };
 
-/* 品牌: 标题栏的图标与名称 (服务端存 settings.json, 所有访客共用一套; 首屏直接由 HTML 内联避免二次请求) */
+/* 品牌: 方案 2 — 官方图标锁定、自定义名称保留且始终在副标显示 SentryPod 标识 */
 const BRAND = (typeof window !== 'undefined' && window.__TSF_BOOT__ && window.__TSF_BOOT__.brand) || { custom: '', logo: '', ver: 0 };
 const BRAND_DEFAULT_NAME = 'SentryPod';
 function brandName() { return BRAND.custom || BRAND_DEFAULT_NAME; }
-function brandLogoURL() { return '/api/brand/logo?v=' + (BRAND.ver || 'd'); }
+function brandLogoURL() { return '/api/brand/logo?v=d'; }
 function applyBrand() {
   const nm = brandName();
+  const isDefault = !BRAND.custom || nm.toLowerCase() === BRAND_DEFAULT_NAME.toLowerCase();
   const n = document.getElementById('bname');
   if (n) n.textContent = nm;
+  const lockup = document.getElementById('brand-lockup');
+  if (lockup) lockup.classList.toggle('is-default', isDefault);
   const p = document.getElementById('brand-prevname');
   if (p) p.textContent = nm;
+  const ps = document.getElementById('brand-prevsub');
+  if (ps) ps.textContent = isDefault ? '官方默认标识' : 'SentryPod · 官方图标固定保留';
   document.title = nm;
   const u = brandLogoURL();
   ['blogo', 'brand-prev'].forEach(id => {
@@ -389,8 +395,8 @@ async function refreshBrand() {
   try {
     const j = await (await fetch('/api/settings', { cache: 'no-store' })).json();
     BRAND.custom = (j.brand_name || '').trim();
-    BRAND.logo = j.brand_logo || '';
-    BRAND.ver = j.brand_logo_v || 0;
+    BRAND.logo = '';
+    BRAND.ver = 0;
   } catch (e) { /* 拿不到就用默认 */ }
   applyBrand();
   const inp = document.getElementById('brand-name');
@@ -406,19 +412,15 @@ async function saveBrandName() {
   applyBrand();
   toast(v ? '✅ 名称已改为 ' + v : '✅ 已恢复默认名称');
 }
-document.getElementById('brand-file').onchange = async function () {
-  const j = await uploadFile(this, '/api/upload/brand-logo');
-  if (j && j.ok) { await refreshBrand(); }
-};
 async function resetBrand() {
-  if (!await uiConfirm({ title: t('恢复默认品牌'), message: '确定恢复默认图标与名称吗？', okText: t('恢复默认') })) return;
+  if (!await uiConfirm({ title: t('恢复默认名称'), message: '确定恢复默认名称「SentryPod」吗？', okText: t('恢复默认') })) return;
   const j = await (await fetch('/api/brand/reset', { method: 'POST' })).json();
   if (!j.ok) { toast('❌ ' + (j.msg || '操作失败')); return; }
-  BRAND.custom = ''; BRAND.logo = ''; BRAND.ver = Date.now();
+  BRAND.custom = ''; BRAND.logo = ''; BRAND.ver = 0;
   const inp = document.getElementById('brand-name');
   if (inp) inp.value = '';
   applyBrand();
-  toast('✅ 已恢复默认');
+  toast('✅ 已恢复默认名称');
 }
 
 /* 锁车语音 */

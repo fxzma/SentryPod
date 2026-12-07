@@ -148,15 +148,24 @@ class AppleTouchIconAndManifestTest(unittest.TestCase):
         bstatus, _, _ = self._req("GET", "/apple-touch-icon-bad.txt")
         self.assertEqual(bstatus, 401)
 
-    def test_custom_transparent_png_flattened_to_opaque_white_and_cache_busted(self):
-        os.makedirs(self.viewer.BRAND_DIR, exist_ok=True)
-        # 2x2 RGBA PNG: transparent white corner, semi-transparent red, opaque blue, opaque black
+    def test_custom_logo_locked_to_official_while_custom_name_persists_and_rgba_helper_works(self):
+        # 1) Pure PNG alpha flattening helper stays intact
         rgba_png = _make_rgba_png(2, 2, [
             (0, 0, 0, 0),
             (255, 0, 0, 128),
             (0, 0, 255, 255),
             (0, 0, 0, 255),
         ])
+        flat_png = self.viewer._flatten_rgba_png_on_white(rgba_png)
+        ihdr, pixels = _parse_png_ihdr_and_rgb(flat_png)
+        self.assertEqual(ihdr[:4], (2, 2, 8, 2))
+        self.assertEqual(pixels[0], (255, 255, 255))
+        self.assertEqual(pixels[1], (255, 127, 127))
+        self.assertEqual(pixels[2], (0, 0, 255))
+        self.assertEqual(pixels[3], (0, 0, 0))
+
+        # 2) Scheme 2 brand lock: legacy custom logo on disk is ignored; official icons always served
+        os.makedirs(self.viewer.BRAND_DIR, exist_ok=True)
         logo_path = Path(self.viewer.BRAND_DIR) / "custom.png"
         logo_path.write_bytes(rgba_png)
         self.viewer.save_settings({"brand_name": "MyTesla", "brand_logo": "custom.png"})
@@ -164,20 +173,16 @@ class AppleTouchIconAndManifestTest(unittest.TestCase):
         status, hdrs, body = self._req("GET", "/apple-touch-icon.png")
         self.assertEqual(status, 200)
         self.assertEqual(hdrs.get("Content-Type"), "image/png")
-        ihdr, pixels = _parse_png_ihdr_and_rgb(body)
-        self.assertEqual(ihdr[:4], (2, 2, 8, 2))
-        self.assertEqual(pixels[0], (255, 255, 255))  # transparent -> opaque white
-        self.assertEqual(pixels[1], (255, 127, 127))  # 50% red over white
-        self.assertEqual(pixels[2], (0, 0, 255))
-        self.assertEqual(pixels[3], (0, 0, 0))
+        ihdr_off, _ = _parse_png_ihdr_and_rgb(body)
+        self.assertEqual(ihdr_off[:2], (180, 180))
 
-        # Manifest reflects custom brand name, exact icon dimensions & version query
+        # Manifest reflects custom brand name, while icon remains locked official 180x180
         mstatus, _, mbody = self._req("GET", "/manifest.json")
         self.assertEqual(mstatus, 200)
         doc = json.loads(mbody.decode("utf-8"))
         self.assertEqual(doc["name"], "MyTesla")
-        self.assertRegex(doc["icons"][0]["src"], r"^/apple-touch-icon\.png\?v=\d+$")
-        self.assertEqual(doc["icons"][0]["sizes"], "2x2")
+        self.assertEqual(doc["icons"][0]["src"], "/apple-touch-icon.png")
+        self.assertEqual(doc["icons"][0]["sizes"], "180x180")
 
     def test_login_and_homepage_head_contain_apple_touch_icon_and_manifest(self):
         # Login page (unauthenticated)

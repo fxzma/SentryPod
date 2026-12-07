@@ -79,29 +79,6 @@ html[data-theme="light"] .tab.active { background:#17191c; color:#fff; }
 #theme { background:var(--panel2); border:none; color:var(--muted); font-size:15px; cursor:pointer; border-radius:10px; width:36px; height:32px; }
 #theme:hover { color:var(--text); }
 @media (max-width:640px){
-  /* 顶栏压成两行: 第一行 标题+同步状态+主题/设置, 第二行 4 个等宽页签 */
-  header { padding:9px 12px 8px; gap:8px; }
-  header h1 { font-size:15px; }
-  header h1 .blogo { width:28px; height:28px; }
-  header .sub { display:none; }
-  #live { order:3; margin-left:0; max-width:108px; padding:4px 8px; }
-  #theme { order:4; margin-left:auto; } #gear { order:5; margin-left:0; }
-  /* 页签: 单行「分段控件」—— 灰槽里浮起一块选中的, 比两行卡片矮一半;
-     计数收成右侧小徽章, 「实时预览」没有计数也不会跟旁边几个对不齐 */
-  .tabs { order:10; width:100%; margin-left:0; gap:2px; overflow:visible;
-    background:var(--panel2); border:1px solid var(--line); border-radius:13px; padding:3px; }
-  .tab { flex:1 1 0; min-width:0; display:flex; flex-direction:row; align-items:center;
-    justify-content:center; gap:4px; padding:7px 2px; font-size:12px; line-height:1.2;
-    border-radius:10px; background:transparent; border:none; overflow:hidden; }
-  .tab .tl { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .tab .tn { flex:0 0 auto; display:inline-block; margin-left:0; padding:0 5px;
-    font-size:10.5px; line-height:1.4; font-weight:700; border-radius:7px;
-    background:#ffffff14; color:var(--muted); opacity:1; }
-  html[data-theme="light"] .tab .tn { background:#0f172a10; }
-  .tab .tn::before, .tab .tn::after { content:none; }
-  .tab.active { box-shadow:0 1px 4px #0000004d; }
-  html[data-theme="light"] .tab.active { box-shadow:0 1px 4px #0f172a29; }
-  .tab.active .tn { background:#ffffff26; color:inherit; }
   .filters { padding-left:12px; padding-right:12px; }
   /* 播放器手机端紧凑化: 面板/卡片占高更小, 视频尽量多露 */
   .pscroll { padding:2px 8px 10px; gap:8px; }

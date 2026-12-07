@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -101,20 +102,78 @@ class HomepagePerfTest(unittest.TestCase):
         self.assertNotEqual(hdr_new["etag"], hdr_gz["etag"])
         self.assertEqual(len(json.loads(gzip.decompress(body_new).decode("utf-8"))["SentryClips"]), 13)
 
-    def test_homepage_inlines_brand_and_logo_version(self):
+    def test_homepage_inlines_brand_scheme2_and_locked_official_logo(self):
         os.makedirs(self.viewer.BRAND_DIR, exist_ok=True)
         (Path(self.viewer.BRAND_DIR) / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
         self.viewer.save_settings({"brand_name": "MyPod", "brand_logo": "logo.png"})
-        ver = self.viewer.brand_logo_ver()
+        self.assertEqual(self.viewer.brand_logo_ver(), 0)
         st, hdrs, body = self._req("/", {"Accept-Encoding": "identity"})
         self.assertEqual(st, 200)
         html = body.decode("utf-8")
-        self.assertIn(f'<img class="blogo" id="blogo" src="/api/brand/logo?v={ver}"', html)
-        self.assertIn('<span id="bname">MyPod</span>', html)
-        self.assertIn(f'"custom":"MyPod"', html)
-        self.assertIn(f'"ver":{ver}', html)
+        self.assertIn('<img class="blogo" id="blogo" src="/api/brand/logo?v=d"', html)
+        self.assertIn('<span class="brand-lockup" id="brand-lockup"><span id="bname">MyPod</span>', html)
+        self.assertIn('<span class="bver-brand">SentryPod</span>', html)
+        self.assertIn('"custom":"MyPod"', html)
         self.assertNotIn("__LOGO_Q__", html)
         self.assertNotIn("__BRAND_INIT__", html)
+        self.assertNotIn("__BRAND_DEFAULT_CLS__", html)
+
+        # Default name adds is-default so SentryPod is not duplicated in subline
+        self.viewer.save_settings({"brand_name": ""})
+        st2, _, body2 = self._req("/", {"Accept-Encoding": "identity"})
+        self.assertEqual(st2, 200)
+        html2 = body2.decode("utf-8")
+        self.assertIn('<span class="brand-lockup is-default" id="brand-lockup"><span id="bname">SentryPod</span>', html2)
+
+    def test_live_status_reports_usb_and_archive_write_activity(self):
+        now = time.time()
+        img = self.root / "usb.img"
+        img.write_bytes(b"\x00" * 16)
+        os.utime(img, (now - 5, now - 5))
+        live_log = self.root / "tesla-live.log"
+        live_log.write_text(
+            f"[{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now - 6))}] 实时片段就绪(直读镜像): 2026-12-07_12-00-00\n",
+            encoding="utf-8",
+        )
+        live_state = self.root / "live-state.json"
+        live_state.write_text('{"__pending__":{"a":1}}', encoding="utf-8")
+        orig_img, orig_log, orig_state = self.viewer.IMG, self.viewer.LIVE_LOG, self.viewer.LIVE_STATE
+        orig_proc = self.viewer._proc_running
+        orig_card = self.viewer.storage_card_state_code
+        orig_disk, orig_sys = self.viewer.disk_usage, self.viewer.sys_status
+        try:
+            self.viewer.IMG = str(img)
+            self.viewer.LIVE_LOG = str(live_log)
+            self.viewer.LIVE_STATE = str(live_state)
+            self.viewer._proc_running = lambda s: s == self.viewer.LIVE_SCRIPT
+            self.viewer.storage_card_state_code = lambda: "ready"
+            self.viewer.disk_usage = lambda: None
+            self.viewer.sys_status = lambda: {}
+            st = self.viewer.live_status()
+            self.assertTrue(st["usb_writing"])
+            self.assertTrue(st["arc_writing"])
+            self.assertIsNotNone(st["usb_ago"])
+            self.assertLessEqual(st["usb_ago"], 10)
+
+            # Idle case: old img mtime, old log, no pending, old archive dirs
+            old = now - 600
+            os.utime(img, (old, old))
+            live_log.write_text(
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(old))}] 实时片段就绪(直读镜像): 2026-12-07_10-00-00\n",
+                encoding="utf-8",
+            )
+            os.utime(live_log, (old, old))
+            live_state.write_text('{}', encoding="utf-8")
+            for p in [Path(self.viewer.ARCHIVE)] + list(Path(self.viewer.ARCHIVE).iterdir()):
+                os.utime(p, (old, old))
+            st_idle = self.viewer.live_status()
+            self.assertFalse(st_idle["usb_writing"])
+            self.assertFalse(st_idle["arc_writing"])
+        finally:
+            self.viewer.IMG, self.viewer.LIVE_LOG, self.viewer.LIVE_STATE = orig_img, orig_log, orig_state
+            self.viewer._proc_running = orig_proc
+            self.viewer.storage_card_state_code = orig_card
+            self.viewer.disk_usage, self.viewer.sys_status = orig_disk, orig_sys
 
 
 if __name__ == "__main__":

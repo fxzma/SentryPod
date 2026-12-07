@@ -173,16 +173,29 @@ class ArchitectureHardeningTest(unittest.TestCase):
         self.assertEqual(len(seen_tmp), 1)
         self.assertTrue(Path(seen_tmp[0]).parent.resolve() == Path(self.viewer.RES_DIR).resolve(), seen_tmp[0])
 
-        # Verify /api/upload/brand-logo enforces 3MB limit BEFORE reading huge body
+        # Verify /api/upload/brand-logo is locked (Scheme 2) and /api/upload/skin still enforces 3MB limit BEFORE reading huge body
         conn = HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
         try:
             conn.request("POST", "/api/upload/brand-logo", body=b"",
                          headers={"Content-Type": "multipart/form-data; boundary=abc",
-                                  "Content-Length": str(10 * 1048576)})
+                                  "Content-Length": "0"})
             r = conn.getresponse()
             resp = json.loads(r.read().decode("utf-8"))
         finally:
             conn.close()
+        self.assertEqual(r.status, 403)
+        self.assertFalse(resp["ok"])
+
+        with patch.object(self.viewer, "_storage_mount_ready", return_value=True):
+            conn = HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+            try:
+                conn.request("POST", "/api/upload/skin", body=b"",
+                             headers={"Content-Type": "multipart/form-data; boundary=abc",
+                                      "Content-Length": str(10 * 1048576)})
+                r = conn.getresponse()
+                resp = json.loads(r.read().decode("utf-8"))
+            finally:
+                conn.close()
         self.assertEqual(r.status, 400)
         self.assertIn("3MB", resp["msg"])
 

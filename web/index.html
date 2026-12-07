@@ -99,32 +99,44 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
 <symbol id="i-video" viewBox="0 0 24 24"><rect x="3.2" y="5.6" width="13.2" height="12.8" rx="2"/><path d="m16.4 10 4.4-2.6v9.2L16.4 14"/></symbol>
 <symbol id="i-diag" viewBox="0 0 24 24"><path d="M3.2 12h3.8l2.2-5.4 3.4 10.8 2.4-5.4h5.8"/></symbol>
 </defs></svg>
-<header class="app-header"><h1><img class="blogo" id="blogo" src="/api/brand/logo__LOGO_Q__" alt=""><span class="brand-lockup"><span id="bname">__L_BRAND__</span><button type="button" class="bver" id="bver" title="当前版本 v__APP_VER__" aria-label="当前版本 v__APP_VER__" onclick="openPanel('update')"><span id="bver-txt">v__APP_VER__</span><svg class="bver-up" id="bver-up" viewBox="0 0 12 12" aria-hidden="true" hidden><path d="M6 10.2V2.2M2.8 5.4 6 2.2l3.2 3.2"/></svg></button></span></h1><span class="sub" id="stat"></span>
+<header class="app-header"><div class="app-header-inner"><h1><img class="blogo" id="blogo" src="/api/brand/logo__LOGO_Q__" alt=""><span class="brand-lockup__BRAND_DEFAULT_CLS__" id="brand-lockup"><span id="bname">__L_BRAND__</span><button type="button" class="bver" id="bver" title="当前版本 v__APP_VER__" aria-label="当前版本 v__APP_VER__" onclick="openPanel('update')"><span class="bver-brand">SentryPod</span><span class="bver-dot" aria-hidden="true">·</span><span id="bver-txt">v__APP_VER__</span><svg class="bver-up" id="bver-up" viewBox="0 0 12 12" aria-hidden="true" hidden><path d="M6 10.2V2.2M2.8 5.4 6 2.2l3.2 3.2"/></svg></button></span></h1><span class="sub" id="stat"></span>
+<nav class="tabs" id="tabs" aria-label="录像分类"></nav>
+<div class="header-right">
 <div class="system-status" aria-label="系统状态">
   <div class="system-readings">
-    <span>温度 <strong id="sys-temp"><span><span>—</span><span class="reading-fraction"></span></span><span>°C</span></strong></span>
+    <span><span class="sr-k">温度</span> <strong id="sys-temp"><span><span>—</span><span class="reading-fraction"></span></span><span>°C</span></strong></span>
     <span>CPU <strong id="sys-cpu"><span><span>—</span><span class="reading-fraction"></span></span><span>%</span></strong></span>
     <span id="sys-memory">内存 <strong id="sys-mem"><span><span>—</span></span><span>%</span></strong></span>
   </div>
   <div class="play-traffic">
+    <span class="sys-health-wrap"><button type="button" class="sys-led-btn" id="sys-health-led" data-health="ok" aria-label="系统运行状态" aria-expanded="false" aria-controls="health-pop" title="系统运行状态（点击查看明细）"><i class="sys-led-dot" aria-hidden="true"></i></button><span class="sys-health-sep" aria-hidden="true"></span></span>
     <span title="视频接收速度"><span aria-hidden="true">↓</span><span class="visually-hidden">视频接收速度</span><strong id="play-rate"><span><span>0</span><span class="reading-fraction">.00</span></span><span>MB/s</span></strong></span>
     <span title="本次累计"><span>累计</span><strong id="play-bytes"><span><span>0</span><span class="reading-fraction">.00</span></span><span>GB</span></strong></span>
   </div>
+  <div class="health-pop" id="health-pop" role="status" hidden>
+    <div class="hp-head"><span>系统运行心跳</span><span class="hp-badge ok" id="hp-badge">检测中</span></div>
+    <div class="hp-row"><span>监听同步服务</span><b id="hp-svc">—</b></div>
+    <div class="hp-row"><span>车机 U 盘写入</span><b id="hp-usb">—</b></div>
+    <div class="hp-row"><span>归档分区同步</span><b id="hp-arc">—</b></div>
+    <div class="hp-row"><span>外置 TF 存储卡</span><b id="hp-card">—</b></div>
+  </div>
 </div>
-<nav class="tabs" id="tabs" aria-label="录像分类"></nav><button id="theme" title="主题: 自动/浅色/深色" onclick="cycleTheme()"><svg class="ic"><use href="#i-theme"/></svg></button><button id="gear" title="设置" aria-expanded="false" aria-controls="panel"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button></header>
+<span class="header-divider" aria-hidden="true"></span>
+<div class="header-actions"><button id="theme" title="主题: 自动/浅色/深色" onclick="cycleTheme()"><svg class="ic"><use href="#i-theme"/></svg></button><button id="gear" title="设置" aria-expanded="false" aria-controls="panel"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button></div>
+</div></div></header>
 <main class="library-page">
 <nav class="storwrap status-only" id="storwrap">
   <div class="storcard" id="storcard">
-    <span id="live" class="live-pill" title="车机录制监听状态"><span id="livedot" class="live-dot" aria-hidden="true"></span><span id="livetxt">录制待机</span></span>
     <button type="button" class="stor-meter" id="stor-meter" onclick="openPanel('storage')" title="点击查看或调整存储分配">
       <span class="stor-items">
-        <span class="stor-item"><i class="stor-sw stor-sw-usb" aria-hidden="true"></i><span class="storlab">U盘</span><span class="storval" id="storvusb">—</span></span>
-        <span class="stor-sep" aria-hidden="true">·</span>
-        <span class="stor-item"><i class="stor-sw stor-sw-arc" aria-hidden="true"></i><span class="storlab">归档</span><span class="storval" id="storarc">—</span></span>
+        <span class="stor-item" id="stor-usb-item"><i class="stor-sw stor-sw-usb" id="stor-sw-usb" aria-hidden="true"></i><span class="storlab">U盘</span><span class="storval" id="storvusb">—</span></span>
+        <span class="stor-item" id="stor-arc-item"><i class="stor-sw stor-sw-arc is-ok" id="stor-sw-arc" aria-hidden="true"></i><span class="storlab">归档</span><span class="storval" id="storarc">—</span></span>
       </span>
-      <span class="stor-segbar" id="stor-segbar" aria-hidden="true"><i class="seg-usb" id="storvusbbar"></i><i class="seg-arc" id="storarcbar"></i></span>
-      <span class="stor-tot-tag" id="stortot"></span>
-      <svg class="stor-go" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.2 2.4 7.8 6 4.2 9.6"/></svg>
+      <span class="stor-right">
+        <span class="stor-segbar" id="stor-segbar" aria-hidden="true"><i class="seg-usb" id="storvusbbar"></i><i class="seg-arc" id="storarcbar"></i></span>
+        <span class="stor-tot-tag" id="stortot"></span>
+        <svg class="stor-go" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.2 2.4 7.8 6 4.2 9.6"/></svg>
+      </span>
     </button>
   </div>
 </nav>
@@ -132,7 +144,7 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
   <span class="nocard-text"><span class="nocard-dot" aria-hidden="true"></span><span id="no-card-banner-text">未检测到已就绪的 TF 存储卡，程序与机身配置运行正常，录像归档与车机 U 盘暂未启用。</span></span>
   <button type="button" class="nocard-btn" onclick="openPanel('storage')">前往存储设置 →</button>
 </div>
-<div class="library-toolbar"><h2 id="library-title">录像</h2><span id="library-count"></span><div class="library-filters">
+<div class="library-toolbar"><h2 id="library-title" class="visually-hidden">录像</h2><span id="library-count"></span><div class="library-filters">
 <nav class="filters" id="dfilters"></nav>
 <nav class="filters" id="filters"></nav>
 <button class="filter-reset" hidden onclick="reasonFilter='all';dateFilter='all';render(currentCat)">重置</button>
@@ -545,17 +557,16 @@ const initialDictionary = fetchLanguage(initialLanguage).catch(() => null);
     </div>
   </div>
   <div id="tab-brand" style="display:none">
-    <div class="hint">标题栏左侧的图标与名称 · 改完立即生效, 访客刷新页面后看到新的; 名称留空即用默认「SentryPod」</div>
+    <div class="hint">自定义页面展示名称 · 改完立即生效，留空即用默认「SentryPod」；官方图标与「SentryPod」产品标识固定保留</div>
     <div class="brandbox">
       <img class="blogo" id="brand-prev" src="/api/brand/logo__LOGO_Q__" alt="">
-      <div class="brandmeta"><b id="brand-prevname">__L_BRAND__</b><span>当前效果</span></div>
+      <div class="brandmeta"><b id="brand-prevname">__L_BRAND__</b><span id="brand-prevsub">SentryPod · 官方图标已锁定</span></div>
     </div>
     <div class="brandrow">
       <input class="ninput" id="brand-name" maxlength="24" placeholder="SentryPod" autocomplete="off" autocapitalize="none" onkeydown="if(event.key==='Enter')saveBrandName()">
       <button class="primary" onclick="saveBrandName()">保存</button>
     </div>
-    <label class="upbtn">＋ 上传图标 (png/jpg/webp, ≤3MB)<input type="file" id="brand-file" accept=".png,.jpg,.jpeg,.webp" hidden></label>
-    <div style="margin-top:4px"><button class="mini brandreset" onclick="resetBrand()">恢复默认图标与名称</button></div>
+    <div style="margin-top:4px"><button class="mini brandreset" onclick="resetBrand()">恢复默认名称</button></div>
   </div>
   <div id="tab-skin" style="display:none">
     <div class="hint">深浅模式 · 与界面风格独立，选完即时生效并保存在本机</div>

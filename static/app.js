@@ -312,7 +312,7 @@ function renderLibrary() {
   }
   /* 实时预览与分类页签同级 */
   const lv = document.createElement('button');
-  lv.className = 'tab' + (liveOpen ? ' active' : '') + (lastLiveRecording ? ' is-rec' : '');
+  lv.className = 'tab' + (liveOpen ? ' active' : '');
   lv.id = 'tab-live';
   lv.innerHTML = `<span class="tl">${t('实时预览')}</span>`;   // 与其它页签同结构 (单行分段控件里才不会错位)
   lv.onclick = () => {
@@ -416,6 +416,42 @@ function scheduleLiveRefresh(delayOverride) {
   const delay = typeof delayOverride === 'number' ? delayOverride : ((idle && !lastLivePending) ? 30000 : 10000);
   liveStatusTimer = setTimeout(() => { refreshLive(); }, delay);
 }
+function formatAgoText(sec) {
+  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 0) return '';
+  if (sec >= 3600) return Math.floor(sec / 3600) + ' ' + t('小时前');
+  if (sec >= 60) return Math.floor(sec / 60) + ' ' + t('分钟前');
+  return sec + ' ' + t('秒前');
+}
+function closeHealthPop() {
+  const pop = document.getElementById('health-pop');
+  const btn = document.getElementById('sys-health-led');
+  if (pop) pop.hidden = true;
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+if (typeof document !== 'undefined' && document.addEventListener) {
+  const _ledBtn = document.getElementById('sys-health-led');
+  const _hPop = document.getElementById('health-pop');
+  if (_ledBtn && _hPop) {
+    _ledBtn.addEventListener('click', ev => {
+      ev.stopPropagation();
+      const willOpen = _hPop.hidden;
+      _hPop.hidden = !willOpen;
+      _ledBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+    _hPop.addEventListener('click', ev => ev.stopPropagation());
+    document.addEventListener('click', closeHealthPop);
+    document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeHealthPop(); });
+  }
+  const _hdr = document.querySelector('.app-header');
+  if (_hdr && typeof ResizeObserver !== 'undefined') {
+    const syncHdrH = () => {
+      if (document.fullscreenElement || document.webkitFullscreenElement || document.querySelector('.player.expanded')) return;
+      const h = Math.round(_hdr.getBoundingClientRect().height);
+      if (h >= 40) document.documentElement.style.setProperty('--app-header', h + 'px');
+    };
+    new ResizeObserver(syncHdrH).observe(_hdr);
+  }
+}
 async function refreshLive() {
   if (typeof document !== 'undefined' && document.hidden) {
     clearTimeout(liveStatusTimer); liveStatusTimer = null;
@@ -428,8 +464,8 @@ async function refreshLive() {
   if (refreshId < appliedLiveRefreshId) { scheduleLiveRefresh(); return; }
   appliedLiveRefreshId = refreshId;
   lastLivePending = Number(live && live.pending) || 0;
-  const dot = document.getElementById('livedot'), txt = document.getElementById('livetxt');
   const cardReady = live.storage_ready !== false;
+  const running = !!live.running;
   const noCardBanner = document.getElementById('no-card-banner');
   if (noCardBanner) {
     noCardBanner.hidden = cardReady;
@@ -444,49 +480,70 @@ async function refreshLive() {
       if (btxt) btxt.textContent = stateMsgs[live.storage_state] || stateMsgs.no_card;
     }
   }
-  const livePill = document.getElementById('live');
-  let isRecording = false;
-  let liveTip = '';
-  if (!cardReady) {
-    dot.style.background = '#d99b26';
-    txt.textContent = live.storage_state === 'no_card' ? t('未插入 TF 卡') : t('TF 卡待初始化');
-    liveTip = txt.textContent;
-  } else if (live.running) {
-    const hasAgo = live.ago !== null && live.ago !== undefined;
-    const agoTxt = hasAgo
-      ? (live.ago >= 3600 ? Math.floor(live.ago / 3600) + ' 小时前'
-        : (live.ago >= 60 ? Math.floor(live.ago / 60) + ' ' + t('分钟前') : live.ago + ' ' + t('秒前')))
-      : '';
-    if (live.pending > 0) {
-      dot.style.background = 'var(--accent)';
-      txt.textContent = `${t('归档中')} · ${live.pending}`;
-      isRecording = true;
-      liveTip = `正在写入 ${live.pending} 个片段`;
-    } else if (hasAgo && live.ago <= 120) {
-      dot.style.background = '#22c55e';
-      txt.textContent = t('车机录制中');
-      isRecording = true;
-      liveTip = `车机正在录制 · 最近落盘 ${agoTxt}`;
-    } else {
-      dot.style.background = '#4cc38a';
-      txt.textContent = t('录制待机');
-      liveTip = agoTxt ? `监听正常 · 最近活动 ${agoTxt}` : '监听运行正常';
-    }
-  } else {
-    dot.style.background = '#e8443f';
-    txt.textContent = t('监听已停止');
-    liveTip = '后台监听服务已停止，请检查设备状态';
-  }
-  lastLiveRecording = isRecording;
-  if (livePill) {
-    livePill.classList.toggle('is-rec', isRecording);
-    livePill.title = liveTip;
-  }
-  const liveTabEl = document.getElementById('tab-live');
-  if (liveTabEl) liveTabEl.classList.toggle('is-rec', isRecording);
+  const usbAgo = typeof live.usb_ago === 'number' ? live.usb_ago : (typeof live.ago === 'number' ? live.ago : null);
+  const arcAgo = typeof live.arc_ago === 'number' ? live.arc_ago : null;
+  const usbWriting = typeof live.usb_writing === 'boolean'
+    ? live.usb_writing
+    : (cardReady && running && usbAgo !== null && usbAgo <= 120);
+  const arcWriting = typeof live.arc_writing === 'boolean'
+    ? live.arc_writing
+    : (cardReady && lastLivePending > 0);
+  lastLiveRecording = usbWriting || arcWriting;
 
-  // 同步状态常驻；容量尚未读到时只隐藏容量摘要。
-  const sw = document.getElementById('storwrap');  const dk = live.disk;
+  const health = !running ? 'err' : (!cardReady ? 'warn' : 'ok');
+  const ledBtn = document.getElementById('sys-health-led');
+  const usbAgoTxt = formatAgoText(usbAgo);
+  const arcAgoTxt = formatAgoText(arcAgo);
+  if (ledBtn) {
+    ledBtn.dataset.health = health;
+    const tip = health === 'err'
+      ? '系统异常：后台监听服务已停止（点击查看明细）'
+      : health === 'warn'
+        ? (live.storage_state === 'no_card' ? '注意：未检测到外置 TF 卡（点击查看明细）' : '注意：外置 TF 卡待初始化（点击查看明细）')
+        : (usbAgoTxt ? `系统运行正常 · 最近写入 ${usbAgoTxt}（点击查看明细）` : '系统运行正常（点击查看明细）');
+    ledBtn.title = tip;
+    ledBtn.setAttribute('aria-label', tip);
+  }
+  const hpBadge = document.getElementById('hp-badge');
+  const hpSvc = document.getElementById('hp-svc');
+  const hpUsb = document.getElementById('hp-usb');
+  const hpArc = document.getElementById('hp-arc');
+  const hpCard = document.getElementById('hp-card');
+  if (hpBadge) {
+    hpBadge.className = 'hp-badge ' + health;
+    hpBadge.textContent = health === 'err' ? t('服务异常') : (health === 'warn' ? t('需注意') : t('全部正常'));
+  }
+  if (hpSvc) {
+    hpSvc.textContent = running ? t('运行中') : t('已停止');
+    hpSvc.classList.toggle('bad', !running);
+  }
+  if (hpUsb) {
+    hpUsb.textContent = !cardReady ? t('未启用')
+      : usbWriting ? (usbAgoTxt ? `${t('写入中')} · ${usbAgoTxt}` : t('写入中'))
+      : (usbAgoTxt ? `${t('待机')} · ${usbAgoTxt}` : t('待机'));
+  }
+  if (hpArc) {
+    hpArc.textContent = !cardReady ? t('未启用')
+      : arcWriting ? (lastLivePending > 0 ? `${t('写入中')} · ${t('剩余')} ${lastLivePending}` : t('写入中'))
+      : (arcAgoTxt ? `${t('已同步')} · ${arcAgoTxt}` : t('已同步'));
+  }
+  if (hpCard) {
+    hpCard.textContent = cardReady ? t('已就绪') : (live.storage_state === 'no_card' ? t('未插入') : t('待初始化'));
+    hpCard.classList.toggle('bad', !cardReady);
+  }
+
+  const swUsb = document.getElementById('stor-sw-usb');
+  const swArc = document.getElementById('stor-sw-arc');
+  const usbItem = document.getElementById('stor-usb-item');
+  const arcItem = document.getElementById('stor-arc-item');
+  if (swUsb) swUsb.classList.toggle('is-writing', usbWriting && running);
+  if (swArc) swArc.classList.toggle('is-writing', arcWriting && running);
+  if (usbItem) usbItem.title = usbWriting ? `车机正在向虚拟 U 盘写入${usbAgoTxt ? '（' + usbAgoTxt + '）' : ''}` : (usbAgoTxt ? `虚拟 U 盘最近写入 ${usbAgoTxt}` : '车机虚拟 U 盘');
+  if (arcItem) arcItem.title = arcWriting ? `归档分区正在写入${lastLivePending > 0 ? '（待同步 ' + lastLivePending + ' 项）' : ''}` : (arcAgoTxt ? `归档分区最近同步 ${arcAgoTxt}` : '盒子归档分区');
+
+  // 容量尚未读到或未插卡时隐藏容量摘要条（由未插卡引导条与健康灯承接）
+  const sw = document.getElementById('storwrap');
+  const dk = live.disk;
   sw.classList.toggle('status-only', !(dk && dk.disk_total > 0));
   if (dk && dk.disk_total > 0) {
     const GB = 1073741824;
@@ -524,15 +581,23 @@ async function refreshLive() {
     const ub = document.getElementById('storvusbbar');
     const ab = document.getElementById('storarcbar');
     const arcRatio = arcTot > 0 ? (arcUsed / arcTot) * 100 : totPct;
-    const warn = totPct >= 85 || arcRatio >= 85;
+    const peakPct = Math.max(totPct, arcRatio);
+    const isCrit = peakPct >= 90;
+    const isWarn = !isCrit && peakPct >= 80;
     if (ub) ub.style.width = usbPct.toFixed(1) + '%';
     if (ab) {
       ab.style.width = arcPct.toFixed(1) + '%';
-      ab.style.background = warn ? storColor(Math.max(totPct, arcRatio)) : '';
+      ab.style.background = '';
+    }
+    if (swArc) {
+      swArc.classList.toggle('is-crit', isCrit);
+      swArc.classList.toggle('is-warn', isWarn);
+      swArc.classList.toggle('is-ok', !isCrit && !isWarn);
     }
     const meter = document.getElementById('stor-meter');
     if (meter) {
-      meter.classList.toggle('is-warn', warn);
+      meter.classList.toggle('is-crit', isCrit);
+      meter.classList.toggle('is-warn', isWarn);
       meter.title = `车机 U 盘 ${usbTxt} · 盒子归档 ${arcTxt} · 总盘 ${gb(totalUsed)}/${gb(dk.disk_total)}（${totPct}%）· 点击调整存储分配`;
     }
   }
@@ -961,7 +1026,9 @@ function render(cat) {
   const g = document.getElementById('grid'), e = document.getElementById('empty');
   const {visible, dayCounts} = renderFilters(cat);
   document.getElementById('library-title').textContent = t(CATS_NAME[cat] || cat);
-  document.getElementById('library-count').textContent = visible.length + ' ' + t('条');
+  document.getElementById('library-count').textContent = LANG === 'zh'
+    ? ('共 ' + visible.length + ' 条')
+    : (visible.length + ' ' + t('条'));
   e.style.display = visible.length ? 'none' : 'block';
   if (!visible.length) {
     const emptyMap = {
@@ -9355,13 +9422,14 @@ function syncOverlayScroll() {
   if (locked) window.scrollTo(0, 0);
 }
 function openPanel(which) {
+  if (typeof closeHealthPop === 'function') closeHealthPop();
   closePlayer();
   document.getElementById('panel').classList.add('open');
   document.body.classList.add('settings-open');
   syncOverlayScroll();
   document.getElementById('gear').setAttribute('aria-expanded', 'true');
   stab(which || 'storage');
-  if (!which && matchMedia('(max-width:600px)').matches) settingsBack();
+  if (!which && matchMedia('(max-width:640px)').matches) settingsBack();
 }
 document.getElementById('gear').onclick = () => openPanel();
 function settingsBack() {
@@ -9422,17 +9490,22 @@ document.getElementById('skin-file').onchange = async function () {
   if (j && j.ok) { refreshSkins(); if (j.activated) { injectSkin(); } }
 };
 
-/* 品牌: 标题栏的图标与名称 (服务端存 settings.json, 所有访客共用一套; 首屏直接由 HTML 内联避免二次请求) */
+/* 品牌: 方案 2 — 官方图标锁定、自定义名称保留且始终在副标显示 SentryPod 标识 */
 const BRAND = (typeof window !== 'undefined' && window.__TSF_BOOT__ && window.__TSF_BOOT__.brand) || { custom: '', logo: '', ver: 0 };
 const BRAND_DEFAULT_NAME = 'SentryPod';
 function brandName() { return BRAND.custom || BRAND_DEFAULT_NAME; }
-function brandLogoURL() { return '/api/brand/logo?v=' + (BRAND.ver || 'd'); }
+function brandLogoURL() { return '/api/brand/logo?v=d'; }
 function applyBrand() {
   const nm = brandName();
+  const isDefault = !BRAND.custom || nm.toLowerCase() === BRAND_DEFAULT_NAME.toLowerCase();
   const n = document.getElementById('bname');
   if (n) n.textContent = nm;
+  const lockup = document.getElementById('brand-lockup');
+  if (lockup) lockup.classList.toggle('is-default', isDefault);
   const p = document.getElementById('brand-prevname');
   if (p) p.textContent = nm;
+  const ps = document.getElementById('brand-prevsub');
+  if (ps) ps.textContent = isDefault ? '官方默认标识' : 'SentryPod · 官方图标固定保留';
   document.title = nm;
   const u = brandLogoURL();
   ['blogo', 'brand-prev'].forEach(id => {
@@ -9444,8 +9517,8 @@ async function refreshBrand() {
   try {
     const j = await (await fetch('/api/settings', { cache: 'no-store' })).json();
     BRAND.custom = (j.brand_name || '').trim();
-    BRAND.logo = j.brand_logo || '';
-    BRAND.ver = j.brand_logo_v || 0;
+    BRAND.logo = '';
+    BRAND.ver = 0;
   } catch (e) { /* 拿不到就用默认 */ }
   applyBrand();
   const inp = document.getElementById('brand-name');
@@ -9461,19 +9534,15 @@ async function saveBrandName() {
   applyBrand();
   toast(v ? '✅ 名称已改为 ' + v : '✅ 已恢复默认名称');
 }
-document.getElementById('brand-file').onchange = async function () {
-  const j = await uploadFile(this, '/api/upload/brand-logo');
-  if (j && j.ok) { await refreshBrand(); }
-};
 async function resetBrand() {
-  if (!await uiConfirm({ title: t('恢复默认品牌'), message: '确定恢复默认图标与名称吗？', okText: t('恢复默认') })) return;
+  if (!await uiConfirm({ title: t('恢复默认名称'), message: '确定恢复默认名称「SentryPod」吗？', okText: t('恢复默认') })) return;
   const j = await (await fetch('/api/brand/reset', { method: 'POST' })).json();
   if (!j.ok) { toast('❌ ' + (j.msg || '操作失败')); return; }
-  BRAND.custom = ''; BRAND.logo = ''; BRAND.ver = Date.now();
+  BRAND.custom = ''; BRAND.logo = ''; BRAND.ver = 0;
   const inp = document.getElementById('brand-name');
   if (inp) inp.value = '';
   applyBrand();
-  toast('✅ 已恢复默认');
+  toast('✅ 已恢复默认名称');
 }
 
 /* 锁车语音 */
