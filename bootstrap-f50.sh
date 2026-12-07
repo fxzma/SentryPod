@@ -159,7 +159,7 @@ ensure_packages() {
         if [ "$MODE" = "check" ]; then
             [ -n "$missing" ] && say "待安装 apk 软件包：$missing"
             if [ -z "$missing" ] && ! python_runtime_ok; then
-                say "警告：Python 运行依赖存在残缺（如 liblzma/ssl），安装时将自动通过 apk fix 修复"
+                say "Python 运行依赖不完整，安装时将自动修复"
             fi
             return 0
         fi
@@ -177,11 +177,11 @@ ensure_packages() {
                 if [ -n "$missing" ]; then
                     say "安装缺失 apk 软件包：$missing"
                 else
-                    say "检测到 Python 运行依赖残缺（如上次弱网中断导致），正在执行 apk fix 自动修复..."
+                    say "正在修复系统依赖..."
                 fi
                 apk update || true
             else
-                say "apk 安装遭遇网络抖动，正在自动重试（第 ${attempt}/3 次）..."
+                say "依赖下载重试中（${attempt}/3）..."
                 apk update || true
             fi
             if [ -n "$missing" ]; then
@@ -189,7 +189,7 @@ ensure_packages() {
                 apk add $missing || true
             fi
             if ! python_runtime_ok; then
-                say "执行 apk fix 修复缺失的底层动态库..."
+                say "正在修复系统依赖..."
                 apk fix || true
             fi
             missing=""
@@ -230,7 +230,7 @@ ensure_packages() {
             if [ "$attempt" -eq 1 ]; then
                 say "安装缺失 opkg 软件包：$missing"
             else
-                say "opkg 安装遭遇网络抖动，正在自动重试（第 ${attempt}/3 次）..."
+                say "依赖下载重试中（${attempt}/3）..."
             fi
             opkg update || true
             if [ -n "$missing" ]; then

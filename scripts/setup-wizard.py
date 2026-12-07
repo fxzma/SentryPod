@@ -464,7 +464,7 @@ class WizardState:
                     except RuntimeError:
                         pass
                 if not self._python_runtime_ok():
-                    self._log('检测到 Python 运行库残缺，正在执行 apk fix 自动修复...')
+                    self._log('正在修复系统依赖...')
                     try:
                         self._run_cmd_stream(['apk', 'fix'], timeout=180)
                     except RuntimeError:
