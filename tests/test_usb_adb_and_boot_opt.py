@@ -155,10 +155,11 @@ for (const id of ['adb-toggle','adb-badge','adb-runtime','adb-warn','adb-msg','a
   elems[id] = { id, checked: true, disabled: false, textContent: '', style: {} };
 }
 let calls = 0;
+let confirmOpts = null;
 const toasts = [];
 const sandbox = {
   document: { getElementById: id => elems[id] || null },
-  uiConfirm: async () => true,
+  uiConfirm: async (opts) => { confirmOpts = opts; return true; },
   toast: m => toasts.push(m),
   setTimeout: (fn) => { fn(); return 1; },
   clearTimeout: () => {},
@@ -176,6 +177,9 @@ vm.createContext(sandbox);
 vm.runInContext(SNIPPET, sandbox);
 (async () => {
   await sandbox.adbToggle(false);
+  if (!confirmOpts || confirmOpts.danger !== true || !String(confirmOpts.checkText || '').includes('掉盘')) {
+    throw new Error('missing danger/checkText double confirmation: ' + JSON.stringify(confirmOpts));
+  }
   if (elems['adb-toggle'].checked !== false) throw new Error('checkbox should stay false');
   if (!elems['adb-msg'].textContent.includes('已关闭 USB ADB')) throw new Error('unexpected msg: ' + elems['adb-msg'].textContent);
   if (!toasts.some(t => t.includes('USB ADB 已关闭'))) throw new Error('unexpected toasts: ' + JSON.stringify(toasts));

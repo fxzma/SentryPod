@@ -8525,11 +8525,13 @@ async function adbToggle(on) {
   const msg = document.getElementById('adb-msg');
   const btn = document.getElementById('adb-refresh');
   const ok = await uiConfirm({
-    title: on ? '开启 USB ADB 调试' : '关闭 USB ADB 调试',
+    title: on ? '风险确认：开启 USB ADB 调试' : '风险确认：关闭 USB ADB 调试',
     message: on
-      ? '开启后将在 USB 中重新加载 ADB 调试接口，期间 USB 连接会短暂断开重连约 1–2 秒。确认开启吗？'
-      : '关闭后将立即从 USB 移除 ADB 接口并持久化关闭（下次开机车机 U 盘约提速 2.5–3 秒、减少 1 次 USB 拔插），期间 USB 连接会短暂断开重连约 1–2 秒。确认关闭吗？',
-    okText: on ? '确认开启' : '确认关闭'
+      ? '切换将重新枚举 USB 设备，会导致车机虚拟 U 盘短暂掉盘重连（约 1–2 秒）；若车辆正在行车或哨兵录制，可能中断当前写入。请确认处于驻车未录制状态。'
+      : '切换将重新枚举 USB 设备，会导致车机虚拟 U 盘短暂掉盘重连（约 1–2 秒）；若车辆正在行车或哨兵录制，可能中断当前写入。关闭后开机不再等待 ADB 枚举并禁用插线免密调试。',
+    okText: on ? '确认开启' : '确认关闭',
+    danger: true,
+    checkText: '我已确认当前未在行车/哨兵录制，知晓切换会导致车机短暂掉盘重连'
   });
   if (!ok) { if (cb) cb.checked = !on; return; }
   if (cb) cb.disabled = true;
