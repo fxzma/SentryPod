@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -140,6 +141,50 @@ class UsbAdbApiAndBootOptTest(unittest.TestCase):
         tg_raw = (REPO / "openwrt" / "init.d" / "tesla-gadget").read_bytes()
         self.assertNotIn(b"\r\n", tg_raw)
         self.assertIn('mount -t configfs configfs /sys/kernel/config', tg_raw.decode("utf-8"))
+
+    def test_adb_toggle_recovers_after_usb_network_disconnect(self):
+        if subprocess.run(["node", "-v"], capture_output=True).returncode != 0:
+            self.skipTest("node not available")
+        js = (REPO / "web" / "js" / "70-notify-codec-adb.js").read_text(encoding="utf-8")
+        idx = js.index("/* ---------- USB ADB")
+        snippet = js[idx:]
+        harness = r"""
+const vm = require('vm');
+const elems = {};
+for (const id of ['adb-toggle','adb-badge','adb-runtime','adb-warn','adb-msg','adb-refresh']) {
+  elems[id] = { id, checked: true, disabled: false, textContent: '', style: {} };
+}
+let calls = 0;
+const toasts = [];
+const sandbox = {
+  document: { getElementById: id => elems[id] || null },
+  uiConfirm: async () => true,
+  toast: m => toasts.push(m),
+  setTimeout: (fn) => { fn(); return 1; },
+  clearTimeout: () => {},
+  Date,
+  Promise,
+  AbortController,
+  fetch: async (url, opt) => {
+    calls++;
+    if (opt && opt.method === 'POST') throw new TypeError('Failed to fetch');
+    if (calls === 2) throw new TypeError('Failed to fetch');
+    return { ok: true, json: async () => ({ supported: true, enabled: false, active: false, udc_state: 'configured', usb_busy: false }) };
+  },
+};
+vm.createContext(sandbox);
+vm.runInContext(SNIPPET, sandbox);
+(async () => {
+  await sandbox.adbToggle(false);
+  if (elems['adb-toggle'].checked !== false) throw new Error('checkbox should stay false');
+  if (!elems['adb-msg'].textContent.includes('已关闭 USB ADB')) throw new Error('unexpected msg: ' + elems['adb-msg'].textContent);
+  if (!toasts.some(t => t.includes('USB ADB 已关闭'))) throw new Error('unexpected toasts: ' + JSON.stringify(toasts));
+  console.log('ADB_RECONNECT_JS_OK');
+})().catch(err => { console.error(err); process.exit(1); });
+""".replace("SNIPPET", json.dumps(snippet))
+        res = subprocess.run(["node", "-e", harness], capture_output=True, text=True, timeout=10)
+        self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
+        self.assertIn("ADB_RECONNECT_JS_OK", res.stdout)
 
 
 if __name__ == "__main__":

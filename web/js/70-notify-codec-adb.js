@@ -690,6 +690,28 @@ async function adbLoad() {
     if (msg) { msg.textContent = '读取 ADB 状态失败: ' + e; msg.style.color = 'var(--danger-text)'; }
   }
 }
+async function adbWaitReconnect(targetOn, maxWaitMs = 12000, intervalMs = 800) {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, intervalMs));
+    try {
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      const tid = ctl ? setTimeout(() => ctl.abort(), 2500) : null;
+      let resp;
+      try {
+        resp = await fetch('/api/system/adb', ctl ? { cache: 'no-store', signal: ctl.signal } : { cache: 'no-store' });
+      } finally {
+        if (tid) clearTimeout(tid);
+      }
+      if (!resp || !resp.ok) continue;
+      const st = await resp.json();
+      if (st && typeof st.supported === 'boolean') {
+        return { reached: true, matched: !!st.enabled === !!targetOn, state: st };
+      }
+    } catch (_) {}
+  }
+  return { reached: false, matched: false, state: null };
+}
 async function adbToggle(on) {
   const cb = document.getElementById('adb-toggle');
   const msg = document.getElementById('adb-msg');
@@ -697,14 +719,14 @@ async function adbToggle(on) {
   const ok = await uiConfirm({
     title: on ? '开启 USB ADB 调试' : '关闭 USB ADB 调试',
     message: on
-      ? '开启后将在 USB 中重新加载 ADB 调试接口，期间车机 USB 会短暂断开重连约 1–2 秒。确认开启吗？'
-      : '关闭后将立即从 USB 移除 ADB 接口并持久化关闭（下次开机车机 U 盘约提速 2.5–3 秒、减少 1 次 USB 拔插），期间车机 USB 会短暂断开重连约 1–2 秒。确认关闭吗？',
+      ? '开启后将在 USB 中重新加载 ADB 调试接口，期间 USB 连接会短暂断开重连约 1–2 秒。确认开启吗？'
+      : '关闭后将立即从 USB 移除 ADB 接口并持久化关闭（下次开机车机 U 盘约提速 2.5–3 秒、减少 1 次 USB 拔插），期间 USB 连接会短暂断开重连约 1–2 秒。确认关闭吗？',
     okText: on ? '确认开启' : '确认关闭'
   });
   if (!ok) { if (cb) cb.checked = !on; return; }
   if (cb) cb.disabled = true;
   if (btn) btn.disabled = true;
-  if (msg) { msg.textContent = '正在切换 USB ADB，车机 USB 将短暂重连…'; msg.style.color = ''; }
+  if (msg) { msg.textContent = '正在切换 USB ADB，USB 连接将短暂重连…'; msg.style.color = ''; }
   try {
     const r = await fetch('/api/system/adb', {
       method: 'POST',
@@ -723,9 +745,24 @@ async function adbToggle(on) {
       toast('✅ ' + (on ? 'USB ADB 已开启' : 'USB ADB 已关闭'));
     }
   } catch (e) {
-    if (cb) cb.checked = !on;
-    if (msg) { msg.textContent = '❌ 切换失败: ' + e; msg.style.color = 'var(--danger-text)'; }
-    toast('❌ 切换失败: ' + e);
+    // 通过 USB 网卡（如 192.168.77.1）访问时，重绑 USB 控制器会导致本次 POST 瞬断，自动轮询确认真实结果
+    if (msg) { msg.textContent = 'USB 正在重连，正在确认切换结果…'; msg.style.color = ''; }
+    const rec = await adbWaitReconnect(!!on);
+    if (rec.reached) {
+      adbRender(rec.state);
+      if (rec.matched) {
+        const doneTxt = on ? 'USB 重连完成，已开启 USB ADB' : 'USB 重连完成，已关闭 USB ADB';
+        if (msg) { msg.textContent = '✅ ' + doneTxt; msg.style.color = 'var(--success-text)'; }
+        toast('✅ ' + (on ? 'USB ADB 已开启' : 'USB ADB 已关闭'));
+      } else {
+        if (msg) { msg.textContent = '❌ 切换未生效，请稍后重试'; msg.style.color = 'var(--danger-text)'; }
+        toast('❌ 切换未生效');
+      }
+    } else {
+      if (cb) cb.checked = !on;
+      if (msg) { msg.textContent = '❌ USB 重连超时，请点击刷新状态确认'; msg.style.color = 'var(--danger-text)'; }
+      toast('❌ USB 重连超时，请刷新状态确认');
+    }
   } finally {
     if (btn) btn.disabled = false;
     if (cb && adbState && adbState.supported && !adbState.usb_busy) cb.disabled = false;
