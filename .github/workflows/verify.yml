@@ -3,43 +3,37 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  regression:
+  verify-manifest:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Prepare isolated Linux checks
+      - name: Verify version.json schema, CHANGELOG, and Ed25519 usign signature
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y busybox-static ffmpeg
-      - name: Python regression tests
-        run: |
-          for f in tests/test_*.py; do
-            case "$f" in *_browser.py) continue ;; esac
-            name=$(basename "$f")
-            echo "=== $name ==="
-            python3 -B -m unittest discover -s tests -p "$name" -v
-          done
-      - name: OpenWrt startup in disposable chroot
-        run: sudo python3 -B tests/install_shell_linux.py /bin/busybox
-      - name: Playback request and timeline checks
-        run: |
-          python3 -B scripts/build-web.py --check --check-js
-          for f in tests/*.cjs; do
-            echo "=== $f ==="
-            node "$f"
-          done
-      - name: Self-extracting .run smoke check
-        run: |
-          python3 -B scripts/build-run-installer.py --allow-dirty --output "$RUNNER_TEMP/tsf-test.run"
-          sh "$RUNNER_TEMP/tsf-test.run" --help
-          sh "$RUNNER_TEMP/tsf-test.run" --extract-only "$RUNNER_TEMP/tsf-extracted"
-          busybox ash -n "$RUNNER_TEMP/tsf-extracted/bootstrap-f50.sh"
-          test -f "$RUNNER_TEMP/tsf-extracted/scripts/setup-wizard.py"
-          test -f "$RUNNER_TEMP/tsf-extracted/version.json"
-          test -f "$RUNNER_TEMP/tsf-extracted/version.json.sig"
-      - name: Viewer module and encoder checks
-        run: |
-          export TSF_CACHE="$RUNNER_TEMP/tsf-cache" TSF_ARCHIVE="$RUNNER_TEMP/tsf-archive"
-          export TSF_AUTH_FILE="$RUNNER_TEMP/tsf-auth.conf" TSF_SETTINGS="$RUNNER_TEMP/tsf-settings.json"
-          python3 -B sentry-viewer.py --ota-check
-          ffmpeg -v error -f lavfi -i color=size=64x64:rate=1 -frames:v 1 -c:v libx264 -f null -
+          python3 -c "import cryptography" 2>/dev/null || pip install -q cryptography
+          python3 - <<'PY'
+          import base64, json, pathlib, re
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+          pub_text = "untrusted comment: SentryPod OTA signing key\nRWSlxrcp22W2qHddjoFItRdSEf6mGlL3gWZm9GiWYA22o4efZTS5lWqi\n"
+          pub_raw = base64.b64decode(pub_text.strip().splitlines()[1].strip())
+          assert len(pub_raw) == 42 and pub_raw[:2] == b"Ed"
+          pub_kid, pub_key = pub_raw[2:10], Ed25519PublicKey.from_public_bytes(pub_raw[10:42])
+
+          raw_man = pathlib.Path("version.json").read_bytes()
+          sig_lines = [l.strip() for l in pathlib.Path("version.json.sig").read_text(encoding="utf-8").splitlines() if l.strip()]
+          sig_raw = base64.b64decode(sig_lines[1])
+          assert len(sig_raw) == 74 and sig_raw[:2] == b"Ed" and sig_raw[2:10] == pub_kid
+          pub_key.verify(sig_raw[10:74], raw_man)
+
+          man = json.loads(raw_man.decode("utf-8"))
+          ver = man["version"]
+          assert re.fullmatch(r"\d+\.\d+\.\d+", ver), f"bad version: {ver}"
+          assert man.get("signed") is True
+          assert isinstance(man.get("notes"), list) and len(man["notes"]) > 0
+          assert isinstance(man.get("history"), list) and man["history"][0]["version"] == ver
+          assert "sentrypod" in man.get("files_sha256", {}), "missing sentrypod hash"
+
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          assert f"## [{ver}]" in changelog, f"CHANGELOG missing ## [{ver}]"
+          print(f"Manifest + Ed25519 signature + CHANGELOG OK for v{ver}")
+          PY

@@ -1,70 +1,15 @@
 name: Build Release Installers
 
+# v27.0.0+ releases are compiled, signed, and uploaded locally via scripts/publish_release.py
+# so closed-source Go binaries are never overwritten by source-based cloud builds.
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-run:
+  info:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Build single-file .run installer
-        run: |
-          mkdir -p dist
-          python3 -B scripts/build-run-installer.py
-          ls -lh dist/
-          test -f dist/SentryPod-Installer.bat
-          sh dist/sentrypod-*.run --help
-          sh dist/sentrypod-*.run --extract-only /tmp/tsf-run-verify
-          test -f /tmp/tsf-run-verify/bootstrap-f50.sh
-          test -f /tmp/tsf-run-verify/scripts/setup-wizard.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sentrypod-run-installer
-          path: |
-            dist/*.run*
-            dist/SentryPod-Installer.bat
-
-  publish-release:
-    needs: [build-run]
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-      - name: Extract release notes from CHANGELOG.md
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          python3 - <<'PY'
-          import os, pathlib, re
-          ver = os.environ["TAG"].lstrip("v")
-          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
-          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=\n---|\n## \[|\Z)", text, re.S | re.M)
-          body = m.group(1).strip() if m else f"SentryPod {os.environ['TAG']}"
-          # Strip internal verification archive link from public release notes
-          body = re.sub(r"\n*>\s*工程改动与真机验收：[^\n]*", "", body).strip()
-          pathlib.Path("/tmp/release-notes.md").write_text(body + "\n", encoding="utf-8")
-          PY
-          cat /tmp/release-notes.md
-      - name: Create or update GitHub Release with installers
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          ls -lh release-assets/
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
-            gh release edit "$TAG" --title "SentryPod $TAG" --notes-file /tmp/release-notes.md
-          else
-            gh release create "$TAG" release-assets/* --title "SentryPod $TAG" --notes-file /tmp/release-notes.md
-          fi
+      - run: echo "Release artifacts are published directly from local signed builds."

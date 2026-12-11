@@ -1,2 +1,2 @@
-untrusted comment: signed by key a5c6b729db65b6a8
-RWSlxrcp22W2qLH+ETzLbmeB0FzUsmZ6jD3ETckFhhm9+zZSSmUERAV0hlEbme1Nilk04nrczIfnCWh82+UoX567cHDZgpzeHAY=
+untrusted comment: signed by SentryPod OTA key
+RWSlxrcp22W2qKZGOVrkcvHW3VYkmFo4si278X3OTsXU8N83W+rahfziY4uQfIkpl1Z3nWTFgQTxZ9y6ko0ZNMFLdIhGbfDajAg=

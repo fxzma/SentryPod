@@ -1,19 +1,10 @@
 {
-  "version": "26.6.8",
-  "date": "2026-12-07",
+  "version": "27.0.0",
+  "date": "2026-12-11",
   "files": [
-    "sentry-viewer.py",
-    "exfat_volume.py",
-    "image_media.py",
+    "sentrypod",
     "storage_allocation.py",
-    "storage_resize.py",
-    "vpu_codec.py",
-    "watermark_ass.py",
-    "notify_service.py",
-    "ota_updater.py",
-    "export_worker.py",
-    "preview_engine.py",
-    "diag_logger.py",
+    "exfat_volume.py",
     "scripts/vpu-load.sh",
     "scripts/ffmpeg-system.py",
     "scripts/mkexfat.py",
@@ -25,7 +16,6 @@
     "scripts/usb-selfheal.sh",
     "scripts/tsf-storage.sh",
     "scripts/tsf-maintenance.sh",
-    "tesla-live-sync.py",
     "static/hls.light.min.js",
     "static/index.html",
     "static/app.css",
@@ -50,11 +40,24 @@
     "vpu-runtime/lib/libomx_hevcenc_hw_sprd.so"
   ],
   "notes": [
-    "顶栏新增系统运行状态指示灯，点击可查看服务与写入状态；U 盘与归档写入数据时，对应圆点边缘亮起柔和闪光",
-    "优化顶栏与存储条在桌面、车机与手机端的多分辨率统一排版，存储条精简为单行；强化「USB 调试」开关的掉盘风险确认",
-    "修复存储高占用时归档颜色显示不一致，以及 USB 连接下切换「USB 调试」偶发误报失败的问题"
+    "新增「启用行车记录」开关，支持 F50 存储版在设置页挂载外置 TF 卡并切换存储模式",
+    "优化多路全览起播与跨段衔接、行车记录时间线加载、导出清晰度与温控，以及设置页与容量条排版",
+    "优化锁车语音一键同步/恢复原车音与车辆涂装管理，统一安装向导与主设置页容量分配及全站悬停提示",
+    "修复设备重启、断连或退出车机 U 盘管理后偶发识别失败，以及文件管理挂载 U 盘、实时预览缺段、元数据误判与二次调容等问题",
+    "从 26.6.8 及更早版本升级需使用 .run 安装包原地升级（保留全部录像与配置），之后可直接通过网页在线或离线升级"
   ],
   "history": [
+    {
+      "version": "27.0.0",
+      "date": "2026-12-11",
+      "notes": [
+        "新增「启用行车记录」开关，支持 F50 存储版在设置页挂载外置 TF 卡并切换存储模式",
+        "优化多路全览起播与跨段衔接、行车记录时间线加载、导出清晰度与温控，以及设置页与容量条排版",
+        "优化锁车语音一键同步/恢复原车音与车辆涂装管理，统一安装向导与主设置页容量分配及全站悬停提示",
+        "修复设备重启、断连或退出车机 U 盘管理后偶发识别失败，以及文件管理挂载 U 盘、实时预览缺段、元数据误判与二次调容等问题",
+        "从 26.6.8 及更早版本升级需使用 .run 安装包原地升级（保留全部录像与配置），之后可直接通过网页在线或离线升级"
+      ]
+    },
     {
       "version": "26.6.8",
       "date": "2026-12-07",
@@ -118,47 +121,27 @@
       "notes": [
         "改善 4G / 5G 弱网与跨网远程访问下的视频传输表现，降低满载拉流时的排队延迟，减少回看、下载原画及飞书视频上传时的掉速与波动"
       ]
-    },
-    {
-      "version": "26.6.1",
-      "date": "2026-12-05",
-      "notes": [
-        "优化飞书视频告警送达节奏，触发后先即时发送带封面的告警卡片，视频在后台独立完成处理与上传，不阻塞后续告警",
-        "加快飞书视频推送与跨分钟片段合成速度，适配新款宽画幅车型在 360P / 480P 推送时的处理效率",
-        "改善飞书视频上传体验，手动推送时实时显示已上传体积与当前速率并支持中途取消，同时降低内存占用与弱网超时等待",
-        "修复飞书告警等待时间判断偏差，以及导出与推送飞书时合成进度停留在 5% 的问题"
-      ]
     }
   ],
   "files_sha256": {
-    "sentry-viewer.py": "7673087d9c44cbbee90afda78009d65a06c9890fd8396378ffe51fcfd0dae49d",
+    "sentrypod": "3b282361d78e47052ca0cb63575c77b4cb51d26b20e9740baafb57dddea31043",
+    "storage_allocation.py": "54ec5467cbb639031dafc506cdd1fe288feaace09e7fbf6f53defbcaee922288",
     "exfat_volume.py": "f899ed1edfeaccc3e0acf96c8e5995b83baa88cc5ef46b295094fbc782f2583c",
-    "image_media.py": "9f2a06b1a58004108436a2556db8aa35aad177bb7cf4504ef1fc473e70bb8a23",
-    "storage_allocation.py": "6014d10030e5062cbaa51e0722828b9df0c19fc0e7af538283c50f254d1faf56",
-    "storage_resize.py": "446b7cdc33b6f8a0467a2f76c9a56443ca8cd510262924699f19b95acc3ac184",
-    "vpu_codec.py": "91b11f6ddfd111c18178c21bc556abeda8716010df8eeed86315cc97af6fc310",
-    "watermark_ass.py": "e0797ff13de76e3a00c05bcee29cf37408ad9508b6cbeda7e7e05eb663f11960",
-    "notify_service.py": "a15928936ba27f8c22c1de41e939f681e289a16581b2d8b1d186e0bb070449db",
-    "ota_updater.py": "937b27307af57ba86a7c80f605cf0f85a66905a954f0c3ed236a5532fdc89684",
-    "export_worker.py": "9bb1ec08a19f75f52934bf69120ef18c8598f6a880af80860cdeccc069c01ef9",
-    "preview_engine.py": "cef145b605f48c040087afbec622bf643620db8b258669e7962ec789a90d1dd1",
-    "diag_logger.py": "32121bedb98a223a34917101e80079ac9d3258a7158c36aace0c10b64e16d290",
     "scripts/vpu-load.sh": "ace65dc28ab4e8f32dfe0430685d224de9d47fff158889a4b974ff50645e83c2",
     "scripts/ffmpeg-system.py": "867711d54c556d476ee5d37d9b9deb12d86187477607d9837b614749643d46b8",
     "scripts/mkexfat.py": "be5f4be6be99774d14e207c7655f51d737257519752e93a1690ec9e686c96398",
-    "scripts/prepare-card.py": "e53071744b00d5110472a4f4cd659a0195136134b244af30838f9dc7a4216b24",
+    "scripts/prepare-card.py": "b2861d0bd3e160ad10333c90fecc9dd56dee7532fc583b2893df7740f0991f16",
     "scripts/mu300-usb-boot.py": "ba8839b9f4170166177ae8c176da4128d2dca4744eec4773dba5c8b865616272",
-    "scripts/tesla-gadget.sh": "b8338d975b2fd51369f4e5986e3570f181f9eb16b6792047cd91eacf52297fa6",
+    "scripts/tesla-gadget.sh": "ccbea8813f41ef65ae035996399645f719d6ed916b3f0c432305f7a55a6e6574",
     "scripts/tesla-usb-start.sh": "5103c6791c753f9fb14b8efa3a3a1913764461625adcdc26e7c9ddb50544a79a",
-    "scripts/tesla-sync.sh": "55b0c7eccef89a189bbae05b19982bc3b93fba4059ea2e24c3bf353bf0ba55c4",
-    "scripts/usb-selfheal.sh": "990524a8151d6b230a4b61cf63190e0f524aa909d53762a2273f498639e12942",
+    "scripts/tesla-sync.sh": "6bf99be316cacaf86766b83586255a7fb0177bc62fad4dcef4c50cbbb9867a42",
+    "scripts/usb-selfheal.sh": "7417d51f067b40c6febe727b63a89dcfe50116a5c6b32adaa650df5fa06f4fc2",
     "scripts/tsf-storage.sh": "ff68b196257cfbffd22d70cb68f393d94281259c795a9e0954b829f7bead25cc",
     "scripts/tsf-maintenance.sh": "e271460f6ed949f938e9c47240a16fe1f3651a2a694475fa3319f6fadfbaba08",
-    "tesla-live-sync.py": "30c96223b002d318df4ce5cc39e850acd0b4c6bf875b074123dc9e028c8d917b",
     "static/hls.light.min.js": "482cccb3a224554f64d8c2cf0d335dba4a3819bdb726afbfddfe15de4c277d82",
-    "static/index.html": "5027821ec4ab8e3da0bd8d118421ae49387055c0698a9f1efc27999ef02fa47a",
-    "static/app.css": "3215565970e01268eb1c35dc90f0b925a06aac6014a7bef2016d28982937d326",
-    "static/app.js": "1a2824551e148cdf6003b75063cf3becb275449ba291df33e4c231f012e5068e",
+    "static/index.html": "8bb810be7b947c432f6c6be8e8aa25553ceee52e0550287f25e8e8ec9afc0f1b",
+    "static/app.css": "b47e18b55aa1e5fa9ea5be5b0e5e62961364cb739e2c2bdf64f28729b0dbea14",
+    "static/app.js": "4060f683b37ace8ed65b3f0955c996759ea6308afc13a5b5c621aeb2a4ee9589",
     "static/i18n.json": "e4f3416e80f954f53f9d3d6dfc22ab17909edc86d1321671246b60fc62fae077",
     "static/brand-logo.png": "ca94efc1bb4e05cc61bea61044d9791d7aceb08969d613c805cd8471ef0f240e",
     "static/apple-touch-icon.png": "4d1c517360a704b63f5cf08da7d95b3db10b90adf9a80647f3b4c090988a2546",
@@ -169,9 +152,9 @@
     "vpu-runtime/ko/tcp_bbr.ko": "8f366ac71d29a0ff4e618382939fd34f11fa119fb119ecb40c7369b8c92732a3",
     "vpu-runtime/bin/vpu_h264_dec": "5d8c8147084af8320b2df2e811df1e8f470d397cb00c97cb7b043410f776618e",
     "vpu-runtime/bin/vpu_h265_dec": "5676e9c66c4271e9949ad2bef2bf0a72eb54d03f9b7442ae0e963418a9a5058e",
-    "vpu-runtime/bin/vpu_h264_enc": "b6e1633eadd0418797e623f3b73a5972d38e3444e27bc0458eaf8003dab51f09",
-    "vpu-runtime/bin/vpu_h265_enc": "980130a3c9aa8f3a3d7be6047a46b92ee82c2a40ef0aac074dfd86db66f51991",
-    "vpu-runtime/bin/vpu_transcode": "c0bd12076fb04dd92db77b775ce1937c873d40484f404df5dad47ffdece2dcc0",
+    "vpu-runtime/bin/vpu_h264_enc": "f9bcbb3bfe8177f6c75bb5a4e436dc592600bad2d69f4c41e5d975c50f4a4d21",
+    "vpu-runtime/bin/vpu_h265_enc": "7f5702e82869824692a06a9b7464579bc46ef6d5ad8025deee56d4b7751c7b2b",
+    "vpu-runtime/bin/vpu_transcode": "41b4c110ab36a789306e21383dcb7069eecf6a3ec59231ddcb06ccc5727058a8",
     "vpu-runtime/lib/libmemion.so": "b0a1d1932c05f7dbff5f558e5ecf7d22f1faaa1010acacbe9d290b6dd1d9703b",
     "vpu-runtime/lib/libomx_avcdec_hw_sprd.so": "77f36e1979ed6bb5651da57ffad6ec61fe2e4eda7dad584f827d17802ec4b0e2",
     "vpu-runtime/lib/libomx_avcenc_hw_sprd.so": "0e126903f558ed2e56d10263e3b845eb75c394ae6878442da9a2f776bc66d542",
