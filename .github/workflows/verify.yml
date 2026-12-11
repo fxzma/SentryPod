@@ -7,11 +7,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify version.json schema, CHANGELOG, and Ed25519 usign signature
+      - name: Verify version.json schema, CHANGELOG, bridge syntax, and Ed25519 usign signature
         run: |
           python3 -c "import cryptography" 2>/dev/null || pip install -q cryptography
+          python3 -m py_compile sentry-viewer.py
           python3 - <<'PY'
-          import base64, json, pathlib, re
+          import base64, hashlib, json, pathlib, re
           from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
           pub_text = "untrusted comment: SentryPod OTA signing key\nRWSlxrcp22W2qHddjoFItRdSEf6mGlL3gWZm9GiWYA22o4efZTS5lWqi\n"
@@ -31,9 +32,15 @@ jobs:
           assert man.get("signed") is True
           assert isinstance(man.get("notes"), list) and len(man["notes"]) > 0
           assert isinstance(man.get("history"), list) and man["history"][0]["version"] == ver
-          assert "sentrypod" in man.get("files_sha256", {}), "missing sentrypod hash"
+          assert re.fullmatch(r"[0-9a-f]{64}", man.get("run_sha256", "")), "missing/bad run_sha256"
+          sha_map = man.get("files_sha256", {})
+          assert "sentrypod" in sha_map, "missing sentrypod hash"
+          assert "sentry-viewer.py" in sha_map, "missing sentry-viewer.py hash"
+          viewer_bytes = pathlib.Path("sentry-viewer.py").read_bytes()
+          assert hashlib.sha256(viewer_bytes).hexdigest() == sha_map["sentry-viewer.py"], "sentry-viewer.py sha mismatch"
+          assert f'APP_VERSION = "{ver}"'.encode("utf-8") in viewer_bytes, "sentry-viewer.py APP_VERSION mismatch"
 
           changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
           assert f"## [{ver}]" in changelog, f"CHANGELOG missing ## [{ver}]"
-          print(f"Manifest + Ed25519 signature + CHANGELOG OK for v{ver}")
+          print(f"Manifest + Ed25519 signature + bridge + CHANGELOG OK for v{ver}")
           PY

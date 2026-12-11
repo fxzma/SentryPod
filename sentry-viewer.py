@@ -243,7 +243,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "26.6.8"
+APP_VERSION = "27.0.1"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "fxzma/SentryPod")
 _OTA_DEFAULT = ",".join([
@@ -9393,6 +9393,331 @@ class BoundedServer(ThreadingHTTPServer):
             self._slots.release()
 
 
+
+# === SentryPod Go One-Hop Migration Bridge (v27.0.1) ===
+import hashlib as _gb_hashlib
+import io as _gb_io
+import json as _gb_json
+import os as _gb_os
+import re as _gb_re
+import shutil as _gb_shutil
+import subprocess as _gb_subprocess
+import tarfile as _gb_tarfile
+import tempfile as _gb_tempfile
+import threading as _gb_threading
+import time as _gb_time
+import urllib.request as _gb_urlreq
+
+GO_BRIDGE_VERSION = "27.0.1"
+GO_BRIDGE_RUN_SHA256 = "92b47b554c4e757b730661b44836dea0f522e75871c97f22e920a2d5df0bc7f9"
+
+
+def _go_bridge_atomic_write(dest, data, mode=0o644):
+    parent = _gb_os.path.dirname(dest) or "."
+    _gb_os.makedirs(parent, exist_ok=True)
+    tmp = _gb_os.path.join(parent, ".go-mig.%d.%d.tmp" % (_gb_os.getpid(), _gb_threading.get_ident()))
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        try:
+            _gb_os.fsync(f.fileno())
+        except OSError:
+            pass
+    try:
+        _gb_os.chmod(tmp, mode)
+    except OSError:
+        pass
+    _gb_os.replace(tmp, dest)
+
+
+def _go_bridge_run_urls():
+    custom = _gb_os.environ.get("TSF_GO_MIGRATE_RUN_URLS", "") or _gb_os.environ.get("TSF_OTA_RUN_URLS", "")
+    fname = "sentrypod-%s.run" % GO_BRIDGE_VERSION
+    urls = []
+    if custom.strip():
+        for raw in custom.split(","):
+            u = raw.strip()
+            if not u:
+                continue
+            if "{version}" in u:
+                u = u.replace("{version}", GO_BRIDGE_VERSION)
+            elif not u.endswith(".run"):
+                u = u.rstrip("/") + "/" + fname
+            if u not in urls:
+                urls.append(u)
+    if urls:
+        return urls
+    gh_rel = "https://github.com/%s/releases/download/v%s/%s" % (OTA_REPO, GO_BRIDGE_VERSION, fname)
+    for prefix in ("https://ghfast.top/", "https://ghproxy.net/", "https://gh-proxy.org/", "https://gh-proxy.com/", ""):
+        urls.append(prefix + gh_rel)
+    return urls
+
+
+def _go_bridge_fetch_run(urls, timeout=45):
+    want = GO_BRIDGE_RUN_SHA256.lower()
+    lock = _gb_threading.Lock()
+    winner = [None]
+    done = [0]
+
+    def _worker(u):
+        try:
+            req = _gb_urlreq.Request(u, headers={"User-Agent": "SentryPod-Bridge/%s" % GO_BRIDGE_VERSION})
+            with _gb_urlreq.urlopen(req, timeout=timeout) as resp:
+                buf = bytearray()
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    if len(buf) > (24 << 20):
+                        return
+                data = bytes(buf)
+            if len(data) >= 100000 and _gb_hashlib.sha256(data).hexdigest().lower() == want:
+                with lock:
+                    if winner[0] is None:
+                        winner[0] = (data, u)
+        except Exception:
+            pass
+        finally:
+            with lock:
+                done[0] += 1
+
+    for u in urls:
+        _gb_threading.Thread(target=_worker, args=(u,), daemon=True).start()
+    deadline = _gb_time.time() + timeout + 1.0
+    while _gb_time.time() < deadline:
+        with lock:
+            if winner[0] is not None or done[0] >= len(urls):
+                return winner[0]
+        _gb_time.sleep(0.1)
+    with lock:
+        return winner[0]
+
+
+def _go_bridge_extract_run(raw_bytes):
+    marker = b"__TSF_PAYLOAD_BELOW__"
+    idx = raw_bytes[:32768].find(marker)
+    if idx < 0:
+        raise ValueError("missing payload marker")
+    nl = raw_bytes.find(b"\n", idx)
+    if nl < 0 or nl + 1 >= len(raw_bytes):
+        raise ValueError("truncated payload header")
+    header = raw_bytes[:nl + 1]
+    payload = raw_bytes[nl + 1:]
+    m = _gb_re.search(rb'PAYLOAD_SHA256="([0-9a-fA-F]{64})"', header)
+    if m and _gb_hashlib.sha256(payload).hexdigest().lower() != m.group(1).decode("ascii").lower():
+        raise ValueError("payload sha256 mismatch")
+    files = {}
+    total = 0
+    with _gb_tarfile.open(fileobj=_gb_io.BytesIO(payload), mode="r:gz") as tf:
+        members = tf.getmembers()
+        if len(members) > 200:
+            raise ValueError("too many files in run archive")
+        for mem in members:
+            if not mem.isfile():
+                continue
+            rel = (mem.name or "").replace("\\", "/").strip()
+            while rel.startswith("./"):
+                rel = rel[2:]
+            rel = rel.lstrip("/")
+            parts = [p for p in rel.split("/") if p]
+            if not parts or any(p in (".", "..") for p in parts):
+                raise ValueError("unsafe path in run archive: %s" % mem.name)
+            rel = "/".join(parts)
+            if mem.size < 0 or mem.size > (24 << 20):
+                raise ValueError("file too large: %s" % rel)
+            total += mem.size
+            if total > (32 << 20):
+                raise ValueError("archive uncompressed size exceeded")
+            fp = tf.extractfile(mem)
+            if fp is not None:
+                files[rel] = fp.read()
+    return files
+
+
+def _go_bridge_verify_usign(raw_man, sig_data):
+    if _gb_os.environ.get("TSF_GO_MIGRATE_SKIP_USIGN") == "1":
+        return True
+    usign_bin = _gb_shutil.which("usign")
+    if not usign_bin:
+        return True  # Already pinned by Ed25519-signed GO_BRIDGE_RUN_SHA256
+    td = _gb_tempfile.mkdtemp(prefix="tsf-usign-")
+    try:
+        mp = _gb_os.path.join(td, "version.json")
+        sp = _gb_os.path.join(td, "version.json.sig")
+        pp = _gb_os.path.join(td, "ota.pub")
+        with open(mp, "wb") as f:
+            f.write(raw_man)
+        with open(sp, "wb") as f:
+            f.write(sig_data)
+        with open(pp, "w", encoding="utf-8") as f:
+            f.write(OTA_USIGN_PUBKEY)
+        r = _gb_subprocess.run([usign_bin, "-V", "-m", mp, "-p", pp, "-x", sp], capture_output=True, timeout=10)
+        if r.returncode != 0:
+            raise ValueError("usign verification failed")
+        return True
+    finally:
+        _gb_shutil.rmtree(td, ignore_errors=True)
+
+
+def _go_migrate_once():
+    root = _gb_os.environ.get("TSF_GO_MIGRATE_ROOT", "").strip() or "/"
+    is_real_root = (root == "/")
+    tsf_rel = _gb_os.environ.get("TSF_DIR", "/opt/tesla-sentry").lstrip("/")
+    tsf_dir = _gb_os.path.join(root, tsf_rel)
+    init_dir = _gb_os.path.join(root, "etc", "init.d")
+    go_bin_dst = _gb_os.path.join(tsf_dir, "sentrypod")
+    viewer_init = _gb_os.path.join(init_dir, "tesla-viewer")
+    live_init = _gb_os.path.join(init_dir, "tesla-live")
+
+    if _gb_os.path.isfile(go_bin_dst) and _gb_os.path.isfile(viewer_init):
+        try:
+            if "sentrypod" in open(viewer_init, encoding="utf-8", errors="ignore").read():
+                if _gb_os.environ.get("TSF_GO_MIGRATE_SKIP_EXEC") != "1":
+                    chk = _gb_subprocess.run([go_bin_dst, "--ota-check"], capture_output=True, text=True, timeout=15)
+                    if chk.returncode == 0 and GO_BRIDGE_VERSION in (chk.stdout or ""):
+                        return True
+        except Exception:
+            pass
+
+    lock_fd = None
+    if _gb_os.name == "posix" and is_real_root:
+        try:
+            import fcntl as _fcntl
+            lock_fd = open("/tmp/tsf-go-migrate.lock", "w")
+            _fcntl.flock(lock_fd.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        except Exception:
+            if lock_fd:
+                try:
+                    lock_fd.close()
+                except Exception:
+                    pass
+            return False
+
+    stage_dir = None
+    try:
+        hit = _go_bridge_fetch_run(_go_bridge_run_urls(), timeout=45)
+        if not hit:
+            print("[go-bridge] failed to download sentrypod-%s.run, will retry" % GO_BRIDGE_VERSION)
+            return False
+        run_bytes, matched_url = hit
+        files = _go_bridge_extract_run(run_bytes)
+        raw_man = files.get("version.json") or b""
+        sig_data = files.get("version.json.sig") or b""
+        if not raw_man or not sig_data:
+            raise ValueError("missing embedded version.json/sig")
+        _go_bridge_verify_usign(raw_man, sig_data)
+        man = _gb_json.loads(raw_man.decode("utf-8"))
+        if str(man.get("version") or "").strip() != GO_BRIDGE_VERSION:
+            raise ValueError("embedded version mismatch")
+        sha_map = man.get("files_sha256") or {}
+        for rel, exp in sha_map.items():
+            raw = files.get(rel)
+            if raw is None or _gb_hashlib.sha256(raw).hexdigest().lower() != str(exp).lower():
+                raise ValueError("embedded sha256 mismatch: %s" % rel)
+        go_bin = files.get("sentrypod") or b""
+        if len(go_bin) < (1 << 20) or not go_bin.startswith(b"\x7fELF"):
+            raise ValueError("invalid Go ELF binary in run bundle")
+
+        _gb_os.makedirs(tsf_dir, exist_ok=True)
+        stage_dir = _gb_tempfile.mkdtemp(prefix=".go-migrate.", dir=tsf_dir)
+        stage_bin = _gb_os.path.join(stage_dir, "sentrypod")
+        with open(stage_bin, "wb") as f:
+            f.write(go_bin)
+        try:
+            _gb_os.chmod(stage_bin, 0o755)
+        except OSError:
+            pass
+        if _gb_os.environ.get("TSF_GO_MIGRATE_SKIP_EXEC") != "1":
+            r = _gb_subprocess.run([stage_bin, "--ota-check"], capture_output=True, text=True, timeout=30)
+            if r.returncode != 0 or "ok" not in (r.stdout or "").lower():
+                raise ValueError("Go binary --ota-check failed: %s" % ((r.stdout or "") + (r.stderr or ""))[:160])
+
+        vpu_eligible = (_gb_os.environ.get("TSF_OTA_FORCE_VPU") == "1") or (is_real_root and _ota_vpu_platform_eligible())
+        vpu_updated = False
+        for rel, data in files.items():
+            if rel in ("storage_allocation.py", "exfat_volume.py"):
+                _go_bridge_atomic_write(_gb_os.path.join(tsf_dir, rel), data, 0o644)
+            elif rel.startswith("static/") and rel.count("/") == 1:
+                _go_bridge_atomic_write(_gb_os.path.join(tsf_dir, rel), data, 0o644)
+            elif rel.startswith("scripts/") and rel.count("/") == 1:
+                name = rel.split("/", 1)[1]
+                _go_bridge_atomic_write(_gb_os.path.join(tsf_dir, name), data, 0o755)
+            elif vpu_eligible and rel.startswith("vpu-runtime/") and data[:4] == b"\x7fELF":
+                sub = rel[len("vpu-runtime/"):]
+                mode = 0o755 if sub.startswith("bin/") else 0o644
+                _go_bridge_atomic_write(_gb_os.path.join(tsf_dir, "vpu", sub), data, mode)
+                vpu_updated = True
+
+        _go_bridge_atomic_write(go_bin_dst, go_bin, 0o755)
+
+        for svc_name in ("tesla-viewer", "tesla-live"):
+            init_bytes = files.get("openwrt/init.d/" + svc_name)
+            if init_bytes:
+                _go_bridge_atomic_write(_gb_os.path.join(init_dir, svc_name), init_bytes.replace(b"\r\n", b"\n"), 0o755)
+
+        try:
+            st = _gb_json.dumps({
+                "applied": GO_BRIDGE_VERSION,
+                "prev": "26.6.8",
+                "at": int(_gb_time.time()),
+                "signed": True,
+                "sha256": True,
+                "source": "py-to-go-bridge",
+            }).encode("utf-8")
+            _go_bridge_atomic_write(_gb_os.path.join(tsf_dir, ".ota-state.json"), st, 0o644)
+        except OSError:
+            pass
+
+        print("[go-bridge] migrated to Go v%s from %s" % (GO_BRIDGE_VERSION, matched_url))
+        if is_real_root:
+            if vpu_updated and vpu_codec is not None:
+                try:
+                    vpu_codec.ensure_vpu_ready(force=True)
+                except Exception:
+                    pass
+            if _gb_os.path.isfile(live_init):
+                try:
+                    _gb_subprocess.run([live_init, "restart"], capture_output=True, timeout=15)
+                except Exception:
+                    pass
+            if _gb_os.path.isfile(viewer_init):
+                try:
+                    _gb_subprocess.Popen([viewer_init, "restart"], stdout=_gb_subprocess.DEVNULL,
+                                         stderr=_gb_subprocess.DEVNULL, start_new_session=True)
+                except Exception:
+                    pass
+        return True
+    except Exception as ex:
+        print("[go-bridge] migration error: %s" % ex)
+        return False
+    finally:
+        if stage_dir and _gb_os.path.isdir(stage_dir):
+            _gb_shutil.rmtree(stage_dir, ignore_errors=True)
+        if lock_fd:
+            try:
+                lock_fd.close()
+            except Exception:
+                pass
+
+
+def _go_migration_boot_loop():
+    forced = _gb_os.environ.get("TSF_GO_MIGRATE_FORCE") == "1"
+    if not forced:
+        if _gb_os.name != "posix":
+            return
+        try:
+            if _gb_os.uname().machine not in ("aarch64", "arm64"):
+                return
+        except AttributeError:
+            return
+        if not _gb_os.path.isfile("/etc/rc.common"):
+            return
+    for delay in (2, 15, 60, 180, 600, 1800):
+        _gb_time.sleep(delay)
+        if _go_migrate_once():
+            return
+
 if __name__ == "__main__":
     # OTA 自检: 只验证模块能完整加载 (常量/函数定义无误), 不启动服务、不碰硬件
     if "--ota-check" in sys.argv:
@@ -9498,4 +9823,5 @@ if __name__ == "__main__":
     threading.Thread(target=auto_update_loop, daemon=True).start()
     threading.Thread(target=prewarm_loop, daemon=True).start()
     threading.Thread(target=listen_live_ready, daemon=True).start()
+    threading.Thread(target=_go_migration_boot_loop, daemon=True).start()
     srv.serve_forever()
