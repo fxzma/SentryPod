@@ -1,7 +1,7 @@
 {
-  "version": "27.0.4",
-  "date": "2026-12-13",
-  "run_sha256": "bf6dede881980a9186e0ecd549448a4f44e6ca8707bfb617454764c394a7b4ad",
+  "version": "27.1.0",
+  "date": "2026-12-15",
+  "run_sha256": "73cdd1d02fe0630755c7bfdfc52d64e58dafcd86e1913acd4986792e672ced71",
   "files": [
     "sentrypod",
     "sentry-viewer.py",
@@ -18,8 +18,6 @@
     "scripts/vpu-load.sh",
     "scripts/ffmpeg-system.py",
     "scripts/mkexfat.py",
-    "scripts/mu300-usb-boot.py",
-    "scripts/tesla-usb-start.sh",
     "scripts/tsf-storage.sh",
     "scripts/tsf-maintenance.sh",
     "tesla-live-sync.py",
@@ -40,10 +38,24 @@
     "vpu-runtime/lib/libomx_hevcenc_hw_sprd.so"
   ],
   "notes": [
-    "修复录像归档锁定刚完成后立即解锁，锁定按钮状态在短时间内反复来回切换的问题",
-    "修复设备冷启动挂载虚拟 U 盘偶发未能被车机识别及自动恢复等待偏久的问题"
+    "新增飞书私聊远程交互卡片，可直接切换镜头、按秒翻看前后画面、截取视频、拉取原图或归档锁定，支持填写手机号自动识别接收人",
+    "消息推送页新增最近 50 条推送历史；优化微信、Bark 与飞书推送速度并移除飞书手动延迟等待设置",
+    "播放页支持直接删除车机 U 盘录像与双存一并清理，录像列表新增批量选择删除（自动跳过已锁定录像），并优化首页录像列表加载速度",
+    "车机 U 盘支持免连接浏览、下载与空闲时段自动同步文件、涂装及锁车音效，取消手动断开 U 盘模式，待清理队列支持按条查看与恢复",
+    "重整设置菜单分组并新增「关于 SentryPod」页面；修复飞书偶发延迟推送与重复测试漏发、等红灯漏归档、假缺录误报、U 盘写入状态灯常亮及多语言漏翻问题"
   ],
   "history": [
+    {
+      "version": "27.1.0",
+      "date": "2026-12-15",
+      "notes": [
+        "新增飞书私聊远程交互卡片，可直接切换镜头、按秒翻看前后画面、截取视频、拉取原图或归档锁定，支持填写手机号自动识别接收人",
+        "消息推送页新增最近 50 条推送历史；优化微信、Bark 与飞书推送速度并移除飞书手动延迟等待设置",
+        "播放页支持直接删除车机 U 盘录像与双存一并清理，录像列表新增批量选择删除（自动跳过已锁定录像），并优化首页录像列表加载速度",
+        "车机 U 盘支持免连接浏览、下载与空闲时段自动同步文件、涂装及锁车音效，取消手动断开 U 盘模式，待清理队列支持按条查看与恢复",
+        "重整设置菜单分组并新增「关于 SentryPod」页面；修复飞书偶发延迟推送与重复测试漏发、等红灯漏归档、假缺录误报、U 盘写入状态灯常亮及多语言漏翻问题"
+      ]
+    },
     {
       "version": "27.0.4",
       "date": "2026-12-13",
@@ -104,19 +116,11 @@
         "简化网页安装向导：取消 6 位配对码、精简界面文案、合并重复确认步骤，并为外置 TF 卡格式化增加实时进度显示与耗时优化",
         "修复全新安装接入旧 TF 卡可能卡在存储页、弱网安装系统组件偶发中断、导出水印中文字体在部分网络下载失败，以及设置页 USB 调试开关样式与非 P 挡诊断记录缺失的问题"
       ]
-    },
-    {
-      "version": "26.6.6",
-      "date": "2026-12-06",
-      "notes": [
-        "优化特斯拉车机非 P 挡状态下的播放提示与进度控制，无法正常输出画面时自动暂停并提示「请挂入P档后观看」，挂入 P 挡后轻触即可继续观看",
-        "修复部分车型多路合成导出及飞书推送视频出现绿色花屏的问题，同时改善异常录像片段的兼容与容错处理，减少画面边缘绿边与偶发异常"
-      ]
     }
   ],
   "files_sha256": {
-    "sentrypod": "db85c81349e4f7f903f8b271fd665eebf7fbf822522b1305f69905826b490894",
-    "sentry-viewer.py": "bde0412f54a020fe9247e71132def607707274a67782e0381c47a6957179cf6d",
+    "sentrypod": "9e1ca4ffe098ac305b4c8c26b9535c9d0d1b437567a8a99aafac2b476f79c883",
+    "sentry-viewer.py": "75d62723103aabb28832edcc5d3e1eb3359979b3d8989ff1e41f44875570c6dc",
     "exfat_volume.py": "f899ed1edfeaccc3e0acf96c8e5995b83baa88cc5ef46b295094fbc782f2583c",
     "image_media.py": "9f2a06b1a58004108436a2556db8aa35aad177bb7cf4504ef1fc473e70bb8a23",
     "storage_resize.py": "446b7cdc33b6f8a0467a2f76c9a56443ca8cd510262924699f19b95acc3ac184",
@@ -130,8 +134,6 @@
     "scripts/vpu-load.sh": "ace65dc28ab4e8f32dfe0430685d224de9d47fff158889a4b974ff50645e83c2",
     "scripts/ffmpeg-system.py": "867711d54c556d476ee5d37d9b9deb12d86187477607d9837b614749643d46b8",
     "scripts/mkexfat.py": "be5f4be6be99774d14e207c7655f51d737257519752e93a1690ec9e686c96398",
-    "scripts/mu300-usb-boot.py": "ba8839b9f4170166177ae8c176da4128d2dca4744eec4773dba5c8b865616272",
-    "scripts/tesla-usb-start.sh": "5103c6791c753f9fb14b8efa3a3a1913764461625adcdc26e7c9ddb50544a79a",
     "scripts/tsf-storage.sh": "ff68b196257cfbffd22d70cb68f393d94281259c795a9e0954b829f7bead25cc",
     "scripts/tsf-maintenance.sh": "e271460f6ed949f938e9c47240a16fe1f3651a2a694475fa3319f6fadfbaba08",
     "tesla-live-sync.py": "30c96223b002d318df4ce5cc39e850acd0b4c6bf875b074123dc9e028c8d917b",

@@ -182,4 +182,4 @@
 - **分发与授权**：SentryPod 当前提供免费安装包。
 - **项目致谢**：本项目基于 [baicyber/tesla-sentry-f50](https://github.com/baicyber/tesla-sentry-f50) 演进而来，感谢原作者的开源贡献；如需留存参考资料，也可 [Fork 本仓库](https://github.com/fxzma/SentryPod/fork)。
 
-当前已发布版本：`v27.0.4` · [更新记录](CHANGELOG.md) · [下载安装包](https://github.com/fxzma/SentryPod/releases)
+当前已发布版本：`v27.1.0` · [更新记录](CHANGELOG.md) · [下载安装包](https://github.com/fxzma/SentryPod/releases)
