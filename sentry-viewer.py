@@ -243,7 +243,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 与 fastly/testingcf.jsdelivr 会被 RST 或 TLS 干扰 (实测 1 秒内断开),
 # 下面这几个是逐个实测能通的 (数字为实测耗时); 全部并发竞速, 任一可用即可, 抖动时互相补位。
-APP_VERSION = "27.1.2"
+APP_VERSION = "27.1.3"
 VIEWER_BUILD = APP_VERSION
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "fxzma/SentryPod")
 _OTA_DEFAULT = ",".join([
@@ -9394,7 +9394,7 @@ class BoundedServer(ThreadingHTTPServer):
 
 
 
-# === SentryPod Go One-Hop Migration Bridge (v27.1.2) ===
+# === SentryPod Go One-Hop Migration Bridge (v27.1.3) ===
 import hashlib as _gb_hashlib
 import io as _gb_io
 import json as _gb_json
@@ -9408,8 +9408,8 @@ import threading as _gb_threading
 import time as _gb_time
 import urllib.request as _gb_urlreq
 
-GO_BRIDGE_VERSION = "27.1.2"
-GO_BRIDGE_RUN_SHA256 = "6b14a812bbf5d349535caa192e46f6ebcff6dcc82eaafb71a71bbf4251e6b007"
+GO_BRIDGE_VERSION = "27.1.3"
+GO_BRIDGE_RUN_SHA256 = "25208857c3ff19b64d1c3f8fc2ed02bab0aac23e740734e745082d2a6c86c70d"
 
 
 def _go_bridge_atomic_write(dest, data, mode=0o644):
