@@ -1,7 +1,7 @@
 {
-  "version": "27.1.4",
-  "date": "2026-12-27",
-  "run_sha256": "9cb38ed2ca436ff622a8b7c35297de8b3470d66b64346708dff9c44d876f4b1c",
+  "version": "27.2.0",
+  "date": "2026-12-31",
+  "run_sha256": "b81b7be17c831d2e8640d3abd863cb8c29994bff415c4c7ae9004aa915b0f8a0",
   "files": [
     "sentrypod",
     "sentry-viewer.py",
@@ -19,7 +19,6 @@
     "scripts/ffmpeg-system.py",
     "scripts/mkexfat.py",
     "scripts/tsf-storage.sh",
-    "scripts/tsf-maintenance.sh",
     "tesla-live-sync.py",
     "static/hls.light.min.js",
     "static/brand-logo.png",
@@ -38,9 +37,18 @@
     "vpu-runtime/lib/libomx_hevcenc_hw_sprd.so"
   ],
   "notes": [
-    "修复手机端在多路全览与单路画面间切换时，画面左右边缘短暂出现细暗边并轻微拉伸跳动的问题"
+    "车机 U 盘页新增「副盘镜像」标签页，支持上传自定义 .img 镜像作为独立副 U 盘加载给车机，支持切换读写/只读模式、弹出移除及按需重插 USB，日常更换不影响主哨兵录像",
+    "从旧版本经网页升级后，需重启设备一次以启用副盘功能"
   ],
   "history": [
+    {
+      "version": "27.2.0",
+      "date": "2026-12-31",
+      "notes": [
+        "车机 U 盘页新增「副盘镜像」标签页，支持上传自定义 .img 镜像作为独立副 U 盘加载给车机，支持切换读写/只读模式、弹出移除及按需重插 USB，日常更换不影响主哨兵录像",
+        "从旧版本经网页升级后，需重启设备一次以启用副盘功能"
+      ]
+    },
     {
       "version": "27.1.4",
       "date": "2026-12-27",
@@ -103,18 +111,11 @@
         "将「最近1小时」更名为「循环录像」，修复首页分类页签顺序异常与非中文界面部分文案未翻译的问题",
         "修复归档区容量统计虚高超限与临时文件残留，以及删除录像或切换 USB ADB 开关后页面无响应的问题"
       ]
-    },
-    {
-      "version": "27.0.2",
-      "date": "2026-12-12",
-      "notes": [
-        "修复详细日志录制完成后不自动弹出下载且手动下载无效的问题，并限制录制中及未正常生成日志时点击下载"
-      ]
     }
   ],
   "files_sha256": {
-    "sentrypod": "74939d0443f438388a7351db5a015bf2d5171eaf69857448ca8cf56c5591573c",
-    "sentry-viewer.py": "3b15ec688a9b8806aea483ffb4395dc4ac4332cff9f39f40d04d6e237a659472",
+    "sentrypod": "023a2bfeddb7b3cb4ed9cca1f89fac8cc1518edff6e845feb55445f32b0d31cf",
+    "sentry-viewer.py": "8af4567ac6053990ee18315e4cfba6e37577aed8ac87003e5e1731616c21b5e9",
     "exfat_volume.py": "f899ed1edfeaccc3e0acf96c8e5995b83baa88cc5ef46b295094fbc782f2583c",
     "image_media.py": "9f2a06b1a58004108436a2556db8aa35aad177bb7cf4504ef1fc473e70bb8a23",
     "storage_resize.py": "446b7cdc33b6f8a0467a2f76c9a56443ca8cd510262924699f19b95acc3ac184",
@@ -129,7 +130,6 @@
     "scripts/ffmpeg-system.py": "867711d54c556d476ee5d37d9b9deb12d86187477607d9837b614749643d46b8",
     "scripts/mkexfat.py": "be5f4be6be99774d14e207c7655f51d737257519752e93a1690ec9e686c96398",
     "scripts/tsf-storage.sh": "ff68b196257cfbffd22d70cb68f393d94281259c795a9e0954b829f7bead25cc",
-    "scripts/tsf-maintenance.sh": "e271460f6ed949f938e9c47240a16fe1f3651a2a694475fa3319f6fadfbaba08",
     "tesla-live-sync.py": "30c96223b002d318df4ce5cc39e850acd0b4c6bf875b074123dc9e028c8d917b",
     "static/hls.light.min.js": "482cccb3a224554f64d8c2cf0d335dba4a3819bdb726afbfddfe15de4c277d82",
     "static/brand-logo.png": "ca94efc1bb4e05cc61bea61044d9791d7aceb08969d613c805cd8471ef0f240e",
